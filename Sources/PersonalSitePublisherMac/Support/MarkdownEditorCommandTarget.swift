@@ -22,6 +22,9 @@ final class MarkdownEditorCommandTarget: NSObject, ObservableObject {
   var liveEditingHistoryDidChange: (() -> Void)?
   var liveEditingExternalDocumentDidChange: (() -> Void)?
   @Published private(set) var historyAvailability = HistoryAvailability()
+  /// Weakly tracks bound editors so window-local surfaces (the AI inspector
+  /// and its sheets) can reach the editor that owns a document's Undo stack.
+  private static let mountedTargets = NSHashTable<MarkdownEditorCommandTarget>.weakObjects()
   private(set) weak var coordinator: MacMarkdownTextView.Coordinator?
   private(set) var documentID: UUID?
   private weak var mountedTextView: NSTextView?
@@ -58,8 +61,23 @@ final class MarkdownEditorCommandTarget: NSObject, ObservableObject {
     self.documentID = documentID
     mountedTextView = textView
     coordinator.commandTarget = self
+    Self.mountedTargets.add(self)
     installObservers()
     scheduleHistoryAvailabilityRefresh()
+  }
+
+  /// The bound editor for `documentID` hosted by `window`, or by the window
+  /// that presents it as a sheet. Editors in other windows are never chosen:
+  /// their Undo stacks belong to a different window session.
+  static func mountedTarget(
+    for documentID: UUID, in window: NSWindow?
+  ) -> MarkdownEditorCommandTarget? {
+    var hostWindow = window
+    while let parent = hostWindow?.sheetParent { hostWindow = parent }
+    guard let hostWindow else { return nil }
+    return mountedTargets.allObjects.first { target in
+      target.documentID == documentID && target.mountedTextView?.window === hostWindow
+    }
   }
 
   func unbind(from coordinator: MacMarkdownTextView.Coordinator) {
@@ -196,6 +214,7 @@ final class MarkdownEditorCommandTarget: NSObject, ObservableObject {
   }
 
   private func disconnect() {
+    Self.mountedTargets.remove(self)
     clearLiveEditingMarkers()
     observationGeneration &+= 1
     refreshTask?.cancel()

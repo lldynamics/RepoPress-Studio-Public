@@ -116,7 +116,7 @@ private struct DraftVersionAlignedLineView: View {
     }
     .padding(WorkbenchSpacing.card)
     .frame(maxWidth: .infinity, alignment: .topLeading)
-    .background(changeColor.opacity(isChanged ? 0.07 : 0))
+    .background(changeColor.opacity(isChanged ? WorkbenchOpacity.diffLineBackground : 0))
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityLabel)
   }
@@ -143,7 +143,7 @@ private struct DraftVersionAlignedLineView: View {
     for segment in line.segments {
       var piece = AttributedString(segment.text)
       if segment.isChanged {
-        piece.backgroundColor = changeColor.opacity(0.2)
+        piece.backgroundColor = changeColor.opacity(WorkbenchOpacity.diffWordBackground)
         piece.foregroundColor = changeColor
         piece.font = .workbenchBody.weight(.semibold)
         if line.kind == .removed { piece.strikethroughStyle = .single }

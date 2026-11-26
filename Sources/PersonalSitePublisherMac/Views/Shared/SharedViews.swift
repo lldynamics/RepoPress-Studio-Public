@@ -332,7 +332,7 @@ struct SeverityBadge: View {
     case .warning:
       return "exclamationmark.triangle"
     case .info:
-      return "checkmark.circle"
+      return "info.circle"
     }
   }
 
@@ -343,7 +343,7 @@ struct SeverityBadge: View {
     case .warning:
       return WorkbenchTheme.warning
     case .info:
-      return WorkbenchTheme.success
+      return WorkbenchTheme.info
     }
   }
 }

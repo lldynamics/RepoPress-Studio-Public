@@ -278,11 +278,11 @@ struct SelectionEditPreviewPanel: View {
         piece.foregroundColor = .primary
       case .removed:
         piece.foregroundColor = WorkbenchTheme.risk
-        piece.backgroundColor = WorkbenchTheme.risk.opacity(0.14)
+        piece.backgroundColor = WorkbenchTheme.risk.opacity(WorkbenchOpacity.diffWordBackground)
         piece.strikethroughStyle = .single
       case .added:
         piece.foregroundColor = WorkbenchTheme.success
-        piece.backgroundColor = WorkbenchTheme.success.opacity(0.15)
+        piece.backgroundColor = WorkbenchTheme.success.opacity(WorkbenchOpacity.diffWordBackground)
         piece.inlinePresentationIntent = .stronglyEmphasized
       }
       result.append(piece)
@@ -305,7 +305,7 @@ struct SelectionEditPreviewPanel: View {
       .frame(maxHeight: 260)
       .padding(WorkbenchSpacing.control)
       .background(
-        WorkbenchTheme.success.opacity(0.08),
+        WorkbenchTheme.success.opacity(WorkbenchOpacity.diffLineBackground),
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
       )
     }

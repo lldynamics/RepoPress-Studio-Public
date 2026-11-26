@@ -4855,22 +4855,6 @@
         }
       }
     },
-    "AI > 打开 AI 助手": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI > Open AI Assistant"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AI > 打开 AI 助手"
-          }
-        }
-      }
-    },
     "AI API Key": {
       "localizations": {
         "en": {
@@ -6403,22 +6387,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Apple 本机翻译需要 macOS 15 或更高版本；当前请求不会自动改发给 AI。"
-          }
-        }
-      }
-    },
-    "Apply": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Apply"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "应用"
           }
         }
       }
@@ -19523,6 +19491,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "事实与读者校对"
+          }
+        }
+      }
+    },
+    "事实存疑": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factual Caution"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "事实存疑"
           }
         }
       }
@@ -33263,22 +33247,6 @@
         }
       }
     },
-    "发布所有变更": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Publish All Changes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发布所有变更"
-          }
-        }
-      }
-    },
     "发布执行：%@": {
       "localizations": {
         "en": {
@@ -46601,22 +46569,6 @@
         }
       }
     },
-    "工作区检查器": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace inspector"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区检查器"
-          }
-        }
-      }
-    },
     "工作区详情栏": {
       "localizations": {
         "en": {
@@ -49751,6 +49703,22 @@
         }
       }
     },
+    "已接受 AI 修改并追加到文章末尾；可按 ⌘Z 撤销。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accepted the AI edit and appended it to the article. Press ⌘Z to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已接受 AI 修改并追加到文章末尾；可按 ⌘Z 撤销。"
+          }
+        }
+      }
+    },
     "已接受所选 AI 修改。": {
       "localizations": {
         "en": {
@@ -49763,6 +49731,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已接受所选 AI 修改。"
+          }
+        }
+      }
+    },
+    "已接受所选 AI 修改；可按 ⌘Z 撤销。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accepted the selected AI edits. Press ⌘Z to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已接受所选 AI 修改；可按 ⌘Z 撤销。"
           }
         }
       }
@@ -51233,6 +51217,22 @@
         }
       }
     },
+    "已追加 AI 回复并插入资料库脚注；可按 ⌘Z 撤销。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appended the AI response and inserted knowledge-library footnotes. Press ⌘Z to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已追加 AI 回复并插入资料库脚注；可按 ⌘Z 撤销。"
+          }
+        }
+      }
+    },
     "已选 %@ 条": {
       "localizations": {
         "en": {
@@ -52131,6 +52131,22 @@
         }
       }
     },
+    "应用 AI 修改": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply AI Edit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用 AI 修改"
+          }
+        }
+      }
+    },
     "应用 AI 回复": {
       "localizations": {
         "en": {
@@ -52207,6 +52223,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用会在此位置创建并校验自动备份。本机或外置磁盘保留全部快照；云盘按默认策略保留。云盘上传状态由文件提供器管理。"
+          }
+        }
+      }
+    },
+    "应用修改": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用修改"
           }
         }
       }
@@ -61441,6 +61473,22 @@
         }
       }
     },
+    "拼写": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spelling"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拼写"
+          }
+        }
+      }
+    },
     "拼写、配对与纸张背景": {
       "localizations": {
         "en": {
@@ -62061,22 +62109,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "排除风险订阅"
-          }
-        }
-      }
-    },
-    "接受修改": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Accept Changes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接受修改"
           }
         }
       }
@@ -75213,6 +75245,22 @@
         }
       }
     },
+    "术语": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminology"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "术语"
+          }
+        }
+      }
+    },
     "来源": {
       "localizations": {
         "en": {
@@ -76819,6 +76867,22 @@
         }
       }
     },
+    "标点": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Punctuation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标点"
+          }
+        }
+      }
+    },
     "标签": {
       "localizations": {
         "en": {
@@ -77715,22 +77779,6 @@
         }
       }
     },
-    "检查器": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inspector"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查器"
-          }
-        }
-      }
-    },
     "检查器内容": {
       "localizations": {
         "en": {
@@ -77743,22 +77791,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "检查器内容"
-          }
-        }
-      }
-    },
-    "检查器标签": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inspector tabs"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查器标签"
           }
         }
       }
@@ -84675,6 +84707,22 @@
         }
       }
     },
+    "清晰度": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clarity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清晰度"
+          }
+        }
+      }
+    },
     "清洗内容": {
       "localizations": {
         "en": {
@@ -91167,6 +91215,22 @@
         }
       }
     },
+    "简洁": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Concision"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "简洁"
+          }
+        }
+      }
+    },
     "管理": {
       "localizations": {
         "en": {
@@ -91995,6 +92059,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "结束日期"
+          }
+        }
+      }
+    },
+    "结构": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Structure"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结构"
           }
         }
       }
@@ -96861,6 +96941,22 @@
         }
       }
     },
+    "详情栏标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspector tabs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详情栏标签"
+          }
+        }
+      }
+    },
     "语义": {
       "localizations": {
         "en": {
@@ -96969,6 +97065,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "语义高亮色彩"
+          }
+        }
+      }
+    },
+    "语法": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grammar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语法"
           }
         }
       }

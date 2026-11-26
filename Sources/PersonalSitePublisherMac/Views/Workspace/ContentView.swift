@@ -1349,7 +1349,7 @@ struct ContentView: View {
           presentation: articleInspectorPresentation
         )
         Button("完成") { readinessInspectorSheet = nil }
-          .padding(WorkbenchSpacing.card)
+          .keyboardShortcut(.cancelAction).padding(WorkbenchSpacing.card)
       }
       .environment(\.publishReadinessNavigationRequest, request)
       .frame(width: 460, height: 620)

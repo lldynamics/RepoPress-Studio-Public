@@ -1,5 +1,24 @@
+import PublishingAICore
 import PublishingWorkbenchCore
 import SwiftUI
+
+extension AIStructuredEditCategory {
+  /// Raw values stay as the provider JSON contract; the UI shows reviewed copy.
+  var localizedDisplayName: String {
+    switch self {
+    case .spelling: String(localized: "拼写")
+    case .grammar: String(localized: "语法")
+    case .punctuation: String(localized: "标点")
+    case .clarity: String(localized: "清晰度")
+    case .concision: String(localized: "简洁")
+    case .style: String(localized: "风格")
+    case .structure: String(localized: "结构")
+    case .formatting: String(localized: "格式")
+    case .terminology: String(localized: "术语")
+    case .factualCaution: String(localized: "事实存疑")
+    }
+  }
+}
 
 enum AIChatContextReferencePresentation {
   static func label(for reference: AIContextReference) -> String {
@@ -69,8 +88,8 @@ struct AIChatStructuredEditReviewCard: View {
       ForEach(payload.document.changes) { proposal in
         VStack(alignment: .leading, spacing: 6) {
           HStack {
-            Text(proposal.category.rawValue)
-              .font(.workbenchMetadata.monospaced())
+            Text(proposal.category.localizedDisplayName)
+              .font(.workbenchMetadata.weight(.medium))
               .foregroundStyle(.workbenchSecondary)
             Spacer()
             Text("\(Int((proposal.confidence * 100).rounded()))%")

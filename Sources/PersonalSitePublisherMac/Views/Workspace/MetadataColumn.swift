@@ -69,7 +69,7 @@ struct MetadataColumn: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Picker("检查器", selection: $selectedTab) {
+      Picker("详情栏", selection: $selectedTab) {
         ForEach(visibleTabs) { tab in
           if tab == .publish, pendingCount > 0 {
             Text("发布检查 · \(pendingCount)").tag(tab)
@@ -81,7 +81,7 @@ struct MetadataColumn: View {
       .labelsHidden()
       .pickerStyle(.segmented)
       .padding(WorkbenchSpacing.control)
-      .accessibilityLabel("检查器标签")
+      .accessibilityLabel("详情栏标签")
       .accessibilityValue(tabTitle(for: selectedTab))
       .accessibilityIdentifier("workspace-inspector-tabs")
       .onChange(of: selectedSection, initial: true) { _, _ in
@@ -129,7 +129,7 @@ struct MetadataColumn: View {
     .background(WorkbenchSurface.inspector)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("workspace-inspector")
-    .accessibilityLabel("工作区检查器")
+    .accessibilityLabel("工作区详情栏")
   }
 
   private var pendingCount: Int {

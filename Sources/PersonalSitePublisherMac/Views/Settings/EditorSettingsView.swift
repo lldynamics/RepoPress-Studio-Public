@@ -277,7 +277,7 @@ struct EditorSettingsView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         isWarmPaperBackgroundEnabled
-          ? Color(nsColor: NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: 1.0))
+          ? WorkbenchWritingSurface.color(usesWarmPaper: true)
           : Color(nsColor: .controlBackgroundColor),
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
       )

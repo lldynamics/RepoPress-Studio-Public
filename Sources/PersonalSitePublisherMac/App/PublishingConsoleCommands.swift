@@ -176,15 +176,17 @@ struct PublishingConsoleCommands: Commands {
     }
 
     CommandMenu(String(localized: "发布")) {
+      // The everyday single-article publish owns ⌥⌘P; the repository-wide
+      // action stays menu-only so a slip of the modifier cannot widen scope.
       Button(String(localized: "发布这篇…")) {
         publishCommandAction?.publishCurrentArticle()
       }
+      .keyboardShortcut("p", modifiers: [.command, .option])
       .disabled(publishCommandAction?.canPublishCurrentArticle != true)
 
       Button(String(localized: "发布全部…")) {
         publishCommandAction?.publishAll()
       }
-      .keyboardShortcut("p", modifiers: [.command, .option])
       .disabled(publishCommandAction?.canPublishAll != true)
 
       Button(String(localized: "运行发布检查")) {

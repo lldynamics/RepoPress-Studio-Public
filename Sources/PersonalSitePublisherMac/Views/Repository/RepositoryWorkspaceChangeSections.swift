@@ -199,6 +199,7 @@ struct RepositoryChangedFileDisclosureRow<Identity: View, Actions: View, DiffAct
   @ViewBuilder let actions: () -> Actions
   let loadLineDiff: () async -> Void
   @ViewBuilder let diffActions: () -> DiffActions
+  @Environment(\.workbenchAccentColor) private var accentColor
   @State private var isDiffExpanded = false
   @State private var isLoadingLineDiff = false
   @State private var showsFullDiff = false
@@ -280,6 +281,11 @@ struct RepositoryChangedFileDisclosureRow<Identity: View, Actions: View, DiffAct
         }
       }
     }
+    .padding(WorkbenchSpacing.tight)
+    .background(
+      isSelected ? accentColor.opacity(WorkbenchOpacity.selectionBackground) : Color.clear,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
+    )
     .accessibilityElement(children: .contain)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityValue(isSelected ? "已选择" : "未选择")

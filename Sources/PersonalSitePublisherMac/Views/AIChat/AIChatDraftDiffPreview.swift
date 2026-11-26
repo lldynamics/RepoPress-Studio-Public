@@ -273,7 +273,7 @@ struct AIChatDraftDiffPreviewSheet: View {
       Button("取消") { dismiss() }
         .keyboardShortcut(.cancelAction)
 
-      Button("接受修改") {
+      Button("应用修改") {
         onApply()
         dismiss()
       }
@@ -356,8 +356,8 @@ private struct AIChatLineDiffRow: View {
 
   private var backgroundColor: Color {
     switch line.kind {
-    case .removed: WorkbenchTheme.risk.opacity(0.10)
-    case .added: WorkbenchTheme.success.opacity(0.10)
+    case .removed: WorkbenchTheme.risk.opacity(WorkbenchOpacity.diffLineBackground)
+    case .added: WorkbenchTheme.success.opacity(WorkbenchOpacity.diffLineBackground)
     case .unchanged, .skipped: .clear
     }
   }

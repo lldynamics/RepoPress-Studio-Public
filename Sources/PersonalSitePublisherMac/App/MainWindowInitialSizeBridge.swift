@@ -17,7 +17,8 @@ struct MainWindowOpenActionRegistration: View {
 }
 
 /// Expands restored windows once per window lifetime so both sidebars can
-/// start open. Later user resizing survives representable recreation.
+/// start open, without shrinking their height or recentering them. Later user
+/// resizing survives representable recreation.
 struct MainWindowInitialSizeBridge: NSViewRepresentable {
   func makeNSView(context: Context) -> MainWindowSizingView {
     MainWindowSizingView()
@@ -62,15 +63,26 @@ final class MainWindowSizingView: NSView {
     }
 
     let titlebarHeight = max(window.frame.height - window.contentLayoutRect.height, 0)
-    let targetContentSize = NSSize(
-      width: min(WorkbenchLayoutMode.defaultWindowWidth, visibleFrame.width),
-      height: min(
-        WorkbenchLayoutMode.defaultWindowHeight,
-        max(visibleFrame.height - titlebarHeight, 0)
+    let defaultFrameSize = window.frameRect(
+      forContentRect: NSRect(
+        x: 0, y: 0,
+        width: min(WorkbenchLayoutMode.defaultWindowWidth, visibleFrame.width),
+        height: min(
+          WorkbenchLayoutMode.defaultWindowHeight,
+          max(visibleFrame.height - titlebarHeight, 0)
+        )
       )
-    )
-    window.setContentSize(targetContentSize)
-    window.center()
+    ).size
+    // Widen so both sidebars fit, but never shrink a taller restored window
+    // and never move it to the screen center: keep the user's top-left anchor
+    // and only nudge the frame back inside the visible screen area.
+    let width = min(defaultFrameSize.width, visibleFrame.width)
+    let height = min(max(window.frame.height, defaultFrameSize.height), visibleFrame.height)
+    var frame = NSRect(
+      x: window.frame.minX, y: window.frame.maxY - height, width: width, height: height)
+    frame.origin.x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - frame.width)
+    frame.origin.y = min(max(frame.minY, visibleFrame.minY), visibleFrame.maxY - frame.height)
+    window.setFrame(frame, display: true)
   }
 
 }

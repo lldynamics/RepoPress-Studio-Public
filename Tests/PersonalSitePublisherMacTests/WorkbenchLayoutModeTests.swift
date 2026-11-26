@@ -35,6 +35,30 @@ final class WorkbenchLayoutModeTests: XCTestCase {
     XCTAssertEqual(secondWindow.contentLayoutRect.width, expectedWidth, accuracy: 1)
   }
 
+  func testRestoredTallWindowKeepsHeightAndTopLeftAnchorInsteadOfRecentering() throws {
+    _ = NSApplication.shared
+    let screen = try XCTUnwrap(NSScreen.main)
+    let visible = screen.visibleFrame
+    guard visible.width >= WorkbenchLayoutMode.minimumInspectorWorkspaceWidth,
+      visible.height >= WorkbenchLayoutMode.defaultWindowHeight + 120
+    else { throw XCTSkip("Requires a screen tall and wide enough for the expanded layout.") }
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1080, height: visible.height - 80),
+      styleMask: [.titled], backing: .buffered, defer: true
+    )
+    window.setFrameTopLeftPoint(NSPoint(x: visible.minX + 8, y: visible.maxY - 8))
+    let restoredFrame = window.frame
+    try XCTUnwrap(window.contentView).addSubview(MainWindowSizingView())
+
+    XCTAssertEqual(
+      window.contentLayoutRect.width,
+      min(WorkbenchLayoutMode.defaultWindowWidth, visible.width), accuracy: 1)
+    XCTAssertEqual(window.frame.height, restoredFrame.height, accuracy: 1)
+    XCTAssertEqual(window.frame.maxY, restoredFrame.maxY, accuracy: 1)
+    XCTAssertGreaterThanOrEqual(window.frame.minX, visible.minX)
+    XCTAssertLessThanOrEqual(window.frame.maxX, visible.maxX + 1)
+  }
+
   func testDefaultWindowSizeStartsInExpandedInspectorLayout() {
     XCTAssertEqual(WorkbenchLayoutMode.defaultWindowWidth, 1473)
     XCTAssertEqual(WorkbenchLayoutMode.defaultWindowHeight, 768)

@@ -375,6 +375,9 @@ enum WorkbenchOpacity {
   static let noticeBackground = 0.10
   static let warningBackground = 0.08
   static let separator = 0.70
+  /// AI/version diff washes: whole changed lines (and insertion boxes) vs. changed words.
+  static let diffLineBackground = 0.08
+  static let diffWordBackground = 0.16
 }
 
 enum WorkbenchBackgroundStyle {

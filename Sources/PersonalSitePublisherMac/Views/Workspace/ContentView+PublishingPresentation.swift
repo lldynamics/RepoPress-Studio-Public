@@ -37,6 +37,7 @@ extension ContentView {
           .accessibilityIdentifier("workspace-compact-publish-sheet")
         Spacer()
         Button("关闭") { modalPresentation.dismiss(.compactPublishInspector) }
+          .keyboardShortcut(.cancelAction)
           .accessibilityIdentifier("compact-publish-close")
       }
       .padding(WorkbenchSpacing.control)

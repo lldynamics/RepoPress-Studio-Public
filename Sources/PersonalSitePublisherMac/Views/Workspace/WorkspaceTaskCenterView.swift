@@ -76,6 +76,7 @@ struct WorkspaceTaskCenterView: View {
         Button(String(localized: "关闭")) {
           focusedReleaseRecord = nil
         }
+        .keyboardShortcut(.cancelAction)
         .padding()
       }
       .frame(minWidth: 760, minHeight: 620)

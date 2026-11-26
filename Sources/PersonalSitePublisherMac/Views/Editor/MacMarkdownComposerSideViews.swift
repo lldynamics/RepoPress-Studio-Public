@@ -21,7 +21,7 @@ struct MarkdownShortcutHelpPanel: View {
           (String(localized: "专注模式"), "⇧⌘F"),
           (String(localized: "显示或隐藏侧栏"), "⌃⌘S"),
           (String(localized: "显示或隐藏详情栏"), "⌥⌘I"),
-          (String(localized: "发布所有变更"), "⌥⌘P"),
+          (String(localized: "发布这篇…"), "⌥⌘P"),
           (String(localized: "查看快捷键说明"), "⌥⌘/"),
         ]
       ),
@@ -45,6 +45,7 @@ struct MarkdownShortcutHelpPanel: View {
           (String(localized: "插入图片"), "⇧⌘I"),
           (String(localized: "模板与片段"), "⌥⌘S"),
           (String(localized: "文章大纲"), "⌥⌘O"),
+          (String(localized: "折叠/展开当前章节"), "⌥⌘["),
           (String(localized: "文章版本历史"), "⌃⌥⌘H"),
           (String(localized: "跳转到行"), "⌘L"),
           (String(localized: "文章后退"), "⌘["),
@@ -91,7 +92,7 @@ struct MarkdownShortcutHelpPanel: View {
           (String(localized: "采纳 AI 续写"), "⇥"),
           (String(localized: "丢弃 AI 续写"), "Esc"),
           (String(localized: "改写选中文本"), "⌥⌘R"),
-          (String(localized: "打开 AI 助手"), String(localized: "AI > 打开 AI 助手")),
+          (String(localized: "打开 AI 助手"), "⌥⌘A"),
           (String(localized: "复制上下文 Prompt"), String(localized: "AI > 复制上下文 Prompt")),
         ]
       )
@@ -166,7 +167,7 @@ struct MarkdownShortcutHelpPanel: View {
         }
       }
     }
-    .frame(width: 430, height: 360)
+    .frame(minWidth: 430, idealWidth: 520, minHeight: 360, idealHeight: 560)
   }
 
   private var filteredShortcutGroups: [(String, [(String, String)])] {

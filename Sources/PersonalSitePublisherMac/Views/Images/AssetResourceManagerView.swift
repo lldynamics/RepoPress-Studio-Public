@@ -1118,10 +1118,9 @@ private struct AssetCleanupConfirmationSheet: View {
         VStack(alignment: .leading, spacing: 6) {
           ForEach(representativeItems) { item in
             HStack(spacing: 8) {
-              Image(systemName: item.kind.systemImage)
-                .font(.workbenchBody)
-                .foregroundStyle(.workbenchSecondary)
-                .frame(width: 20)
+              AssetResourcePreviewIcon(
+                imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
+                systemImage: item.kind.systemImage)
 
               VStack(alignment: .leading, spacing: 1) {
                 Text(item.filename)
@@ -1175,7 +1174,9 @@ private struct AssetCleanupConfirmationSheet: View {
         } label: {
           Label("移入废纸篓（\(items.count) 个）", systemImage: "trash")
         }
-        .workbenchProminentActionStyle()
+        // Destructive confirmation must not borrow the brand's "safe primary"
+        // fill; the risk tint keeps the irreversible action visually distinct.
+        .workbenchProminentActionStyle(tint: WorkbenchTheme.risk)
         .accessibilityIdentifier("asset-manager-cleanup-confirm")
       }
     }
@@ -1206,10 +1207,9 @@ private struct AssetResourceManagerRow: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: item.kind.systemImage)
-        .foregroundStyle(.workbenchSecondary)
-        .frame(width: 22)
-        .accessibilityHidden(true)
+      AssetResourcePreviewIcon(
+        imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
+        systemImage: item.kind.systemImage)
       VStack(alignment: .leading, spacing: 2) {
         Text(item.filename)
           .font(.workbenchBody.weight(.medium))

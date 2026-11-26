@@ -224,7 +224,10 @@ struct RepositoryImageBrowserView: View {
       }
     } else {
       GeometryReader { geometry in
-        let columns = max(1, Int((geometry.size.width - 40) / (session.thumbnailSize + 16)))
+        // Mirror LazyVGrid's adaptive fit: n tiles need n*size + (n-1)*spacing
+        // inside the horizontally padded width, so arrow keys move by real rows.
+        let columns = max(
+          1, Int((geometry.size.width - 40 + 16) / (session.thumbnailSize + 16)))
         ScrollView {
           LazyVGrid(
             columns: [GridItem(.adaptive(minimum: session.thumbnailSize), spacing: 16)],

@@ -925,7 +925,6 @@
     "zh-Hans": "AI %@"
   },
   "AI > 复制上下文 Prompt": "AI > Copy Context Prompt",
-  "AI > 打开 AI 助手": "AI > Open AI Assistant",
   "AI API Key": "AI API 密钥",
   "AI API Key 保存位置": "AI API Key Storage Location",
   "AI Base URL": "AI 基础 URL",
@@ -1123,10 +1122,6 @@
   "Apple 本机翻译在 macOS 14 不可用，请选择当前 AI 服务。": "Apple On-Device Translation is unavailable on macOS 14. Choose the current AI service instead.",
   "Apple 本机翻译的目标语言包尚未安装；手动翻译可请求系统下载，自动翻译不会弹出下载提示。": "The target language pack for Apple On-Device Translation is not installed. A manual translation can request the system download; automatic translation does not show a download prompt.",
   "Apple 本机翻译需要 macOS 15 或更高版本；当前请求不会自动改发给 AI。": "Apple On-Device Translation requires macOS 15 or later. The current request will not be rerouted to AI automatically.",
-  "Apply": {
-    "en": "Apply",
-    "zh-Hans": "应用"
-  },
   "B 站": {
     "en": "Bilibili",
     "zh-Hans": "B 站"
@@ -3798,6 +3793,7 @@
     "zh-Hans": "书信 (Letter)"
   },
   "事实与读者校对": "Fact and Reader Review",
+  "事实存疑": "Factual Caution",
   "二级标题": "Heading 2",
   "云端笔记资料区已删除；确认后会重建并重新上传本机笔记。": "The cloud notes storage was deleted. Confirm to rebuild it and upload local notes again.",
   "五级标题": {
@@ -7749,10 +7745,6 @@
     "zh-Hans": "工作区恢复尚未完成，已暂停打开。请保留数据文件夹，并在修复磁盘权限或空间问题后重新打开。详情：%@"
   },
   "工作区数据和备份不包含 API Key。AI Key 按设置独立保存在受限本地配置、系统钥匙串或本次会话。": "Workspace data and backups do not contain API keys. AI keys are stored separately in a restricted local configuration file, System Keychain, or this session, as selected in Settings.",
-  "工作区检查器": {
-    "en": "Workspace inspector",
-    "zh-Hans": "工作区检查器"
-  },
   "工作区详情栏": "Workspace Inspector",
   "工作台中的草稿": "Drafts in the workbench",
   "工作台保存失败，文章信息未应用。": {
@@ -8256,10 +8248,12 @@
     "zh-Hans": "已按站点检查设置忽略 %d 项可选提醒"
   },
   "已接受 AI 修改并追加到文章末尾。": "Accepted the AI edit and appended it to the article.",
+  "已接受 AI 修改并追加到文章末尾；可按 ⌘Z 撤销。": "Accepted the AI edit and appended it to the article. Press ⌘Z to undo.",
   "已接受所选 AI 修改。": {
     "en": "The selected AI changes were applied.",
     "zh-Hans": "已接受所选 AI 修改。"
   },
+  "已接受所选 AI 修改；可按 ⌘Z 撤销。": "Accepted the selected AI edits. Press ⌘Z to undo.",
   "已推送": {
     "en": "Pushed",
     "zh-Hans": "已推送"
@@ -8467,6 +8461,7 @@
   },
   "已返回文章：%@": "Returned to article: %@",
   "已追加 AI 回复并插入资料库脚注。": "Appended the AI response and inserted knowledge-library footnotes.",
+  "已追加 AI 回复并插入资料库脚注；可按 ⌘Z 撤销。": "Appended the AI response and inserted knowledge-library footnotes. Press ⌘Z to undo.",
   "已选 %@ 条": "%@ Selected",
   "已选 %lld 张图片 · %@": {
     "en": {
@@ -8605,6 +8600,7 @@
   },
   "幽默风趣": "Witty and humorous",
   "应用": "Apply",
+  "应用 AI 修改": "Apply AI Edit",
   "应用 AI 回复": {
     "en": "Apply AI Response",
     "zh-Hans": "应用 AI 回复"
@@ -8619,6 +8615,7 @@
   },
   "应用会创建独立恢复文件夹，并复制主文件和上次有效备份；原文件不会改变。": "The app will create a separate recovery folder and copy the primary file and last-known-good backup without changing the originals.",
   "应用会在此位置创建并校验自动备份。本机或外置磁盘保留全部快照；云盘按默认策略保留。云盘上传状态由文件提供器管理。": "Automatic backups are created and verified here. Local and external disks keep all snapshots; cloud folders use the default retention policy. The file provider manages cloud uploads.",
+  "应用修改": "Apply Changes",
   "应用内操作计划": "In-App Action Plan",
   "应用内等待写入的版本": "Version waiting to be written by the app",
   "应用内附件": "App-managed Attachments",
@@ -9926,6 +9923,7 @@
   },
   "拖动调整大纲宽度": "Drag to resize the outline",
   "拖放资料文件或文件夹": "Drop Knowledge Files or Folders",
+  "拼写": "Spelling",
   "拼写、配对与纸张背景": "Spelling, pairing, and paper background",
   "拼写检查": "Spell Check",
   "按 Control-Tab 移到下一个控件；按 Control-Shift-Tab 移到上一个控件。": "Press Control-Tab to move to the next control; press Control-Shift-Tab to move to the previous control.",
@@ -9986,10 +9984,6 @@
   "排版与字号行距": "Typography, Font Size, and Line Spacing",
   "排除后导入": "Exclude and Import",
   "排除风险订阅": "Exclude Risky Subscriptions",
-  "接受修改": {
-    "en": "Accept Changes",
-    "zh-Hans": "接受修改"
-  },
   "接受的修改未改变正文。": "The accepted changes did not change the article body.",
   "接受远端删除": "Accept Remote Deletion",
   "接收方": {
@@ -11834,6 +11828,7 @@
     "zh-Hans": "本轮最多 %lld 次请求"
   },
   "本轮请求次数已用完，请重新开启。": "This run’s request limit is reached. Start again to continue.",
+  "术语": "Terminology",
   "来源": "Source",
   "来源内容没有变化": "Source Content Has Not Changed",
   "来源和目标站点的文章头语义不同": {
@@ -12036,6 +12031,7 @@
     "en": "Annotation: %@",
     "zh-Hans": "标注：%@"
   },
+  "标点": "Punctuation",
   "标签": "Tags",
   "标签 %@": "Tag: %@",
   "标签、高亮与批注": "Tags, Highlights & Notes",
@@ -12153,17 +12149,9 @@
   },
   "检查前 fetch upstream": "Fetch Upstream Before Checking",
   "检查卡片的材质、内边距和明暗对比。": "Check card materials, padding, and light/dark contrast.",
-  "检查器": {
-    "en": "Inspector",
-    "zh-Hans": "检查器"
-  },
   "检查器内容": {
     "en": "Inspector content",
     "zh-Hans": "检查器内容"
-  },
-  "检查器标签": {
-    "en": "Inspector tabs",
-    "zh-Hans": "检查器标签"
   },
   "检查图片引用、资源路径与发布包收录情况。": {
     "en": "Check image references, asset paths, and whether files are included in the publishing package.",
@@ -13045,6 +13033,7 @@
     },
     "zh-Hans": "添加选中的 %lld 个订阅"
   },
+  "清晰度": "Clarity",
   "清洗内容": "Cleaned Content",
   "清洗内容用于阅读、搜索与 AI 检索；原始抓取正文仅供核对，不会进入 AI 索引。": "Cleaned content is used for reading, search, and AI retrieval. Original captured text is for verification only and is not added to the AI index.",
   "清洗规则已升级": "Cleaning Rules Updated",
@@ -13936,6 +13925,7 @@
     "zh-Hans": "签名选项"
   },
   "简体中文": "Simplified Chinese",
+  "简洁": "Concision",
   "管理": "Manage",
   "管理 AI 发送权限": "Manage AI Sending Permissions",
   "管理 GitHub / GitLab 访问令牌、检查写入权限与在线连通性。": "Manage GitHub / GitLab access tokens, check write permissions, and verify connectivity.",
@@ -14020,6 +14010,7 @@
     "en": "End Date",
     "zh-Hans": "结束日期"
   },
+  "结构": "Structure",
   "结构化数据需要检查": {
     "en": "Structured data needs review",
     "zh-Hans": "结构化数据需要检查"
@@ -14663,6 +14654,7 @@
     "en": "Inspector",
     "zh-Hans": "详情栏"
   },
+  "详情栏标签": "Inspector tabs",
   "语义": {
     "en": "Semantic",
     "zh-Hans": "语义"
@@ -14681,6 +14673,7 @@
     "en": "Semantic Highlight Color",
     "zh-Hans": "语义高亮色彩"
   },
+  "语法": "Grammar",
   "语音朗读选中内容": "Read Selected Content Aloud",
   "说明（可选）": "Description (Optional)",
   "请从工具栏的“发布”选择发布全部。": {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PublishingWorkbenchCore
 import SwiftUI
@@ -469,7 +470,10 @@ extension AIChatContextInspectorView {
       )
       return
     }
-    ai.updateChatDraft(applied)
+    let isUndoable = applyThroughMountedEditor(applied)
+    if !isUndoable {
+      ai.updateChatDraft(applied)
+    }
     ai.saveChatDraftChanges()
     let retry = AIChatCitationBacklinkRetry(
       draftID: applied.id,
@@ -482,12 +486,32 @@ extension AIChatContextInspectorView {
         location: String(localized: "正文")
       )
     )
+    let successMessage = applicationSuccessMessage(for: preview, isUndoable: isUndoable)
     guard !retry.citations.isEmpty else {
-      ai.setChatMessage(applicationSuccessMessage(for: preview))
+      ai.setChatMessage(successMessage)
       return
     }
     ai.setChatMessage(String(localized: "正文已更新，正在保存资料引用…"))
-    retryCitationBacklinks(retry, successMessage: applicationSuccessMessage(for: preview))
+    retryCitationBacklinks(retry, successMessage: successMessage)
+  }
+
+  /// A body-only change goes through this window's mounted editor so it joins
+  /// the native Undo stack. A store write would instead arrive as an external
+  /// replacement, which clears the editor's whole Undo history.
+  private func applyThroughMountedEditor(_ applied: ArticleDraft) -> Bool {
+    guard let current = ai.chatDraftForDiffApplication(applied.id),
+      let editor = MarkdownEditorCommandTarget.mountedTarget(
+        for: applied.id, in: NSApp.keyWindow)
+    else { return false }
+    var bodyOnlyChange = current
+    bodyOnlyChange.bodyMarkdown = applied.bodyMarkdown
+    guard bodyOnlyChange == applied else { return false }
+    return editor.applyUndoableBodyReplacement(
+      documentID: applied.id,
+      expectedBody: current.bodyMarkdown,
+      updatedBody: applied.bodyMarkdown,
+      actionName: String(localized: "应用 AI 修改")
+    )
   }
 
   func retryCitationBacklinks(_ retry: AIChatCitationBacklinkRetry) {
@@ -520,16 +544,23 @@ extension AIChatContextInspectorView {
   }
 
   func applicationSuccessMessage(
-    for preview: AIChatDraftDiffPreview
+    for preview: AIChatDraftDiffPreview,
+    isUndoable: Bool = false
   ) -> String {
     if preview.citationCount > 0 {
-      return String(localized: "已追加 AI 回复并插入资料库脚注。")
+      return isUndoable
+        ? String(localized: "已追加 AI 回复并插入资料库脚注；可按 ⌘Z 撤销。")
+        : String(localized: "已追加 AI 回复并插入资料库脚注。")
     }
     switch preview.applicationKind {
     case .appendedReply:
-      return String(localized: "已接受 AI 修改并追加到文章末尾。")
+      return isUndoable
+        ? String(localized: "已接受 AI 修改并追加到文章末尾；可按 ⌘Z 撤销。")
+        : String(localized: "已接受 AI 修改并追加到文章末尾。")
     case .structuredEdit:
-      return String(localized: "已接受所选 AI 修改。")
+      return isUndoable
+        ? String(localized: "已接受所选 AI 修改；可按 ⌘Z 撤销。")
+        : String(localized: "已接受所选 AI 修改。")
     }
   }
 }

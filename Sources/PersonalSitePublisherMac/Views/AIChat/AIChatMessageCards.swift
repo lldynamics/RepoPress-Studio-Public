@@ -190,7 +190,7 @@ struct AIChatCodeBlockActionCard: View {
         Spacer(minLength: 8)
 
         Button(action: apply) {
-          Label("Apply", systemImage: "arrow.down.to.line.compact")
+          Label("应用", systemImage: "arrow.down.to.line.compact")
         }
         .workbenchProminentActionStyle()
         .controlSize(.small)

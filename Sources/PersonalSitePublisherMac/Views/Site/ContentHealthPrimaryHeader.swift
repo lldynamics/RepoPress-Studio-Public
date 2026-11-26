@@ -266,7 +266,7 @@ extension ContentHealthIssueSection {
     case .errors: WorkbenchTheme.risk
     case .warnings: WorkbenchTheme.warning
     case .optimizations: WorkbenchTheme.info
-    case .maintenance: WorkbenchTheme.info
+    case .maintenance: WorkbenchTheme.progress
     }
   }
 }
