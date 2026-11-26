@@ -6,21 +6,21 @@ final class KnowledgeSettingsPresentationTests: XCTestCase {
   func testSettingsTabsAreCompleteAcrossSiteAndApplicationGroups() {
     XCTAssertEqual(
       SettingsTab.siteSettings,
-      [.configurationStatus, .defaultRules, .token]
+      [.defaultRules, .token]
     )
     XCTAssertEqual(
       SettingsTab.applicationSettings,
-      [.appearance, .editor, .ai, .rss, .dataManagement, .privacy]
+      [.appearance, .editor, .ai, .rss, .dataManagement]
     )
     let groupedTabs = SettingsTab.siteSettings + SettingsTab.applicationSettings
-    XCTAssertEqual(SettingsTab.allCases.count, 9)
-    XCTAssertEqual(groupedTabs.count, SettingsTab.allCases.count)
+    XCTAssertEqual(SettingsTab.allCases.count, 7)
     XCTAssertEqual(Set(groupedTabs), Set(SettingsTab.allCases))
+    XCTAssertEqual(groupedTabs.count, SettingsTab.visibleTabs.count)
+    XCTAssertEqual(Set(groupedTabs), Set(SettingsTab.visibleTabs))
     XCTAssertEqual(Set(groupedTabs.map(\.id)).count, groupedTabs.count)
     XCTAssertTrue(SettingsTab.siteSettings.allSatisfy(\.isSiteScoped))
     XCTAssertTrue(SettingsTab.applicationSettings.allSatisfy { !$0.isSiteScoped })
 
-    XCTAssertEqual(SettingsTab.configurationStatus.title, "站点概览")
     XCTAssertEqual(SettingsTab.defaultRules.title, "内容与路径")
     XCTAssertEqual(SettingsTab.token.title, "发布配置")
     XCTAssertEqual(SettingsTab.ai.title, "AI 与写作")
@@ -31,21 +31,18 @@ final class KnowledgeSettingsPresentationTests: XCTestCase {
     XCTAssertEqual(SettingsTab.editor.systemImage, "pencil.line")
     XCTAssertFalse(SettingsTab.editor.isSiteScoped)
     XCTAssertEqual(SettingsTab.rss.title, "RSS 阅读")
-    XCTAssertEqual(SettingsTab.privacy.title, "隐私与安全")
-    XCTAssertEqual(SettingsTab.dataManagement.title, "备份与恢复")
+    XCTAssertEqual(SettingsTab.dataManagement.title, "数据与备份")
     XCTAssertFalse(SettingsTab.rss.isSiteScoped)
   }
 
   func testSettingsTabIDsRemainStableAndScopeAccurate() {
     let expectedIDs: [SettingsTab: String] = [
-      .configurationStatus: "configurationStatus",
       .defaultRules: "defaultRules",
       .token: "token",
       .ai: "ai",
       .appearance: "appearance",
       .editor: "editor",
       .rss: "rss",
-      .privacy: "privacy",
       .dataManagement: "dataManagement",
     ]
 
@@ -83,12 +80,14 @@ final class KnowledgeSettingsPresentationTests: XCTestCase {
     XCTAssertEqual(SettingsDestination.data(.backup).tab, .dataManagement)
   }
 
-  func testSettingsSelectionDefaultsToOverviewAndRestoresValidTopLevelTab() {
-    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: nil), .configurationStatus)
-    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: ""), .configurationStatus)
+  func testSettingsSelectionDefaultsToPublishingAndRestoresCanonicalTabs() {
+    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: nil), .token)
+    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: ""), .token)
     XCTAssertEqual(
-      SettingsNavigation.initialTab(lastViewedTabID: "removed-tab"), .configurationStatus)
+      SettingsNavigation.initialTab(lastViewedTabID: "removed-tab"), .token)
     XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: "ai"), .ai)
+    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: "privacy"), .appearance)
+    XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: "configurationStatus"), .token)
   }
 
   func testDataManagementCollectsCrossCuttingSections() {

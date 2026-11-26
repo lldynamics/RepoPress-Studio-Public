@@ -30,6 +30,11 @@ extension WorkbenchStore {
       return nil
     }
 
+    guard !binding.message.isTruncated else {
+      setAIChatMessage(AIPublishingTruncationNotice.blockedEdit)
+      return nil
+    }
+
     return await executeBoundAutomationPlan(
       binding,
       messageID: messageID,
@@ -105,6 +110,10 @@ extension WorkbenchStore {
       let step = binding.plan.steps.first(where: { $0.id == stepID })
     else {
       setAIChatMessage(CoreL10n.text("找不到要预览的自动化步骤。"))
+      return nil
+    }
+    guard !binding.message.isTruncated else {
+      setAIChatMessage(AIPublishingTruncationNotice.blockedEdit)
       return nil
     }
     do {

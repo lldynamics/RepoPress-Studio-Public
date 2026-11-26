@@ -40,7 +40,7 @@ struct TokenConnectionStatusPresentation: Equatable {
         title: String(localized: "仓库目标已填写"),
         detail: String(
           localized:
-            "\(profile.repositoryProvider.localizedDisplayName) · \(tokenDetail)。请在页面底部运行权限检查确认实际访问。"
+            "\(profile.repositoryProvider.localizedDisplayName) · \(tokenDetail)。可点击下方“连接诊断”运行权限检查确认实际访问。"
         ),
         systemImage: tokenAvailability.hasToken ? "shippingbox.fill" : "shippingbox",
         tone: tokenAvailability.hasToken ? .success : .neutral
@@ -119,7 +119,7 @@ struct TokenConnectionStatusSummary: View {
     case .warning:
       return WorkbenchTheme.warning
     case .neutral:
-      return .secondary
+      return WorkbenchTheme.neutral
     }
   }
 }

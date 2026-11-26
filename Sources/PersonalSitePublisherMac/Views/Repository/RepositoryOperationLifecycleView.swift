@@ -1,6 +1,5 @@
 import PublishingGitCore
 import PublishingSyncCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 extension RepositoryOperationLifecycleReadFailure {
@@ -261,7 +260,7 @@ struct RepositoryOperationLifecycleView: View {
     case .none where recovery?.phase == .stashRestoreConflict:
       LocalizedStringKey("所有 stash 恢复冲突已暂存。完成后会保留原 stash 作为备份，不会自动删除。")
     case .none where recovery?.phase == .stashedBeforeRebase:
-      LocalizedStringKey("软件在变基前的安全点中断。可按已记录的精确 stash 恢复本地改动；不会猜测其他 stash。")
+      LocalizedStringKey("软件在变基前中断，可用已记录的 stash 恢复本地改动。")
     case .none where recovery?.phase == .rebaseConflict:
       LocalizedStringKey("变基序列已在软件外结束或放弃。验证 HEAD 后可恢复变基前的本地改动。")
     case .none where recovery?.phase == .rebaseCompleted:

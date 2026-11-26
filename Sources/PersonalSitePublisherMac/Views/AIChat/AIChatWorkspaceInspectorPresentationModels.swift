@@ -11,6 +11,7 @@ enum AIChatConnectionStatusPresentation {
     hasDraft: Bool
   ) -> AIChatConnectionReadiness {
     guard hasDraft else { return .noDraft }
+    guard !config.isRetiredAccountConnection else { return .retiredAccount }
     guard !config.normalizedBaseURL.isEmpty else { return .missingEndpoint }
     let model =
       activeModel?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,7 +24,7 @@ enum AIChatConnectionStatusPresentation {
   static func shortProviderName(for config: AIProviderConfig) -> String {
     switch config.preset {
     case .codexAppServer:
-      return "Codex"
+      return AIConnectionEntryPresentation.legacyTitle
     case .local:
       return "Local"
     case .custom:
@@ -67,85 +68,6 @@ enum AIChatConnectionBlockerPresentation {
   }
 }
 
-/// The Codex app-server is a local runtime plus an account, so its readiness
-/// is intentionally separate from ordinary API endpoint/key readiness.
-/// These value-only labels keep the inspector card easy to exercise without
-/// starting a runtime check or installation from presentation tests.
-enum AIChatCodexConnectionPresentation {
-  enum Action: Equatable {
-    case prepare
-    case refresh
-    case openSettings
-  }
-
-  struct Configuration: Equatable {
-    let title: String
-    let detail: String
-    let action: Action?
-    let actionTitle: String?
-  }
-
-  static func configuration(
-    phase: CodexConnectionPhase,
-    progress: String?,
-    failure: String?
-  ) -> Configuration? {
-    if let failure = failure?.nilIfEmpty {
-      let detail: String
-      if phase.isReady {
-        detail = failure + " " + String(localized: "当前组件仍可继续使用；你可以稍后重试更新。")
-      } else {
-        detail = failure
-      }
-      return .init(
-        title: String(localized: "Codex 组件准备失败"),
-        detail: detail,
-        action: .prepare,
-        actionTitle: String(localized: "重试准备")
-      )
-    }
-    switch phase {
-    case .ready:
-      return nil
-    case .checking:
-      return .init(
-        title: String(localized: "正在检查 Codex 组件"),
-        detail: progress?.nilIfEmpty ?? String(localized: "正在读取本机运行组件和 ChatGPT 账户状态。"),
-        action: nil,
-        actionTitle: nil
-      )
-    case .missingComponent:
-      return .init(
-        title: String(localized: "需要安装 Codex 组件"),
-        detail: String(localized: "安装后可使用 ChatGPT 登录；当前输入会保留。"),
-        action: .prepare,
-        actionTitle: String(localized: "安装并继续")
-      )
-    case .updateRequired:
-      return .init(
-        title: String(localized: "需要更新 Codex 组件"),
-        detail: String(localized: "更新到本应用已验证的版本后，再重新检测账户状态。"),
-        action: .prepare,
-        actionTitle: String(localized: "更新并继续")
-      )
-    case .needsLogin:
-      return .init(
-        title: String(localized: "需要登录 ChatGPT"),
-        detail: String(localized: "运行组件已就绪。请在 AI 设置中完成 ChatGPT 登录。"),
-        action: .openSettings,
-        actionTitle: String(localized: "打开账户设置")
-      )
-    case .failed:
-      return .init(
-        title: String(localized: "Codex 组件检查失败"),
-        detail: failure?.nilIfEmpty ?? String(localized: "请重新检测，或在 AI 设置中修复组件。"),
-        action: .prepare,
-        actionTitle: String(localized: "修复组件")
-      )
-    }
-  }
-}
-
 enum AIChatInspectorHeaderPresentation {
   static func conversationTitle(_ title: String?) -> String {
     title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -155,7 +77,7 @@ enum AIChatInspectorHeaderPresentation {
   static func contextTitle(for mode: AIPublishingChatContextMode) -> String {
     switch mode {
     case .site:
-      return String(localized: "当前文章")
+      return String(localized: "写作草稿")
     case .general:
       return String(localized: "通用聊天")
     }
@@ -172,9 +94,15 @@ enum AIChatInspectorHeaderPresentation {
 
     switch mode {
     case .site:
+      guard let draftTitle else {
+        return AIChatContextSummaryPresentation(
+          title: String(localized: "未选择写作草稿"),
+          detail: String(localized: "选择写作草稿后，可在这里结合草稿内容提问。")
+        )
+      }
       let articleTitle =
-        draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? String(localized: "未选择文章")
+        draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        ?? String(localized: "未命名草稿")
       let detail =
         selectedReferences.isEmpty
         ? String(
@@ -187,7 +115,7 @@ enum AIChatInspectorHeaderPresentation {
           referencesSummary
         )
       return AIChatContextSummaryPresentation(
-        title: String(localized: "当前文章"),
+        title: String(format: String(localized: "写作草稿：%@"), articleTitle),
         detail: detail
       )
 
@@ -221,21 +149,7 @@ enum AIChatInspectorHeaderPresentation {
     activeModel: String?
   ) -> String {
     let provider = providerTitle(for: config)
-    if config.usesCodexAppServer {
-      // App Server uses the sentinel only when the account chooses the model.
-      // A concrete model returned by model/list is the active model and should
-      // remain visible in the compact header.
-      guard
-        let activeModel = activeModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-          .nilIfEmpty
-      else {
-        return provider
-      }
-      if activeModel == AIProviderPreset.codexDefaultModel {
-        return provider + " · " + String(localized: "账户默认模型")
-      }
-      return "\(provider) · \(activeModel)"
-    }
+    if config.isRetiredAccountConnection { return AIConnectionEntryPresentation.legacyTitle }
     guard let activeModel = activeModel?.nilIfEmpty else { return provider }
     return "\(provider) · \(activeModel)"
   }
@@ -249,9 +163,7 @@ enum AIChatInspectorHeaderPresentation {
     else {
       return String(localized: "选择模型")
     }
-    if config.usesCodexAppServer, model == AIProviderPreset.codexDefaultModel {
-      return String(localized: "账户默认模型")
-    }
+    if config.isRetiredAccountConnection { return AIConnectionEntryPresentation.legacyTitle }
     return model
   }
 
@@ -260,6 +172,7 @@ enum AIChatInspectorHeaderPresentation {
     hasDraft: Bool
   ) -> Bool {
     hasDraft && config.usesDeepSeekAPI
+      && config.resolvedAdvancedSettings.reasoningPreference == .automatic
   }
 
   static func modelGradeCandidates(
@@ -303,10 +216,10 @@ enum AIChatInspectorDensityPresentation {
     let boundary: String
     switch mode {
     case .site:
-      let articleTitle =
-        draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? String(localized: "未选择文章")
-      boundary = "当前文章：\(articleTitle)"
+      boundary =
+        AIChatInspectorHeaderPresentation.contextSummary(
+          mode: mode, draftTitle: draftTitle, selectedReferences: []
+        ).title
     case .general:
       boundary = "通用聊天：不读取当前文章"
     }

@@ -31,6 +31,9 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   private let sessionRecovery: WorkbenchSessionRecovery
   private var applyWorkspaceRestore = WorkbenchLaunchPreparation.applyWorkspaceRestore
   private var dataRootSession: WorkbenchDataRootSession?
+  // Retain access to every root used by this process until shutdown: a relocated
+  // store may still be flushing its final work while the next root is opened.
+  var externalAccessLeases: [URL: WorkbenchDataAccessLease] = [:]
   private var didStart = false
   private var didStartReadyServices = false
 
@@ -87,8 +90,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     self.sessionRecovery = resolvedSessionRecovery
     self.phase = .preparing(String(localized: "正在检查数据文件夹…"))
 
-    // Safe mode remains available to the underlying store for diagnostics, but
-    // the production app always starts normally.
+    // Production starts normally; diagnostic safe mode remains available.
     _ = resolvedSessionRecovery.beginLaunch()
   }
 
@@ -415,25 +417,6 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     return true
   }
 
-  func startBackgroundRefreshIfNeeded(
-    for rssStore: RSSReaderStore,
-    defaults: UserDefaults = .standard
-  ) {
-    guard !isSafeMode else {
-      // Safe mode must not start background work, even when the persisted
-      // preference is enabled. Explicit manual refresh remains available.
-      rssStore.stopBackgroundRefresh()
-      return
-    }
-    rssStore.configureBackgroundRefresh(
-      enabled: WorkspaceModuleVisibility.load(defaults: defaults).rssEnabled
-        && RSSReaderUserPreferences.backgroundRefreshEnabled(defaults: defaults),
-      interval: RSSReaderUserPreferences.backgroundRefreshIntervalSeconds(
-        RSSReaderUserPreferences.backgroundRefreshIntervalMinutes(defaults: defaults)
-      )
-    )
-  }
-
   private func openRememberedDataRoot() async {
     guard let pathStore else { return }
     phase = .preparing(String(localized: "正在检查数据文件夹…"))
@@ -460,6 +443,13 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     // state the ordinary data-root probe still looks healthy, so recovery must
     // run before accepting either a compatible or incompatible probe result.
     let runtimePaths = WorkbenchRuntimePaths(layout: session.layout)
+    let needsRestoreRecovery = try WorkspaceBackupService.hasUnfinishedRestoreTransaction(
+      persistenceFileURL: runtimePaths.persistence.fileURL)
+    if case .existing = session.probeResult {
+      try retainExternalAccessLease(for: runtimePaths.persistence.fileURL)
+    } else if needsRestoreRecovery {
+      try retainExternalAccessLease(for: runtimePaths.persistence.fileURL)
+    }
     let interruptedRestoreRecovery = await Task.detached(priority: .utility) {
       WorkspaceBackupService.recoverInterruptedRestoreIfNeeded(
         persistenceFileURL: runtimePaths.persistence.fileURL,
@@ -509,6 +499,23 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   }
 
   private func prepareRuntime(using paths: WorkbenchRuntimePaths) async {
+    guard !Task.isCancelled else {
+      didStart = false
+      return
+    }
+    do {
+      if explicitRuntimePaths != nil {
+        // Explicit fixture/embedded runtimes may use a fresh persistence
+        // subdirectory, just as the existing store initialization does.
+        try FileManager.default.createDirectory(
+          at: paths.persistence.fileURL.deletingLastPathComponent(),
+          withIntermediateDirectories: true)
+      }
+      try retainExternalAccessLease(for: paths.persistence.fileURL)
+    } catch {
+      showDataRootSetup(message: friendlyMessage(for: error), severity: .error)
+      return
+    }
     phase = .preparing(String(localized: "正在准备工作台…"))
     let safeMode = isSafeMode
     let applyWorkspaceRestore = applyWorkspaceRestore
@@ -540,20 +547,8 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       bootstrap: rssBootstrap
     )
     WorkbenchLaunchDemoSupport.prepareRSSReaderFixture(in: rssStore)
-    let credentials = WorkbenchLaunchDemoSupport.credentialStores()
-    let workbenchStore = WorkbenchStore(
-      persistence: paths.persistence,
-      initialSnapshotSource: preparation.snapshotSource,
-      safeMode: isSafeMode,
-      freshWorkspaceSeedPolicy: isSafeMode ? .blank : .softwareGuides,
-      knowledgeLibraryService: paths.knowledgeLibraryService,
-      managedAttachmentFileStore: paths.managedAttachmentFileStore,
-      rssReaderFileURL: paths.rssReaderFileURL,
-      workspaceBackupDirectoryURL: paths.workspaceBackupDirectoryURL,
-      keychainTokenStore: credentials.ai,
-      repositoryTokenStore: credentials.repository,
-      deploymentTokenStore: credentials.deployment
-    )
+    let workbenchStore = paths.makeWorkbenchStore(
+      snapshotSource: preparation.snapshotSource, safeMode: isSafeMode)
     workbenchStore.reportStartupWorkspaceBackupRestoreOutcome(
       preparation.workspaceRestoreOutcome
     )
@@ -579,7 +574,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     dataRootSession = nil
     dataRootMessage = message
     dataRootMessageSeverity = severity
-    canMigrateLegacyData = Self.legacyDataIsAvailable
+    canMigrateLegacyData = CandidateWorkspaceIsolation.legacyAvailable(legacyDataAvailability)
     phase = .needsDataRoot
   }
 
@@ -588,31 +583,9 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     rssStore: RSSReaderStore
   ) {
     phase = .ready
-    guard !isSafeMode else { return }
+    guard !isSafeMode, !CandidateWorkspaceIsolation.isActive else { return }
     store.workspaceBackupScheduler.start()
     startBackgroundRefreshIfNeeded(for: rssStore)
-  }
-
-  nonisolated static func availableDataRootURL(
-    in parentURL: URL,
-    reuseEmptyExistingRoot: Bool
-  ) -> URL {
-    let fileManager = FileManager.default
-    let inspector = WorkbenchDataRootInspector()
-    for index in 1...999 {
-      let name = index == 1 ? "RepoPress Data" : "RepoPress Data \(index)"
-      let candidate = parentURL.appendingPathComponent(name, isDirectory: true)
-      if !fileManager.fileExists(atPath: candidate.path) {
-        return candidate
-      }
-      if reuseEmptyExistingRoot && inspector.probe(at: candidate) == .new {
-        return candidate
-      }
-    }
-    return parentURL.appendingPathComponent(
-      "RepoPress Data \(UUID().uuidString.prefix(8))",
-      isDirectory: true
-    )
   }
 
   nonisolated static var recommendedDataRootParentURL: URL? {
@@ -701,6 +674,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   }
 
   private static var legacyDataIsAvailable: Bool {
+    guard !CandidateWorkspaceIsolation.isActive else { return false }
     let layout = WorkbenchDataRootLayout(rootURL: legacyDataRootURL)
     guard
       case .incompatible(.missingManifestForNonEmptyRoot) =
@@ -750,12 +724,12 @@ struct WorkbenchLaunchRootView: View {
   ) -> some View {
     ContentView(store: store, rssStore: rssStore)
       .task {
-        guard coordinator.beginReadyServicesIfNeeded() else { return }
-        onReady(store)
-        if !coordinator.isSafeMode {
-          store.workspaceBackupScheduler.start()
-          coordinator.startBackgroundRefreshIfNeeded(for: rssStore)
-        }
+        // Activate shared runtime services once across main and pop-out scenes.
+        coordinator.activateReadyRuntimeIfNeeded(
+          rssStore: rssStore,
+          startBackupScheduler: { store.workspaceBackupScheduler.start() },
+          onReady: { onReady(store) }
+        )
       }
   }
 }

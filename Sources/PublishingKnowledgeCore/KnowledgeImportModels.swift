@@ -1,4 +1,34 @@
 import Foundation
+import os
+
+/// Progress callbacks run on the import worker. UI clients should forward these
+/// snapshots to their actor and ignore updates from cancelled/stale previews.
+public enum KnowledgeImportProgress: Equatable, Sendable {
+  case readingSource(sourceName: String)
+  case recognizingPDFPage(sourceName: String, pageNumber: Int, pageCount: Int, isRetry: Bool)
+}
+
+/// One preview's cancellation scope. Native Vision work remains confined to its
+/// worker; cancellation rejects its result and prevents subsequent pages/retries.
+package final class KnowledgeImportExecution: Sendable {
+  private let cancelled = OSAllocatedUnfairLock(initialState: false)
+  private let progress: (@Sendable (KnowledgeImportProgress) -> Void)?
+
+  init(progress: (@Sendable (KnowledgeImportProgress) -> Void)? = nil) {
+    self.progress = progress
+  }
+
+  func report(_ value: KnowledgeImportProgress) {
+    if !cancelled.withLock({ $0 }) { progress?(value) }
+  }
+
+  func cancel() { cancelled.withLock { $0 = true } }
+
+  func checkCancellation() throws {
+    try Task.checkCancellation()
+    if cancelled.withLock({ $0 }) { throw CancellationError() }
+  }
+}
 
 public struct KnowledgeImportOptions: Hashable, Sendable {
   public var performsPDFOCR: Bool
@@ -24,6 +54,9 @@ public enum KnowledgeImportDestination: Hashable, Sendable {
 public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
   public var id: UUID
   public var existingDocumentID: UUID?
+  /// The current revision observed by the preview. Updates without a baseline
+  /// require a fresh preview instead of inferring one during commit.
+  public var expectedCurrentRevisionID: UUID?
   public var disposition: KnowledgeImportDisposition
   public var kind: KnowledgeDocumentKind
   public var title: String
@@ -55,6 +88,7 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
   public init(
     id: UUID = UUID(),
     existingDocumentID: UUID? = nil,
+    expectedCurrentRevisionID: UUID? = nil,
     disposition: KnowledgeImportDisposition = .new,
     kind: KnowledgeDocumentKind,
     title: String,
@@ -80,6 +114,7 @@ public struct KnowledgeImportCandidate: Identifiable, Hashable, Sendable {
   ) {
     self.id = id
     self.existingDocumentID = existingDocumentID
+    self.expectedCurrentRevisionID = expectedCurrentRevisionID
     self.disposition = disposition
     self.kind = kind
     self.title = title

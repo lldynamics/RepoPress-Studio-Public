@@ -27,7 +27,8 @@ public struct KnowledgeChunkingService: Sendable {
       let normalized = Self.normalizedText(section.text)
       guard !normalized.isEmpty else { continue }
 
-      let paragraphs = normalized
+      let paragraphs =
+        normalized
         .components(separatedBy: "\n\n")
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
@@ -115,27 +116,30 @@ public struct KnowledgeChunkingService: Sendable {
   ) {
     var start = paragraph.startIndex
     while start < paragraph.endIndex {
-      let end = paragraph.index(
-        start,
-        offsetBy: maximumChunkCharacters,
-        limitedBy: paragraph.endIndex
-      ) ?? paragraph.endIndex
+      let end =
+        paragraph.index(
+          start,
+          offsetBy: maximumChunkCharacters,
+          limitedBy: paragraph.endIndex
+        ) ?? paragraph.endIndex
       let text = String(paragraph[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
       if !text.isEmpty {
-        output.append(makeChunk(
-          text,
-          documentID: documentID,
-          revisionID: revisionID,
-          section: section,
-          ordinal: output.count
-        ))
+        output.append(
+          makeChunk(
+            text,
+            documentID: documentID,
+            revisionID: revisionID,
+            section: section,
+            ordinal: output.count
+          ))
       }
       guard end < paragraph.endIndex else { break }
-      start = paragraph.index(
-        end,
-        offsetBy: -overlapCharacters,
-        limitedBy: paragraph.startIndex
-      ) ?? end
+      start =
+        paragraph.index(
+          end,
+          offsetBy: -overlapCharacters,
+          limitedBy: paragraph.startIndex
+        ) ?? end
     }
   }
 
@@ -149,13 +153,14 @@ public struct KnowledgeChunkingService: Sendable {
     let text = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
     buffer = ""
     guard !text.isEmpty else { return }
-    output.append(makeChunk(
-      text,
-      documentID: documentID,
-      revisionID: revisionID,
-      section: section,
-      ordinal: output.count
-    ))
+    output.append(
+      makeChunk(
+        text,
+        documentID: documentID,
+        revisionID: revisionID,
+        section: section,
+        ordinal: output.count
+      ))
   }
 
   private func makeChunk(

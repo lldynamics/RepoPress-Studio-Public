@@ -222,12 +222,6 @@ struct RepositoryWorktreePublishConfirmationView: View {
     let urlText = targetURL?.isEmpty == false ? targetURL! : String(localized: "待配置，无法确定")
 
     return VStack(alignment: .leading, spacing: 10) {
-      Label(
-        isUpdate ? String(localized: "更新文章") : String(localized: "发布这篇"),
-        systemImage: "doc.badge.arrow.up"
-      )
-      .font(.workbenchHeadline)
-      LabeledContent(String(localized: "文章"), value: target?.title ?? subject)
       if !siteName.isEmpty {
         LabeledContent(String(localized: "站点"), value: siteName)
       }

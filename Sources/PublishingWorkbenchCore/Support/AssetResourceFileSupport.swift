@@ -32,7 +32,10 @@ public enum AssetResourceFileSupport {
     if ImageFileSupport.supportedExtensions.contains(ext) { return .image }
     if VideoFileSupport.supportedExtensions.contains(ext) { return .video }
     if ["aac", "aiff", "flac", "m4a", "mp3", "wav"].contains(ext) { return .audio }
-    if ["csv", "doc", "docx", "epub", "json", "numbers", "pages", "pdf", "ppt", "pptx", "rtf", "txt", "xls", "xlsx", "zip"].contains(ext) {
+    if [
+      "csv", "doc", "docx", "epub", "json", "numbers", "pages", "pdf", "ppt", "pptx", "rtf", "txt",
+      "xls", "xlsx", "zip",
+    ].contains(ext) {
       return .document
     }
     return nil

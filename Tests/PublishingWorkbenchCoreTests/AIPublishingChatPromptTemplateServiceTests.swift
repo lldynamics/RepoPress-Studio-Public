@@ -204,16 +204,21 @@ final class AIPublishingChatPromptTemplateServiceTests: XCTestCase {
     )
 
     let selectionStructure = try? XCTUnwrap(guides.first { $0.id == "selection-to-structure" })
-    XCTAssertEqual(selectionStructure?.prompts, [.tone, .tldr, .checklist, .structurePlan, .readerQuestions])
+    XCTAssertEqual(
+      selectionStructure?.prompts, [.tone, .tldr, .checklist, .structurePlan, .readerQuestions])
 
     let bilingualRelease = try? XCTUnwrap(guides.first { $0.id == "bilingual-release-kit" })
     XCTAssertEqual(
       bilingualRelease?.prompts,
-      [.bilingualMetadata, .localizationDraft, .translateChinese, .translateEnglish, .crossPlatformAnnouncement]
+      [
+        .bilingualMetadata, .localizationDraft, .translateChinese, .translateEnglish,
+        .crossPlatformAnnouncement,
+      ]
     )
 
     let evidenceReview = try? XCTUnwrap(guides.first { $0.id == "evidence-and-reader-review" })
-    XCTAssertEqual(evidenceReview?.prompts, [.contentGap, .factBoundary, .sourceChecklist, .readerReview])
+    XCTAssertEqual(
+      evidenceReview?.prompts, [.contentGap, .factBoundary, .sourceChecklist, .readerReview])
 
     let multiChannel = try? XCTUnwrap(guides.first { $0.id == "multi-channel-distribution" })
     XCTAssertEqual(
@@ -228,7 +233,8 @@ final class AIPublishingChatPromptTemplateServiceTests: XCTestCase {
     )
 
     let refreshSeries = try? XCTUnwrap(guides.first { $0.id == "refresh-and-series-plan" })
-    XCTAssertEqual(refreshSeries?.prompts, [.seriesPlan, .oldArticleRefresh, .updateNote, .commentReply])
+    XCTAssertEqual(
+      refreshSeries?.prompts, [.seriesPlan, .oldArticleRefresh, .updateNote, .commentReply])
   }
 
   func testPromptLibrarySnapshotFiltersPromptsByScopeAndSearch() {
@@ -310,7 +316,8 @@ final class AIPublishingChatPromptTemplateServiceTests: XCTestCase {
 
     XCTAssertEqual(snapshot.editorActionSections.map(\.group), [.editing])
     XCTAssertTrue(snapshot.spotlightActionSections.flatMap(\.actions).contains(.rewriteSelection))
-    XCTAssertTrue(snapshot.editorActionSections.flatMap(\.actions).contains(.comparisonTableSelection))
+    XCTAssertTrue(
+      snapshot.editorActionSections.flatMap(\.actions).contains(.comparisonTableSelection))
     XCTAssertFalse(snapshot.editorActionSections.flatMap(\.actions).contains(.publishingReadiness))
   }
 
@@ -334,8 +341,10 @@ final class AIPublishingChatPromptTemplateServiceTests: XCTestCase {
       searchText: "短视频"
     )
 
-    XCTAssertEqual(searchSnapshot.spotlightActionSections.flatMap(\.actions), [.draftShortVideoScript])
-    XCTAssertFalse(searchSnapshot.editorActionSections.flatMap(\.actions).contains(.draftShortVideoScript))
+    XCTAssertEqual(
+      searchSnapshot.spotlightActionSections.flatMap(\.actions), [.draftShortVideoScript])
+    XCTAssertFalse(
+      searchSnapshot.editorActionSections.flatMap(\.actions).contains(.draftShortVideoScript))
   }
 
   func testPromptLibrarySpotlightActionsSkipVisibleRecommendations() {

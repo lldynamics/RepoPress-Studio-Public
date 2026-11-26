@@ -8,14 +8,17 @@ public struct ReleaseLedgerService {
     releaseRecords: [ReleaseRecord],
     deploymentStatusSnapshots: [UUID: DeploymentStatusSnapshot],
     repositoryHistory: RepositoryReleaseHistorySnapshot? = nil,
-    repositoryProfile: SiteProfile? = nil
+    repositoryProfile: SiteProfile? = nil,
+    remoteCommitSHAs: Set<String> = [],
+    supersededLocalWriteIDs: Set<UUID> = []
   ) -> ReleaseLedger {
     let projectedRecords: [ReleaseRecord]
     if let repositoryHistory, let repositoryProfile {
       projectedRecords = ReleaseLedgerGitProjection().records(
         legacyRecords: releaseRecords,
         history: repositoryHistory,
-        profile: repositoryProfile
+        profile: repositoryProfile,
+        remoteCommitSHAs: remoteCommitSHAs
       )
     } else {
       projectedRecords = releaseRecords
@@ -39,6 +42,7 @@ public struct ReleaseLedgerService {
     }
 
     let resolvedLocalWrites = ReleaseLedgerLocalWriteResolution.resolvedIDs(in: releaseRecords)
+      .union(supersededLocalWriteIDs)
     let pendingEntries = entries.filter { !resolvedLocalWrites.contains($0.id) }
     let actionItems = releaseActionItems(for: pendingEntries)
     return ReleaseLedger(

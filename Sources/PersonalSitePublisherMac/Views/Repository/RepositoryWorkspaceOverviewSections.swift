@@ -30,8 +30,7 @@ extension RepositoryWorkspaceView {
       alignment: .leading,
       spacing: 16
     ) {
-      // An empty primary cell would still occupy the first grid column and
-      // push the tools to the middle of a wide window, so omit it entirely.
+      // Omit an empty primary cell so tools stay aligned at the leading column.
       if hasRepositoryOverviewPrimaryContent {
         repositoryOverviewPrimaryColumn
           .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -47,6 +46,7 @@ extension RepositoryWorkspaceView {
       repositoryMergeConflictSection
       if showsRepositoryDashboard {
         repositorySummary
+        repositoryJinfangDualLedgerSection
         repositoryPublishReadinessSummary
         onlinePublishCenterSection
       }
@@ -109,7 +109,7 @@ extension RepositoryWorkspaceView {
 
   private func repositoryUnavailableToolCard(
     title: LocalizedStringKey,
-    detail: LocalizedStringKey,
+    detail: LocalizedStringKey?,
     systemImage: String,
     identifier: String
   ) -> some View {
@@ -127,7 +127,7 @@ extension RepositoryWorkspaceView {
         title: "正在扫描仓库",
         detail: LocalizedStringKey(store.repository.scanState.message),
         systemImage: "arrow.clockwise",
-        tint: .secondary,
+        tint: WorkbenchTheme.secondaryText,
         actionTitle: "取消扫描",
         action: store.repository.cancelScan
       )
@@ -163,7 +163,7 @@ extension RepositoryWorkspaceView {
     {
       workflowBanner(
         title: "本地改动恢复待确认",
-        detail: "变基的恢复记录仍在，软件不会猜测或重复应用 stash。",
+        detail: "变基恢复记录仍在。",
         systemImage: "archivebox",
         tint: WorkbenchTheme.warning,
         isExceptional: true,
@@ -192,7 +192,9 @@ extension RepositoryWorkspaceView {
         actionTitle: "打开发布规则",
         action: openPublishingRulesSettings
       )
-    } else if let report = store.repositoryReport, !report.remoteChangedFiles.isEmpty {
+    } else if stage != .changes, let report = store.repositoryReport,
+      !report.remoteChangedFiles.isEmpty
+    {
       workflowBanner(
         title: "网站上有 \(report.remoteChangedFiles.count) 个更新",
         detail: "先查看这些更新，避免覆盖其他设备或网站上的新内容。",
@@ -202,7 +204,9 @@ extension RepositoryWorkspaceView {
         actionTitle: "查看文件变更",
         action: { stage = .changes }
       )
-    } else if let report = store.repositoryReport, !report.changedFiles.isEmpty {
+    } else if stage != .changes, let report = store.repositoryReport,
+      !report.changedFiles.isEmpty
+    {
       workflowBanner(
         title: "这台 Mac 上有 \(report.changedFiles.count) 个文件变化",
         detail: "可以先确认变化内容，再决定保存到本地或发布上线。",
@@ -212,15 +216,18 @@ extension RepositoryWorkspaceView {
         actionTitle: "查看文件变更",
         action: { stage = .changes }
       )
+    } else if stage == .changes, let report = store.repositoryReport,
+      !report.remoteChangedFiles.isEmpty || !report.changedFiles.isEmpty
+    {
+      EmptyView()
+    } else if !hasSelectedRepository {
+      workflowBanner(
+        title: "还没有选择站点文件夹", detail: nil, systemImage: "folder.badge.plus",
+        tint: WorkbenchTheme.secondaryText, actionTitle: "选择站点文件夹", action: chooseRepository)
     } else if store.repositoryReport == nil {
       workflowBanner(
-        title: "还没有读取站点文件",
-        detail: "扫描只会检查文件和同步状态，不会修改任何内容。",
-        systemImage: "arrow.clockwise",
-        tint: .secondary,
-        actionTitle: "扫描站点",
-        action: scanRepository
-      )
+        title: "还没有读取站点文件", detail: nil, systemImage: "arrow.clockwise",
+        tint: WorkbenchTheme.secondaryText, actionTitle: "扫描站点", action: scanRepository)
     } else if let draft = store.selectedDraft,
       let readiness = store.localPublishReadiness,
       readiness.blockingIssueCount > 0
@@ -239,7 +246,7 @@ extension RepositoryWorkspaceView {
         title: "可以发布",
         detail: "发布全部会提交并推送仓库里的所有改动；只发一篇请在写作页用“发布这篇”。",
         systemImage: "paperplane",
-        tint: .secondary,
+        tint: WorkbenchTheme.secondaryText,
         actionTitle: "发布全部…",
         action: openUnifiedPublishFlow
       )
@@ -248,42 +255,19 @@ extension RepositoryWorkspaceView {
         title: "请选择一篇文章",
         detail: "选择文章后可生成发布包、审阅 diff 并执行发布。",
         systemImage: "doc.badge.questionmark",
-        tint: .secondary,
+        tint: WorkbenchTheme.secondaryText,
         actionTitle: "前往写作",
         action: { store.selectSection(.writing) }
       )
     }
   }
-
-  var repositoryGettingStartedGuide: some View {
-    WorkbenchSectionGroup("第一次使用，只需三步", systemImage: "list.number") {
-      repositoryOnboardingStep(
-        number: 1,
-        title: "选择站点文件夹",
-        detail: "选择保存网站文章和图片的文件夹。"
-      )
-      Divider()
-      repositoryOnboardingStep(
-        number: 2,
-        title: "检查文件变化",
-        detail: "软件会读取同步状态，不会自动修改文件。"
-      )
-      Divider()
-      repositoryOnboardingStep(
-        number: 3,
-        title: "保存或发布",
-        detail: "选择文章后，可以只保存到本地，也可以直接发布上线。"
-      )
-    }
-  }
-
   var repositoryScanRequiredState: some View {
-    let content: (title: String, message: String, systemImage: String)
+    let content: (title: String, message: String?, systemImage: String)
     switch stage {
     case .changes:
       content = (
         String(localized: "扫描后查看仓库变更"),
-        String(localized: "扫描会读取 Git 状态、远端差异和发布相关文件，不会修改仓库。"),
+        nil,
         "arrow.left.arrow.right"
       )
     case .history:
@@ -302,7 +286,7 @@ extension RepositoryWorkspaceView {
 
     return EmptyStateView(
       title: LocalizedStringKey(content.title),
-      message: LocalizedStringKey(content.message),
+      message: content.message.map { LocalizedStringKey($0) },
       systemImage: content.systemImage,
       density: .inline,
       actionTitle: "扫描仓库",
@@ -325,10 +309,9 @@ extension RepositoryWorkspaceView {
       )
     }
   }
-
   func workflowBanner(
     title: LocalizedStringKey,
-    detail: LocalizedStringKey,
+    detail: LocalizedStringKey?,
     systemImage: String,
     tint: Color,
     isExceptional: Bool = false,
@@ -384,7 +367,7 @@ extension RepositoryWorkspaceView {
 
   private func workflowBannerMessage(
     title: LocalizedStringKey,
-    detail: LocalizedStringKey,
+    detail: LocalizedStringKey?,
     systemImage: String,
     tint: Color
   ) -> some View {
@@ -396,10 +379,12 @@ extension RepositoryWorkspaceView {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         Text(title)
           .font(.workbenchHeadline)
-        Text(detail)
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-          .fixedSize(horizontal: false, vertical: true)
+        if let detail {
+          Text(detail)
+            .font(.workbenchBody)
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
   }
@@ -513,7 +498,7 @@ extension RepositoryWorkspaceView {
         .foregroundStyle(
           summary.preflightSystemImage.hasPrefix("xmark")
             ? WorkbenchTheme.risk
-            : Color.secondary
+            : WorkbenchTheme.secondaryText
         )
 
       HStack(spacing: 12) {
@@ -755,29 +740,6 @@ extension RepositoryWorkspaceView {
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("repository-section-problems")
     }
-  }
-
-  func repositoryOnboardingStep(
-    number: Int,
-    title: LocalizedStringKey,
-    detail: LocalizedStringKey
-  ) -> some View {
-    HStack(alignment: .top, spacing: 12) {
-      Text("\(number)")
-        .font(.workbenchMetadata.weight(.bold))
-        .foregroundStyle(.primary)
-        .frame(width: 24, height: 24)
-        .background(WorkbenchBackgroundStyle.control, in: Circle())
-        .accessibilityLabel("第 \(number) 步")
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-          .font(.workbenchBody.weight(.semibold))
-        Text(detail)
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-      }
-    }
-    .accessibilityElement(children: .combine)
   }
 
   func openPublishingRulesSettings() {

@@ -8,13 +8,15 @@ struct RSSHighlightDraft: Identifiable {
   let existingID: UUID?
   let initialNote: String
   let initialTags: [String]
+  let initialColor: RSSHighlightColor
 
   init(
     articleID: String,
     text: String,
     existingID: UUID? = nil,
     initialNote: String = "",
-    initialTags: [String] = []
+    initialTags: [String] = [],
+    initialColor: RSSHighlightColor = .amber
   ) {
     self.id = existingID ?? UUID()
     self.articleID = articleID
@@ -22,6 +24,7 @@ struct RSSHighlightDraft: Identifiable {
     self.existingID = existingID
     self.initialNote = initialNote
     self.initialTags = initialTags
+    self.initialColor = initialColor
   }
 }
 

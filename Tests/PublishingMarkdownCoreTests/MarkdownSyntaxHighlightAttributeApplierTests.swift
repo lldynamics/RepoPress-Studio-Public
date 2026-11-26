@@ -1,6 +1,7 @@
 import Foundation
-@testable import PublishingMarkdownCore
 import XCTest
+
+@testable import PublishingMarkdownCore
 
 final class MarkdownSyntaxHighlightAttributeApplierTests: XCTestCase {
   private let baseKey = NSAttributedString.Key("benchmark.base")
@@ -35,7 +36,7 @@ final class MarkdownSyntaxHighlightAttributeApplierTests: XCTestCase {
       runs: [
         MarkdownSyntaxHighlightRun(style: .heading, range: NSRange(location: 2, length: 2)),
         MarkdownSyntaxHighlightRun(style: .link, range: NSRange(location: 4, length: 2)),
-        MarkdownSyntaxHighlightRun(style: .heading, range: NSRange(location: 7, length: 2))
+        MarkdownSyntaxHighlightRun(style: .heading, range: NSRange(location: 7, length: 2)),
       ]
     )
 

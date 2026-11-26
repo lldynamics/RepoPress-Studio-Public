@@ -20,7 +20,9 @@ extension RepositoryWorkspaceView {
             systemImage: plan.usesDynamicPort ? "arrow.triangle.2.circlepath" : "network"
           )
           .font(.workbenchMetadata)
-          .foregroundStyle(plan.usesDynamicPort ? WorkbenchTheme.warning : .secondary)
+          .foregroundStyle(
+            plan.usesDynamicPort ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText
+          )
         }
 
         let currentDraftID = store.selectedDraftID
@@ -105,7 +107,8 @@ extension RepositoryWorkspaceView {
         )
         .font(.workbenchMetadata)
         .foregroundStyle(
-          store.localSitePreviewRuntimeStatus.isReachable ? WorkbenchTheme.success : Color.secondary
+          store.localSitePreviewRuntimeStatus.isReachable
+            ? WorkbenchTheme.success : WorkbenchTheme.secondaryText
         )
         .accessibilityIdentifier("repository-preview-runtime-status")
 

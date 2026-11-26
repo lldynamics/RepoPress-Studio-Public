@@ -127,7 +127,10 @@ final class StoreHotPathPerformanceTests: XCTestCase {
   private func makeStore() -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("store-hot-path-\(UUID().uuidString).json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL), safeMode: true)
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
   }
 }
 

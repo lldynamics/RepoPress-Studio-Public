@@ -1,4 +1,5 @@
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -74,15 +75,15 @@ final class LocalContentImportServiceTests: XCTestCase {
     profile.contentRoot = "content"
     profile.markdownPathPattern = "content/posts/{slug}.md"
     let document = """
-    ---
-    title: Original document
-    slug: original-document
-    tags: [Swift]
+      ---
+      title: Original document
+      slug: original-document
+      tags: [Swift]
 
-    ---
+      ---
 
-    Body
-    """
+      Body
+      """
 
     let draft = try LocalContentImportService(isContentIndexEnabled: false).parseProjectDocument(
       document,
@@ -470,7 +471,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     """.write(to: articleURL, atomically: true, encoding: .utf8)
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -522,7 +525,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     )
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -593,7 +598,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     """.write(to: articleURL, atomically: true, encoding: .utf8)
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -628,7 +635,9 @@ final class LocalContentImportServiceTests: XCTestCase {
       isDirectory: true
     )
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.localRepositoryRootPath = missingRootURL.path
     store.updateActiveProfile(profile)
@@ -658,7 +667,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     )
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -685,7 +696,9 @@ final class LocalContentImportServiceTests: XCTestCase {
       to: postsURL.appendingPathComponent("imported.md"), atomically: true, encoding: .utf8
     )
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -713,7 +726,9 @@ final class LocalContentImportServiceTests: XCTestCase {
       withIntermediateDirectories: true
     )
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -729,7 +744,9 @@ final class LocalContentImportServiceTests: XCTestCase {
 
   func testWritingPreparationRejectsChangedProfileBeforeScanning() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var staleProfile = store.activeProfile
     staleProfile.contentRoot = "a-different-content-root"
 
@@ -776,7 +793,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     try Data([1, 2, 3]).write(to: rootURL.appendingPathComponent("static/images/cover.png"))
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -876,7 +895,9 @@ final class LocalContentImportServiceTests: XCTestCase {
     """.write(to: postsURL.appendingPathComponent("second.md"), atomically: true, encoding: .utf8)
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.setAutomaticallyRefreshPreflightOnEdit(false)
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -1443,7 +1464,9 @@ final class LocalContentImportServiceTests: XCTestCase {
 
   func testStoreImportRequiresLocalRepositoryRoot() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
 
     let summary = await store.importDraftsFromLocalRepositoryAsync()
 
@@ -1457,7 +1480,9 @@ final class LocalContentImportServiceTests: XCTestCase {
       isDirectory: true
     )
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.localRepositoryRootPath = missingRootURL.path
     store.updateActiveProfile(profile)
@@ -1467,6 +1492,70 @@ final class LocalContentImportServiceTests: XCTestCase {
     XCTAssertEqual(summary.changedCount, 0)
     XCTAssertEqual(store.publishActionFeedback?.status, .failure)
     XCTAssertEqual(store.publishActionMessage, "导入失败：无法访问站点本地仓库。")
+  }
+
+  func testRepositoryPathGuardsErrorDescriptionsDuplicateImagesAndEnvelopeFallback() throws {
+    XCTAssertTrue(
+      LocalContentImportProjectDocumentError.invalidRepositoryPath("../bad.md")
+        .localizedDescription.contains("../bad.md")
+    )
+    XCTAssertTrue(
+      LocalContentImportProjectDocumentError.roundTripPathMismatch("posts/a.md")
+        .localizedDescription.contains("posts/a.md")
+    )
+
+    let rootURL = try temporaryDirectory()
+    let outsideURL = try temporaryDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: rootURL)
+      try? FileManager.default.removeItem(at: outsideURL)
+    }
+    var profile = SiteProfile.defaultProfile
+    profile.contentRoot = "content"
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    profile.assetRoot = "static"
+    let service = LocalContentImportService(isContentIndexEnabled: false)
+
+    XCTAssertNil(
+      service.repositoryRelativePath(
+        rootURL: rootURL, fileURL: outsideURL.appendingPathComponent("note.md")))
+    XCTAssertNil(service.safeMarkdownRepositoryPath("/abs/post.md", profile: profile))
+    XCTAssertNil(service.safeMarkdownRepositoryPath("content/posts/../escape.md", profile: profile))
+    XCTAssertTrue(
+      service.markdownImageReferences(in: "![remote](https://example.com/a.png)").isEmpty)
+    XCTAssertNil(
+      service.attachmentMetadata(
+        imagePath: "   ", altText: "", rootURL: rootURL,
+        articleRepositoryPath: "content/posts/a.md", profile: profile))
+    XCTAssertNil(service.safeImageRepositoryPath("/abs.png"))
+    XCTAssertNil(service.safeImageRepositoryPath("./"))
+
+    // Trailing space on opening delimiter exercises DelimitedFrontMatterParser fallback envelope.
+    let yamlFallback = service.parseImportDocument("--- \ntitle: Fallback YAML\n---\nBody")
+    XCTAssertEqual(yamlFallback.frontMatter?.syntax, .yaml)
+    let tomlFallback = service.parseImportDocument("+++ \ntitle = \"Fallback TOML\"\n+++\nBody")
+    XCTAssertEqual(tomlFallback.frontMatter?.syntax, .toml)
+
+    // Duplicate image references in cover + body exercise attachment deduplication.
+    let postsURL = rootURL.appendingPathComponent("content/posts", isDirectory: true)
+    let imagesURL = rootURL.appendingPathComponent("static/images", isDirectory: true)
+    try FileManager.default.createDirectory(at: postsURL, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: imagesURL, withIntermediateDirectories: true)
+    try Data([1, 2, 3]).write(to: imagesURL.appendingPathComponent("dup.png"))
+    try """
+    ---
+    title: "Duplicate Image"
+    slug: dup-img
+    cover: "/images/dup.png"
+    ---
+
+    ![One](/images/dup.png)
+    ![Two](/images/dup.png)
+    """.write(
+      to: postsURL.appendingPathComponent("dup-img.md"), atomically: true, encoding: .utf8)
+    let imported = service.importDrafts(rootURL: rootURL, profile: profile)
+    let draft = try XCTUnwrap(imported.importedDrafts.first)
+    XCTAssertEqual(draft.attachments.count, 1)
   }
 
   private func temporaryDirectory() throws -> URL {
@@ -1482,20 +1571,14 @@ final class LocalContentImportServiceTests: XCTestCase {
   }
 }
 
-private final class LocalContentImportInvocationCounter: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
+private final class LocalContentImportInvocationCounter: Sendable {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
 
   var value: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    count.withLock { $0 }
   }
 
   func increment() {
-    lock.lock()
-    count += 1
-    lock.unlock()
+    count.withLock { $0 += 1 }
   }
 }
-

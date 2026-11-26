@@ -2,10 +2,15 @@ import PublishingCoreSupport
 import PublishingDomainContracts
 
 extension SiteKind {
+  /// Jinfang retains the existing Zola-compatible document envelope.
+  public var usesZolaFrontMatter: Bool { self == .zola || self == .jinfang }
+
   public var displayName: String {
     switch self {
     case .zola:
       return "Zola"
+    case .jinfang:
+      return "Jinfang"
     case .astro:
       return "Astro"
     case .hugo:
@@ -31,7 +36,7 @@ extension SiteKind {
 
   public var coverFrontMatterFieldName: String {
     switch self {
-    case .zola:
+    case .zola, .jinfang:
       return "og_preview_img"
     case .jekyll, .docusaurus:
       return "image"
@@ -46,7 +51,7 @@ extension SiteKind {
 
   public var coverFrontMatterDisplayPath: String {
     switch self {
-    case .zola:
+    case .zola, .jinfang:
       return "extra.og_preview_img"
     case .jekyll, .docusaurus:
       return "image"

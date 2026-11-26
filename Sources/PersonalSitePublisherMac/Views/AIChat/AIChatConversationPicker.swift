@@ -158,7 +158,8 @@ struct AIChatConversationPicker: View {
               : (conversation.id == activeConversationID ? "checkmark.circle.fill" : "bubble.left")
           )
           .foregroundStyle(
-            conversation.id == activeConversationID ? WorkbenchTheme.primary : .secondary
+            conversation.id == activeConversationID
+              ? WorkbenchTheme.primary : WorkbenchTheme.secondaryText
           )
           .frame(width: 16)
 
@@ -192,7 +193,7 @@ struct AIChatConversationPicker: View {
         }
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .disabled(
         isBusy
           || conversation.isArchived

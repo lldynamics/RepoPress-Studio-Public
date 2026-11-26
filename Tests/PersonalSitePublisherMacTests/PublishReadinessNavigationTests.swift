@@ -19,13 +19,15 @@ final class PublishReadinessNavigationTests: XCTestCase {
     )
     XCTAssertEqual(PublishReadinessTarget.image(issue), .images(attachmentID: id))
     XCTAssertEqual(
-      PublishReadinessTarget.preflight(PreflightIssue(severity: .warning, title: "检查", message: "未知字段")),
+      PublishReadinessTarget.preflight(
+        PreflightIssue(severity: .warning, title: "检查", message: "未知字段")),
       .metadata(field: nil)
     )
   }
 
   func testSEORoutesToActualEditableFieldInsteadOfAlwaysOpeningSEO() {
-    let finding = SEOAuditFinding(severity: .warning, title: "摘要", message: "补全摘要", field: "summary")
+    let finding = SEOAuditFinding(
+      severity: .warning, title: "摘要", message: "补全摘要", field: "summary")
     XCTAssertEqual(PublishReadinessTarget.seo(finding), .metadata(field: "summary"))
     XCTAssertEqual(PublishMetadataFieldAnchor.id(for: "summary"), "publish-metadata-summary")
     XCTAssertEqual(PublishMetadataFieldAnchor.id(for: "unsupported"), "publish-metadata-title")
@@ -39,7 +41,8 @@ final class PublishReadinessNavigationTests: XCTestCase {
   }
 
   func testRepeatedNavigationRequestsRemainDistinctAndDraftBound() {
-    let first = PublishReadinessNavigationRequest(draftID: UUID(), target: .metadata(field: "title"))
+    let first = PublishReadinessNavigationRequest(
+      draftID: UUID(), target: .metadata(field: "title"))
     let next = PublishReadinessNavigationRequest(draftID: first.draftID, target: first.target)
     XCTAssertNotEqual(first.id, next.id)
     XCTAssertEqual(first.draftID, next.draftID)

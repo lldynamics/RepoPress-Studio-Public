@@ -175,13 +175,15 @@ extension KnowledgeStore {
     importProgress = 0
     importOperationTitle = title
     lastImportFailure = nil
+    lastImportRecoveryMessage = nil
     lastImportRetryAction = retry
   }
 
-  func finishImport(failure: String? = nil) {
+  func finishImport(failure: String? = nil, recoveryMessage: String? = nil) {
     isImporting = false
     importProgress = failure == nil ? 1 : nil
     lastImportFailure = failure
+    lastImportRecoveryMessage = recoveryMessage
   }
 
   public func selectDocument(_ documentID: UUID?) {
@@ -284,27 +286,21 @@ extension KnowledgeStore {
       return false
     }
 
-    let chunk = KnowledgeChunk(
-      id: citation.chunkID,
-      documentID: citation.documentID,
-      revisionID: UUID(),
-      ordinal: 0,
-      locator: citation.locator,
-      content: citation.excerpt,
-      tokenEstimate: max(1, citation.excerpt.count / 3),
-      contentHash: KnowledgeChunkingService.contentHash(for: Data(citation.excerpt.utf8))
-    )
-    selectedSearchResult = KnowledgeSearchResult(
-      document: document,
-      chunk: chunk,
-      score: 1,
-      signals: [.fullText]
-    )
-    selectedResultQuery = citation.excerpt
-    loadDocument(document.id)
-    loadRelatedChapters(documentID: document.id, anchorChunkID: citation.chunkID)
-    loadDocumentInsights(documentID: document.id)
-    statusMessage = "已打开引用来源：\(document.title) · \(citation.locator?.nilIfEmpty ?? "正文段落")。"
+    // Only an already loaded, real search hit can provide an anchor. Legacy
+    // citations and historical chunks must not masquerade as current matches.
+    if let revisionID = citation.revisionID,
+      revisionID == document.currentRevisionID,
+      let result = visibleSearchResults.first(where: {
+        $0.document.id == document.id && $0.chunk.id == citation.chunkID
+          && $0.chunk.revisionID == revisionID
+      })
+    {
+      selectSearchResult(result)
+    } else {
+      selectDocument(document.id)
+      statusMessage = CoreL10n.text(
+        "已打开资料当前本地版；引用片段未定位，请查看引用版本或重新搜索。")
+    }
     return true
   }
 
@@ -482,6 +478,8 @@ extension KnowledgeStore {
 
   public func loadDocumentInsights(documentID: UUID?) {
     documentInsightsTask?.cancel()
+    backlinksProjectionGeneration &+= 1
+    let backlinksGeneration = backlinksProjectionGeneration
     annotations = []
     backlinks = []
     revisions = []
@@ -495,7 +493,11 @@ extension KnowledgeStore {
         let loaded = try await (loadedAnnotations, loadedBacklinks, loadedRevisions)
         guard !Task.isCancelled, self?.selectedDocumentID == documentID else { return }
         self?.annotations = loaded.0
-        self?.backlinks = loaded.1
+        await self?.beforeBacklinksProjectionPublication?()
+        guard !Task.isCancelled, self?.selectedDocumentID == documentID else { return }
+        if self?.backlinksProjectionGeneration == backlinksGeneration {
+          self?.backlinks = loaded.1
+        }
         self?.revisions = loaded.2
       } catch is CancellationError {
         return

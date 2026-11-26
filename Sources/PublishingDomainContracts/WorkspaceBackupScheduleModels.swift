@@ -1,5 +1,24 @@
 import Foundation
 
+/// Presentation-independent facts produced by the workspace backup scheduler.
+public enum WorkspaceBackupSchedulerStatusLevel: Equatable, Sendable {
+  case info
+  case success
+  case warning
+  case error
+}
+
+public enum WorkspaceBackupCloudUploadStatus: Equatable, Sendable {
+  case noBackup
+  case backupUnavailable
+  case localCopyComplete
+  case iCloudFileUnrecognized
+  case waitingForUpload
+  case uploadConfirmed
+  case uploadFailed(String)
+  case manifestCorrupt
+}
+
 public enum WorkspaceBackupFrequency: String, Codable, CaseIterable, Hashable, Sendable {
   case off
   case daily

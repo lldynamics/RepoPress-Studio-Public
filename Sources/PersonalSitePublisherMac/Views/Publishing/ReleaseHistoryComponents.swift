@@ -47,17 +47,13 @@ extension ReleaseHistoryDetailView {
           .lineLimit(1)
       }
 
-      DisclosureGroup {
+      // Repeated failures stay listed so every attempt's recovery actions remain visible.
+      LazyVStack(alignment: .leading, spacing: 10) {
         ForEach(group.entries) { entry in releaseRecordCard(entry) }
-      } label: {
-        Text("查看每次尝试")
-          .font(.workbenchBody.weight(.medium))
       }
-      .disclosureGroupStyle(
-        WorkbenchDisclosureGroupStyle(
-          toggleIdentifier:
-            "release-history-failure-attempts-\(RepositoryAccessibilityIdentifier.token(for: group.id))"
-        )
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier(
+        "release-history-failure-attempts-\(RepositoryAccessibilityIdentifier.token(for: group.id))"
       )
       .padding(.top, WorkbenchSpacing.control)
     }
@@ -80,7 +76,11 @@ extension ReleaseHistoryDetailView {
   ) -> some View {
     Button {
       Task {
-        await store.refreshDeploymentStatus(for: entry.record)
+        if entry.record.articlePublishTrackingRequest != nil {
+          await store.recheckArticlePublication(entry.record)
+        } else {
+          await store.refreshDeploymentStatus(for: entry.record)
+        }
       }
     } label: {
       releaseHistoryActionLabel("重试检查", systemImage: "checkmark.icloud")
@@ -105,9 +105,9 @@ enum ReleaseHistoryRecordPresentation: Identifiable {
 
   var id: String {
     switch self {
-    case let .failureGroup(group):
+    case .failureGroup(let group):
       return "failure-group:\(group.id)"
-    case let .entry(entry):
+    case .entry(let entry):
       return "entry:\(entry.id.uuidString)"
     }
   }
@@ -155,7 +155,8 @@ enum ReleaseHistoryPresentation {
   }
 
   private static func stableSummary(_ value: String) -> String {
-    let normalized = value
+    let normalized =
+      value
       .split(whereSeparator: \.isWhitespace)
       .joined(separator: " ")
     return String(normalized.prefix(140))
@@ -180,7 +181,9 @@ struct DeploymentStatusTrendChart: View {
           RoundedRectangle(cornerRadius: WorkbenchCornerRadius.chartBar)
             .fill(color(for: snapshot.level))
             .frame(width: 18, height: height(for: snapshot.level))
-            .help("\(snapshot.checkedAt.workbenchShortText) · \(snapshot.level.localizedDisplayName) · \(snapshot.message)")
+            .help(
+              "\(snapshot.checkedAt.workbenchShortText) · \(snapshot.level.localizedDisplayName) · \(snapshot.message)"
+            )
             .accessibilityLabel("\(snapshot.checkedAt.workbenchShortText) 的部署状态")
             .accessibilityValue("\(snapshot.level.localizedDisplayName)：\(snapshot.message)")
         }
@@ -196,11 +199,13 @@ struct DeploymentStatusTrendChart: View {
         trendLegend("正常", color: WorkbenchTheme.success)
         trendLegend("部署中", color: WorkbenchTheme.progress)
         trendLegend("失败", color: WorkbenchTheme.risk)
-        trendLegend("未知", color: .secondary)
+        trendLegend("未知", color: WorkbenchTheme.secondaryText)
       }
     }
     .padding(WorkbenchSpacing.control)
-    .background(WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+    .background(
+      WorkbenchBackgroundStyle.card,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
   }
 
   private func height(for level: DeploymentStatusLevel) -> CGFloat {
@@ -225,7 +230,7 @@ struct DeploymentStatusTrendChart: View {
     case .failed:
       return WorkbenchTheme.risk
     case .unknown:
-      return .secondary
+      return WorkbenchTheme.secondaryText
     }
   }
 
@@ -248,11 +253,11 @@ enum DangerousReleaseAction: Identifiable {
 
   var id: String {
     switch self {
-    case let .resumeReview(record):
+    case .resumeReview(let record):
       return "resume-review-\(record.id)"
-    case let .withdrawReview(record):
+    case .withdrawReview(let record):
       return "withdraw-\(record.id)"
-    case let .rollbackRemote(record):
+    case .rollbackRemote(let record):
       return "rollback-\(record.id)"
     }
   }
@@ -270,11 +275,22 @@ enum DangerousReleaseAction: Identifiable {
 
   var confirmationMessage: String {
     switch self {
-    case let .resumeReview(record):
-      return "将复用远端分支 \(record.branchName ?? "-") 与已写入的 commit，仅创建或获取 PR/MR，不会重新上传文件或自动合并。"
-    case let .withdrawReview(record):
+    case .resumeReview(let record):
+      let owner = record.repoOwner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let name = record.repoName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let repository =
+        owner.isEmpty || name.isEmpty
+        ? String(localized: "未知仓库") : "\(owner)/\(name)"
+      let host =
+        record.repositoryBaseURL
+        .flatMap { URLComponents(string: $0)?.host } ?? String(localized: "未知 API 主机")
+      let branch = record.branchName ?? "-"
+      let destination = String(localized: "将向 \(host) 的仓库 \(repository) 继续创建或获取 PR/MR。")
+      let operation = String(localized: "将复用远端分支 \(branch) 与已写入的 commit，不会重新上传文件或自动合并。")
+      return "\(destination)\n\(operation)"
+    case .withdrawReview(let record):
       return "将通过远端 API 关闭这条 PR/MR：\(record.reviewTitle ?? record.title)。这个操作会影响线上 Review 流程。"
-    case let .rollbackRemote(record):
+    case .rollbackRemote(let record):
       let target = record.shortCommitSHA ?? record.commitSHA ?? record.title
       return "将通过远端 API 为提交 \(target) 创建回滚提交。执行前请确认当前线上状态。"
     }

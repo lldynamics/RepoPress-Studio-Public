@@ -28,6 +28,10 @@ struct ImageWorkbenchView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      if stage == .resources {
+        ImageWorkbenchResourceModePicker(selection: $session.resourceMode)
+        Divider()
+      }
       if stage == .resources, session.resourceMode == .repository {
         if imageWorkbench.actionMessage != nil || imageWorkbench.batchProgress != nil {
           batchStatus.padding(WorkbenchSpacing.card)
@@ -177,15 +181,17 @@ struct ImageWorkbenchView: View {
       .buttonStyle(.bordered)
       .accessibilityIdentifier("image-workbench-open-writing")
 
-      Button {
-        stage = .resources
-        session.resourceMode = .manager
-      } label: {
-        Label("资源管理", systemImage: "archivebox")
+      if stage == .overview {
+        Button {
+          stage = .resources
+          session.resourceMode = .manager
+        } label: {
+          Label("资源管理", systemImage: "archivebox")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("打开资源管理大总管")
+        .accessibilityIdentifier("image-workbench-open-asset-manager")
       }
-      .buttonStyle(.bordered)
-      .accessibilityLabel("打开资源管理大总管")
-      .accessibilityIdentifier("image-workbench-open-asset-manager")
 
       Button(action: refreshAll) {
         Label("重新扫描", systemImage: "arrow.clockwise")
@@ -322,7 +328,7 @@ struct ImageWorkbenchView: View {
             .fixedSize(horizontal: false, vertical: true)
           Text(action.shortDescription)
             .font(.workbenchSupporting)
-            .foregroundStyle(count == 0 ? Color.primary.opacity(0.68) : Color.secondary)
+            .foregroundStyle(.workbenchSecondary)
             .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
         }

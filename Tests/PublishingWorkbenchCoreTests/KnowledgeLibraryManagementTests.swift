@@ -123,26 +123,30 @@ final class KnowledgeLibraryManagementTests: XCTestCase {
     )
     XCTAssertEqual(updated.title, "重命名后的研究资料")
     XCTAssertEqual(updated.authors, ["林研究者"])
-    XCTAssertTrue(try service.search(query: "重命名后的研究资料").contains {
-      $0.document.id == first.id && $0.signals.contains(.title)
-    })
+    XCTAssertTrue(
+      try service.search(query: "重命名后的研究资料").contains {
+        $0.document.id == first.id && $0.signals.contains(.title)
+      })
 
     let hit = try XCTUnwrap(try service.search(query: "长期研究线索").first)
     let second = try XCTUnwrap(updatedDocuments.first { $0.id != first.id })
-    XCTAssertThrowsError(try service.saveAnnotation(KnowledgeAnnotation(
-      documentID: second.id,
-      revisionID: hit.chunk.revisionID,
-      chunkID: hit.chunk.id,
-      note: "错误的跨资料锚点"
-    )))
-    let annotation = try service.saveAnnotation(KnowledgeAnnotation(
-      documentID: first.id,
-      revisionID: hit.chunk.revisionID,
-      chunkID: hit.chunk.id,
-      locator: hit.chunk.headingPath,
-      highlightedText: "长期研究线索",
-      note: "这里适合在文章结尾引用。"
-    ))
+    XCTAssertThrowsError(
+      try service.saveAnnotation(
+        KnowledgeAnnotation(
+          documentID: second.id,
+          revisionID: hit.chunk.revisionID,
+          chunkID: hit.chunk.id,
+          note: "错误的跨资料锚点"
+        )))
+    let annotation = try service.saveAnnotation(
+      KnowledgeAnnotation(
+        documentID: first.id,
+        revisionID: hit.chunk.revisionID,
+        chunkID: hit.chunk.id,
+        locator: hit.chunk.headingPath,
+        highlightedText: "长期研究线索",
+        note: "这里适合在文章结尾引用。"
+      ))
     let storedAnnotation = try XCTUnwrap(service.annotations(documentID: first.id).first)
     XCTAssertEqual(storedAnnotation.id, annotation.id)
     XCTAssertEqual(storedAnnotation.chunkID, annotation.chunkID)
@@ -300,9 +304,15 @@ final class KnowledgeLibraryManagementTests: XCTestCase {
       ),
       result(document: noisyDocument, ordinal: 1, content: "同一段落的重复正文", hash: "same", score: 1.0),
       result(document: noisyDocument, ordinal: 2, content: "同一段落的重复正文", hash: "same", score: 0.99),
-      result(document: noisyDocument, ordinal: 3, content: "同一网页中的另一段有效正文，讨论知识连接。", hash: "other", score: 0.8),
-      result(document: usefulDocument, ordinal: 0, content: "书籍章节说明如何保存来源并建立可靠引用。", hash: "book", score: 0.86),
-      result(document: thirdDocument, ordinal: 0, content: "补充文章提供不同作者的独立论据和背景。", hash: "article", score: 0.78),
+      result(
+        document: noisyDocument, ordinal: 3, content: "同一网页中的另一段有效正文，讨论知识连接。", hash: "other",
+        score: 0.8),
+      result(
+        document: usefulDocument, ordinal: 0, content: "书籍章节说明如何保存来源并建立可靠引用。", hash: "book",
+        score: 0.86),
+      result(
+        document: thirdDocument, ordinal: 0, content: "补充文章提供不同作者的独立论据和背景。", hash: "article",
+        score: 0.78),
     ]
 
     let ranked = KnowledgeSearchDiversificationService().rank(candidates, limit: 5)

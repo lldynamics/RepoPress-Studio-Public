@@ -39,7 +39,10 @@ struct KnowledgeImageBatchExportSheet: View {
           .font(.workbenchHeadline)
         HStack(spacing: 10) {
           Text(destinationDirectory?.path ?? "尚未选择文件夹")
-            .foregroundStyle(destinationDirectory == nil ? .secondary : .primary)
+            .foregroundStyle(
+              destinationDirectory == nil
+                ? AnyShapeStyle(.workbenchSecondary) : AnyShapeStyle(.primary)
+            )
             .lineLimit(2)
             .textSelection(.enabled)
           Spacer(minLength: 8)
@@ -91,7 +94,7 @@ struct KnowledgeImageBatchExportSheet: View {
         imageExportReport(report)
       } else if let exportFailure {
         Text(exportFailure)
-          .foregroundStyle(.red)
+          .foregroundStyle(WorkbenchTheme.risk)
       }
 
       HStack {
@@ -149,7 +152,7 @@ struct KnowledgeImageBatchExportSheet: View {
                   .foregroundStyle(.workbenchSecondary)
               case .failed(let reason):
                 Text("未导出“\(item.sourceName)”：\(reason)")
-                  .foregroundStyle(.red)
+                  .foregroundStyle(WorkbenchTheme.risk)
               }
             }
           }

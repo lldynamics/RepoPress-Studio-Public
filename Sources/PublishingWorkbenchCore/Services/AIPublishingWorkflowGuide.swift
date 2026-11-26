@@ -118,7 +118,10 @@ public struct AIPublishingWorkflowGuide: Equatable, Identifiable, Sendable {
       title: "双语发布套件",
       description: "把正文、元数据和分发摘要串成双语发布前检查流程。",
       systemImage: "character.book.closed",
-      prompts: [.bilingualMetadata, .localizationDraft, .translateChinese, .translateEnglish, .crossPlatformAnnouncement]
+      prompts: [
+        .bilingualMetadata, .localizationDraft, .translateChinese, .translateEnglish,
+        .crossPlatformAnnouncement,
+      ]
     ),
     AIPublishingWorkflowGuide(
       id: "publish-readiness",
@@ -160,7 +163,9 @@ public struct AIPublishingWorkflowGuide: Equatable, Identifiable, Sendable {
       title: "发布失败恢复助手",
       description: "把发布失败上下文整理成排查顺序、保护本地草稿的修复计划和复发预防。",
       systemImage: "wrench.and.screwdriver",
-      prompts: [.publishRecoveryPlan, .publishReview, .ssgChecklist, .factBoundary, .sourceChecklist]
+      prompts: [
+        .publishRecoveryPlan, .publishReview, .ssgChecklist, .factBoundary, .sourceChecklist,
+      ]
     ),
     AIPublishingWorkflowGuide(
       id: "distribution-pack",
@@ -174,7 +179,9 @@ public struct AIPublishingWorkflowGuide: Equatable, Identifiable, Sendable {
       title: "多渠道分发",
       description: "生成摘录卡片、发布说明、Newsletter 摘要和跨平台发布摘要。",
       systemImage: "rectangle.3.group.bubble",
-      prompts: [.pullQuotes, .publishNote, .releaseSummary, .crossPlatformAnnouncement, .shortVideoScript]
+      prompts: [
+        .pullQuotes, .publishNote, .releaseSummary, .crossPlatformAnnouncement, .shortVideoScript,
+      ]
     ),
     AIPublishingWorkflowGuide(
       id: "site-maintenance-assistant",

@@ -40,6 +40,8 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
   public let capabilitySupportSnapshot: [AIProviderCapabilityProbeKind: AIProviderCapabilitySupport]
   public let capabilityEvidenceSnapshot:
     [AIProviderCapabilityProbeKind: AIProviderCapabilityProbeEvidence]
+  /// Catalog used to fit the request, retained for transport and continuation.
+  public let modelBudget: AIModelBudgetSnapshot?
   /// A SHA-256 fingerprint of the credential-free provider configuration.
   /// It makes an old prepared request unusable after config drift.
   public let configurationFingerprint: String
@@ -63,6 +65,7 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
     capabilitySupportSnapshot: [AIProviderCapabilityProbeKind: AIProviderCapabilitySupport],
     capabilityEvidenceSnapshot: [AIProviderCapabilityProbeKind: AIProviderCapabilityProbeEvidence],
     configurationFingerprint: String,
+    modelBudget: AIModelBudgetSnapshot? = nil,
     authorizationExpiresAt: Date? = nil
   ) {
     self.normalizedRequest = normalizedRequest
@@ -74,6 +77,7 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
     self.capabilitySupportSnapshot = capabilitySupportSnapshot
     self.capabilityEvidenceSnapshot = capabilityEvidenceSnapshot
     self.configurationFingerprint = configurationFingerprint
+    self.modelBudget = modelBudget
     self.authorizationExpiresAt = authorizationExpiresAt
     self.consumption = AIPreparedRequestConsumption()
   }
@@ -105,6 +109,7 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
       capabilitySupportSnapshot: capabilitySupportSnapshot,
       capabilityEvidenceSnapshot: capabilityEvidenceSnapshot,
       configurationFingerprint: configurationFingerprint,
+      modelBudget: modelBudget,
       authorizationExpiresAt: effectiveDeadline
     )
   }
@@ -128,6 +133,7 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
       && lhs.capabilitySupportSnapshot == rhs.capabilitySupportSnapshot
       && lhs.capabilityEvidenceSnapshot == rhs.capabilityEvidenceSnapshot
       && lhs.configurationFingerprint == rhs.configurationFingerprint
+      && lhs.modelBudget == rhs.modelBudget
       && lhs.authorizationExpiresAt == rhs.authorizationExpiresAt
   }
 
@@ -141,6 +147,7 @@ public struct AIPreparedAIChatCompletionRequest: Hashable, Sendable {
     hasher.combine(capabilitySupportSnapshot)
     hasher.combine(capabilityEvidenceSnapshot)
     hasher.combine(configurationFingerprint)
+    hasher.combine(modelBudget)
     hasher.combine(authorizationExpiresAt)
   }
 }

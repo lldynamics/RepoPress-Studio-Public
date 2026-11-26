@@ -28,6 +28,8 @@ enum SettingsDataDestination: String, Hashable, Sendable {
 /// become the user's reopening preference.
 enum SettingsDestination: Hashable, Identifiable, Sendable {
   case tab(SettingsTab)
+  case articleDefaults
+  case rssNetwork
   case rules(SettingsRulesDestination)
   case token(SettingsTokenDestination)
   case ai(SettingsAIDestination)
@@ -37,6 +39,10 @@ enum SettingsDestination: Hashable, Identifiable, Sendable {
     switch self {
     case .tab(let tab):
       return tab.id
+    case .articleDefaults:
+      return "appearance.defaults"
+    case .rssNetwork:
+      return "rss.network"
     case .rules(let destination):
       return "rules.\(destination.rawValue)"
     case .token(let destination):
@@ -52,6 +58,10 @@ enum SettingsDestination: Hashable, Identifiable, Sendable {
     switch self {
     case .tab(let tab):
       return tab
+    case .articleDefaults:
+      return .editor
+    case .rssNetwork:
+      return .rss
     case .rules:
       return .defaultRules
     case .token:
@@ -65,6 +75,16 @@ enum SettingsDestination: Hashable, Identifiable, Sendable {
 
   init?(requestedID: String) {
     switch requestedID {
+    case "configurationStatus", "configurationReadiness", "status.repo", "status.health":
+      self = .tab(.token)
+    case "privacy", "privacy.quickHide", "privacy.masking", "privacy.maskingToggle",
+      "privacy.status",
+      "privacyMasking", "privacyStatus":
+      self = .tab(.appearance)
+    case "editor.preview", "editorPreview":
+      self = .tab(.editor)
+    case "appearance.interfaceDensity":
+      self = .tab(.appearance)
     case "rules.paths":
       self = .rules(.paths)
     case "token.repository":
@@ -88,7 +108,9 @@ enum SettingsDestination: Hashable, Identifiable, Sendable {
     case "data.migration":
       self = .data(.migration)
     case "appearance.defaults":
-      self = .tab(.editor)
+      self = .articleDefaults
+    case "rss.network":
+      self = .rssNetwork
     case "storage", "data":
       self = .tab(.dataManagement)
     default:
@@ -105,7 +127,7 @@ enum SettingsNavigation {
   static let lastViewedTabStorageKey = "settingsLastViewedTabID"
 
   static func initialTab(lastViewedTabID: String?) -> SettingsTab {
-    SettingsTab.tab(forRequestedID: lastViewedTabID ?? "") ?? .configurationStatus
+    SettingsTab.tab(forRequestedID: lastViewedTabID ?? "") ?? .token
   }
 
   static func open(tab: SettingsTab? = nil, openSettings: () -> Void) {

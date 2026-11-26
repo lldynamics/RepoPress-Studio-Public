@@ -137,9 +137,8 @@ struct DataManagementView: View {
   let navigationRequestID: UUID
   @ObservedObject private var backupScheduler: WorkspaceBackupScheduler
   @ObservedObject private var dataManagement: WorkbenchDataManagementFeatureFacade
-  @AppStorage("dataManagementRequestedSection")
-  private var legacyRequestedSectionRawValue = ""
   @State private var presentedTask: DataManagementTask?
+  @State private var restoreExit = RestoreExitAfterSheetDismissal()
 
   init(
     store: WorkbenchStore,
@@ -161,16 +160,12 @@ struct DataManagementView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
         SettingsSubsectionAnchor(subsection: .dataDrafts)
-        overviewSection(for: .drafts)
         taskSection(for: .drafts)
         SettingsSubsectionAnchor(subsection: .dataStorage)
-        overviewSection(for: .storage)
         taskSection(for: .storage)
         SettingsSubsectionAnchor(subsection: .dataBackup)
-        overviewSection(for: .backup)
         taskSection(for: .backup)
         SettingsSubsectionAnchor(subsection: .dataMigration)
-        overviewSection(for: .migration)
         taskSection(for: .migration)
       }
       .padding(WorkbenchSpacing.content)
@@ -183,65 +178,54 @@ struct DataManagementView: View {
     .task(id: navigationRequestID) {
       presentRequestedTask()
     }
-    .onAppear(perform: presentLegacyRequestedTaskIfNeeded)
-    .onChange(of: legacyRequestedSectionRawValue) { _, _ in
-      presentLegacyRequestedTaskIfNeeded()
-    }
-    .sheet(item: $presentedTask) { task in
+    .sheet(item: $presentedTask, onDismiss: dataTaskDidDismiss) { task in
       taskSheet(for: task)
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("data-management-settings")
   }
 
-  private func overviewSection(for task: DataManagementTask) -> some View {
+  private func taskSection(for task: DataManagementTask) -> some View {
     GroupBox {
-      LazyVGrid(
-        columns: [
-          GridItem(
-            .adaptive(minimum: DataManagementLayout.minimumTaskCardWidth),
-            spacing: DataManagementLayout.gridSpacing,
-            alignment: .topLeading
-          )
-        ],
-        alignment: .leading,
-        spacing: DataManagementLayout.gridSpacing
-      ) {
-        overviewMetric(for: task)
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
+        if task == .migration {
+          Text(DataManagementTask.migration.subtitle)
+            .font(.workbenchBody)
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("data-management-migration-overview")
+        } else {
+          LazyVGrid(
+            columns: [
+              GridItem(
+                .adaptive(minimum: DataManagementLayout.minimumTaskCardWidth),
+                spacing: DataManagementLayout.gridSpacing, alignment: .topLeading)
+            ],
+            alignment: .leading,
+            spacing: DataManagementLayout.gridSpacing
+          ) {
+            overviewMetric(for: task)
+          }
+          .accessibilityIdentifier("data-management-\(task.rawValue)-overview")
+        }
+
+        HStack {
+          Spacer(minLength: 0)
+          Button {
+            present(task)
+          } label: {
+            Label(task.actionTitle, systemImage: "arrow.up.forward.app")
+          }
+          .buttonStyle(.bordered)
+          .accessibilityIdentifier("data-management-task-\(task.rawValue)")
+        }
       }
       .padding(.top, WorkbenchSpacing.tight)
+      .accessibilityIdentifier("data-management-\(task.rawValue)-tasks")
     } label: {
-      Label(String(localized: "数据概览"), systemImage: "chart.bar.doc.horizontal")
+      Label(task.title, systemImage: task.systemImage)
         .font(.workbenchSectionTitle)
     }
-    .accessibilityIdentifier("data-management-\(task.rawValue)-overview")
-  }
-
-  private func taskSection(for task: DataManagementTask) -> some View {
-    VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text("数据任务")
-          .font(.workbenchSectionTitle)
-        Text("每项任务会在单独界面中打开，设置页保持简洁。")
-          .font(.workbenchSupporting)
-          .foregroundStyle(.workbenchSecondary)
-      }
-
-      LazyVGrid(
-        columns: [
-          GridItem(
-            .adaptive(minimum: DataManagementLayout.minimumTaskCardWidth),
-            spacing: DataManagementLayout.gridSpacing,
-            alignment: .topLeading
-          )
-        ],
-        alignment: .leading,
-        spacing: DataManagementLayout.gridSpacing
-      ) {
-        taskCard(task)
-      }
-    }
-    .accessibilityIdentifier("data-management-\(task.rawValue)-tasks")
   }
 
   @ViewBuilder
@@ -283,12 +267,7 @@ struct DataManagementView: View {
           : "checkmark.shield"
       )
     case .migration:
-      overviewMetric(
-        title: DataManagementTask.migration.title,
-        value: String(localized: "准备就绪"),
-        detail: DataManagementTask.migration.subtitle,
-        systemImage: DataManagementTask.migration.systemImage
-      )
+      EmptyView()
     }
   }
 
@@ -319,59 +298,7 @@ struct DataManagementView: View {
     }
     .frame(maxWidth: .infinity, alignment: .topLeading)
     .padding(WorkbenchSpacing.card)
-    .background(
-      WorkbenchBackgroundStyle.control,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-    )
     .accessibilityElement(children: .combine)
-  }
-
-  private func taskCard(_ task: DataManagementTask) -> some View {
-    VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
-      HStack(alignment: .top, spacing: WorkbenchSpacing.card) {
-        Image(systemName: task.systemImage)
-          .font(.workbenchTitle3)
-          .foregroundStyle(.workbenchSecondary)
-          .frame(width: 24)
-          .accessibilityHidden(true)
-
-        VStack(alignment: .leading, spacing: 4) {
-          Text(task.title)
-            .font(.workbenchCardTitle)
-          Text(task.subtitle)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-
-      Text(taskStatus(for: task))
-        .font(.workbenchMetadata)
-        .foregroundStyle(taskStatusColor(for: task))
-        .fixedSize(horizontal: false, vertical: true)
-
-      HStack {
-        Spacer(minLength: 0)
-        Button {
-          present(task)
-        } label: {
-          Label(task.actionTitle, systemImage: "arrow.up.forward.app")
-        }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier("data-management-task-\(task.rawValue)")
-      }
-    }
-    .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-    .padding(WorkbenchSpacing.content)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .stroke(.primary.opacity(0.08), lineWidth: 1)
-        .allowsHitTesting(false)
-    }
   }
 
   private var pendingItemCount: Int {
@@ -405,52 +332,29 @@ struct DataManagementView: View {
     return String(localized: "最近成功备份已记录")
   }
 
-  private func taskStatus(for task: DataManagementTask) -> String {
-    switch task {
-    case .drafts:
-      return pendingItemDetail
-    case .storage:
-      return launchCoordinator.dataRootPath == nil
-        ? String(localized: "数据文件夹尚未准备完成")
-        : String(localized: "数据文件夹可用")
-    case .backup:
-      return backupScheduler.settings.lastBackupAt == nil
-        ? String(localized: "尚无成功备份")
-        : String(localized: "最近备份：\(latestBackupValue)")
-    case .migration:
-      return String(localized: "先生成预览，确认后才写入本地草稿")
-    }
-  }
-
-  private func taskStatusColor(for task: DataManagementTask) -> Color {
-    switch task {
-    case .drafts where pendingItemCount > 0,
-      .storage where launchCoordinator.dataRootPath == nil,
-      .backup where backupScheduler.settings.lastBackupAt == nil:
-      return WorkbenchTheme.warning
-    default:
-      return WorkbenchTheme.neutral
-    }
-  }
-
   private func presentRequestedTask() {
     guard case .data(let destination) = navigationDestination else { return }
     present(DataManagementTask(destination: destination))
   }
 
-  private func presentLegacyRequestedTaskIfNeeded() {
-    guard let section = DataManagementSection(rawValue: legacyRequestedSectionRawValue) else {
-      return
-    }
-    legacyRequestedSectionRawValue = ""
-    present(DataManagementTask(section: section))
-  }
-
   private func present(_ task: DataManagementTask) {
+    guard !restoreExit.isPending else { return }
     switch task.presentation {
     case .sheet:
       presentedTask = task
     }
+  }
+
+  private func dismissDataTaskAfterRestore(_ task: DataManagementTask) {
+    guard presentedTask == task else { return }
+    restoreExit.request(after: .dataTask)
+    presentedTask = nil
+  }
+
+  private func dataTaskDidDismiss() {
+    // AppKit declines termination while a sheet is still attached to the Settings window.
+    guard restoreExit.consumeDismissal(of: .dataTask) else { return }
+    RestoreExitAfterSheetDismissal.terminateApplication()
   }
 
   @ViewBuilder
@@ -459,14 +363,15 @@ struct DataManagementView: View {
     case .drafts:
       DraftLifecycleCenterView(store: store, presentation: .standalone)
     case .storage, .backup:
-      if let rssStore {
+      if rssStore != nil {
         DataManagementStorageTaskSheet(
           task: task,
           store: store,
-          rssStore: rssStore,
           launchCoordinator: launchCoordinator,
           backupScheduler: backupScheduler
-        )
+        ) {
+          dismissDataTaskAfterRestore(task)
+        }
       } else {
         DataManagementUnavailableTaskSheet(task: task)
       }
@@ -481,9 +386,9 @@ struct DataManagementView: View {
 private struct DataManagementStorageTaskSheet: View {
   let task: DataManagementTask
   let store: WorkbenchStore
-  @ObservedObject var rssStore: RSSReaderStore
   @ObservedObject var launchCoordinator: WorkbenchLaunchCoordinator
   @ObservedObject var backupScheduler: WorkspaceBackupScheduler
+  let onRestorePreviewDismissed: @MainActor () -> Void
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -492,11 +397,11 @@ private struct DataManagementStorageTaskSheet: View {
       Divider()
       StorageManagementView(
         store: store,
-        rssStore: rssStore,
         coordinator: launchCoordinator,
         backupScheduler: backupScheduler,
         presentation: .standalone,
-        scope: task == .storage ? .storageAndCleanup : .backupAndRestore
+        scope: task == .storage ? .storageAndCleanup : .backupAndRestore,
+        onRestorePreviewDismissed: onRestorePreviewDismissed
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

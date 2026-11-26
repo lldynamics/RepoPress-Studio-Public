@@ -2,160 +2,6 @@ import Combine
 import CryptoKit
 import Foundation
 
-actor RSSReaderNetworkAccessState {
-  var value: Bool
-
-  init(_ value: Bool) {
-    self.value = value
-  }
-
-  func get() -> Bool {
-    value
-  }
-
-  func set(_ value: Bool) {
-    self.value = value
-  }
-}
-
-struct RSSArticlePayloadLRU {
-  let capacity: Int
-  var articlesByID: [String: RSSArticle] = [:]
-  var idsByRecency: [String] = []
-
-  init(capacity: Int) {
-    self.capacity = max(1, capacity)
-  }
-
-  var count: Int { articlesByID.count }
-  var cachedIDs: Set<String> { Set(articlesByID.keys) }
-
-  mutating func article(id: String) -> RSSArticle? {
-    guard let article = articlesByID[id] else { return nil }
-    markRecentlyUsed(id)
-    return article
-  }
-
-  mutating func insert(_ article: RSSArticle) {
-    articlesByID[article.id] = article
-    markRecentlyUsed(article.id)
-    while articlesByID.count > capacity, let leastRecentID = idsByRecency.first {
-      idsByRecency.removeFirst()
-      articlesByID.removeValue(forKey: leastRecentID)
-    }
-  }
-
-  mutating func remove(id: String) {
-    articlesByID.removeValue(forKey: id)
-    idsByRecency.removeAll { $0 == id }
-  }
-
-  mutating func remove(ids: Set<String>) {
-    guard !ids.isEmpty else { return }
-    for id in ids { articlesByID.removeValue(forKey: id) }
-    idsByRecency.removeAll { ids.contains($0) }
-  }
-
-  mutating func removeAll() {
-    articlesByID.removeAll(keepingCapacity: true)
-    idsByRecency.removeAll(keepingCapacity: true)
-  }
-
-  private mutating func markRecentlyUsed(_ id: String) {
-    idsByRecency.removeAll { $0 == id }
-    idsByRecency.append(id)
-  }
-}
-
-actor RSSArticlePayloadLoader {
-  let databaseURL: URL
-  var database: RSSReaderDatabase?
-
-  init(databaseURL: URL) {
-    self.databaseURL = databaseURL
-  }
-
-  func article(id: String) throws -> RSSArticle? {
-    if database == nil {
-      database = try RSSReaderDatabase(readOnlyFileURL: databaseURL)
-    }
-    return try database?.article(id: id)
-  }
-}
-
-enum RSSArticleSearchSupport {
-  static func articleHeaders(
-    _ headers: [RSSArticleHeader],
-    scope: RSSArticleScope,
-    searchText: String,
-    unreadOnly: Bool,
-    database: RSSReaderDatabase?,
-    legacyArticles: [RSSArticle]
-  ) -> [RSSArticleHeader] {
-    let normalizedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let searchIDs: Set<String>?
-    do {
-      searchIDs = try matchingArticleIDs(
-        query: normalizedSearch,
-        database: database,
-        legacyArticles: legacyArticles
-      )
-    } catch is CancellationError {
-      return []
-    } catch {
-      // Preserve the previous graceful fallback when an FTS query fails.
-      searchIDs = nil
-    }
-
-    return
-      headers
-      .filter { header in
-        switch scope {
-        case .all:
-          true
-        case .unread:
-          !header.isRead
-        case .starred:
-          header.isStarred
-        case .feed(let feedID):
-          header.feedID == feedID
-        }
-      }
-      .filter { header in
-        guard unreadOnly else { return true }
-        return !header.isRead
-      }
-      .filter { header in
-        guard !normalizedSearch.isEmpty else { return true }
-        if let searchIDs { return searchIDs.contains(header.id) }
-        return header.title.localizedCaseInsensitiveContains(normalizedSearch)
-          || header.readableSummary.localizedCaseInsensitiveContains(normalizedSearch)
-      }
-      .sorted { lhs, rhs in
-        let leftDate = lhs.publishedAt ?? lhs.fetchedAt
-        let rightDate = rhs.publishedAt ?? rhs.fetchedAt
-        if leftDate != rightDate { return leftDate > rightDate }
-        return lhs.id < rhs.id
-      }
-  }
-
-  static func matchingArticleIDs(
-    query: String,
-    database: RSSReaderDatabase?,
-    legacyArticles: [RSSArticle]
-  ) throws -> Set<String>? {
-    guard !query.isEmpty else { return nil }
-    if let database {
-      return try database.matchingArticleIDs(query: query)
-    }
-    return Set(
-      legacyArticles.lazy.filter { article in
-        article.title.localizedCaseInsensitiveContains(query)
-          || article.readableText.localizedCaseInsensitiveContains(query)
-      }.map(\.id))
-  }
-}
-
 @MainActor
 public final class RSSReaderStore: ObservableObject {
   public static let retentionDaysDefaultsKey = "rssArticleRetentionDays"
@@ -164,6 +10,11 @@ public final class RSSReaderStore: ObservableObject {
   /// Kept for migration from the old single offline-cache switch.
   public static let automaticOfflineCacheDefaultsKey = "rssAutomaticOfflineCacheEnabled"
   public static let privateNetworkAccessDefaultsKey = "rssPrivateNetworkAccessEnabled"
+  nonisolated public static let crossFeedDeduplicationDefaultsKey =
+    "rssCrossFeedDeduplicationEnabled"
+  nonisolated public static let vipNotificationsDefaultsKey = "rssVIPNotificationsEnabled"
+  nonisolated public static let menuBarPeekDefaultsKey = "rssMenuBarPeekEnabled"
+  public static let remoteImagesDefaultsKey = "rssReaderRemoteImagesEnabled"
   public static let lastPruneDateDefaultsKey = "rssLastAutomaticPruneDate"
   public static let defaultRetentionDays = 60
   public static let defaultFeedBodyOfflineCacheEnabled = true
@@ -191,8 +42,6 @@ public final class RSSReaderStore: ObservableObject {
     return fileURL.deletingPathExtension().appendingPathExtension("json")
   }
 
-  /// Legacy cache location retained so old backups and already archived
-  /// media remain readable. New RSS refreshes never write to this directory.
   nonisolated public static func mediaCacheDirectoryURL(for fileURL: URL) -> URL {
     databaseFileURL(for: fileURL)
       .deletingLastPathComponent()
@@ -207,8 +56,8 @@ public final class RSSReaderStore: ObservableObject {
   @Published public internal(set) var articleHeaderCount = 0
   @Published public internal(set) var articleHeadersAreComplete = true
   @Published public internal(set) var highlights: [RSSArticleHighlight] = []
-  /// Legacy media metadata loaded for backward-compatible rendering only.
-  @Published internal var mediaAssets: [RSSMediaAsset] = []
+  @Published public internal(set) var mediaAssets: [RSSMediaAsset] = []
+  @Published public internal(set) var governanceState = RSSReaderGovernanceState()
   @Published public internal(set) var isRefreshing = false
   @Published public internal(set) var refreshingFeedIDs: Set<UUID> = []
   @Published public internal(set) var statusMessage: String?
@@ -235,6 +84,7 @@ public final class RSSReaderStore: ObservableObject {
     ) async throws -> RSSFeedFetchResult
 
   let fetchOperation: FeedFetchOperation
+  let fullTextService: RSSArticleFullTextService
   let fileManager: FileManager
   let userDefaults: UserDefaults
   let networkAccessState: RSSReaderNetworkAccessState
@@ -244,6 +94,9 @@ public final class RSSReaderStore: ObservableObject {
   var payloadLoader: RSSArticlePayloadLoader?
   var payloadCache = RSSArticlePayloadLRU(capacity: 16)
   var articleLoadTasks: [String: Task<RSSArticle?, Error>] = [:]
+  var paginationRequests: [UUID: UUID] = [:]
+  let mediaTaskState = RSSMediaTaskState()
+  var mediaDownloadOperation: RSSArticleMediaCacheService.DownloadOperation?
   var bootstrapHeaderLoadTask: Task<Void, Never>? = nil
   var historyBackfillTask: Task<Void, Never>?
   var legacyArticles: [RSSArticle] = []
@@ -252,12 +105,14 @@ public final class RSSReaderStore: ObservableObject {
   var backgroundRefreshTimer: Timer?
   var retryTimer: Timer?
   var backgroundRefreshInterval: TimeInterval?
+  var sharedDigestDestinationURL: URL?
+  var notificationHandler: (@Sendable @MainActor ([RSSImportantArticleNotificationEvent]) -> Void)?
   /// Diagnostic state used by regression tests to prove the refresh worker
   /// completed its payload/merge/persistence phase outside the main actor.
   var lastRefreshWorkRanOffMainActor = false
-  /// Optional suspension point used by concurrency regression tests to make
-  /// a user-state mutation race the detached persistence boundary.
+  // Suspension points for concurrency regression tests around SQLite commit.
   var refreshWorkerBeforePersistenceHook: (@Sendable () async -> Void)?
+  var refreshWorkerAfterPersistenceHook: (@Sendable () async -> Void)?
 
   struct DeletedFeedSnapshot {
     var feed: RSSFeed
@@ -312,7 +167,8 @@ public final class RSSReaderStore: ObservableObject {
     fileManager: FileManager = .default,
     fetchOperation: FeedFetchOperation? = nil,
     userDefaults: UserDefaults = .standard,
-    bootstrap: RSSReaderBootstrap? = nil
+    bootstrap: RSSReaderBootstrap? = nil,
+    fullTextService: RSSArticleFullTextService = RSSArticleFullTextService()
   ) {
     let requestedFileURL = fileURL ?? Self.defaultFileURL(fileManager: fileManager)
     self.fileURL = requestedFileURL
@@ -332,6 +188,7 @@ public final class RSSReaderStore: ObservableObject {
         )
       }
     self.fileManager = fileManager
+    self.fullTextService = fullTextService
     self.userDefaults = userDefaults
     self.databaseURL = Self.databaseFileURL(for: requestedFileURL)
     self.legacyURL = Self.legacyFileURL(for: requestedFileURL)
@@ -351,6 +208,17 @@ public final class RSSReaderStore: ObservableObject {
       ?? userDefaults.object(forKey: Self.automaticOfflineCacheDefaultsKey) as? Bool
       ?? Self.defaultFeedBodyOfflineCacheEnabled
     self.privateNetworkAccessEnabled = resolvedPrivateNetworkAccessEnabled
+    self.governanceState = RSSReaderGovernanceState(
+      crossFeedDeduplicationEnabled: userDefaults.object(
+        forKey: Self.crossFeedDeduplicationDefaultsKey
+      ) as? Bool ?? false,
+      vipNotificationsEnabled: userDefaults.object(
+        forKey: Self.vipNotificationsDefaultsKey
+      ) as? Bool ?? true,
+      menuBarPeekEnabled: userDefaults.object(
+        forKey: Self.menuBarPeekDefaultsKey
+      ) as? Bool ?? false
+    )
 
     if let bootstrap {
       // The launch coordinator prepares SQLite and the first header page on a
@@ -371,6 +239,12 @@ public final class RSSReaderStore: ObservableObject {
       self.mediaAssets = bootstrap.mediaAssets
       self.statusMessage = bootstrap.statusMessage
       self.lastError = bootstrap.errorMessage
+      applyGovernanceSnapshotData(
+        smartViews: bootstrap.smartViews,
+        automationRules: bootstrap.automationRules,
+        aiSummaries: bootstrap.aiSummaries
+      )
+      refreshCachedFaviconMap()
     } else {
       do {
         self.database = try RSSReaderDatabase(
@@ -459,8 +333,9 @@ public final class RSSReaderStore: ObservableObject {
     if !articleHeadersAreComplete, let database {
       return (try? database.unreadArticleCount()) ?? 0
     }
+    let mutedFeedIDs = Set(feeds.filter(\.isMutedFromUnreadCounts).map(\.id))
     return articleHeaders.reduce(into: 0) { count, header in
-      if !header.isRead { count += 1 }
+      if !header.isRead && !mutedFeedIDs.contains(header.feedID) { count += 1 }
     }
   }
 
@@ -564,15 +439,20 @@ public final class RSSReaderStore: ObservableObject {
           mediaAssets: nextMediaAssets
         )
       }
+      invalidatePayloads(for: candidateIDs)
+      invalidateInlineMedia(for: candidateIDs)
+      RSSArticleMediaCacheService.removeCachedMedia(
+        forArticleIDs: candidateIDs,
+        cacheDirectoryURL: mediaCacheDirectoryURL,
+        fileManager: fileManager
+      )
+      for articleID in candidateIDs {
+        governanceState.aiSummariesByArticleID.removeValue(forKey: articleID)
+      }
       articleHeaders = nextHeaders
       legacyArticles = nextLegacyArticles
       highlights = nextHighlights
       mediaAssets = nextMediaAssets
-      payloadCache.remove(ids: candidateIDs)
-      for articleID in candidateIDs {
-        articleLoadTasks[articleID]?.cancel()
-        articleLoadTasks[articleID] = nil
-      }
       let summary = RSSArticlePruneSummary(
         removedArticleCount: candidateIDs.count,
         removedMediaAssetCount: removedAssets.count,
@@ -583,6 +463,7 @@ public final class RSSReaderStore: ObservableObject {
       statusMessage = "已清理 \(candidateIDs.count) 篇过期已读文章。"
       lastError = nil
       bumpMutationRevision()
+      writeSharedUnreadDigestSnapshot()
       return summary
     } catch {
       lastError = "RSS 历史清理失败：\(error.localizedDescription)"
@@ -605,7 +486,10 @@ public final class RSSReaderStore: ObservableObject {
       searchText: searchText,
       unreadOnly: unreadOnly,
       database: database,
-      legacyArticles: legacyArticles
+      legacyArticles: legacyArticles,
+      feeds: feeds,
+      smartViews: governanceState.smartViews,
+      highlightedArticleIDs: Set(highlights.map(\.articleID))
     )
   }
 
@@ -621,6 +505,9 @@ public final class RSSReaderStore: ObservableObject {
     offset: Int = 0
   ) async -> [RSSArticleHeader] {
     let headers = articleHeaders
+    let feedsSnapshot = feeds
+    let smartViewsSnapshot = governanceState.smartViews
+    let highlightedIDs = Set(highlights.map(\.articleID))
     let database = self.database
     let legacyArticles = database == nil ? self.legacyArticles : []
     let normalizedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -643,7 +530,10 @@ public final class RSSReaderStore: ObservableObject {
         searchText: searchText,
         unreadOnly: unreadOnly,
         database: database,
-        legacyArticles: legacyArticles
+        legacyArticles: legacyArticles,
+        feeds: feedsSnapshot,
+        smartViews: smartViewsSnapshot,
+        highlightedArticleIDs: highlightedIDs
       )
     }
 
@@ -661,7 +551,10 @@ public final class RSSReaderStore: ObservableObject {
           searchText: searchText,
           unreadOnly: unreadOnly,
           database: nil,
-          legacyArticles: legacyArticles
+          legacyArticles: legacyArticles,
+          feeds: feedsSnapshot,
+          smartViews: smartViewsSnapshot,
+          highlightedArticleIDs: highlightedIDs
         )
       }
     } onCancel: {

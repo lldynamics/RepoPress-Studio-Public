@@ -86,6 +86,7 @@ public enum MarkdownEmbeddedHTMLService {
     "col": ["span"],
     "details": ["open"],
     "img": ["alt", "decoding", "height", "loading", "src", "width"],
+    "p": ["align"],
     "source": ["media", "src", "type"],
     "td": ["colspan", "rowspan"],
     "th": ["colspan", "rowspan", "scope"],
@@ -332,12 +333,12 @@ public enum MarkdownEmbeddedHTMLService {
       switch mode {
       case let .trustedText(insideAnchor):
         value = insideAnchor && rootTagName(in: replacement.html) == "a"
-          ? escapeHTMLText(replacement.html)
+          ? MarkupEscaping.htmlText(replacement.html)
           : replacement.html
       case .literalText:
-        value = escapeHTMLText(replacement.html)
+        value = MarkupEscaping.htmlText(replacement.html)
       case .attribute:
-        value = escapeAttribute(replacement.html)
+        value = MarkupEscaping.htmlDoubleQuotedAttribute(replacement.html)
       }
       return partial.replacingOccurrences(of: replacement.token, with: value)
     }
@@ -512,6 +513,10 @@ public enum MarkdownEmbeddedHTMLService {
         }
         value = "_blank"
       }
+      if name == "align", !["left", "center", "right"].contains(value ?? "") {
+        issues.append(removedAttributeIssue(attribute: attribute, token: token))
+        continue
+      }
       if URLAttributes.contains(name), let value,
          !isSafeURL(value, attribute: name) {
         issues.append(MarkdownEmbeddedHTMLIssue(
@@ -529,7 +534,7 @@ public enum MarkdownEmbeddedHTMLService {
       if booleanAttributes.contains(name) {
         attributes.append(name)
       } else if let value {
-        attributes.append("\(name)=\"\(escapeAttribute(value))\"")
+        attributes.append("\(name)=\"\(MarkupEscaping.htmlDoubleQuotedAttribute(value))\"")
       } else {
         issues.append(removedAttributeIssue(attribute: attribute, token: token))
       }
@@ -719,14 +724,6 @@ public enum MarkdownEmbeddedHTMLService {
 
   private static func previewToken(index: Int, block: Bool, nonce: String) -> String {
     "PSPHTML\(block ? "BLOCK" : "INLINE")\(nonce)\(index)TOKEN"
-  }
-
-  private static func escapeAttribute(_ value: String) -> String {
-    MarkupEscaping.htmlDoubleQuotedAttribute(value)
-  }
-
-  private static func escapeHTMLText(_ value: String) -> String {
-    MarkupEscaping.htmlText(value)
   }
 
   private enum HTMLTokenKind: Hashable {

@@ -4,52 +4,30 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
+import hashlib
 import json
 import os
-import re
 import shutil
-import signal
 import subprocess
 import sys
-import time
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
-from quality_gate_common import (
-    QualityGateError,
-    changed_lines,
-    load_quality_baseline,
-    resolve_diff_base,
-    target_directories,
-    validate_target_mapping,
-)
+if __package__:
+    from .quality_gate_common import (
+        QualityGateError, changed_lines, load_quality_baseline, resolve_diff_base,
+        target_directories, validate_target_mapping,
+    )
+else:
+    from quality_gate_common import (
+        QualityGateError, changed_lines, load_quality_baseline, resolve_diff_base,
+        target_directories, validate_target_mapping,
+    )
 
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINES = ROOT / "script" / "quality_baselines.json"
-INVENTORY_PATTERN = re.compile(
-    r"^([^\.\s/]+)\."
-    r"([A-Za-z0-9_:]+)/"
-    r"([A-Za-z0-9_:]+)(\([^\r\n]*\))?$"
-)
-MAX_SUITES_PER_COVERAGE_BATCH = 8
-MAX_TESTS_PER_COVERAGE_BATCH = 160
-
-
-@dataclasses.dataclass(frozen=True)
-class CoverageBatch:
-    target: str
-    suites: tuple[str, ...]
-    test_count: int
-    filter_pattern: str
-
-    @property
-    def label(self) -> str:
-        return (
-            f"{self.target}: {len(self.suites)} suites, "
-            f"{self.test_count} tests"
-        )
 
 
 def fail(message: str) -> None:
@@ -250,364 +228,234 @@ def changed_source_line_coverage(
     return covered, count, files, unmatched_files, no_executable_line_files
 
 
-def swift_test_arguments(scratch_path: Path, swift_build_root: Path) -> list[str]:
-    return [
-        "--disable-sandbox",
-        "--enable-code-coverage",
-        "--scratch-path",
-        str(scratch_path),
-        "--cache-path",
-        str(swift_build_root / "Library/Caches/org.swift.swiftpm"),
-        "--config-path",
-        str(swift_build_root / "Library/org.swift.swiftpm/configuration"),
-        "--security-path",
-        str(swift_build_root / "Library/org.swift.swiftpm/security"),
-    ]
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def coverage_list_command(
-    swift: str, scratch_path: Path, swift_build_root: Path
-) -> list[str]:
-    return [
-        swift,
-        "test",
-        *swift_test_arguments(scratch_path, swift_build_root),
-        "--skip-build",
-        "list",
-    ]
-
-
-def coverage_build_command(
-    swift: str, scratch_path: Path, swift_build_root: Path
-) -> list[str]:
-    return [
-        swift,
-        "build",
-        *swift_test_arguments(scratch_path, swift_build_root),
-        "--build-tests",
-    ]
-
-
-def coverage_batch_command(
-    swift: str,
-    scratch_path: Path,
-    swift_build_root: Path,
-    batch: CoverageBatch,
-) -> list[str]:
-    return [
-        swift,
-        "test",
-        *swift_test_arguments(scratch_path, swift_build_root),
-        "--skip-build",
-        "--filter",
-        batch.filter_pattern,
-    ]
-
-
-def coverage_batches_from_inventory(output: str) -> list[CoverageBatch]:
-    suite_counts: dict[tuple[str, str], int] = {}
-    rows = [line.strip() for line in output.splitlines() if line.strip()]
-    for row in rows:
-        match = INVENTORY_PATTERN.fullmatch(row)
-        if match is None:
-            fail(f"unsupported Swift test inventory row: {row}")
-        target, suite, _method, _parentheses = match.groups()
-        key = (target, suite)
-        suite_counts[key] = suite_counts.get(key, 0) + 1
-    if not suite_counts:
-        fail("swift test list returned no supported tests")
-
-    batches: list[CoverageBatch] = []
-    for target in sorted({key[0] for key in suite_counts}):
-        current_suites: list[str] = []
-        current_count = 0
-
-        def append_current_batch() -> None:
-            nonlocal current_suites, current_count
-            if not current_suites:
-                return
-            alternatives = "|".join(re.escape(suite) for suite in current_suites)
-            batches.append(
-                CoverageBatch(
-                    target=target,
-                    suites=tuple(current_suites),
-                    test_count=current_count,
-                    filter_pattern=rf"^{re.escape(target)}\.({alternatives})/",
-                )
-            )
-            current_suites = []
-            current_count = 0
-
-        for suite in sorted(key[1] for key in suite_counts if key[0] == target):
-            suite_count = suite_counts[(target, suite)]
-            if current_suites and (
-                len(current_suites) >= MAX_SUITES_PER_COVERAGE_BATCH
-                or current_count + suite_count > MAX_TESTS_PER_COVERAGE_BATCH
-            ):
-                append_current_batch()
-            current_suites.append(suite)
-            current_count += suite_count
-        append_current_batch()
-    return batches
-
-
-def run_coverage_batch(
-    command: list[str],
-    *,
-    root: Path,
-    environment: dict[str, str],
-    label: str,
-    timeout_seconds: float,
-    retries: int = 0,
-) -> None:
-    for attempt in range(1, retries + 2):
-        process = subprocess.Popen(
-            command,
-            cwd=root,
-            env=environment,
-            start_new_session=True,
-        )
-        try:
-            return_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            xctest_pids = descendant_xctest_pids(process.pid)
-            terminate_coverage_batch(process, xctest_pids)
-            assert_pids_reaped(xctest_pids)
-            if attempt <= retries:
-                print(
-                    f"swift coverage gate: batch timed out after "
-                    f"{timeout_seconds:.0f}s; retrying ({attempt}/{retries}): {label}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                continue
-            fail(f"coverage batch timed out after {timeout_seconds:.0f}s: {label}")
-        if return_code != 0:
-            fail(f"coverage batch failed with status {return_code}: {label}")
-        return
-
-
-def descendant_xctest_pids(root_pid: int) -> set[int]:
-    """Return the real xctest descendants before their wrapper is reaped."""
-    try:
-        rows = subprocess.check_output(
-            ["ps", "-axo", "pid=,ppid=,command="], text=True, stderr=subprocess.DEVNULL
-        ).splitlines()
-    except (OSError, subprocess.CalledProcessError):
-        fail("cannot inspect xctest descendants after a timed-out coverage batch")
-    return xctest_pids_from_process_rows(root_pid, rows)
-
-
-def xctest_pids_from_process_rows(root_pid: int, rows: list[str]) -> set[int]:
-    children: dict[int, set[int]] = {}
-    commands: dict[int, str] = {}
-    for row in rows:
-        fields = row.strip().split(None, 2)
-        if len(fields) != 3:
-            continue
-        try:
-            pid, parent = int(fields[0]), int(fields[1])
-        except ValueError:
-            continue
-        children.setdefault(parent, set()).add(pid)
-        commands[pid] = fields[2]
-    descendants: set[int] = set()
-    pending = list(children.get(root_pid, set()))
-    while pending:
-        pid = pending.pop()
-        descendants.add(pid)
-        pending.extend(children.get(pid, set()))
-    return {pid for pid in descendants if ".xctest/Contents/MacOS/" in commands.get(pid, "")}
-
-
-def terminate_coverage_batch(process: subprocess.Popen[object], xctest_pids: set[int]) -> None:
-    """TERM then bounded KILL the wrapper group and its captured xctest children."""
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
-    # A misbehaving runner may move the test process to another group. The
-    # snapshot made before wrapper cleanup keeps retry fail-closed in that case.
-    for pid in xctest_pids:
-        if pid_exists(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-
-def pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def assert_pids_reaped(pids: set[int], timeout_seconds: float = 2) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while any(pid_exists(pid) for pid in pids) and time.monotonic() < deadline:
-        time.sleep(0.02)
-    remaining = sorted(pid for pid in pids if pid_exists(pid))
-    if remaining:
-        fail("coverage batch left xctest descendants after timeout: " + ", ".join(map(str, remaining)))
-
-
-def coverage_batch_retries(environment: dict[str, str]) -> int:
-    raw_value = environment.get("SWIFT_COVERAGE_BATCH_RETRIES", "1")
-    try:
-        retries = int(raw_value)
-    except ValueError:
-        fail("SWIFT_COVERAGE_BATCH_RETRIES must be a non-negative integer")
-    if retries < 0:
-        fail("SWIFT_COVERAGE_BATCH_RETRIES must be a non-negative integer")
-    return retries
-
-
-def find_test_binary(scratch_path: Path) -> Path:
-    candidates = sorted(
-        path
-        for path in scratch_path.rglob("*.xctest/Contents/MacOS/*")
-        if path.is_file() and os.access(path, os.X_OK)
-    )
-    if len(candidates) != 1:
-        fail(f"expected one SwiftPM test binary, found {len(candidates)}")
-    return candidates[0]
-
-
-def run_coverage(root: Path, scratch_path: Path) -> tuple[Path, Path]:
-    swift = os.environ.get("SWIFT_BIN", "swift")
-    environment = os.environ.copy()
-    swift_build_root = Path(
-        environment.get("SWIFT_BUILD_HOME", "/private/tmp/personal-site-publisher-coverage-root")
-    )
-    environment.setdefault("XDG_CACHE_HOME", str(swift_build_root / ".cache"))
-    environment.setdefault("CLANG_MODULE_CACHE_PATH", str(swift_build_root / ".swift-clang-cache"))
-    environment.setdefault("SWIFT_MODULE_CACHE_PATH", str(swift_build_root / ".swift-module-cache"))
-    for directory in (
-        swift_build_root,
-        Path(environment["XDG_CACHE_HOME"]),
-        Path(environment["CLANG_MODULE_CACHE_PATH"]),
-        Path(environment["SWIFT_MODULE_CACHE_PATH"]),
-        swift_build_root / "Library/org.swift.swiftpm/configuration",
-        swift_build_root / "Library/org.swift.swiftpm/security",
-        swift_build_root / "Library/Caches/org.swift.swiftpm",
+def coverage_source_digest(root: Path) -> str:
+    """Bind reusable measurements to the complete local build/test inputs."""
+    paths = {root / "Package.swift"}
+    for relative in (
+        "Package.resolved", "Shared/RepoPressCoreContracts/swift/Package.swift",
+        "Shared/RepoPressCoreContracts/swift/Package.resolved",
+        "Shared/RepoPressCoreContracts/swift/source-lock.json",
+        # These files choose, execute, or collect the instrumented test run.
+        # A previous run cannot prove the behavior of a changed test pipeline.
+        "script/run_swift_tests.sh", "script/run_swift_test_process.py", "script/check_swift_coverage.py",
+        "script/quality_gate_common.py", "script/manage_build_cache.py",
+        "script/release_gate_runner.py", "script/release_checks.json",
+        "script/quality_baselines.json",
     ):
-        directory.mkdir(parents=True, exist_ok=True)
+        path = root / relative
+        if path.is_file():
+            paths.add(path)
+    for relative in (
+        "Sources", "Tests", "Shared/RepoPressCoreContracts/swift/Sources",
+        "Shared/RepoPressCoreContracts/swift/Tests",
+    ):
+        paths.update(path for path in (root / relative).rglob("*") if path.is_file())
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        digest.update(file_digest(path).encode("ascii") + b"\0")
+    return digest.hexdigest()
 
-    profile_directory = scratch_path / "isolated-codecov-profiles"
-    if profile_directory.exists():
-        shutil.rmtree(profile_directory)
-    profile_directory.mkdir(parents=True)
-    batch_timeout = float(os.environ.get("SWIFT_COVERAGE_BATCH_TIMEOUT_SECONDS", "300"))
-    batch_retries = coverage_batch_retries(environment)
 
+def prepare_sharded_coverage(root: Path, output_directory: Path) -> dict[str, object]:
+    run_id = str(uuid.uuid4())
+    directory = output_directory / "coverage" / run_id
+    if not directory.resolve().is_relative_to(output_directory.resolve()):
+        raise QualityGateError("coverage output directory escapes the test result directory")
+    directory.mkdir(parents=True)
+    return {
+        "schemaVersion": 1, "enabled": True, "status": "collecting", "runID": run_id,
+        "workspaceRoot": str(root.resolve()), "sourceDigest": coverage_source_digest(root),
+        "runDirectory": str(directory), "profiles": [], "profileCount": 0,
+        "collectedShardCount": 0,
+    }
+
+
+def set_sharded_coverage_artifacts(
+    root: Path, coverage: dict[str, object], *, configuration: str = "debug"
+) -> None:
+    if configuration not in {"debug", "release"}:
+        raise QualityGateError("coverage configuration must be debug or release")
+    description = (root / ".build" / configuration / "description.json").resolve()
+    payload = json.loads(description.read_text(encoding="utf-8"))
+    products = payload.get("builtTestProducts")
+    if not isinstance(products, list) or len(products) != 1:
+        raise QualityGateError("coverage requires exactly one native SwiftPM test product")
+    product = products[0]
+    raw_binary = product.get("binaryPath") if isinstance(product, dict) else None
+    if not isinstance(raw_binary, str) or not raw_binary:
+        raise QualityGateError("coverage build description is missing the test binary")
+    binary = Path(raw_binary).resolve()
+    build_root = (root / ".build").resolve()
+    if (
+        not description.is_relative_to(build_root) or not binary.is_relative_to(build_root)
+        or not binary.is_file() or not os.access(binary, os.X_OK)
+        or binary.parent.name != "MacOS" or binary.parent.parent.name != "Contents"
+        or binary.parents[2].suffix != ".xctest"
+        or binary.parents[3] != description.parent
+    ):
+        raise QualityGateError("coverage test product does not match this native build directory")
+    copied_description = Path(str(coverage["runDirectory"])) / "description.json"
+    codecov_directory = description.parent / "codecov"
+    if codecov_directory.resolve().parent != description.parent:
+        raise QualityGateError("coverage raw-profile directory escapes this native build")
+    shutil.copy2(description, copied_description)
+    coverage.update({
+        "configuration": configuration,
+        "testBinary": str(binary), "codecovDirectory": str(codecov_directory),
+        "swiftBuildDescription": str(copied_description),
+        "swiftBuildDescriptionSHA256": file_digest(copied_description),
+    })
+
+
+def clear_sharded_coverage_profiles(coverage: dict[str, object]) -> None:
+    # SwiftPM also clears this directory; do it explicitly so missing output
+    # cannot accidentally reuse profiles from an earlier attempt or invocation.
+    for path in Path(str(coverage["codecovDirectory"])).glob("*.profraw"):
+        path.unlink()
+
+
+def capture_sharded_coverage(
+    coverage: dict[str, object], shard_index: int, attempt_number: int
+) -> int:
+    profiles = sorted(Path(str(coverage["codecovDirectory"])).glob("*.profraw"))
+    if not profiles or any(not path.is_file() or path.stat().st_size == 0 for path in profiles):
+        raise QualityGateError(f"coverage shard {shard_index} produced no usable raw profiles")
+    collected = coverage["profiles"]
+    assert isinstance(collected, list)
+    for index, profile in enumerate(profiles):
+        target = Path(str(coverage["runDirectory"])) / (
+            f"shard-{shard_index:04d}-attempt-{attempt_number}-{index:03d}.profraw"
+        )
+        shutil.copy2(profile, target)
+        collected.append(str(target))
+    coverage["profileCount"] = len(collected)
+    coverage["collectedShardCount"] = int(coverage["collectedShardCount"]) + 1
+    return len(profiles)
+
+
+def export_coverage_profiles(
+    root: Path, environment: dict[str, str], test_binary: Path,
+    profiles: list[Path], coverage_path: Path,
+) -> None:
+    if not profiles:
+        raise QualityGateError("cannot export coverage without raw profiles")
+    xcrun = environment.get("XCRUN_BIN", "xcrun")
+    merged_profile = coverage_path.with_suffix(".profdata")
+    subprocess.run(
+        [xcrun, "llvm-profdata", "merge", "-sparse", *map(str, profiles), "-o", str(merged_profile)],
+        cwd=root, env=environment, check=True, timeout=120,
+    )
+    with coverage_path.open("w", encoding="utf-8") as coverage_file:
+        subprocess.run(
+            [xcrun, "llvm-cov", "export", f"-instr-profile={merged_profile}", str(test_binary)],
+            cwd=root, env=environment, stdout=coverage_file, check=True, timeout=120,
+        )
+
+
+def finish_sharded_coverage(
+    root: Path, coverage: dict[str, object], environment: dict[str, str]
+) -> None:
+    if coverage_source_digest(root) != coverage["sourceDigest"]:
+        raise QualityGateError("build or test inputs changed while collecting coverage")
+    coverage_path = Path(str(coverage["runDirectory"])) / "coverage.json"
+    export_coverage_profiles(
+        root, environment, Path(str(coverage["testBinary"])),
+        [Path(str(path)) for path in coverage["profiles"]], coverage_path,
+    )
+    # Reject a successful tool invocation that did not actually export coverage.
     try:
-        build_command = coverage_build_command(swift, scratch_path, swift_build_root)
-        print("swift coverage gate: building coverage-instrumented tests", flush=True)
-        subprocess.run(
-            build_command,
-            cwd=root,
-            env=environment,
-            check=True,
-        )
-        list_command = coverage_list_command(swift, scratch_path, swift_build_root)
-        print("swift coverage gate: listing the prebuilt coverage tests", flush=True)
-        inventory_result = subprocess.run(
-            list_command,
-            cwd=root,
-            env=environment,
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-        )
-        batches = coverage_batches_from_inventory(inventory_result.stdout)
-        test_binary = find_test_binary(scratch_path)
-        print(
-            f"swift coverage gate: running {len(batches)} isolated suite batches",
-            flush=True,
-        )
-        for index, batch in enumerate(batches, start=1):
-            print(
-                f"swift coverage gate: batch {index}/{len(batches)}: "
-                f"{batch.label}",
-                flush=True,
-            )
-            run_coverage_batch(
-                coverage_batch_command(swift, scratch_path, swift_build_root, batch),
-                root=root,
-                environment=environment,
-                label=batch.label,
-                timeout_seconds=batch_timeout,
-                retries=batch_retries,
-            )
-            codecov_directory = test_binary.parents[3] / "codecov"
-            profiles = sorted(codecov_directory.glob("*.profraw"))
-            if not profiles:
-                fail(f"coverage batch produced no profiles: {batch.label}")
-            for profile_index, profile in enumerate(profiles, start=1):
-                shutil.copy2(
-                    profile,
-                    profile_directory
-                    / f"batch-{index:03d}-{profile_index:02d}.profraw",
-                )
+        coverage_files(json.loads(coverage_path.read_text(encoding="utf-8")), root)
+    except SystemExit as error:
+        raise QualityGateError("LLVM export did not contain usable Sources coverage") from error
+    if coverage_source_digest(root) != coverage["sourceDigest"]:
+        raise QualityGateError("build or test inputs changed while exporting coverage")
+    coverage.update({
+        "status": "passed", "coverageJSON": str(coverage_path),
+        "coverageJSONSHA256": file_digest(coverage_path),
+    })
 
-        profiles = sorted(profile_directory.glob("*.profraw"))
-        merged_profile = profile_directory / "merged.profdata"
-        xcrun = environment.get("XCRUN_BIN", "xcrun")
-        subprocess.run(
-            [
-                xcrun,
-                "llvm-profdata",
-                "merge",
-                "-sparse",
-                *map(str, profiles),
-                "-o",
-                str(merged_profile),
-            ],
-            cwd=root,
-            env=environment,
-            check=True,
-        )
-        coverage_path = scratch_path / "isolated-codecov.json"
-        with coverage_path.open("w", encoding="utf-8") as coverage_file:
-            subprocess.run(
-                [
-                    xcrun,
-                    "llvm-cov",
-                    "export",
-                    f"-instr-profile={merged_profile}",
-                    str(test_binary),
-                ],
-                cwd=root,
-                env=environment,
-                stdout=coverage_file,
-                check=True,
+
+def coverage_from_test_result(
+    root: Path, path: Path, *, configuration: str = "debug"
+) -> tuple[Path, Path, dict[str, object]]:
+    """Reuse only a complete, matching run; never silently rerun missing tests."""
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        coverage = result.get("coverage")
+        shards = result.get("shards")
+        if (
+            result.get("schemaVersion") != 1
+            or result.get("status") != "passed" or result.get("returnCode") != 0
+            or not isinstance(coverage, dict) or coverage.get("schemaVersion") != 1
+            or coverage.get("enabled") is not True or coverage.get("status") != "passed"
+            or not isinstance(coverage.get("runID"), str) or not coverage["runID"]
+            or not isinstance(shards, list) or not shards
+            or any(not isinstance(shard, dict) or shard.get("status") != "passed" for shard in shards)
+            or coverage.get("collectedShardCount") != len(shards)
+            or not all(type(shard.get("coverageProfileCount")) is int
+                       and shard["coverageProfileCount"] > 0 for shard in shards)
+            or coverage.get("profileCount") != sum(shard["coverageProfileCount"] for shard in shards)
+        ):
+            raise QualityGateError("test result lacks complete successful per-shard coverage")
+        if configuration not in {"debug", "release"}:
+            raise QualityGateError("SWIFT_TEST_CONFIGURATION must be debug or release")
+        if (
+            result.get("swiftTestConfiguration") != configuration
+            or coverage.get("configuration") != configuration
+        ):
+            raise QualityGateError(
+                f"test result and coverage configuration must both match requested {configuration}"
             )
-        build_description = test_binary.parents[3] / "description.json"
-        if not build_description.is_file():
-            fail(f"SwiftPM build description is missing: {build_description}")
-        shutil.rmtree(profile_directory)
-        return coverage_path, build_description
-    except FileNotFoundError:
-        print(
-            "swift coverage gate [environment:tool-unavailable]: required Swift/LLVM "
-            "tooling was not found; no network install was attempted",
-            file=sys.stderr,
+        if coverage.get("workspaceRoot") != str(root.resolve()):
+            raise QualityGateError("coverage was measured in a different workspace")
+        if coverage.get("sourceDigest") != coverage_source_digest(root):
+            raise QualityGateError("coverage build/test inputs no longer match the workspace")
+        artifacts = []
+        for key in ("coverageJSON", "swiftBuildDescription"):
+            raw = coverage.get(key)
+            if not isinstance(raw, str) or not raw:
+                raise QualityGateError(f"test result is missing {key}")
+            artifact = Path(raw).resolve()
+            if not artifact.is_relative_to(path.resolve().parent):
+                raise QualityGateError(f"{key} is outside the test result directory")
+            if file_digest(artifact) != coverage.get(key + "SHA256"):
+                raise QualityGateError(f"{key} has changed since the test run")
+            artifacts.append(artifact)
+        return artifacts[0], artifacts[1], coverage
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
+        raise QualityGateError(f"cannot reuse test coverage: {error}") from error
+
+
+def run_coverage(
+    root: Path, *, configuration: str = "debug"
+) -> tuple[Path, Path, dict[str, object]]:
+    """Collect once through the authoritative complete-test runner, then validate."""
+    if configuration not in {"debug", "release"}:
+        raise QualityGateError("SWIFT_TEST_CONFIGURATION must be debug or release")
+    environment = os.environ.copy()
+    environment["SWIFT_TEST_CONFIGURATION"] = configuration
+    environment["SWIFT_TEST_ENABLE_COVERAGE"] = "1"
+    print("swift coverage gate: collecting coverage through the complete test runner", flush=True)
+    try:
+        subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("run_swift_test_process.py")),
+             "--root", str(root)],
+            cwd=root, env=environment, check=True,
         )
-        raise SystemExit(69)
+    except OSError as error:
+        raise QualityGateError(f"cannot start the complete test runner: {error}") from error
     except subprocess.CalledProcessError as error:
-        fail(f"coverage command failed with status {error.returncode}")
+        raise QualityGateError(
+            f"complete test runner failed with status {error.returncode}"
+        ) from error
+    return coverage_from_test_result(
+        root, root / ".build/swift-test-shards/result.json", configuration=configuration
+    )
 
 
 def main() -> int:
@@ -625,12 +473,18 @@ def main() -> int:
         help="SwiftPM description.json paired with --coverage-json; proves declaration-only files were compiled",
     )
     parser.add_argument(
+        "--test-result", type=Path,
+        default=os.environ.get("SWIFT_COVERAGE_TEST_RESULT"),
+        help="reuse a successful instrumented sharded test run, without building or running tests",
+    )
+    parser.add_argument(
         "--diff-base",
         help="offline git commit/ref used for changed-line checks (defaults to QUALITY_DIFF_BASE, GITHUB_BASE_REF, then HEAD)",
     )
     parser.add_argument("--result-json", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
+    reused_run: dict[str, object] | None = None
     try:
         baseline_payload = load_quality_baseline(args.baseline)
         source_targets = target_directories(root, "Sources")
@@ -639,14 +493,34 @@ def main() -> int:
         validate_target_mapping(
             target_minimums, source_targets, "sourceLineCoveragePercentMinimumByTarget"
         )
+        require_base = os.environ.get("SWIFT_COVERAGE_REQUIRE_DIFF_BASE", "0").strip().lower()
+        if require_base not in {"0", "1", "false", "true", "no", "yes", "off", "on"}:
+            raise QualityGateError("SWIFT_COVERAGE_REQUIRE_DIFF_BASE must be a boolean value")
+        explicit_base = args.diff_base or os.environ.get("QUALITY_DIFF_BASE")
+        if require_base in {"1", "true", "yes", "on"} and not explicit_base:
+            raise QualityGateError("coverage requires an explicit --diff-base or QUALITY_DIFF_BASE")
         diff_base = resolve_diff_base(root, args.diff_base)
+        tested_commit = resolve_diff_base(root, "HEAD").resolved
+        if require_base in {"1", "true", "yes", "on"} and diff_base.resolved == tested_commit:
+            raise QualityGateError("coverage comparison base must not be the tested HEAD commit")
         changed = changed_lines(root, diff_base.resolved)
     except QualityGateError as error:
         fail(str(error))
     minimum = float(baseline_payload["sourceLineCoveragePercentMinimum"])
     changed_minimum = float(baseline_payload["changedExecutableSourceLineCoveragePercentMinimum"])
 
-    if args.coverage_json:
+    configuration = os.environ.get("SWIFT_TEST_CONFIGURATION", "debug")
+    if not args.coverage_json and configuration not in {"debug", "release"}:
+        fail("SWIFT_TEST_CONFIGURATION must be debug or release")
+    if args.test_result:
+        if args.coverage_json or args.swift_build_description:
+            fail("--test-result cannot be combined with raw coverage/build-description inputs")
+        try:
+            coverage_path, build_description_path, reused_run = coverage_from_test_result(
+                root, args.test_result.resolve(), configuration=configuration)
+        except QualityGateError as error:
+            fail(str(error))
+    elif args.coverage_json:
         coverage_path = args.coverage_json.resolve()
         build_description_path = (
             args.swift_build_description.resolve()
@@ -656,15 +530,25 @@ def main() -> int:
     else:
         if args.swift_build_description:
             fail("--swift-build-description is only valid with --coverage-json")
-        coverage_path, build_description_path = run_coverage(
-            root,
-            Path(
-                os.environ.get(
-                    "SWIFT_COVERAGE_SCRATCH_PATH",
-                    str(root / ".build" / "coverage"),
+        if "SWIFT_COVERAGE_SCRATCH_PATH" in os.environ:
+            print(
+                "swift coverage gate: SWIFT_COVERAGE_SCRATCH_PATH is deprecated and ignored; "
+                "the complete test runner writes .build/swift-test-shards",
+                file=sys.stderr,
+            )
+        try:
+            coverage_path, build_description_path, reused_run = coverage_from_test_result(
+                root, root / ".build/swift-test-shards/result.json", configuration=configuration
+            )
+            print("swift coverage gate: reusing the completed instrumented test run", flush=True)
+        except QualityGateError as error:
+            print(f"swift coverage gate: existing test coverage is not reusable: {error}", flush=True)
+            try:
+                coverage_path, build_description_path, _collected_run = run_coverage(
+                    root, configuration=configuration
                 )
-            ),
-        )
+            except QualityGateError as error:
+                fail(str(error))
     compiled_source_paths = (
         compiled_source_paths_from_build_description(build_description_path, root)
         if build_description_path is not None
@@ -750,7 +634,11 @@ def main() -> int:
         },
         "diffBase": diff_base.resolved,
         "requestedDiffBase": diff_base.requested,
+        "diffBaseSource": diff_base.source,
+        "testedCommit": tested_commit,
         "usedAllZeroDiffBaseFallback": diff_base.used_all_zero_fallback,
+        "coverageMode": "reused-test-run" if reused_run else "provided-json" if args.coverage_json else "standalone",
+        "reusedTestRunID": reused_run["runID"] if reused_run else None,
         "coverageJSON": str(coverage_path),
         "swiftBuildDescription": (
             str(build_description_path) if build_description_path is not None else None

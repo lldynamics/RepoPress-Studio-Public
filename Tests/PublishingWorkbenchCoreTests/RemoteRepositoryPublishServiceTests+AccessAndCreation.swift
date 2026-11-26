@@ -52,6 +52,239 @@ final class RemoteRepositoryPublishServiceAccessAndCreationTests:
     XCTAssertTrue(check.message.contains("PR 创建权限需在实际创建时验证"))
   }
 
+  func testAccessEvidenceDoesNotRetainCredentialReflectedByEitherProvider() async throws {
+    let credential = ["fixture", UUID().uuidString].joined(separator: "-")
+    for provider in [RepositoryProvider.github, .gitlab] {
+      let key = provider == .github ? "full_name" : "path_with_namespace"
+      let data = try JSONSerialization.data(withJSONObject: [
+        key: "owner/\(credential)", "default_branch": "branch/\(credential)",
+        "permissions": ["push": true],
+      ])
+      let transport = SequencedRemoteRepositoryTransport(responses: [
+        RemoteRepositoryTransportResponse(
+          statusCode: 200, data: data,
+          headers: ["X-OAuth-Scopes": "repo, \(credential)", "X-Accepted-OAuth-Scopes": credential])
+      ])
+      var profile = provider == .github ? githubProfileForDeletion() : gitLabProfileForDeletion()
+      profile.repositoryProvider = provider
+      let check = try await RemoteRepositoryPublishService(transport: transport)
+        .checkAccess(profile: profile, token: credential)
+      let encoded = String(decoding: try JSONEncoder().encode(check), as: UTF8.self)
+      XCTAssertFalse(encoded.contains(credential))
+      if provider == .github {
+        XCTAssertEqual(check.tokenScopeSummary, CoreL10n.format("GitHub OAuth scopes: %@.", "repo"))
+      }
+    }
+  }
+
+  func testEncodedCredentialReflectionsDoNotReachAccessEvidenceOrPersistedCaches() async throws {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "EncodedAccessEvidence")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profiles: [SiteProfile] = []
+    var checks: [UUID: RemoteRepositoryAccessCheck] = [:]
+    var allReflectedForms = Set<String>()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    // "abc" covers short opaque tokens; the second fixture distinguishes the
+    // standard and URL-safe Base64 alphabets and includes removable padding.
+    for credential in ["abc", ">>>??"] {
+      let bytes = Array(credential.utf8)
+      let percentUppercase = bytes.map { String(format: "%%%02X", $0) }.joined()
+      let percentLowercase = bytes.map { String(format: "%%%02x", $0) }.joined()
+      let partialPercent = bytes.enumerated().map { index, byte in
+        index.isMultiple(of: 2) ? String(format: "%%%02X", byte) : String(UnicodeScalar(byte))
+      }.joined()
+      let base64 = Data(bytes).base64EncodedString()
+      let base64URL = base64.replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+      let nestedPercent = percentUppercase.replacingOccurrences(of: "%", with: "%25")
+      let percentWrappedBase64 = base64.utf8.map { String(format: "%%%02X", $0) }.joined()
+      let percentWrappedBase64URL = base64URL.utf8.map { String(format: "%%%02X", $0) }.joined()
+      let reflectedForms = Set([
+        credential, percentUppercase, percentLowercase, partialPercent, nestedPercent,
+        base64, base64.replacingOccurrences(of: "=", with: ""),
+        base64URL, base64URL.replacingOccurrences(of: "=", with: ""),
+        percentWrappedBase64, percentWrappedBase64URL,
+      ])
+      allReflectedForms.formUnion(reflectedForms)
+      for provider in [RepositoryProvider.github, .gitlab] {
+        for form in reflectedForms.sorted() {
+          // Exercise each representation independently. Malformed neighboring
+          // escapes must not disable detection of valid embedded encodings.
+          let reflectedText = "%ZZ/" + form + "/%"
+          let key = provider == .github ? "full_name" : "path_with_namespace"
+          let permissions: [String: Any] =
+            provider == .github
+            ? ["push": true] : ["project_access": ["access_level": 30]]
+          let data = try JSONSerialization.data(withJSONObject: [
+            key: "owner/\(reflectedText)", "default_branch": "branch/\(reflectedText)",
+            "permissions": permissions,
+          ])
+          let transport = SequencedRemoteRepositoryTransport(responses: [
+            RemoteRepositoryTransportResponse(
+              statusCode: 200, data: data,
+              headers: [
+                "X-OAuth-Scopes": "repo, \(reflectedText)",
+                "X-Accepted-OAuth-Scopes": reflectedText,
+              ])
+          ])
+          var profile =
+            provider == .github ? githubProfileForDeletion() : gitLabProfileForDeletion()
+          profile.id = UUID()
+          var check = try await RemoteRepositoryPublishService(transport: transport)
+            .checkAccess(profile: profile, token: credential)
+          // Native workspace dates preserve whole seconds. Use an exact fixture
+          // so round-trip equality tests evidence rather than date precision.
+          check.checkedAt = Date(timeIntervalSince1970: 1_700_000_000)
+          XCTAssertTrue(check.canRead)
+          XCTAssertTrue(check.canWrite)
+          let context = "provider=\(provider), reflection=\(form)"
+          XCTAssertFalse(check.repositoryName.contains(form), context)
+          XCTAssertFalse(check.defaultBranch?.contains(form) ?? false, context)
+          XCTAssertNil(try encoder.encode(check).range(of: Data(form.utf8)), context)
+          profiles.append(profile)
+          checks[profile.id] = check
+        }
+      }
+    }
+    // Persist all cases together once, then prove that both actual cache
+    // representations retain the sanitized evidence across the disk round trip.
+    let activeProfile = try XCTUnwrap(profiles.first)
+    let activeCheck = try XCTUnwrap(checks[activeProfile.id])
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json"))
+    _ = try persistence.save(
+      WorkbenchSnapshot(
+        profiles: profiles, activeProfileID: activeProfile.id, drafts: [], releaseRecords: [],
+        remoteRepositoryAccessCheck: activeCheck, remoteRepositoryAccessCheckByProfileID: checks))
+    let persistedBytes = try Data(contentsOf: persistence.fileURL)
+    let restored = try XCTUnwrap(persistence.load())
+    XCTAssertEqual(restored.remoteRepositoryAccessCheck, activeCheck)
+    XCTAssertEqual(restored.remoteRepositoryAccessCheckByProfileID, checks)
+    for form in allReflectedForms.sorted() {
+      XCTAssertNil(persistedBytes.range(of: Data(form.utf8)), "Persisted reflection: \(form)")
+    }
+  }
+
+  func testCredentialSanitizationPreservesLegitimateProviderMetadataAndPermissions() async throws {
+    // Preserve the original diagnostic spelling: safe percent sequences need
+    // not become decoded Unicode or control characters during credential checks.
+    let legitimateBranches = [
+      "release/%ZZ-reviewed", "release/%61-other", "release/版本-😀",
+      "release/%E7%89%88%E6%9C%AC-reviewed", "release/%00%0A%0D-reviewed",
+    ]
+    for provider in [RepositoryProvider.github, .gitlab] {
+      for branch in legitimateBranches {
+        let key = provider == .github ? "full_name" : "path_with_namespace"
+        let permissions: [String: Any] =
+          provider == .github
+          ? ["push": true, "maintain": false, "admin": false]
+          : ["project_access": ["access_level": 30]]
+        let data = try JSONSerialization.data(withJSONObject: [
+          key: "owner/ordinary-site", "default_branch": branch,
+          "permissions": permissions,
+        ])
+        let transport = SequencedRemoteRepositoryTransport(responses: [
+          RemoteRepositoryTransportResponse(
+            statusCode: 200, data: data,
+            headers: ["X-OAuth-Scopes": "repo, workflow", "X-Accepted-OAuth-Scopes": "repo"])
+        ])
+        let profile = provider == .github ? githubProfileForDeletion() : gitLabProfileForDeletion()
+        let check = try await RemoteRepositoryPublishService(transport: transport)
+          .checkAccess(profile: profile, token: "abc")
+        XCTAssertEqual(check.repositoryName, "owner/ordinary-site")
+        XCTAssertEqual(check.defaultBranch, branch)
+        XCTAssertEqual(check.targetBranch, "main")
+        XCTAssertTrue(check.canRead)
+        XCTAssertTrue(check.canWrite)
+        if provider == .github {
+          XCTAssertEqual(
+            check.permissionSummary,
+            CoreL10n.format(
+              "GitHub repository permissions: push=%@, maintain=%@, admin=%@; active=%@.",
+              "true", "false", "false", "push"))
+          XCTAssertEqual(
+            check.tokenScopeSummary,
+            CoreL10n.format("GitHub OAuth scopes: %@; accepted: %@.", "repo, workflow", "repo"))
+        } else {
+          XCTAssertEqual(
+            check.permissionSummary,
+            CoreL10n.format(
+              "GitLab access level: project=%@ (%@), group=%@ (%@), effective=%@ (%@).",
+              "30", "Developer", "0", "No access", "30", "Developer"))
+          XCTAssertNil(check.tokenScopeSummary)
+        }
+      }
+    }
+  }
+
+  func testConfiguredRepositoryIdentitySurvivesEncodedCredentialCollisionWithoutTrustingMismatch()
+    async throws
+  {
+    for provider in [RepositoryProvider.github, .gitlab] {
+      for repositoryName in ["YWJj", "%61%62%63"] {
+        var profile = provider == .github ? githubProfileForDeletion() : gitLabProfileForDeletion()
+        profile.repoOwner = "owner"
+        profile.repoName = repositoryName
+        let mismatchingRepository = "owner/unconfigured-\(repositoryName)"
+        let key = provider == .github ? "full_name" : "path_with_namespace"
+        let permissions: [String: Any] =
+          provider == .github
+          ? ["push": true] : ["project_access": ["access_level": 30]]
+        let responses = try [profile.repositoryDisplayName, mismatchingRepository].map { identity in
+          RemoteRepositoryTransportResponse(
+            statusCode: 200,
+            data: try JSONSerialization.data(withJSONObject: [
+              key: identity, "default_branch": "main", "permissions": permissions,
+            ]), headers: [:])
+        }
+        let transport = SequencedRemoteRepositoryTransport(responses: responses)
+        let service = RemoteRepositoryPublishService(transport: transport)
+        let matchingCheck = try await service.checkAccess(profile: profile, token: "abc")
+        // Publish and preview consumers compare this identity with the configured
+        // profile. A coincidental encoding must not disable a matching repository.
+        XCTAssertEqual(matchingCheck.repositoryName, profile.repositoryDisplayName)
+        XCTAssertTrue(matchingCheck.canWrite)
+        let mismatchingCheck = try await service.checkAccess(profile: profile, token: "abc")
+        // A configured identity cannot authorize substituting it for a different
+        // remote identity that reflects an encoded credential.
+        XCTAssertNotEqual(mismatchingCheck.repositoryName, profile.repositoryDisplayName)
+        XCTAssertNotEqual(mismatchingCheck.repositoryName, mismatchingRepository)
+        XCTAssertFalse(mismatchingCheck.repositoryName.contains(repositoryName))
+        XCTAssertFalse(mismatchingCheck.repositoryName.contains("abc"))
+      }
+    }
+  }
+
+  func testGitLabNumericPermissionEvidenceCannotRetainOpaqueCredential() async throws {
+    let opaqueValue = 1_234_567_890
+    let credential = String(opaqueValue)
+    let data = try JSONSerialization.data(withJSONObject: [
+      "path_with_namespace": "group/site", "default_branch": "main",
+      "permissions": ["project_access": ["access_level": opaqueValue]],
+    ])
+    let transport = SequencedRemoteRepositoryTransport(responses: [
+      RemoteRepositoryTransportResponse(statusCode: 200, data: data, headers: [:])
+    ])
+    let check = try await RemoteRepositoryPublishService(transport: transport)
+      .checkAccess(profile: gitLabProfileForDeletion(), token: credential)
+    XCTAssertTrue(check.canWrite)
+    XCTAssertFalse(
+      String(decoding: try JSONEncoder().encode(check), as: UTF8.self).contains(credential))
+  }
+
+  func testScopeHeaderDropsFreeTextAndUnknownValuesWithoutChangingWriteEvidence() async throws {
+    let transport = SequencedRemoteRepositoryTransport(responses: [
+      response(
+        json: #"{"full_name":"owner/site","default_branch":"main","permissions":{"push":true}}"#,
+        headers: ["X-OAuth-Scopes": "repo, arbitrary-secret, workflow, repo, workflow\\nInjected"])
+    ])
+    let check = try await RemoteRepositoryPublishService(transport: transport)
+      .checkAccess(profile: githubProfileForDeletion(), token: "fixture")
+    XCTAssertEqual(
+      check.tokenScopeSummary, CoreL10n.format("GitHub OAuth scopes: %@.", "repo, workflow"))
+    XCTAssertTrue(check.canWrite)
+  }
+
   func testAccessCheckReportsNormalizedGitLabAPIBaseURL() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(

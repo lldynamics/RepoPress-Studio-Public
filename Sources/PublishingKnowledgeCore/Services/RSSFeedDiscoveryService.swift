@@ -95,9 +95,14 @@ public struct RSSFeedDiscoveryService: Sendable {
       let attributes = attributes(in: match)
       let rel = attributes["rel"]?.lowercased().split(whereSeparator: { $0.isWhitespace }) ?? []
       let type = attributes["type"]?.lowercased() ?? ""
+      let isJSONFeed =
+        type == "application/feed+json"
+        || (type == "application/json"
+          && ((attributes["href"]?.lowercased().contains("feed") ?? false)
+            || (attributes["title"]?.lowercased().contains("feed") ?? false)))
       guard rel.contains("alternate"),
         type.contains("rss") || type.contains("atom") || type.contains("feed")
-          || type == "application/xml"
+          || type == "application/xml" || isJSONFeed
       else { continue }
       append(attributes["href"])
     }

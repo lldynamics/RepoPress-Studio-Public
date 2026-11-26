@@ -25,6 +25,8 @@ extension WritingDraftColumn {
           draftListEmptyState
         } else if isFolderDisplayMode {
           folderDraftListContent
+        } else if effectiveDisplayMode == .publicationDate {
+          publicationDateSectionedDraftListContent
         } else if sortOrder == .updatedNewest || sortOrder == .updatedOldest {
           recencySectionedDraftListContent
         } else {
@@ -47,6 +49,114 @@ extension WritingDraftColumn {
     .listStyle(.sidebar)
     .scrollContentBackground(.hidden)
     .background(Color.clear)
+  }
+
+  private var publicationDateProjection: WritingDraftPublicationDateProjection {
+    publicationDateProjection(for: filteredDrafts)
+  }
+
+  private func publicationDateProjection(for drafts: [ArticleDraft])
+    -> WritingDraftPublicationDateProjection
+  {
+    let service = WritingCalendarService()
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.locale = locale
+    return WritingDraftPublicationDateProjection(
+      filteredDrafts: drafts, calendar: calendar, locale: locale,
+      publicationDate: { draft in
+        guard !store.privateContentDisplay(for: draft).isMasked else { return nil }
+        return service.publicationDate(for: draft, profile: store.profile(for: draft))
+      }
+    )
+  }
+
+  /// Searches reveal results transiently. Programmatic selection also loads
+  /// the selected row before opening its ancestors, including later pages.
+  func synchronizePublicationDateExpansionState(
+    reset: Bool = false, revealSelection: Bool = false
+  ) {
+    if reset { hasInitializedPublicationDateExpansion = false }
+    guard effectiveDisplayMode == .publicationDate else { return }
+    let projection = publicationDateProjection
+    let universeProjection = publicationDateProjection(for: visibleDraftSnapshot)
+    if !hasInitializedPublicationDateExpansion {
+      publicationDateExpansionState = WritingDraftFolderExpansionState(
+        initiallyExpandedFolderIDs: universeProjection.roots.filter { $0.kind == .year }.map(\.id)
+      )
+      hasInitializedPublicationDateExpansion = true
+    } else {
+      // Filtering must not erase user choices for temporarily hidden years.
+      publicationDateExpansionState.reconcile(validFolderIDs: universeProjection.allNodeIDs)
+    }
+    publicationDateExpansionState.clearTransientReveal()
+    if !debouncedSearchText.isEmpty {
+      publicationDateExpansionState.revealSearchResultAncestors(projection.allNodeIDs)
+    }
+    guard revealSelection, let selectedDraftID,
+      let ancestors = projection.ancestorsByDraftID[selectedDraftID],
+      let selectedIndex = draftListCache.filteredDraftIDs.firstIndex(of: selectedDraftID)
+    else { return }
+    if selectedIndex >= draftListLimit {
+      draftListLimit = selectedIndex + 1
+      refreshVisibleRowPresentations()
+    }
+    publicationDateExpansionState.revealAncestorsForSelection(ancestors)
+  }
+
+  @ViewBuilder
+  private var publicationDateSectionedDraftListContent: some View {
+    let entries = publicationDateProjection.entries(
+      loadedDraftIDs: Set(paginatedDrafts.map(\.id)),
+      expandedNodeIDs: publicationDateExpansionState.expandedFolderIDs
+    )
+    ForEach(entries) { entry in
+      if let node = entry.node {
+        publicationDateHeaderRow(node, depth: entry.depth)
+      } else if let row = entry.row {
+        draftRow(row.draft)
+          .padding(.leading, CGFloat(entry.depth) * 14)
+          .onAppear {
+            maybeLoadMoreDraftsIfNeeded(
+              currentIndex: row.index, visibleCount: paginatedDrafts.count
+            )
+          }
+      }
+    }
+    if paginatedDrafts.count < filteredDraftCount {
+      loadMoreDraftsButton
+    }
+  }
+
+  private func publicationDateHeaderRow(
+    _ node: WritingDraftPublicationDateProjection.Node, depth: Int
+  ) -> some View {
+    let isExpanded = publicationDateExpansionState.isExpanded(node.id)
+    let groupTotalText = node.totalDraftCount.formatted(.number.locale(locale))
+    return Button {
+      publicationDateExpansionState.toggle(node.id)
+    } label: {
+      HStack(spacing: 7) {
+        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+          .frame(width: 12)
+        Text(node.title)
+        Text("（\(groupTotalText) 篇）")
+          .monospacedDigit()
+        Spacer(minLength: 6)
+      }
+      .font(.workbenchMetadata.weight(.semibold))
+      .foregroundStyle(.workbenchSecondary)
+      .padding(.leading, CGFloat(depth) * 14)
+      .padding(.horizontal, WorkbenchSpacing.tight)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .listRowInsets(listRowInsets)
+    .listRowSeparator(.hidden)
+    .listRowBackground(Color.clear)
+    .accessibilityLabel(String(localized: "\(node.title)，\(groupTotalText) 篇文章"))
+    .accessibilityValue(isExpanded ? String(localized: "已展开") : String(localized: "已折叠"))
+    .accessibilityIdentifier("writing-draft-date-\(node.id)")
   }
 
   /// When ordered by update time, "今天 / 本周 / 更早" headers make long lists
@@ -137,7 +247,7 @@ extension WritingDraftColumn {
       .padding(.vertical, WorkbenchSpacing.tight)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .listRowInsets(listRowInsets)
     .listRowSeparator(.hidden)
     .listRowBackground(Color.clear)
@@ -211,6 +321,7 @@ extension WritingDraftColumn {
         applyDraftFilterDebounce()
         refreshDraftListLoadingState()
         refreshDraftCountsWithoutFiltering()
+        synchronizePublicationDateExpansionState(revealSelection: true)
       }
       .onChange(of: searchText) { _, _ in
         scheduleDraftFilterDebounce()
@@ -227,11 +338,15 @@ extension WritingDraftColumn {
     draftListWithInputEvents
       .onChange(of: debouncedSearchText) { _, _ in
         handleDraftListFilterChange()
+        synchronizePublicationDateExpansionState()
       }
       .onChange(of: debouncedFilter) { _, _ in
         handleDraftListFilterChange()
       }
       .onChange(of: draftListState.taskQueueStateVersion) { _, _ in
+        handleDraftListStoreUpdate()
+      }
+      .onChange(of: draftListState.articleStatusRevision) { _, _ in
         handleDraftListStoreUpdate()
       }
       .onChange(of: draftListState.repositoryReport) { _, _ in
@@ -242,13 +357,19 @@ extension WritingDraftColumn {
       }
       .onChange(of: draftListState.contentScope) { _, _ in
         applyDraftFilterDebounce()
+        synchronizePublicationDateExpansionState(reset: true, revealSelection: true)
       }
       .onChange(of: displayModeRawValue) { _, _ in
         synchronizeFolderExpansionState()
+        synchronizePublicationDateExpansionState(revealSelection: true)
       }
       .onChange(of: selectedDraftID) { _, _ in
         revealSelectedDraftIfNeeded()
         synchronizeDraftSelectionFromWindow()
+        synchronizePublicationDateExpansionState(revealSelection: true)
+      }
+      .onChange(of: draftListCache.filteredDraftIDs) { _, _ in
+        synchronizePublicationDateExpansionState()
       }
       .onChange(of: filteredDraftCount) { _, newCount in
         handleFilteredDraftCountChange(newCount)
@@ -280,7 +401,7 @@ extension WritingDraftColumn {
       .padding(.horizontal, WorkbenchSpacing.tight)
       .padding(.vertical, WorkbenchSpacing.icon)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .listRowInsets(listRowInsets)
     .listRowSeparator(.hidden)
     .listRowBackground(Color.clear)
@@ -337,6 +458,46 @@ extension WritingDraftColumn {
       Label("编辑文章", systemImage: "square.and.pencil")
     }
 
+    if let session = workspaceWindowSession {
+      Button {
+        session.openDraftInTab(draft.id, pinned: false) { section, activeID in
+          store.selectSection(section)
+          _ = store.activateDraftSelectionContext(activeID)
+        }
+      } label: {
+        Label("在新标签页打开", systemImage: "plus.square.on.square")
+      }
+
+      Button {
+        let isCurrentlyPinned = session.writingTabsState.isPinned(draft.id)
+        if isCurrentlyPinned {
+          session.writingTabsState.togglePin(draft.id)
+        } else {
+          session.openDraftInTab(draft.id, pinned: true) { section, activeID in
+            store.selectSection(section)
+            _ = store.activateDraftSelectionContext(activeID)
+          }
+        }
+      } label: {
+        let isPinned = session.writingTabsState.isPinned(draft.id)
+        Label(
+          isPinned ? "取消固定标签页" : "固定到标签栏",
+          systemImage: isPinned ? "pin.slash" : "pin"
+        )
+      }
+
+      if session.writingTabsState.primaryDraftID != draft.id {
+        Button {
+          session.openDraftInSplitComparison(draft.id) { section, activeID in
+            store.selectSection(section)
+            _ = store.activateDraftSelectionContext(activeID)
+          }
+        } label: {
+          Label("在右侧并排对照", systemImage: "rectangle.split.2x1")
+        }
+      }
+    }
+
     Button {
       openWindow(id: "content-popout", value: PopOutWindowTarget.draft(draft.id))
     } label: {
@@ -374,7 +535,8 @@ extension WritingDraftColumn {
     Divider()
 
     if !actionDraft.isGeneralDraft,
-       actionDraft.repositoryPath?.trimmedForPublishing.nilIfEmpty != nil {
+      actionDraft.repositoryPath?.trimmedForPublishing.nilIfEmpty != nil
+    {
       Button(role: .destructive) {
         guard let currentDraft = liveDraft(for: actionDraft) else { return }
         requestUnpublish(currentDraft)

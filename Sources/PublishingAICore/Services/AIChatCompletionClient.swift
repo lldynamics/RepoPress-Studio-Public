@@ -71,9 +71,8 @@ public struct AIChatCompletionClient: Sendable {
   let transport: AIChatTransport?
   let encoder: SerializedJSONEncoder
   let decoder: SerializedJSONDecoder
-  let networkRecoveryPolicy: AIChatNetworkRecoveryPolicy
-  let codexAppServerChatService: any CodexAppServerChatServing
-  let codexAppServerRequestAuthorizer: (any CodexAppServerRequestAuthorizing)?
+  let modelDiscoveryService: AIModelDiscoveryService
+  var networkRecoveryPolicy: AIChatNetworkRecoveryPolicy
   private let transportCache: AIChatTransportCache
   var nonStreamingRequestAuthorization: (@Sendable () async throws -> Void)?
   package var streamingRequestCancellation: AIChatStreamingRequestCancellation?
@@ -95,7 +94,7 @@ public struct AIChatCompletionClient: Sendable {
   }
 
   /// Request-scoped authorization is repeated at each actual non-streaming
-  /// transport attempt, including retries and the app-server backend.
+  /// transport attempt, including retries.
   package func authorizingNonStreamingRequests(
     _ authorization: @escaping @Sendable () async throws -> Void
   ) -> AIChatCompletionClient {
@@ -125,8 +124,7 @@ public struct AIChatCompletionClient: Sendable {
     encoder: JSONEncoder = JSONEncoder(),
     decoder: JSONDecoder = JSONDecoder(),
     networkRecoveryPolicy: AIChatNetworkRecoveryPolicy = .default,
-    codexAppServerChatService: (any CodexAppServerChatServing)? = nil,
-    codexAppServerRequestAuthorizer: (any CodexAppServerRequestAuthorizing)? = nil
+    modelDiscoveryService: AIModelDiscoveryService = AIModelDiscoveryService()
   ) {
     // Do not allocate an idle URLSession here. A default transport is created
     // only for a request, after its profile proxy has been strictly validated.
@@ -134,48 +132,44 @@ public struct AIChatCompletionClient: Sendable {
     encoder.outputFormatting.insert(.sortedKeys)
     self.encoder = SerializedJSONEncoder(encoder)
     self.decoder = SerializedJSONDecoder(decoder)
+    self.modelDiscoveryService = modelDiscoveryService
     self.networkRecoveryPolicy = networkRecoveryPolicy
-    self.codexAppServerChatService = codexAppServerChatService ?? CodexAppServerClient.shared
-    self.codexAppServerRequestAuthorizer = codexAppServerRequestAuthorizer
     self.transportCache = AIChatTransportCache()
   }
 
-  /// Rebinds only the Codex account authorization dependency while preserving
-  /// the caller's transport, codecs, retry policy, and app-server service.
-  /// WorkbenchAIStore uses this to inject its existing consent store.
-  package func withCodexAppServerRequestAuthorizer(
-    _ authorizer: (any CodexAppServerRequestAuthorizing)?
-  ) -> AIChatCompletionClient {
-    var copy = AIChatCompletionClient(
-      transport: transport,
-      encoder: encoder,
-      decoder: decoder,
-      networkRecoveryPolicy: networkRecoveryPolicy,
-      codexAppServerChatService: codexAppServerChatService,
-      codexAppServerRequestAuthorizer: authorizer
+  public func stream(
+    request completionRequest: AIChatCompletionRequest,
+    config: AIProviderConfig,
+    apiKey: String?,
+    purpose: AIProviderRequestPurpose = .interactiveChat
+  ) async throws -> AsyncThrowingStream<AIChatStreamUpdate, Error> {
+    // Reject an insecure credential URL before checking streaming capabilities.
+    _ = try validatedRequestURL(config: config, apiKey: apiKey)
+    let modelBudget = await modelDiscoveryService.cachedBudgetSnapshot(for: config, apiKey: apiKey)
+    let prepared = try prepareRequest(
+      completionRequest,
+      config: config,
+      purpose: purpose,
+      mode: .streaming,
+      modelBudget: modelBudget
     )
-    copy.nonStreamingRequestAuthorization = nonStreamingRequestAuthorization
-    copy.requestValidationDate = requestValidationDate
-    copy.streamingRequestAuthorization = streamingRequestAuthorization
-    copy.streamingRequestCancellation = streamingRequestCancellation
+    return try await streamPrepared(prepared, config: config, apiKey: apiKey)
+  }
+
+  /// Keep pre-content retry policy while preventing checkpoint continuation.
+  package func disablingPartialTextRecovery() -> AIChatCompletionClient {
+    var copy = self
+    copy.networkRecoveryPolicy.partialTextRecovery = .disabled
     return copy
   }
 
-  private init(
-    transport: AIChatTransport?,
-    encoder: SerializedJSONEncoder,
-    decoder: SerializedJSONDecoder,
-    networkRecoveryPolicy: AIChatNetworkRecoveryPolicy,
-    codexAppServerChatService: any CodexAppServerChatServing,
-    codexAppServerRequestAuthorizer: (any CodexAppServerRequestAuthorizing)?
-  ) {
-    self.transport = transport
-    self.encoder = encoder
-    self.decoder = decoder
-    self.networkRecoveryPolicy = networkRecoveryPolicy
-    self.codexAppServerChatService = codexAppServerChatService
-    self.codexAppServerRequestAuthorizer = codexAppServerRequestAuthorizer
-    self.transportCache = AIChatTransportCache()
+  /// A session with its own explicit request budget must never replay a transmission.
+  package func disablingAutomaticRecovery() -> AIChatCompletionClient {
+    var copy = disablingPartialTextRecovery()
+    copy.networkRecoveryPolicy.maximumAutomaticRetryCount = 0
+    copy.networkRecoveryPolicy.automaticReplay = .never
+    copy.networkRecoveryPolicy.nonInteractiveAutomaticReplay = .never
+    return copy
   }
 
   /// Returns the caller-provided transport unchanged, or creates one bound to
@@ -203,5 +197,31 @@ public struct AIChatCompletionClient: Sendable {
     } catch {
       throw AIChatCompletionClientError.invalidProxyURL
     }
+  }
+
+  func shouldAutomaticallyRetry(
+    _ error: AIChatCompletionClientError,
+    completedRetryCount: Int
+  ) -> Bool {
+    guard completedRetryCount < networkRecoveryPolicy.maximumAutomaticRetryCount,
+      error.isAutomaticallyRetryable, !error.hasUnusableRetryAfter
+    else {
+      return false
+    }
+    if let retryAfter = error.retryAfterSeconds {
+      return retryAfter <= networkRecoveryPolicy.maximumAutomaticRetryAfterDelay
+    }
+    return true
+  }
+
+  func automaticRetryDelay(
+    for error: AIChatCompletionClientError,
+    completedRetryCount: Int
+  ) -> TimeInterval {
+    if let retryAfter = error.retryAfterSeconds {
+      return retryAfter
+    }
+    return networkRecoveryPolicy.automaticRetryBaseDelay
+      * pow(2, Double(completedRetryCount))
   }
 }

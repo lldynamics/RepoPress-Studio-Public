@@ -9,7 +9,9 @@ final class WorkbenchMarkdownEditorSaveCompletionTests: XCTestCase {
   private func makeStore() -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("editor-save-completion-\(UUID().uuidString).json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 
   private func makeSiteDraft(in store: WorkbenchStore, title: String) -> ArticleDraft {
@@ -116,7 +118,8 @@ final class WorkbenchMarkdownEditorSaveCompletionTests: XCTestCase {
     let first = makeSiteDraft(in: store, title: "冲突文章")
     let second = makeSiteDraft(in: store, title: "已保存文章")
     store.setDrafts([first, second])
-    store.siteDraftFileSaveStates[first.id] = .failed(repositoryPath: first.repositoryPath!, message: "文件已变化")
+    store.siteDraftFileSaveStates[first.id] = .failed(
+      repositoryPath: first.repositoryPath!, message: "文件已变化")
     store.siteDraftFileSaveFailures[first.id] = SiteDraftFileSaveFailure(
       draftID: first.id, profile: store.activeProfile, repositoryPath: first.repositoryPath!,
       error: SiteDraftFileStoreError.projectFileChangedExternally(first.repositoryPath!)
@@ -381,7 +384,8 @@ final class WorkbenchMarkdownEditorSaveCompletionTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: baseURL.appendingPathComponent("app-data/workbench.json")
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile {
       $0.localRepositoryRootPath = repositoryURL.path

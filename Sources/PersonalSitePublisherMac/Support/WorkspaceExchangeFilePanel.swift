@@ -42,7 +42,7 @@ enum WorkspaceExchangeFilePanel {
     panel.title = String(localized: "选择跨端交换文件")
     panel.prompt = String(localized: "验证并预览")
     panel.message = String(
-      localized: "可从 Google Drive 等系统文件位置选择单文件交换包。应用会先校验完整包，不会覆盖现有草稿。"
+      localized: "应用会先校验完整包，不会覆盖现有草稿。"
     )
     panel.allowedContentTypes = [.repoPressWorkspaceExchange]
     panel.canChooseFiles = true

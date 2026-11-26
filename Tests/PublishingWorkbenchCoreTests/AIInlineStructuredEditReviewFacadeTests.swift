@@ -266,11 +266,20 @@ final class AIInlineStructuredEditReviewFacadeTests: XCTestCase {
     )
     store.setDrafts([draft])
     let document = AIStructuredEditDocument(changes: [
-      AIStructuredEditProposal(id: "a", range: .init(location: 0, length: 1), originalText: "甲", replacementText: "一", reason: "a", category: .clarity, confidence: 1),
-      AIStructuredEditProposal(id: "b", range: .init(location: 1, length: 1), originalText: "乙", replacementText: "二", reason: "b", category: .clarity, confidence: 1),
-      AIStructuredEditProposal(id: "c", range: .init(location: 2, length: 1), originalText: "丙", replacementText: "三", reason: "c", category: .clarity, confidence: 1)
+      AIStructuredEditProposal(
+        id: "a", range: .init(location: 0, length: 1), originalText: "甲", replacementText: "一",
+        reason: "a", category: .clarity, confidence: 1),
+      AIStructuredEditProposal(
+        id: "b", range: .init(location: 1, length: 1), originalText: "乙", replacementText: "二",
+        reason: "b", category: .clarity, confidence: 1),
+      AIStructuredEditProposal(
+        id: "c", range: .init(location: 2, length: 1), originalText: "丙", replacementText: "三",
+        reason: "c", category: .clarity, confidence: 1),
     ])
-    XCTAssertTrue(store.ai.beginInlineStructuredEditReview(message: structuredEditMessage(for: draft, document: document), review: .init(document: document)))
+    XCTAssertTrue(
+      store.ai.beginInlineStructuredEditReview(
+        message: structuredEditMessage(for: draft, document: document),
+        review: .init(document: document)))
 
     store.ai.setInlineStructuredEditDecision(.accepted, for: "a", draftID: draft.id)
     var session = store.ai.currentInlineStructuredEditReviewSession(for: draft.id)
@@ -307,7 +316,8 @@ final class AIInlineStructuredEditReviewFacadeTests: XCTestCase {
       .appendingPathComponent("inline-review-facade-\(UUID().uuidString).json")
     return WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fileURL),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 }

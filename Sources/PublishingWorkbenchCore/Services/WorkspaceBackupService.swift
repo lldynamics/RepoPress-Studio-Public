@@ -1,6 +1,6 @@
 import CryptoKit
-import PublishingBackupCore
 import Foundation
+import PublishingBackupCore
 import PublishingKnowledgeCore
 
 enum WorkspaceBackupRestoreMutationCheckpoint: Hashable, Sendable {
@@ -64,8 +64,9 @@ public final class WorkspaceBackupService: Sendable {
 
   let fileManagerDependency: SendableFileManager
   let limits: Limits
-  let restoreMutationHook: @Sendable (WorkspaceBackupRestoreMutationCheckpoint) throws
-    -> Void
+  let restoreMutationHook:
+    @Sendable (WorkspaceBackupRestoreMutationCheckpoint) throws
+      -> Void
   let fileCopyProgressHook: @Sendable (String, Int64) -> Void
   let backupCommitHook: @Sendable () -> Void
 
@@ -87,7 +88,8 @@ public final class WorkspaceBackupService: Sendable {
   init(
     fileManager: FileManager = .default,
     limits: Limits = Limits(),
-    restoreMutationHook: @escaping @Sendable (WorkspaceBackupRestoreMutationCheckpoint) throws
+    restoreMutationHook:
+      @escaping @Sendable (WorkspaceBackupRestoreMutationCheckpoint) throws
       -> Void,
     fileCopyProgressHook: @escaping @Sendable (String, Int64) -> Void = { _, _ in },
     backupCommitHook: @escaping @Sendable () -> Void = {}
@@ -102,11 +104,13 @@ public final class WorkspaceBackupService: Sendable {
   public static func defaultAutomaticBackupDirectoryURL(
     fileManager: FileManager = .default
   ) -> URL {
-    let supportURL = fileManager.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first ?? fileManager.temporaryDirectory
-    return supportURL
+    let supportURL =
+      fileManager.urls(
+        for: .applicationSupportDirectory,
+        in: .userDomainMask
+      ).first ?? fileManager.temporaryDirectory
+    return
+      supportURL
       .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
       .appendingPathComponent(Self.automaticBackupDirectoryName, isDirectory: true)
   }
@@ -139,19 +143,24 @@ public final class WorkspaceBackupService: Sendable {
     }
 
     let hasExplicitCategorySelection = requestedCategories != nil
-    let selectedCategories = requestedCategories ?? Set([
-      .workbench, .knowledgeLibrary
-    ] + (rssDatabaseURL == nil ? [] : [.rssReader])
-      + (operationHistoryDocument == nil ? [] : [.operationHistory]))
+    let selectedCategories =
+      requestedCategories
+      ?? Set(
+        [
+          .workbench, .knowledgeLibrary,
+        ] + (rssDatabaseURL == nil ? [] : [.rssReader])
+          + (operationHistoryDocument == nil ? [] : [.operationHistory]))
     guard !selectedCategories.isEmpty else {
       throw WorkspaceBackupError.invalidManifest(CoreL10n.text("至少选择一类备份数据"))
     }
     let includesWorkbench = selectedCategories.contains(.workbench)
-    let preparedAttachments = includesWorkbench
+    let preparedAttachments =
+      includesWorkbench
       ? try prepareAttachmentSnapshot(snapshot)
       : PreparedAttachmentSnapshot(snapshot: snapshot, references: [], unresolvedAttachmentCount: 0)
     try Task.checkCancellation()
-    let sanitizedSnapshot = preparedAttachments.snapshot
+    var sanitizedSnapshot = preparedAttachments.snapshot
+    sanitizedSnapshot.clearTransientRepositoryAccessChecks()
     var records = [WorkspaceBackupFileRecord]()
     if includesWorkbench {
       let workbenchURL = temporaryURL.appendingPathComponent(Self.workbenchRelativePath)
@@ -167,8 +176,9 @@ public final class WorkspaceBackupService: Sendable {
         )
       }
       try workbenchData.write(to: workbenchURL, options: .atomic)
-      records.append(try fileRecord(
-        relativePath: Self.workbenchRelativePath,
+      records.append(
+        try fileRecord(
+          relativePath: Self.workbenchRelativePath,
           component: .workbenchState,
           under: temporaryURL
         ))
@@ -218,12 +228,13 @@ public final class WorkspaceBackupService: Sendable {
       let destination = temporaryURL.appendingPathComponent(
         preparedAttachment.reference.archiveRelativePath
       )
-      records.append(try copyRegularFile(
-        from: preparedAttachment.sourceURL,
-        to: destination,
-        relativePath: preparedAttachment.reference.archiveRelativePath,
-        component: .draftAttachments
-      ))
+      records.append(
+        try copyRegularFile(
+          from: preparedAttachment.sourceURL,
+          to: destination,
+          relativePath: preparedAttachment.reference.archiveRelativePath,
+          component: .draftAttachments
+        ))
     }
 
     if selectedCategories.contains(.knowledgeLibrary) {
@@ -240,12 +251,13 @@ public final class WorkspaceBackupService: Sendable {
         at: knowledgePackageURL,
         applicationVersion: applicationVersion
       )
-      records.append(contentsOf: try recordsInDirectory(
-        knowledgePackageURL,
-        relativePrefix: Self.knowledgePackageName,
-        component: .knowledgeLibrary,
-        under: temporaryURL
-      ))
+      records.append(
+        contentsOf: try recordsInDirectory(
+          knowledgePackageURL,
+          relativePrefix: Self.knowledgePackageName,
+          component: .knowledgeLibrary,
+          under: temporaryURL
+        ))
     }
 
     var includesRSS = false
@@ -256,24 +268,27 @@ public final class WorkspaceBackupService: Sendable {
         from: rssDatabaseURL,
         at: rssBackupURL
       )
-      records.append(try fileRecord(
-        relativePath: Self.rssDatabaseRelativePath,
-        component: .rssReader,
-        under: temporaryURL
-      ))
-      let sourceMediaURL = rssMediaDirectoryURL
+      records.append(
+        try fileRecord(
+          relativePath: Self.rssDatabaseRelativePath,
+          component: .rssReader,
+          under: temporaryURL
+        ))
+      let sourceMediaURL =
+        rssMediaDirectoryURL
         ?? RSSReaderStore.mediaCacheDirectoryURL(for: rssDatabaseURL)
       for sourceFileURL in try regularFileURLs(in: sourceMediaURL)
-        where !sourceFileURL.lastPathComponent.hasPrefix(".") {
+      where !sourceFileURL.lastPathComponent.hasPrefix(".") {
         try Task.checkCancellation()
         let relativeMediaPath = try relativePath(of: sourceFileURL, under: sourceMediaURL)
         let archivePath = "\(Self.rssMediaRelativePrefix)/\(relativeMediaPath)"
-        records.append(try copyRegularFile(
-          from: sourceFileURL,
-          to: temporaryURL.appendingPathComponent(archivePath),
-          relativePath: archivePath,
-          component: .rssReader
-        ))
+        records.append(
+          try copyRegularFile(
+            from: sourceFileURL,
+            to: temporaryURL.appendingPathComponent(archivePath),
+            relativePath: archivePath,
+            component: .rssReader
+          ))
       }
       includesRSS = true
     } else if selectedCategories.contains(.rssReader) {
@@ -288,10 +303,17 @@ public final class WorkspaceBackupService: Sendable {
     // v3; legacy workspace-only and RSS-aware callers continue to write v1/v2.
     // The optional retired-feature payload adds a strict v5 path grammar, so
     // it must never be emitted under an older manifest version.
-    let writesCategoryManifest = hasExplicitCategorySelection || includesRetiredFeatureArchives
+    let writesCategoryManifest =
+      hasExplicitCategorySelection || includesRetiredFeatureArchives
+      || (includesWorkbench
+        && DraftEditingActivityTransport.containsActivity(in: sanitizedSnapshot))
+    let hasPortableActivity =
+      includesWorkbench && DraftEditingActivityTransport.containsActivity(in: sanitizedSnapshot)
     let formatVersion: Int
-    if includesRetiredFeatureArchives {
+    if hasPortableActivity {
       formatVersion = WorkspaceBackupManifest.currentFormatVersion
+    } else if includesRetiredFeatureArchives {
+      formatVersion = WorkspaceBackupManifest.retiredArchivesFormatVersion
     } else if hasExplicitCategorySelection {
       formatVersion = WorkspaceBackupManifest.categorySelectionFormatVersion
     } else {
@@ -359,119 +381,6 @@ public final class WorkspaceBackupService: Sendable {
     ).preview
   }
 
-  public func inspectSelectiveRestore(
-    at backupURL: URL,
-    currentApplicationVersion: String? = nil
-  ) throws -> WorkspaceBackupSelectiveRestorePreview {
-    let validated = try validatedBackup(at: normalizedPackageURL(backupURL),
-      currentApplicationVersion: currentApplicationVersion)
-    let available = availableCategories(in: validated.manifest)
-    return WorkspaceBackupSelectiveRestorePreview(
-      backupPreview: validated.preview,
-      availableCategories: available,
-      selectedCategories: Set(available),
-      replacementCategories: Set(available),
-      categorySummaries: validated.manifest.categorySummaries
-        ?? categorySummaries(for: validated.manifest.files, selectedCategories: Set(available))
-    )
-  }
-
-  /// Produces a separately validated, isolated package containing only the
-  /// chosen categories. It does not mutate live stores.
-  public func stageSelectiveRestore(
-    from backupURL: URL,
-    categories: Set<WorkspaceBackupCategory>,
-    to stagingURL: URL,
-    currentApplicationVersion: String? = nil
-  ) throws -> WorkspaceBackupSelectiveRestoreStaging {
-    try Task.checkCancellation()
-    let sourceURL = normalizedPackageURL(backupURL)
-    let validated = try validatedBackup(at: sourceURL,
-      currentApplicationVersion: currentApplicationVersion)
-    let available = Set(availableCategories(in: validated.manifest))
-    guard !categories.isEmpty, categories.isSubset(of: available) else {
-      throw WorkspaceBackupError.invalidManifest(CoreL10n.text("所选恢复类别不在备份中"))
-    }
-    let chosenRecords = validated.manifest.files.filter { record in
-      switch record.component {
-      case .workbenchState, .draftAttachments: return categories.contains(.workbench)
-      case .knowledgeLibrary: return categories.contains(.knowledgeLibrary)
-      case .rssReader: return categories.contains(.rssReader)
-      case .operationHistory: return categories.contains(.operationHistory)
-      }
-    }
-    var manifest = validated.manifest
-    let includesRetiredFeatureArchives = chosenRecords.contains {
-      $0.relativePath.hasPrefix(Self.retiredFeatureArchivesRelativePrefix + "/")
-    }
-    manifest.formatVersion =
-      includesRetiredFeatureArchives
-      ? WorkspaceBackupManifest.currentFormatVersion
-      : WorkspaceBackupManifest.categorySelectionFormatVersion
-    manifest.selectedCategories = WorkspaceBackupCategory.allCases.filter {
-      categories.contains($0)
-    }
-    manifest.files = chosenRecords
-    manifest.fileCount = chosenRecords.count
-    manifest.totalByteCount = try validateFileLimits(chosenRecords)
-    manifest.components = componentSummaries(for: chosenRecords, formatVersion: manifest.formatVersion)
-    manifest.categorySummaries = categorySummaries(for: chosenRecords, selectedCategories: categories)
-    if !categories.contains(.workbench) {
-      manifest.profileCount = 0
-      manifest.draftCount = 0
-      manifest.draftVersionCount = 0
-      manifest.releaseRecordCount = 0
-      manifest.attachmentReferenceCount = 0
-      manifest.unresolvedAttachmentCount = 0
-      manifest.attachmentReferences = []
-    }
-    let destinationURL = normalizedPackageURL(stagingURL)
-    guard !fileManager.fileExists(atPath: destinationURL.path) else {
-      throw WorkspaceBackupError.stagingFailed(CoreL10n.text("恢复暂存目录已存在"))
-    }
-    let parentURL = destinationURL.deletingLastPathComponent()
-    try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true)
-    let temporaryURL = parentURL.appendingPathComponent(".selective-restore-\(UUID().uuidString)",
-      isDirectory: true)
-    try? fileManager.removeItem(at: temporaryURL)
-    try fileManager.createDirectory(at: temporaryURL, withIntermediateDirectories: true)
-    defer { try? fileManager.removeItem(at: temporaryURL) }
-    for record in chosenRecords {
-      try Task.checkCancellation()
-      let copied = try copyRegularFile(
-        from: sourceURL.appendingPathComponent(record.relativePath),
-        to: temporaryURL.appendingPathComponent(record.relativePath),
-        relativePath: record.relativePath,
-        component: record.component
-      )
-      guard copied == record else { throw WorkspaceBackupError.checksumMismatch(record.relativePath) }
-    }
-    try encodeManifest(manifest, to: temporaryURL.appendingPathComponent(Self.manifestFileName))
-    _ = try validatedBackup(at: temporaryURL, currentApplicationVersion: currentApplicationVersion)
-    try fileManager.moveItem(at: temporaryURL, to: destinationURL)
-    let preview = WorkspaceBackupSelectiveRestorePreview(
-      backupPreview: validated.preview,
-      availableCategories: available.sorted { $0.rawValue < $1.rawValue },
-      selectedCategories: categories,
-      replacementCategories: categories,
-      categorySummaries: manifest.categorySummaries ?? []
-    )
-    return WorkspaceBackupSelectiveRestoreStaging(preview: preview, stagedPackageURL: destinationURL)
-  }
-
-  func availableCategories(in manifest: WorkspaceBackupManifest) -> [WorkspaceBackupCategory] {
-    if let declared = manifest.selectedCategories { return declared }
-    var result = [WorkspaceBackupCategory]()
-    let paths = Set(manifest.files.map(\.relativePath))
-    if paths.contains(Self.workbenchRelativePath) { result.append(.workbench) }
-    if paths.contains(where: { $0.hasPrefix(Self.knowledgePackageName + "/") }) {
-      result.append(.knowledgeLibrary)
-    }
-    if paths.contains(Self.rssDatabaseRelativePath) { result.append(.rssReader) }
-    if paths.contains(Self.operationHistoryRelativePath) { result.append(.operationHistory) }
-    return result
-  }
-
   public func stageRestore(
     from backupURL: URL,
     persistenceFileURL: URL,
@@ -490,12 +399,14 @@ public final class WorkspaceBackupService: Sendable {
       ".WorkspaceBackupPendingRestore-\(UUID().uuidString)",
       isDirectory: true
     )
-    try? fileManager.removeItem(at: temporaryURL)
+    let restoreFS = try WorkspaceRestoreFileSystem(
+      rootURL: parentURL, additionalRoots: [sourceURL])
     do {
-      try fileManager.createDirectory(at: temporaryURL, withIntermediateDirectories: true)
+      try restoreFS.createDirectory(at: temporaryURL, exclusive: true)
       try encodeManifest(
         validated.manifest,
-        to: temporaryURL.appendingPathComponent(Self.manifestFileName)
+        to: temporaryURL.appendingPathComponent(Self.manifestFileName),
+        restoreFileSystem: restoreFS
       )
       for record in validated.manifest.files {
         try Task.checkCancellation()
@@ -504,7 +415,7 @@ public final class WorkspaceBackupService: Sendable {
           from: sourceURL.appendingPathComponent(record.relativePath),
           to: destination,
           relativePath: record.relativePath,
-          component: record.component
+          component: record.component, restoreFileSystem: restoreFS
         )
         guard copiedRecord == record else {
           throw WorkspaceBackupError.checksumMismatch(record.relativePath)
@@ -515,12 +426,12 @@ public final class WorkspaceBackupService: Sendable {
         currentApplicationVersion: currentApplicationVersion
       )
       try Task.checkCancellation()
-      try replaceItem(at: pendingURL, withItemAt: temporaryURL)
+      try replaceRestorePackage(from: temporaryURL, to: pendingURL, fileSystem: restoreFS)
     } catch is CancellationError {
-      try? fileManager.removeItem(at: temporaryURL)
+      try? restoreFS.remove(temporaryURL)
       throw CancellationError()
     } catch {
-      try? fileManager.removeItem(at: temporaryURL)
+      try? restoreFS.remove(temporaryURL)
       throw WorkspaceBackupError.stagingFailed(error.localizedDescription)
     }
     return validated.preview
@@ -572,13 +483,15 @@ public final class WorkspaceBackupService: Sendable {
   ) -> WorkspaceBackupRestoreStartupOutcome {
     do {
       let service = WorkspaceBackupService(fileManager: fileManager)
-      guard let result = try service.applyPendingRestore(
+      guard
+        let result = try service.applyPendingRestore(
           persistenceFileURL: persistenceFileURL,
           knowledgeRootURL: knowledgeRootURL,
           rssDatabaseURL: rssDatabaseURL,
           attachmentRootURL: attachmentRootURL,
           currentApplicationVersion: currentApplicationVersion
-        ) else {
+        )
+      else {
         return .none
       }
       return .restored(result)

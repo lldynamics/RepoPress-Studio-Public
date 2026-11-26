@@ -3,49 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import PublishingBackupCore
-
-public enum WorkspaceBackupSchedulerStatusLevel: Equatable, Sendable {
-  case info
-  case success
-  case warning
-  case error
-}
-
-public enum WorkspaceBackupCloudUploadStatus: Equatable, Sendable {
-  case noBackup
-  case backupUnavailable
-  case localCopyComplete
-  case iCloudFileUnrecognized
-  case waitingForUpload
-  case uploadConfirmed
-  case uploadFailed(String)
-  case manifestCorrupt
-}
-
-/// Owns a background scheduler independently of the main-actor scheduler.
-///
-/// Explicit invalidation and replacement are serialized by the owning
-/// `@MainActor` scheduler. The lease's deinitializer is a final fallback for
-/// the case where the owner is released without an explicit stop.
-private final class WorkspaceBackupActivityLease {
-  // Explicit invalidation/replacement is serialized on the main actor. During
-  // deinit the lease has no concurrent owner references, so this final cleanup
-  // cannot race an owner operation.
-  private var scheduler: NSBackgroundActivityScheduler?
-
-  init(_ scheduler: NSBackgroundActivityScheduler) {
-    self.scheduler = scheduler
-  }
-
-  func invalidate() {
-    scheduler?.invalidate()
-    scheduler = nil
-  }
-
-  deinit {
-    invalidate()
-  }
-}
+import PublishingDomainContracts
 
 @MainActor
 public final class WorkspaceBackupScheduler: ObservableObject {
@@ -53,7 +11,8 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   public static let automaticRetentionCount = 12
   public static let automaticRetentionAge: TimeInterval = 90 * 24 * 60 * 60
   public static let automaticRetentionTotalByteCount: Int64 = 4 * 1_024 * 1_024 * 1_024
-  public static let selectedDiskBackupMaximumByteCount: Int64 = 20 * 1_024 * 1_024 * 1_024
+  nonisolated public static let selectedDiskBackupMaximumByteCount: Int64 =
+    20 * 1_024 * 1_024 * 1_024
   public static let selectedDiskRecentInventoryLimit = 12
 
   @Published public private(set) var settings: WorkspaceBackupScheduleSettings
@@ -367,9 +326,17 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       let preservesHistory = settings.preserveAutomaticBackupHistoryOnSelectedDisk
         && isLocalDiskDestination
       if preservesHistory {
-        let estimate = try source.estimatedBackupBytes(
-          categories: selectedCategories, fileManager: fileManager
+        let estimatedCategories = selectedCategories
+        let estimate = try await source.estimatedBackupBytes(
+          categories: estimatedCategories
         )
+        try Task.checkCancellation()
+        guard estimatedCategories == selectedCategories,
+          folderURL == resolvedDestinationFolderURL(),
+          settings.preserveAutomaticBackupHistoryOnSelectedDisk, isLocalDiskDestination
+        else { throw CancellationError() }
+        // Settings or the mounted volume may have changed while estimation yielded.
+        try validateSelectedBackupVolume(folderURL)
         try requireSelectedDiskBackupSpace(
           estimatedBytes: estimate,
           at: folderURL

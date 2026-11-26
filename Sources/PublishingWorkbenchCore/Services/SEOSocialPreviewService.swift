@@ -197,9 +197,10 @@ public struct SEOSocialPreviewService: Sendable {
       return nil
     }
     guard imagePath.hasPrefix("/"),
-          let canonicalURL = URL(string: canonicalURLText),
-          let scheme = canonicalURL.scheme,
-          let host = canonicalURL.host else {
+      let canonicalURL = URL(string: canonicalURLText),
+      let scheme = canonicalURL.scheme,
+      let host = canonicalURL.host
+    else {
       return imagePath
     }
 
@@ -238,23 +239,37 @@ public struct SEOSocialPreviewService: Sendable {
         content: imageURLText == nil ? "summary" : "summary_large_image"
       ),
       SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:title", content: title),
-      SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:description", content: description),
+      SEOSocialPreviewMetaTag(
+        scope: .twitter, property: "twitter:description", content: description),
     ]
 
-    tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "article:published_time", content: iso8601String(from: publishedAt), isRequired: false))
-    tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "article:modified_time", content: iso8601String(from: modifiedAt), isRequired: false))
+    tags.append(
+      SEOSocialPreviewMetaTag(
+        scope: .openGraph, property: "article:published_time",
+        content: iso8601String(from: publishedAt), isRequired: false))
+    tags.append(
+      SEOSocialPreviewMetaTag(
+        scope: .openGraph, property: "article:modified_time",
+        content: iso8601String(from: modifiedAt), isRequired: false))
     for author in authors {
-      tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "article:author", content: author, isRequired: false))
+      tags.append(
+        SEOSocialPreviewMetaTag(
+          scope: .openGraph, property: "article:author", content: author, isRequired: false))
     }
     for section in sections {
-      tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "article:section", content: section, isRequired: false))
+      tags.append(
+        SEOSocialPreviewMetaTag(
+          scope: .openGraph, property: "article:section", content: section, isRequired: false))
     }
     for tag in articleTags {
-      tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "article:tag", content: tag, isRequired: false))
+      tags.append(
+        SEOSocialPreviewMetaTag(
+          scope: .openGraph, property: "article:tag", content: tag, isRequired: false))
     }
 
     if let imageURLText {
-      tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:image", content: imageURLText))
+      tags.append(
+        SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:image", content: imageURLText))
       tags.append(
         SEOSocialPreviewMetaTag(
           scope: .openGraph,
@@ -271,11 +286,16 @@ public struct SEOSocialPreviewService: Sendable {
           isRequired: false
         )
       )
-      tags.append(SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:image", content: imageURLText))
+      tags.append(
+        SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:image", content: imageURLText))
     }
     if let imageAltText {
-      tags.append(SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:image:alt", content: imageAltText, isRequired: false))
-      tags.append(SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:image:alt", content: imageAltText, isRequired: false))
+      tags.append(
+        SEOSocialPreviewMetaTag(
+          scope: .openGraph, property: "og:image:alt", content: imageAltText, isRequired: false))
+      tags.append(
+        SEOSocialPreviewMetaTag(
+          scope: .twitter, property: "twitter:image:alt", content: imageAltText, isRequired: false))
     }
 
     return tags
@@ -374,11 +394,12 @@ public struct SEOSocialPreviewService: Sendable {
 
   private func prettyJSONString(_ object: [String: Any]) -> String {
     guard JSONSerialization.isValidJSONObject(object),
-          let data = try? JSONSerialization.data(
-            withJSONObject: object,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-          ),
-          let text = String(data: data, encoding: .utf8) else {
+      let data = try? JSONSerialization.data(
+        withJSONObject: object,
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+      ),
+      let text = String(data: data, encoding: .utf8)
+    else {
       return "{}"
     }
     return text
@@ -386,7 +407,10 @@ public struct SEOSocialPreviewService: Sendable {
 
   private func cardSpecification(
     for kind: SEOSocialPreviewCardKind
-  ) -> (titleCharacterLimit: Int, descriptionCharacterLimit: Int, imageAspectRatio: String?, imageGuidance: String) {
+  ) -> (
+    titleCharacterLimit: Int, descriptionCharacterLimit: Int, imageAspectRatio: String?,
+    imageGuidance: String
+  ) {
     switch kind {
     case .search:
       return (60, 160, nil, "搜索结果通常不展示社交图。")
@@ -416,7 +440,8 @@ public struct SEOSocialPreviewService: Sendable {
   }
 
   private func socialShareHashtag(from rawValue: String) -> String? {
-    let normalized = rawValue
+    let normalized =
+      rawValue
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .replacingOccurrences(of: #"^[#]+"#, with: "", options: .regularExpression)
       .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
@@ -463,10 +488,11 @@ public struct SEOSocialPreviewService: Sendable {
     }
     let url = URL(fileURLWithPath: sourceFilePath)
     guard FileManager.default.fileExists(atPath: url.path),
-          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-          let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-          let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
+      let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+      let height = properties[kCGImagePropertyPixelHeight] as? NSNumber
+    else {
       return nil
     }
     return ImageDimensions(width: width.intValue, height: height.intValue)
@@ -486,7 +512,9 @@ public struct SEOSocialPreviewService: Sendable {
       .map { line in
         line
           .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]+\)"#, with: "", options: .regularExpression)
-          .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+          .replacingOccurrences(
+            of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression
+          )
           .replacingOccurrences(of: #"^#{1,6}\s*"#, with: "", options: .regularExpression)
           .trimmingCharacters(in: .whitespacesAndNewlines)
       }

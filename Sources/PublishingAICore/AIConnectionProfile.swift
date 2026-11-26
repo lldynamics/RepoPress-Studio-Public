@@ -51,10 +51,14 @@ public struct AIConnectionProfile: Codable, Hashable, Identifiable, Sendable {
 
   public static var templates: [Self] {
     [
-      template(named: CoreL10n.text("Codex 套餐"), preset: .codexAppServer),
+      template(named: CoreL10n.text("OpenAI 官方"), preset: .openAICompatible),
       template(named: CoreL10n.text("本地 Ollama"), preset: .local),
       template(named: "DeepSeek", preset: .deepSeek),
       template(named: CoreL10n.text("自定义云端接口"), preset: .custom),
     ]
   }
+
+  /// Retained for source compatibility; account login is no longer a creation option.
+  /// Existing serialized profiles and their credential identities are unchanged.
+  public static var advancedTemplates: [Self] { [] }
 }

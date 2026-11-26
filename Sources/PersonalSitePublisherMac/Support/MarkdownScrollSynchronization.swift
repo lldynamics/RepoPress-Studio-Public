@@ -5,6 +5,34 @@ import QuartzCore
 
 enum MarkdownScrollSyncSource: Equatable, Hashable {
   case editor
+  case preview
+  case peerEditor
+}
+
+enum MarkdownSplitPreviewPresentationPolicy {
+  static let minimumDockedTotalWidth: CGFloat = 620
+  static let minimumPaneWidth: CGFloat = 260
+  static let defaultFraction: Double = 0.48
+  static let minimumFraction: Double = 0.28
+  static let maximumFraction: Double = 0.68
+
+  static func clampedFraction(_ fraction: Double) -> Double {
+    guard fraction.isFinite else { return defaultFraction }
+    return min(max(fraction, minimumFraction), maximumFraction)
+  }
+
+  static func usesDockedSplit(isPresented: Bool, availableWidth: CGFloat) -> Bool {
+    isPresented && availableWidth >= minimumDockedTotalWidth
+  }
+
+  static func previewWidth(availableWidth: CGFloat, preferredFraction: Double) -> CGFloat {
+    guard availableWidth > minimumPaneWidth * 2 else {
+      return max(0, availableWidth * 0.5)
+    }
+    let desired = availableWidth * CGFloat(clampedFraction(preferredFraction))
+    let maxAllowed = max(minimumPaneWidth, availableWidth - minimumPaneWidth)
+    return min(max(desired, minimumPaneWidth), maxAllowed)
+  }
 }
 
 struct MarkdownScrollSyncUpdate: Equatable, Identifiable {
@@ -218,8 +246,10 @@ final class MarkdownScrollViewSyncBridge: NSObject {
       }
       return
     }
-    let viewportLength = Double(scrollView.contentView.bounds.height)
-    let contentLength = Double(scrollView.documentView?.frame.height ?? 0)
+    let clipView = scrollView.contentView
+    let documentRect = clipView.documentRect
+    let viewportLength = Double(clipView.bounds.height)
+    let contentLength = Double(documentRect.height)
     let scrollableLength = max(0, contentLength - viewportLength)
     guard scrollableLength > 0 || update.progress == 0 else {
       guard allowDeferredRetry else { return }
@@ -241,10 +271,10 @@ final class MarkdownScrollViewSyncBridge: NSObject {
       contentLength: contentLength
     )
     isApplyingUpdate = true
-    scrollView.contentView.scroll(
-      to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: y)
+    clipView.scroll(
+      to: NSPoint(x: clipView.bounds.origin.x, y: documentRect.minY + CGFloat(y))
     )
-    scrollView.reflectScrolledClipView(scrollView.contentView)
+    scrollView.reflectScrolledClipView(clipView)
     progressCoalescer.markDelivered(update.progress)
     DispatchQueue.main.async { [weak self] in
       self?.isApplyingUpdate = false
@@ -279,14 +309,20 @@ final class MarkdownScrollViewSyncBridge: NSObject {
       return
     }
 
-    let progress = service.progress(
-      contentOffset: Double(scrollView.contentView.bounds.origin.y),
-      viewportLength: Double(scrollView.contentView.bounds.height),
-      contentLength: Double(scrollView.documentView?.frame.height ?? 0)
-    )
-    _ = progressCoalescer.receive(progress)
+    _ = progressCoalescer.receive(normalizedProgress(in: changedClipView))
     hasPendingDisplayLinkDelivery = true
     displayLink?.isPaused = false
+  }
+
+  func normalizedProgress(in clipView: NSClipView) -> Double {
+    // The clip view's document rect starts at the body when Front Matter
+    // is folded, even though the document view still contains that text.
+    let documentRect = clipView.documentRect
+    return service.progress(
+      contentOffset: Double(clipView.bounds.minY - documentRect.minY),
+      viewportLength: Double(clipView.bounds.height),
+      contentLength: Double(documentRect.height)
+    )
   }
 
   @objc

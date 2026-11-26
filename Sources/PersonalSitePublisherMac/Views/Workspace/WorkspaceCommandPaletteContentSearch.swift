@@ -25,7 +25,8 @@ final class WorkspaceCommandPaletteContentSearch: ObservableObject {
 
   @Published private(set) var knowledgeResults: [KnowledgeSearchResult] = []
   @Published private(set) var rssResults: [RSSWorkspacePaletteSearchResult] = []
-  @Published private(set) var state: State = .idle
+  @Published private(set) var knowledgeState: State = .idle
+  @Published private(set) var rssState: State = .idle
   @Published private(set) var resultsRevision = UUID()
 
   private var task: Task<Void, Never>?
@@ -64,6 +65,7 @@ final class WorkspaceCommandPaletteContentSearch: ObservableObject {
     rssStore: RSSReaderStore
   ) -> Task<Void, Never>? {
     task?.cancel()
+    task = nil
     let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let requestID = UUID()
     activeRequestID = requestID
@@ -72,14 +74,16 @@ final class WorkspaceCommandPaletteContentSearch: ObservableObject {
     guard !normalizedQuery.isEmpty, shouldSearchKnowledge || shouldSearchRSS else {
       knowledgeResults = []
       rssResults = []
-      state = .idle
+      knowledgeState = .idle
+      rssState = .idle
       resultsRevision = UUID()
       return nil
     }
 
     knowledgeResults = []
     rssResults = []
-    state = .searching
+    knowledgeState = shouldSearchKnowledge ? .searching : .idle
+    rssState = shouldSearchRSS ? .searching : .idle
     resultsRevision = UUID()
     let knowledgeSearch = self.knowledgeSearch
     let rssSearch = self.rssSearch
@@ -89,27 +93,49 @@ final class WorkspaceCommandPaletteContentSearch: ObservableObject {
       do {
         try await clock.sleep(for: debounceDuration)
         try Task.checkCancellation()
-        async let libraryResults: [KnowledgeSearchResult] =
+        let libraryTask: Task<Void, Never>? =
           shouldSearchKnowledge
-          ? knowledgeSearch(knowledge, normalizedQuery, Self.resultLimit)
-          : []
-        async let archiveResults: [RSSWorkspacePaletteSearchResult] =
+          ? Task { @MainActor [weak self] in
+            do {
+              let results = try await knowledgeSearch(knowledge, normalizedQuery, Self.resultLimit)
+              guard !Task.isCancelled, let self, self.activeRequestID == requestID else { return }
+              self.knowledgeResults = results
+              self.knowledgeState = .ready
+              self.resultsRevision = UUID()
+            } catch {
+              guard !Task.isCancelled, let self, self.activeRequestID == requestID else { return }
+              self.knowledgeState = .failed(error.localizedDescription)
+              self.resultsRevision = UUID()
+            }
+          } : nil
+        let archiveTask: Task<Void, Never>? =
           shouldSearchRSS
-          ? rssSearch(rssStore, normalizedQuery, Self.resultLimit)
-          : []
-        let results = try await (libraryResults, archiveResults)
-        guard !Task.isCancelled, self?.activeRequestID == requestID else { return }
-        self?.knowledgeResults = results.0
-        self?.rssResults = results.1
-        self?.state = .ready
-        self?.resultsRevision = UUID()
+          ? Task { @MainActor [weak self] in
+            do {
+              let results = try await rssSearch(rssStore, normalizedQuery, Self.resultLimit)
+              guard !Task.isCancelled, let self, self.activeRequestID == requestID else { return }
+              self.rssResults = results
+              self.rssState = .ready
+              self.resultsRevision = UUID()
+            } catch {
+              guard !Task.isCancelled, let self, self.activeRequestID == requestID else { return }
+              self.rssState = .failed(error.localizedDescription)
+              self.resultsRevision = UUID()
+            }
+          } : nil
+        await withTaskCancellationHandler {
+          await libraryTask?.value
+          await archiveTask?.value
+        } onCancel: {
+          libraryTask?.cancel()
+          archiveTask?.cancel()
+        }
       } catch is CancellationError {
         return
       } catch {
         guard !Task.isCancelled, self?.activeRequestID == requestID else { return }
-        self?.knowledgeResults = []
-        self?.rssResults = []
-        self?.state = .failed(error.localizedDescription)
+        if shouldSearchKnowledge { self?.knowledgeState = .failed(error.localizedDescription) }
+        if shouldSearchRSS { self?.rssState = .failed(error.localizedDescription) }
         self?.resultsRevision = UUID()
       }
     }

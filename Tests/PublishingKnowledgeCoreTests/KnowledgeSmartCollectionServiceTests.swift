@@ -1,5 +1,77 @@
 import XCTest
+import os
+
 @testable import PublishingKnowledgeCore
+
+private final class KnowledgeSearchCancellationProbe: Sendable {
+  let entered = DispatchSemaphore(value: 0)
+  let release = DispatchSemaphore(value: 0)
+  private struct State {
+    var invocationCount = 0
+    var shouldPause = false
+    var cancellationThreshold: Int?
+    var releaseWaitSucceeded = false
+  }
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var calls: Int { state.withLock { $0.invocationCount } }
+  var didReleaseWithinTimeout: Bool { state.withLock { $0.releaseWaitSucceeded } }
+
+  func pauseAtFirstCheck() {
+    state.withLock { $0.shouldPause = true }
+  }
+
+  func throwAfter(_ count: Int) {
+    state.withLock { $0.cancellationThreshold = count }
+  }
+
+  func check() throws {
+    let (invocation, pause, threshold) = state.withLock { state in
+      state.invocationCount += 1
+      let pause = state.shouldPause
+      state.shouldPause = false
+      return (state.invocationCount, pause, state.cancellationThreshold)
+    }
+    if pause {
+      entered.signal()
+      let released = release.wait(timeout: .now() + 5) == .success
+      state.withLock { $0.releaseWaitSucceeded = released }
+    }
+    try Task.checkCancellation()
+    if let threshold, invocation >= threshold {
+      throw CancellationError()
+    }
+  }
+}
+
+private actor KnowledgeAsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+}
+
+private func waitForKnowledgeSemaphore(_ semaphore: DispatchSemaphore) async -> Bool {
+  await withCheckedContinuation { continuation in
+    DispatchQueue.global().async {
+      continuation.resume(returning: semaphore.wait(timeout: .now() + 5) == .success)
+    }
+  }
+}
 
 final class KnowledgeSmartCollectionServiceTests: XCTestCase {
   private let service = KnowledgeSmartCollectionService()
@@ -7,12 +79,14 @@ final class KnowledgeSmartCollectionServiceTests: XCTestCase {
   func testCollectionsGroupAuthorsTagsDomainsTimeAndAIPermission() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-    let now = try XCTUnwrap(calendar.date(from: DateComponents(
-      year: 2026,
-      month: 7,
-      day: 17,
-      hour: 12
-    )))
+    let now = try XCTUnwrap(
+      calendar.date(
+        from: DateComponents(
+          year: 2026,
+          month: 7,
+          day: 17,
+          hour: 12
+        )))
     let documents = [
       makeDocument(
         title: "A",
@@ -250,8 +324,16 @@ final class KnowledgeSmartCollectionServiceTests: XCTestCase {
       semanticScores: [semanticMatch.chunk.id: 0.8],
       limit: 6
     )
+    let cancellableResults = KnowledgeRelatedChapterRankingService().recommendations(
+      anchor: anchor,
+      candidates: [anchor, metadataMatch, semanticMatch, unrelated],
+      semanticScores: [semanticMatch.chunk.id: 0.8],
+      limit: 6,
+      cancellationCheck: {}
+    )
 
     XCTAssertEqual(results.map(\.document.title), ["元数据关联", "换种说法"])
+    XCTAssertEqual(cancellableResults, results)
     XCTAssertTrue(results.first?.reasons.contains(.author("陈作者")) == true)
     XCTAssertTrue(results.first?.reasons.contains(.tag("本地优先")) == true)
     XCTAssertTrue(results.first?.reasons.contains(.sourceDomain("example.com")) == true)
@@ -289,6 +371,180 @@ final class KnowledgeSmartCollectionServiceTests: XCTestCase {
     )
 
     XCTAssertEqual(results.map(\.document.title), ["长期积累"])
+  }
+
+  func testRelatedChaptersAsyncStillReturnsRecommendationsAfterCancellation() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("knowledge-related-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let service = KnowledgeLibraryService(rootURL: root)
+    let anchor = try service.createNote(
+      KnowledgeNote(
+        title: "本地写作", tags: ["写作"],
+        markdown: "本地写作需要可靠的文稿保存和知识管理，并在编辑时保留原始内容。"))
+    let related = try service.createNote(
+      KnowledgeNote(
+        title: "资料整理", tags: ["写作"],
+        markdown: "资料整理时为笔记添加分类标签，让相关主题的知识在写作时更容易被找到。"))
+    let expected = try service.relatedChapters(documentID: anchor.id)
+    XCTAssertTrue(expected.contains { $0.document.id == related.id })
+
+    let gate = KnowledgeAsyncGate()
+    let cancelled = Task {
+      await gate.wait()
+      return try await service.relatedChaptersAsync(documentID: anchor.id)
+    }
+    cancelled.cancel()
+    await gate.open()
+    do {
+      _ = try await cancelled.value
+      XCTFail("取消的调用不应返回推荐")
+    } catch is CancellationError {
+      // The next request must remain usable after this cancellation.
+    }
+    let actual = try await service.relatedChaptersAsync(documentID: anchor.id)
+    XCTAssertEqual(actual, expected)
+  }
+
+  func testRelatedChaptersAsyncPreCancelledPerformsNoSearchWork() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("knowledge-related-pre-cancel-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let probe = KnowledgeSearchCancellationProbe()
+    let service = KnowledgeLibraryService(
+      rootURL: root,
+      searchCancellationCheck: { try probe.check() }
+    )
+    let gate = KnowledgeAsyncGate()
+    let task = Task {
+      await gate.wait()
+      return try await service.relatedChaptersAsync(documentID: UUID())
+    }
+    task.cancel()
+    await gate.open()
+
+    do {
+      _ = try await task.value
+      XCTFail("预取消的推荐任务不应返回结果")
+    } catch is CancellationError {
+      // Expected cancellation path.
+    }
+    XCTAssertEqual(probe.calls, 0)
+  }
+
+  func testRelatedChaptersAsyncCancellationPropagatesAfterDetachedWorkStarts() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("knowledge-related-forward-cancel-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let probe = KnowledgeSearchCancellationProbe()
+    probe.pauseAtFirstCheck()
+    let service = KnowledgeLibraryService(
+      rootURL: root,
+      searchCancellationCheck: { try probe.check() }
+    )
+    let task = Task {
+      try await service.relatedChaptersAsync(documentID: UUID())
+    }
+    let workStarted = await waitForKnowledgeSemaphore(probe.entered)
+    XCTAssertTrue(workStarted)
+    task.cancel()
+    probe.release.signal()
+
+    do {
+      _ = try await task.value
+      XCTFail("取消 detached 推荐任务后不应继续读取数据库")
+    } catch is CancellationError {
+      // Expected cancellation path.
+    }
+    XCTAssertGreaterThanOrEqual(probe.calls, 1)
+    XCTAssertTrue(probe.didReleaseWithinTimeout)
+  }
+
+  func testRelatedRankingCancellationStopsBeforeFullCandidateScan() throws {
+    let now = Date()
+    let anchor = makeRecord(
+      document: makeDocument(
+        title: "锚点",
+        authors: ["同作者"],
+        tags: ["同标签"],
+        sourceURL: nil,
+        allowsAIUse: true,
+        importedAt: now
+      ),
+      content: "锚点章节包含足够长的正文，用于触发相关章节排名。"
+    )
+    let candidates = (0..<200).map { index in
+      makeRecord(
+        document: makeDocument(
+          title: "候选 \(index)",
+          authors: ["同作者"],
+          tags: ["同标签"],
+          sourceURL: nil,
+          allowsAIUse: true,
+          importedAt: now
+        ),
+        content: "候选章节 \(index) 包含足够长的正文，用于验证排名阶段会在取消后停止计算。"
+      )
+    }
+    let probe = KnowledgeSearchCancellationProbe()
+    probe.throwAfter(8)
+
+    XCTAssertThrowsError(
+      try KnowledgeRelatedChapterRankingService().recommendations(
+        anchor: anchor,
+        candidates: candidates,
+        semanticScores: [:],
+        limit: 8,
+        cancellationCheck: { try probe.check() }
+      )
+    ) { error in
+      XCTAssertTrue(error is CancellationError)
+    }
+    XCTAssertEqual(probe.calls, 8)
+    XCTAssertLessThan(probe.calls, candidates.count)
+  }
+
+  func testRelatedRankingCancellationCanInterruptSortingComparisons() {
+    let now = Date()
+    let anchor = makeRecord(
+      document: makeDocument(
+        title: "排序锚点",
+        authors: ["共同作者"],
+        tags: [],
+        sourceURL: nil,
+        allowsAIUse: true,
+        importedAt: now
+      ),
+      content: "排序锚点章节包含足够长的正文，用于验证排序比较也会响应取消。"
+    )
+    let candidates = (0..<200).map { index in
+      makeRecord(
+        document: makeDocument(
+          title: "排序候选 \(index)",
+          authors: ["共同作者"],
+          tags: [],
+          sourceURL: nil,
+          allowsAIUse: true,
+          importedAt: now.addingTimeInterval(Double(index))
+        ),
+        content: "排序候选章节 \(index) 包含足够长的正文，且共享作者信号以形成完整排名。"
+      )
+    }
+    let probe = KnowledgeSearchCancellationProbe()
+    probe.throwAfter(250)
+
+    XCTAssertThrowsError(
+      try KnowledgeRelatedChapterRankingService().recommendations(
+        anchor: anchor,
+        candidates: candidates,
+        semanticScores: [:],
+        limit: 8,
+        cancellationCheck: { try probe.check() }
+      )
+    ) { error in
+      XCTAssertTrue(error is CancellationError)
+    }
+    XCTAssertGreaterThan(probe.calls, candidates.count)
   }
 
   private func makeDocument(

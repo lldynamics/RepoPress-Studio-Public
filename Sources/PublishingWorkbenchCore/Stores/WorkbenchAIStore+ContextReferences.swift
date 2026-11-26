@@ -74,6 +74,7 @@ extension WorkbenchAIStore {
           )
         }
     )
+    references.append(contentsOf: rssChatContextReferences())
     return references
   }
 
@@ -121,6 +122,8 @@ extension WorkbenchAIStore {
         return store.knowledgeDocuments.contains {
           $0.id == documentID && !$0.isArchived && $0.allowsRemoteAIUse
         }
+      case .rssArticle:
+        return isApprovedRSSContextReference(reference)
       }
     }
   }
@@ -131,7 +134,7 @@ extension WorkbenchAIStore {
     let approved = approvedGeneralAIChatContextReferences(references)
     guard !approved.isEmpty else { return nil }
 
-    var remaining = 24_000
+    var remaining = Self.explicitTotalCap
     var sections: [String] = []
     var authorizationBindings: [KnowledgeAuthorizationBinding] = []
     func appendSection(
@@ -201,7 +204,7 @@ extension WorkbenchAIStore {
           """
           <explicit_knowledge_entry title="\(document.title)">
           来源：\(document.sourceURL?.absoluteString.nilIfEmpty ?? document.sourceName.nilIfEmpty ?? "本地资料库")
-          \(String(snapshot.text.prefix(8_000)))
+          \(String(snapshot.text.prefix(Self.explicitKnowledgeCap)))
           </explicit_knowledge_entry>
           """,
           authorizationBinding: snapshot.authorizationBinding
@@ -217,6 +220,9 @@ extension WorkbenchAIStore {
           \(publishCheckContext(store.preflightIssues(for: draft)))
           </explicit_publish_check>
           """)
+      case .rssArticle:
+        guard let section = await explicitRSSArticleSection(for: reference) else { continue }
+        appendSection(section)
       }
     }
     guard let prompt = sections.joined(separator: "\n\n").nilIfEmpty else { return nil }
@@ -298,6 +304,7 @@ extension WorkbenchAIStore {
           )
         }
     )
+    references.append(contentsOf: rssChatContextReferences())
     return references
   }
 
@@ -345,6 +352,8 @@ extension WorkbenchAIStore {
         return store.knowledgeDocuments.contains {
           $0.id == id && !$0.isArchived && $0.allowsRemoteAIUse
         }
+      case .rssArticle:
+        return isApprovedRSSContextReference(reference)
       }
     }
   }
@@ -357,7 +366,7 @@ extension WorkbenchAIStore {
     guard !approved.isEmpty else { return nil }
 
     let profile = store.profile(for: draft)
-    let characterBudget = 24_000
+    let characterBudget = Self.explicitTotalCap
     var remaining = characterBudget
     var sections: [String] = []
     var authorizationBindings: [KnowledgeAuthorizationBinding] = []
@@ -425,7 +434,7 @@ extension WorkbenchAIStore {
           """
           <explicit_knowledge_entry title="\(document.title)">
           来源：\(document.sourceURL?.absoluteString.nilIfEmpty ?? document.sourceName.nilIfEmpty ?? "本地资料库")
-          \(String(snapshot.text.prefix(8_000)))
+          \(String(snapshot.text.prefix(Self.explicitKnowledgeCap)))
           </explicit_knowledge_entry>
           """,
           authorizationBinding: snapshot.authorizationBinding
@@ -437,6 +446,9 @@ extension WorkbenchAIStore {
           \(publishCheckContext(store.preflightIssues(for: draft)))
           </explicit_publish_check>
           """)
+      case .rssArticle:
+        guard let section = await explicitRSSArticleSection(for: reference) else { continue }
+        appendSection(section)
       }
     }
     guard let prompt = sections.joined(separator: "\n\n").nilIfEmpty else { return nil }
@@ -453,7 +465,7 @@ extension WorkbenchAIStore {
     摘要：\(article.summary.nilIfEmpty ?? "未设置")
     标签：\(article.tags.joined(separator: "、"))
     正文：
-    \(String(article.bodyMarkdown.prefix(12_000)))
+    \(String(article.bodyMarkdown.prefix(Self.explicitArticleCap)))
     </\(tag)>
     """
   }

@@ -296,7 +296,9 @@ import XCTest
         fileURL: directory.appendingPathComponent("workbench.json"))
       _ = try persistence.save(ScreenshotDemoDataService().makeSnapshot())
 
-      let store = WorkbenchStore(persistence: persistence)
+      let store = WorkbenchStore(
+        persistence: persistence, keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
       XCTAssertEqual(store.activeProfile.name, "示例个人网站")
       XCTAssertTrue(store.visibleDrafts.contains { $0.title == "RepoPress Studio 发布流程" })
@@ -515,7 +517,9 @@ import XCTest
       let persistence = WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json"))
       _ = try persistence.save(ScreenshotDemoDataService().makeSnapshot())
-      let store = WorkbenchStore(persistence: persistence)
+      let store = WorkbenchStore(
+        persistence: persistence, keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
       ScreenshotDemoDataService.prepareRepositoryFixture(in: store, isUITest: true)
       let profile = store.activeProfile
       let root = try XCTUnwrap(profile.localRepositoryRootURL)
@@ -573,7 +577,9 @@ import XCTest
       let persistence = WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json"))
       _ = try persistence.save(ScreenshotDemoDataService().makeSnapshot())
-      return WorkbenchStore(persistence: persistence)
+      return WorkbenchStore(
+        persistence: persistence, keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     }
   }
 #endif

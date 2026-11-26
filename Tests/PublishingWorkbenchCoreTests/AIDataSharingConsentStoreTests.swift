@@ -185,122 +185,24 @@ final class AIDataSharingConsentStoreTests: XCTestCase {
     XCTAssertTrue(presentation.isGranted)
   }
 
-  func testCodexAppServerStillRequiresRemoteDataConsent() {
+  func testRetiredAccountConnectionCannotGrantConsentOrMutateLegacyPreferences() {
     let store = AIDataSharingConsentStore(defaults: defaults)
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
-
-    let presentation = store.presentation(for: config)
-
-    XCTAssertEqual(presentation.destination, "Codex / ChatGPT")
-    XCTAssertEqual(presentation.destinationState, .remote)
-    XCTAssertTrue(presentation.requiresConsent)
-    XCTAssertFalse(presentation.isGranted)
-  }
-
-  func testLegacyCodexGrantFailsClosedUntilAccountIsExplicitlyReauthorized() {
-    let store = AIDataSharingConsentStore(defaults: defaults)
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
+    let config = AIProviderConfig(preset: .codexAppServer)
+    let oldBindingKey = "AIDataSharingConsent.codexAccountBindingDigest.v1"
+    defaults.set("retained-account-digest", forKey: oldBindingKey)
     defaults.set(
       [config.dataSharingConsentIdentifier],
       forKey: AIDataSharingConsentStore.defaultStorageKey
     )
-    let account = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountID: "acct-legacy-test",
-      accountType: "chatgpt",
-      email: "legacy@example.com"
-    )
+    store.setRemoteAIEnabled(true)
+    let before = defaults.dictionaryRepresentation() as NSDictionary
 
     XCTAssertFalse(store.presentation(for: config).isGranted)
-    let presentation = store.presentation(for: config, codexAccountStatus: account)
-    XCTAssertFalse(presentation.isGranted)
-    XCTAssertTrue(presentation.requiresAccountReauthorization)
-    XCTAssertFalse(store.isCodexAccountAuthorized(for: config, accountStatus: account))
-  }
+    XCTAssertFalse(store.grant(for: config))
+    store.revoke(for: config)
 
-  func testCodexGrantBindsDigestToSameAccountAndRejectsChangedOrMissingIdentity() {
-    let store = AIDataSharingConsentStore(defaults: defaults)
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
-    let account = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountID: "acct-bound-test",
-      accountType: "chatgpt",
-      email: "bound@example.com"
-    )
-
-    XCTAssertTrue(store.grant(for: config, codexAccountStatus: account))
-    // Synchronous destination checks may pass a stored binding through to the
-    // request helper; the live authorizer still revalidates the account below.
-    XCTAssertTrue(store.presentation(for: config).isGranted)
-    XCTAssertTrue(store.isCodexAccountAuthorized(for: config, accountStatus: account))
-    XCTAssertTrue(
-      store.presentation(for: config, codexAccountStatus: account).isGranted
-    )
-
-    let digest = try! XCTUnwrap(store.codexAccountBindingDigest)
-    XCTAssertFalse(digest.contains("acct-bound-test"))
-    XCTAssertFalse(digest.contains("bound@example.com"))
-    let persisted = defaults.dictionaryRepresentation().values
-      .compactMap { $0 as? String }
-      .joined(separator: "|")
-    XCTAssertFalse(persisted.contains("acct-bound-test"))
-    XCTAssertFalse(persisted.contains("bound@example.com"))
-
-    let changedAccount = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountID: "acct-other-test",
-      accountType: "chatgpt",
-      email: "bound@example.com"
-    )
-    XCTAssertFalse(store.isCodexAccountAuthorized(for: config, accountStatus: changedAccount))
-    XCTAssertFalse(
-      store.presentation(for: config, codexAccountStatus: changedAccount).isGranted
-    )
-
-    let loggedOut = CodexAppServerAccountStatus(
-      isAuthenticated: false,
-      accountID: "acct-bound-test",
-      accountType: "chatgpt",
-      email: "bound@example.com"
-    )
-    XCTAssertFalse(store.isCodexAccountAuthorized(for: config, accountStatus: loggedOut))
-
-    let missingIdentity = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountType: "chatgpt"
-    )
-    XCTAssertFalse(store.isCodexAccountAuthorized(for: config, accountStatus: missingIdentity))
-  }
-
-  func testCodexEmailFallbackIsNormalizedButAccountIDRemainsPreferred() {
-    let store = AIDataSharingConsentStore(defaults: defaults)
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
-    let emailAccount = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      email: "  User@Example.COM "
-    )
-
-    XCTAssertTrue(store.grant(for: config, codexAccountStatus: emailAccount))
-    let normalizedEmailAccount = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      email: "user@example.com"
-    )
-    XCTAssertTrue(
-      store.isCodexAccountAuthorized(for: config, accountStatus: normalizedEmailAccount)
-    )
-
-    let accountIDTakesPriority = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountID: "acct-new-stable-id",
-      email: "user@example.com"
-    )
-    XCTAssertFalse(
-      store.isCodexAccountAuthorized(for: config, accountStatus: accountIDTakesPriority)
-    )
+    XCTAssertFalse(store.presentation(for: config).isGranted)
+    XCTAssertEqual(defaults.dictionaryRepresentation() as NSDictionary, before)
   }
 
   func testEmptyDestinationIsUnconfiguredInsteadOfLocalOrGranted() {

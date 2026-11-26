@@ -10,6 +10,7 @@ struct AIChatWorkspaceCommandAction: Sendable {
       _ draftID: UUID?,
       _ quickPrompt: AIPublishingQuickPrompt?
     ) -> Void
+  var openGeneralPrompt: (@MainActor @Sendable (_ prompt: String) -> Bool)? = nil
   var openAfterSheetDismissal: (@MainActor @Sendable (UUID?, AIPublishingQuickPrompt?) -> Void)? =
     nil
   var sheetDidDismiss: (@MainActor @Sendable () -> Void)? = nil

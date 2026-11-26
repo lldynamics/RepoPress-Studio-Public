@@ -14,7 +14,8 @@ public struct MarkdownCodeRangeScanResult: Hashable, Sendable {
   }
 
   private static func merged(_ ranges: [NSRange]) -> [NSRange] {
-    let ordered = ranges
+    let ordered =
+      ranges
       .filter { $0.location != NSNotFound && $0.length > 0 }
       .sorted {
         if $0.location == $1.location { return $0.length > $1.length }
@@ -67,10 +68,11 @@ public enum MarkdownCodeRangeScanner {
   /// bounded to the same incremental region as the lexer.
   static func scan(_ source: NSString, in range: NSRange) -> MarkdownCodeRangeScanResult {
     guard range.location != NSNotFound,
-          range.location >= 0,
-          range.length >= 0,
-          range.location <= source.length,
-          range.length <= source.length - range.location else {
+      range.location >= 0,
+      range.length >= 0,
+      range.location <= source.length,
+      range.length <= source.length - range.location
+    else {
       return MarkdownCodeRangeScanResult(blockRanges: [], inlineRanges: [])
     }
     let blocks = blockRanges(in: source, within: range)
@@ -90,11 +92,12 @@ public enum MarkdownCodeRangeScanner {
 
   static func containsFenceLine(in source: NSString, range: NSRange) -> Bool {
     guard range.location != NSNotFound,
-          range.location >= 0,
-          range.length >= 0,
-          range.location <= source.length,
-          range.length <= source.length - range.location,
-          range.length > 0 else {
+      range.location >= 0,
+      range.length >= 0,
+      range.location <= source.length,
+      range.length <= source.length - range.location,
+      range.length > 0
+    else {
       return false
     }
     let upperBound = NSMaxRange(range)
@@ -292,10 +295,11 @@ public enum MarkdownCodeRangeScanner {
 
       if let activeFence = fence {
         if isClosingFence(activeFence, source: source, lineRange: contentRange) {
-          ranges.append(NSRange(
-            location: activeFence.start,
-            length: max(0, boundedContentsEnd - activeFence.start)
-          ))
+          ranges.append(
+            NSRange(
+              location: activeFence.start,
+              length: max(0, boundedContentsEnd - activeFence.start)
+            ))
           fence = nil
         }
       } else if let opening = openingFence(source: source, lineRange: contentRange) {
@@ -305,20 +309,22 @@ public enum MarkdownCodeRangeScanner {
           start: boundedLineStart
         )
       } else if isIndentedCodeLine(source: source, lineRange: contentRange) {
-        ranges.append(NSRange(
-          location: boundedLineStart,
-          length: max(0, min(lineEnd, upperBound) - boundedLineStart)
-        ))
+        ranges.append(
+          NSRange(
+            location: boundedLineStart,
+            length: max(0, min(lineEnd, upperBound) - boundedLineStart)
+          ))
       }
 
       location = max(lineEnd, location + 1)
     }
 
     if let fence {
-      ranges.append(NSRange(
-        location: fence.start,
-        length: max(0, upperBound - fence.start)
-      ))
+      ranges.append(
+        NSRange(
+          location: fence.start,
+          length: max(0, upperBound - fence.start)
+        ))
     }
     return merged(ranges)
   }
@@ -365,7 +371,8 @@ public enum MarkdownCodeRangeScanner {
       cursor += 1
     }
     guard spaces <= 3, cursor < end,
-          source.character(at: cursor) == fence.marker else { return false }
+      source.character(at: cursor) == fence.marker
+    else { return false }
     let markerStart = cursor
     while cursor < end, source.character(at: cursor) == fence.marker {
       cursor += 1
@@ -415,11 +422,13 @@ public enum MarkdownCodeRangeScanner {
 
     while cursor < upperBound {
       while blockIndex < blockRanges.count,
-            NSMaxRange(blockRanges[blockIndex]) <= cursor {
+        NSMaxRange(blockRanges[blockIndex]) <= cursor
+      {
         blockIndex += 1
       }
       if blockIndex < blockRanges.count,
-         blockRanges[blockIndex].location <= cursor {
+        blockRanges[blockIndex].location <= cursor
+      {
         cursor = NSMaxRange(blockRanges[blockIndex])
         continue
       }
@@ -432,10 +441,11 @@ public enum MarkdownCodeRangeScanner {
         cursor += 1
       }
       let length = cursor - start
-      runsByLength[length, default: []].append(DelimiterRun(
-        range: NSRange(location: start, length: length),
-        length: length
-      ))
+      runsByLength[length, default: []].append(
+        DelimiterRun(
+          range: NSRange(location: start, length: length),
+          length: length
+        ))
     }
 
     var candidates: [NSRange] = []
@@ -444,10 +454,11 @@ public enum MarkdownCodeRangeScanner {
       while index + 1 < runs.count {
         let opening = runs[index]
         let closing = runs[index + 1]
-        candidates.append(NSRange(
-          location: opening.range.location,
-          length: NSMaxRange(closing.range) - opening.range.location
-        ))
+        candidates.append(
+          NSRange(
+            location: opening.range.location,
+            length: NSMaxRange(closing.range) - opening.range.location
+          ))
         index += 2
       }
     }

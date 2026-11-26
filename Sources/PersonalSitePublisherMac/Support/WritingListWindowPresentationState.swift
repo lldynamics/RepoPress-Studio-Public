@@ -72,7 +72,7 @@ final class WritingListWindowPresentationState: ObservableObject {
 
   private static func encodeFolderIDs(_ folderIDs: Set<String>) -> String {
     guard let data = try? JSONEncoder().encode(folderIDs.sorted()),
-          let encoded = String(data: data, encoding: .utf8)
+      let encoded = String(data: data, encoding: .utf8)
     else {
       return ""
     }
@@ -81,7 +81,7 @@ final class WritingListWindowPresentationState: ObservableObject {
 
   private static func decodeFolderIDs(_ encoded: String) -> Set<String>? {
     guard let data = encoded.data(using: .utf8),
-          let values = try? JSONDecoder().decode([String].self, from: data)
+      let values = try? JSONDecoder().decode([String].self, from: data)
     else {
       return nil
     }

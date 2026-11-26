@@ -4,6 +4,7 @@ import PublishingCoreSupport
 public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
   case invalidBaseURL(String)
   case invalidProxyURL
+  case retiredAccountConnection
   case insecureCredentialURL
   case invalidResponse
   case incompleteStream
@@ -28,11 +29,15 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
   case imageContentRequiresVisionCapability
   case unsupportedAnthropicStructuredOutput
   case emptyContent
+  /// An output or context limit was reached before any usable content.
+  case outputLimitReachedBeforeContent
 
   public var errorDescription: String? {
     switch self {
     case .invalidBaseURL(let value):
       return CoreL10n.format("AI Base URL 无效：%@", value)
+    case .retiredAccountConnection:
+      return CoreL10n.text("ChatGPT 账户连接已停用。请选择 API 或本地模型连接。")
     case .invalidProxyURL:
       return CoreL10n.text("AI 代理地址无效或协议不受支持；本次未发起直连请求。")
     case .insecureCredentialURL:
@@ -57,15 +62,17 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
       return CoreL10n.text("AI 请求授权状态已变化，本次未发送。")
     case .httpStatus(let status, let body, let retryAfterSeconds):
       let retryHint =
-        retryAfterSeconds.map {
-          CoreL10n.format("\n服务器建议等待 %@后再手动重试。", Self.durationText($0))
+        AIRetryAfterPolicy.usableDelay(retryAfterSeconds).map {
+          CoreL10n.format("\n服务器建议等待 %@后再手动重试。", AIRetryAfterPolicy.durationText($0))
         } ?? ""
       let recoveryHint = recoverySuggestion.map { CoreL10n.format("\n建议：%@", $0) } ?? ""
       return CoreL10n.format("AI 请求失败：HTTP %d\n%@%@%@", status, body, retryHint, recoveryHint)
     case .firstByteTimedOut(let timeout):
-      return CoreL10n.format("等待 AI 返回首字节超过 %@，请求已停止。可以检查网络后手动重试。", Self.durationText(timeout))
+      return CoreL10n.format(
+        "等待 AI 返回首字节超过 %@，请求已停止。可以检查网络后手动重试。", AIRetryAfterPolicy.durationText(timeout))
     case .resourceTimedOut(let timeout):
-      return CoreL10n.format("AI 请求超过 %@的资源时限，已停止读取。可以检查网络后手动重试。", Self.durationText(timeout))
+      return CoreL10n.format(
+        "AI 请求超过 %@的资源时限，已停止读取。可以检查网络后手动重试。", AIRetryAfterPolicy.durationText(timeout))
     case .responseTooLarge(let maximumBytes):
       return CoreL10n.format("AI 响应超过 %d 字节的安全上限，已停止读取。", maximumBytes)
     case .requestContextWindowExceeded(let contextWindow):
@@ -95,6 +102,10 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
       return CoreL10n.text("Anthropic 原生 Messages 暂不支持当前结构化输出约束；本次未发送请求。")
     case .emptyContent:
       return CoreL10n.text("AI 服务没有返回可用内容。")
+    case .outputLimitReachedBeforeContent:
+      return CoreL10n.text(
+        "AI 在返回可用内容前达到了输出或上下文上限。请根据模型限制缩短输入、调高最大输出 Tokens，或降低思考深度后重试。"
+      )
     }
   }
 
@@ -111,7 +122,7 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
       case 404:
         return CoreL10n.text("请检查模型 ID 与接口路径是否正确。")
       case 429:
-        if Self.hasExplicitBalanceError(in: body) {
+        if AIProviderHTTPErrorIdentifiers(body: body).isQuotaFailure {
           return CoreL10n.text("账户余额或配额不足，请到服务商账户页面检查余额和用量。")
         }
         return CoreL10n.text("请求过于频繁，请稍后重试或减少并发。")
@@ -133,8 +144,20 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
     switch self {
     case .partialContentFailure(let failure), .acceptedResponseFailure(let failure):
       return failure.retryAfterSeconds
-    case .httpStatus(_, _, let retryAfterSeconds): return retryAfterSeconds
+    case .httpStatus(_, _, let retryAfterSeconds):
+      return AIRetryAfterPolicy.usableDelay(retryAfterSeconds)
     default: return nil
+    }
+  }
+
+  var hasUnusableRetryAfter: Bool {
+    switch self {
+    case .partialContentFailure(let failure), .acceptedResponseFailure(let failure):
+      return failure.hasUnusableRetryAfter
+    case .httpStatus(_, _, let seconds):
+      return seconds != nil && AIRetryAfterPolicy.usableDelay(seconds) == nil
+    default:
+      return false
     }
   }
 
@@ -171,7 +194,8 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
       return true
     case .httpStatus(let status, _, _):
       return [408, 425, 429, 500, 502, 503, 504].contains(status)
-    case .invalidBaseURL, .invalidProxyURL, .insecureCredentialURL, .invalidResponse,
+    case .retiredAccountConnection, .invalidBaseURL, .invalidProxyURL, .insecureCredentialURL,
+      .invalidResponse,
       .incompleteStream, .responseTooLarge, .requestContextWindowExceeded,
       .partialTextRecoveryContextTooLarge,
       .streamingUnsupported, .preparedRequestModeMismatch, .preparedRequestAlreadyConsumed,
@@ -180,7 +204,7 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
       .streamInterruptedAfterPartialContent,
       .partialContentFailure, .acceptedResponseFailure,
       .unsupportedToolHistory, .imageContentRequiresVisionCapability,
-      .unsupportedAnthropicStructuredOutput, .emptyContent:
+      .unsupportedAnthropicStructuredOutput, .emptyContent, .outputLimitReachedBeforeContent:
       return false
     }
   }
@@ -189,25 +213,4 @@ public enum AIChatCompletionClientError: LocalizedError, Equatable, Sendable {
     requiresDuplicateChargeConfirmation || isAutomaticallyRetryable
   }
 
-  private static func durationText(_ seconds: TimeInterval) -> String {
-    if seconds < 1 {
-      return CoreL10n.format("%.1f 秒", seconds)
-    }
-    return CoreL10n.format("%d 秒", Int(ceil(seconds)))
-  }
-
-  private static func hasExplicitBalanceError(in body: String) -> Bool {
-    guard let data = body.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data),
-      let root = object as? [String: Any],
-      let error = root["error"] as? [String: Any]
-    else {
-      return false
-    }
-    let values = [error["code"], error["type"]].compactMap { $0 as? String }
-    let balanceCodes: Set<String> = [
-      "insufficient_quota", "quota_exceeded", "insufficient_balance",
-    ]
-    return values.contains { balanceCodes.contains($0.lowercased()) }
-  }
 }

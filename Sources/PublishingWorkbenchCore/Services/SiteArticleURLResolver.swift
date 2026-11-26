@@ -61,6 +61,8 @@ public struct SiteArticleURLResolver: Sendable {
       path = "docs/" + path
     case .mkDocs:
       path = removingFirstMatchingPrefix(from: path, prefixes: ["docs/"])
+    case .jinfang:
+      return jinfangWebPath(from: markdownPath)
     case .zola:
       // Zola maps sections below `content/` into the public URL. In
       // particular, `content/posts/foo.md` is served at `/posts/foo/`.
@@ -80,6 +82,11 @@ public struct SiteArticleURLResolver: Sendable {
     profile: SiteProfile,
     permalink: String? = nil
   ) -> String {
+    // Jinfang derives canonical routes from source paths, ignoring Front Matter
+    // slug, path and permalink fields retained from its former Zola layout.
+    if profile.siteKind == .jinfang {
+      return jinfangWebPath(from: markdownPath)
+    }
     if let override = normalizedRouteOverride(permalink) {
       return override
     }
@@ -119,7 +126,7 @@ public struct SiteArticleURLResolver: Sendable {
         prefixes: ["content/posts/", "posts/"]
       )
       path = "blog/" + path
-    case .zola:
+    case .zola, .jinfang:
       break
     case .astro:
       path = removingFirstMatchingPrefix(
@@ -142,6 +149,17 @@ public struct SiteArticleURLResolver: Sendable {
     }
 
     return webPath(fromExtensionlessPath: removingMarkdownExtension(from: path))
+  }
+
+  private func jinfangWebPath(from markdownPath: String) -> String {
+    var path = removingFirstMatchingPrefix(
+      from: markdownPath.normalizedRelativePath(), prefixes: ["content/"])
+    path = removingMarkdownExtension(from: path).precomposedStringWithCanonicalMapping
+    var components = path.split(separator: "/").map(String.init)
+    if components.last == "index" || components.last == "_index" {
+      components.removeLast()
+    }
+    return components.isEmpty ? "/" : "/" + components.joined(separator: "/") + "/"
   }
 
   private func removingFirstMatchingPrefix(from path: String, prefixes: [String]) -> String {

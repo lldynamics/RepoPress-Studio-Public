@@ -338,8 +338,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let tokenStore = repositoryTokenStoreForTest()
     let persistenceURL = try temporaryPersistenceURL()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      repositoryTokenStore: tokenStore
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -373,8 +373,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     XCTAssertEqual(store.publishActionMessage, CoreL10n.text("仓库访问 Token 已保存到 Keychain。"))
     XCTAssertEqual(store.publishActionFeedback?.status, .success)
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      repositoryTokenStore: tokenStore
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertNil(reloaded.remoteRepositoryAccessCheck)
     XCTAssertNil(reloaded.activeRemoteRepositoryAccessCheck)
@@ -411,7 +411,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -448,8 +449,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     XCTAssertEqual(store.publishActionFeedback?.status, .success)
     await store.waitForPendingSave()
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      repositoryTokenStore: tokenStore
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertTrue(reloaded.repositoryTokenAvailability.hasToken)
     XCTAssertEqual(reloaded.activeRemoteRepositoryAccessCheck?.repositoryName, "owner/site")
@@ -480,7 +481,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -534,8 +536,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     await store.waitForPendingSave()
 
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      repositoryTokenStore: tokenStore
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertEqual(reloaded.activeProfile.repoOwner, "owner")
     XCTAssertEqual(reloaded.activeProfile.repoName, "site")
@@ -556,7 +558,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "CompleteRepositoryConfiguration"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -609,7 +612,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "PartialRepositoryConfiguration"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -665,7 +669,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -730,7 +735,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -763,7 +769,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -825,7 +832,9 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: repositoryTokenStoreForTest()
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStoreForTest(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -1008,7 +1017,8 @@ final class WorkbenchStoreRemotePublishingPermissionTests: WorkbenchStoreRemoteP
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile

@@ -78,7 +78,7 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
               )
             )
             .font(.workbenchMetadata.weight(.semibold))
-            .foregroundStyle(.orange)
+            .foregroundStyle(WorkbenchTheme.warning)
             .accessibilityIdentifier("repository-merge-semantic-unresolved-count")
           }
         }
@@ -109,9 +109,9 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
         Spacer()
         selectionStatus(state.frontMatterChoices[conflict.id] != nil)
       }
-      sourceBlock("共同基线", text: conflict.base, color: .secondary)
-      sourceBlock("我的修改", text: conflict.local, color: .blue)
-      sourceBlock("远端版本", text: conflict.remote, color: .green)
+      sourceBlock("共同基线", text: conflict.base, color: WorkbenchTheme.secondaryText)
+      sourceBlock("我的修改", text: conflict.local, color: WorkbenchTheme.info)
+      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.success)
       HStack(spacing: 8) {
         fieldChoiceButton("使用我的字段", choice: .local, conflict: conflict)
         fieldChoiceButton("使用远端字段", choice: .remote, conflict: conflict)
@@ -146,9 +146,9 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
         Spacer()
         selectionStatus(state.bodyChoices[conflict.id] != nil)
       }
-      sourceBlock("共同基线", text: conflict.base, color: .secondary)
-      sourceBlock("我的修改", text: conflict.local, color: .blue)
-      sourceBlock("远端版本", text: conflict.remote, color: .green)
+      sourceBlock("共同基线", text: conflict.base, color: WorkbenchTheme.secondaryText)
+      sourceBlock("我的修改", text: conflict.local, color: WorkbenchTheme.info)
+      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.success)
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) { bodyChoiceButtons(conflict) }
         VStack(spacing: 8) { bodyChoiceButtons(conflict) }
@@ -188,7 +188,7 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
       VStack(alignment: .leading, spacing: 8) {
         Label("所有冲突块已协调，可以应用最终版本。", systemImage: "checkmark.circle.fill")
           .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.green)
+          .foregroundStyle(WorkbenchTheme.success)
         DisclosureGroup("预览最终合并源码") {
           ScrollView {
             Text(verbatim: document)
@@ -238,7 +238,7 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
       resolved ? "已选择" : "待选择", systemImage: resolved ? "checkmark.circle.fill" : "circle.dashed"
     )
     .font(.workbenchMetadata.weight(.semibold))
-    .foregroundStyle(resolved ? Color.green : Color.orange)
+    .foregroundStyle(resolved ? WorkbenchTheme.success : WorkbenchTheme.warning)
   }
 
   private func bodyConflictTitle(_ conflict: MarkdownThreeWayMergeBodyConflict) -> String {
@@ -262,11 +262,12 @@ struct RepositoryMergeConflictSemanticUnavailableBanner: View {
   var body: some View {
     Label(message, systemImage: "exclamationmark.triangle")
       .font(.workbenchMetadata)
-      .foregroundStyle(.orange)
+      .foregroundStyle(WorkbenchTheme.warning)
       .padding(WorkbenchSpacing.card)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
-        Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+        WorkbenchTheme.warning.opacity(0.08),
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
       )
       .accessibilityIdentifier("repository-merge-semantic-unavailable")
   }

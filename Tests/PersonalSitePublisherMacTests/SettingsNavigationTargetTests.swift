@@ -3,6 +3,48 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class SettingsNavigationTargetTests: XCTestCase {
+  func testRetiredPageAndPreviewLinksResolveToRetainedAnchors() throws {
+    let aliases: [String: SettingsSubsection] = [
+      "configurationStatus": .tokenRepository,
+      "configurationReadiness": .tokenRepository,
+      "status.repo": .tokenRepository,
+      "status.health": .tokenRepository,
+      "privacy": .privacyMasking,
+      "privacy.masking": .privacyMasking,
+      "privacy.maskingToggle": .privacyMasking,
+      "privacy.status": .privacyMasking,
+      "privacyStatus": .privacyMasking,
+      "privacyMasking": .privacyMasking,
+      "privacy.quickHide": .privacyMasking,
+      "editor.preview": .editorTypography,
+      "appearance.interfaceDensity": .appearanceTheme,
+    ]
+    for (id, subsection) in aliases {
+      let target = try XCTUnwrap(
+        SettingsNavigationTarget.requestedID(id, shouldOpenAIKeyConnection: { false }))
+      XCTAssertEqual(target.route, .subsection(subsection), id)
+      XCTAssertEqual(target.destination.tab, subsection.tab, id)
+      XCTAssertTrue(SettingsSubsection.sections(for: target.route.tab).contains(subsection), id)
+      XCTAssertEqual(SettingsRoute.restored(lastViewedID: id), .subsection(subsection), id)
+      XCTAssertEqual(SettingsNavigation.initialTab(lastViewedTabID: id), subsection.tab, id)
+    }
+    XCTAssertEqual(SettingsRoute.restored(lastViewedID: "privacy"), .subsection(.privacyMasking))
+    XCTAssertEqual(
+      SettingsRoute.restored(lastViewedID: "configurationStatus"),
+      .subsection(.tokenRepository))
+    XCTAssertEqual(
+      SettingsNavigationSession(selectedRoute: .subsection(.configurationReadiness)).selectedRoute,
+      .subsection(.tokenRepository))
+    XCTAssertEqual(
+      SettingsNavigationSession(
+        selectedRoute: SettingsRoute.restored(lastViewedID: "privacy.status")
+      ).selectedRoute,
+      .subsection(.privacyMasking))
+    XCTAssertEqual(
+      SettingsNavigationSession(selectedRoute: .subsection(.editorPreview)).selectedRoute,
+      .subsection(.editorTypography))
+  }
+
   func testRequestedIDsKeepExistingRoutesAndHealthFocus() {
     let paths = SettingsNavigationTarget.requestedID(
       "rules.paths",
@@ -76,6 +118,10 @@ final class SettingsNavigationTargetTests: XCTestCase {
         SettingsNavigationTarget.requestedID(id, shouldOpenAIKeyConnection: { false })
       )
       XCTAssertEqual(searchTarget.route, requestTarget.route)
+      if id == "appearance.defaults" {
+        XCTAssertEqual(searchTarget.destination, .articleDefaults)
+        XCTAssertEqual(requestTarget.destination, .articleDefaults)
+      }
       XCTAssertEqual(searchTarget.destination.tab, searchTarget.route.tab)
       XCTAssertEqual(requestTarget.destination.tab, requestTarget.route.tab)
     }

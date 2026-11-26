@@ -3,6 +3,7 @@ import PublishingCoreSupport
 import SwiftUI
 
 enum AIConnectionTestAvailability: Equatable {
+  case legacyAccount
   case ready
   case missingBaseURL
   case invalidEndpoint(AIConnectionEndpointValidation)
@@ -16,7 +17,9 @@ enum AIConnectionTestAvailability: Equatable {
     tokenAvailability: KeychainTokenAvailability,
     dataSharingConsent: AIDataSharingConsentPresentation
   ) {
-    if config.normalizedBaseURL.isEmpty {
+    if config.isRetiredAccountConnection {
+      self = .legacyAccount
+    } else if config.normalizedBaseURL.isEmpty {
       self = .missingBaseURL
     } else if AIConnectionEndpointValidation.validate(config: config) != .ready {
       self = .invalidEndpoint(AIConnectionEndpointValidation.validate(config: config))
@@ -41,6 +44,8 @@ enum AIConnectionTestAvailability: Equatable {
 
   var message: String {
     switch self {
+    case .legacyAccount:
+      return AIConnectionEntryPresentation.legacyMessage
     case .ready:
       return String(localized: "准备就绪，可以发送一次最小请求验证当前服务。")
     case .missingBaseURL:
@@ -48,7 +53,7 @@ enum AIConnectionTestAvailability: Equatable {
     case .invalidEndpoint(let validation):
       return validation.message ?? String(localized: "AI 接口地址无效。")
     case .missingModel:
-      return String(localized: "请先在“连接与服务”中选择或填写模型。")
+      return String(localized: "请先选择模型；留空不会自动使用默认模型。也可展开“手动填写模型 ID”输入。")
     case .missingAPIKey:
       return String(localized: "请先保存当前连接所需的 API Key。")
     case .credentialAccessFailed(let detail):
@@ -60,6 +65,8 @@ enum AIConnectionTestAvailability: Equatable {
 
   var systemImage: String {
     switch self {
+    case .legacyAccount:
+      return "archivebox"
     case .ready:
       return "checkmark.circle"
     case .missingBaseURL, .invalidEndpoint, .missingModel:
@@ -86,55 +93,70 @@ struct AIConnectionTestSection: View {
   let actionMessage: String?
   @Binding var selectedProbeCapabilities: Set<AIProviderCapabilityProbeKind>
   let onTestConnection: () -> Void
+  @State private var isExpanded = false
 
   var body: some View {
-    Section(String(localized: "服务连通性测试")) {
-      connectionStatus
-
-      Button {
-        onTestConnection()
-      } label: {
-        HStack(spacing: 5) {
-          Image(systemName: "network")
-          Text(
-            isConnectionTestRunning
-              ? String(localized: "正在测试…")
-              : String(localized: "测试连接")
-          )
-        }
+    if config.isRetiredAccountConnection {
+      Section(AIConnectionEntryPresentation.legacyTitle) {
+        Text(AIConnectionEntryPresentation.legacyMessage)
       }
-      .workbenchProminentActionStyle()
-      .disabled(!availability.isEnabled || isAIActionRunning || isConnectionTestRunning)
-      .accessibilityLabel(
-        isConnectionTestRunning
-          ? String(localized: "正在测试 AI 连接")
-          : String(localized: "测试 AI 连接")
-      )
-      .accessibilityHint(availability.message)
+    } else {
+      connectionTestControls
+    }
+  }
 
-      if !availability.isEnabled {
-        Label(availability.message, systemImage: availability.systemImage)
-          .font(.workbenchBody)
-          .foregroundStyle(WorkbenchTheme.warning)
-          .accessibilityElement(children: .combine)
-      } else if !hasAttemptedConnectionTest && !isReportStale {
-        Text(availability.message)
+  private var connectionTestControls: some View {
+    Section {
+      DisclosureGroup("测试连接与能力", isExpanded: $isExpanded) {
+        connectionStatus
+
+        Button {
+          onTestConnection()
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "network")
+            Text(
+              isConnectionTestRunning
+                ? String(localized: "正在测试…")
+                : String(localized: "发送测试请求")
+            )
+          }
+        }
+        .workbenchProminentActionStyle()
+        .disabled(!availability.isEnabled || isAIActionRunning || isConnectionTestRunning)
+        .accessibilityLabel(
+          isConnectionTestRunning
+            ? String(localized: "正在测试 AI 连接")
+            : String(localized: "测试 AI 连接")
+        )
+        .accessibilityHint(availability.message)
+        .accessibilityIdentifier("settings-ai-test-connection")
+
+        if !availability.isEnabled {
+          Label(availability.message, systemImage: availability.systemImage)
+            .font(.workbenchBody)
+            .foregroundStyle(WorkbenchTheme.warning)
+            .accessibilityElement(children: .combine)
+        } else if !hasAttemptedConnectionTest && !isReportStale {
+          Text(availability.message)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
+
+        Text("发送最小测试请求，可能消耗 API 额度；不发送文章或资料库内容。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
+
+        DisclosureGroup("可选能力探测") { capabilityProbeSelection }
+          .disclosureGroupStyle(.automatic)
       }
-
-      Text("测试会向当前服务发送一次最小请求，不会发送站点文章或资料库内容。")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-
-      DisclosureGroup("可选能力探测") { capabilityProbeSelection }
+      .disclosureGroupStyle(
+        WorkbenchDisclosureGroupStyle(toggleIdentifier: "settings-ai-connection-test-disclosure"))
     }
   }
 
   private var capabilityProbeSelection: some View {
     VStack(alignment: .leading, spacing: 5) {
-      Text("可选能力探测")
-        .font(.workbenchMetadata.weight(.semibold))
       Text("默认不额外探测。勾选后会增加对应请求；选择普通对话会复用本次最小 ping。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
@@ -209,20 +231,12 @@ struct AIConnectionTestSection: View {
             },
             id: \.capability
           ) { result in
-            let observationLabel =
-              result.fromCache
-              ? CoreL10n.text("缓存")
-              : CoreL10n.text("本次探测")
             Text(
               "\(localizedProbeCapabilityName(result.capability))：\(localizedProbeOutcomeName(result.outcome))"
-                + " · \(observationLabel)"
             )
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
           }
-          Text("状态：\(localizedProbeCacheStateName(capabilityProbeReport.cacheState))")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
         }
         .padding(.top, 2)
         .accessibilityElement(children: .combine)
@@ -256,7 +270,7 @@ struct AIConnectionTestSection: View {
     case .warning:
       return WorkbenchTheme.warning
     case .info:
-      return .secondary
+      return WorkbenchTheme.secondaryText
     }
   }
 
@@ -287,23 +301,6 @@ struct AIConnectionTestSection: View {
       return CoreL10n.text("不支持")
     case .inconclusive:
       return CoreL10n.text("未知（结果不确定）")
-    }
-  }
-
-  private func localizedProbeCacheStateName(
-    _ state: AIProviderCapabilityProbeCacheState
-  ) -> String {
-    switch state {
-    case .hit:
-      return CoreL10n.text("缓存命中")
-    case .partialHit:
-      return CoreL10n.text("部分缓存命中")
-    case .miss:
-      return CoreL10n.text("首次探测")
-    case .expired:
-      return CoreL10n.text("已过期，重新探测")
-    case .forcedRefresh:
-      return CoreL10n.text("强制刷新")
     }
   }
 }

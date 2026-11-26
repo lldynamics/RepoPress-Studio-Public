@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import PublishingCoreSupport
 import PublishingTestSupport
@@ -35,7 +36,7 @@ final class WorkspaceCommandPaletteContentSearchTests: XCTestCase {
         rssStore: rssStore))
     await clock.waitForSleepCount(1)
     clock.advance(by: DebounceIntervals.commandPaletteContent - .milliseconds(1))
-    XCTAssertEqual(controller.state, .searching)
+    XCTAssertEqual(controller.knowledgeState, .searching)
     clock.advance(by: .milliseconds(1))
     await oldSearch.waitUntilEntered()
     let newTask = try XCTUnwrap(
@@ -47,7 +48,7 @@ final class WorkspaceCommandPaletteContentSearchTests: XCTestCase {
     await newTask.value
 
     XCTAssertEqual(controller.knowledgeResults.map(\.document.title), ["新查询"])
-    XCTAssertEqual(controller.state, .ready)
+    XCTAssertEqual(controller.knowledgeState, .ready)
     await oldSearch.release()
     await oldTask.value
     XCTAssertEqual(controller.knowledgeResults.map(\.document.title), ["新查询"])
@@ -128,7 +129,114 @@ final class WorkspaceCommandPaletteContentSearchTests: XCTestCase {
 
     XCTAssertEqual(requestedSources, ["rss"])
     XCTAssertTrue(controller.rssResults.isEmpty)
-    XCTAssertEqual(controller.state, .idle)
+    XCTAssertEqual(controller.rssState, .idle)
+  }
+
+  func testKnowledgeFailureDoesNotDiscardSuccessfulRSSResults() async throws {
+    let clock = ManualClock()
+    let rssResult = makeRSSResult(title: "Saved article")
+    let controller = WorkspaceCommandPaletteContentSearch(
+      knowledgeSearch: { _, _, _ in throw ContentSearchFailure(message: "library failed") },
+      rssSearch: { _, _, _ in [rssResult] },
+      clock: clock
+    )
+    let (knowledge, rssStore, rootURL) = try makeStores()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+
+    let task = try XCTUnwrap(
+      controller.update(
+        query: "query", scope: .all, moduleVisibility: .init(), knowledge: knowledge,
+        rssStore: rssStore))
+    await clock.waitForSleepCount(1)
+    clock.advance(by: DebounceIntervals.commandPaletteContent)
+    await task.value
+
+    XCTAssertEqual(controller.knowledgeState, .failed("library failed"))
+    XCTAssertTrue(controller.knowledgeResults.isEmpty)
+    XCTAssertEqual(controller.rssState, .ready)
+    XCTAssertEqual(controller.rssResults, [rssResult])
+  }
+
+  func testRSSFailureDoesNotDiscardSuccessfulKnowledgeResults() async throws {
+    let clock = ManualClock()
+    let knowledgeResult = makeKnowledgeResult(title: "Saved document")
+    let controller = WorkspaceCommandPaletteContentSearch(
+      knowledgeSearch: { _, _, _ in [knowledgeResult] },
+      rssSearch: { _, _, _ in throw ContentSearchFailure(message: "rss failed") },
+      clock: clock
+    )
+    let (knowledge, rssStore, rootURL) = try makeStores()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+
+    let task = try XCTUnwrap(
+      controller.update(
+        query: "query", scope: .all, moduleVisibility: .init(), knowledge: knowledge,
+        rssStore: rssStore))
+    await clock.waitForSleepCount(1)
+    clock.advance(by: DebounceIntervals.commandPaletteContent)
+    await task.value
+
+    XCTAssertEqual(controller.knowledgeState, .ready)
+    XCTAssertEqual(controller.knowledgeResults, [knowledgeResult])
+    XCTAssertEqual(controller.rssState, .failed("rss failed"))
+    XCTAssertTrue(controller.rssResults.isEmpty)
+  }
+
+  func testBothFailuresRemainSpecificToTheirSources() async throws {
+    let clock = ManualClock()
+    let controller = WorkspaceCommandPaletteContentSearch(
+      knowledgeSearch: { _, _, _ in throw ContentSearchFailure(message: "library failed") },
+      rssSearch: { _, _, _ in throw ContentSearchFailure(message: "rss failed") },
+      clock: clock
+    )
+    let (knowledge, rssStore, rootURL) = try makeStores()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+
+    let task = try XCTUnwrap(
+      controller.update(
+        query: "query", scope: .all, moduleVisibility: .init(), knowledge: knowledge,
+        rssStore: rssStore))
+    await clock.waitForSleepCount(1)
+    clock.advance(by: DebounceIntervals.commandPaletteContent)
+    await task.value
+
+    XCTAssertEqual(controller.knowledgeState, .failed("library failed"))
+    XCTAssertEqual(controller.rssState, .failed("rss failed"))
+  }
+
+  func testCompletedSourceAppearsWhileOtherSourceIsStillSearching() async throws {
+    let clock = ManualClock()
+    let rssSearch = ContentSearchGate()
+    let result = makeKnowledgeResult(title: "Ready first")
+    let controller = WorkspaceCommandPaletteContentSearch(
+      knowledgeSearch: { _, _, _ in [result] },
+      rssSearch: { _, _, _ in
+        await rssSearch.wait()
+        return []
+      },
+      clock: clock
+    )
+    let (knowledge, rssStore, rootURL) = try makeStores()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let ready = expectation(description: "knowledge result appears")
+    let observation = controller.$knowledgeState.sink { state in
+      if state == .ready { ready.fulfill() }
+    }
+
+    let task = try XCTUnwrap(
+      controller.update(
+        query: "query", scope: .all, moduleVisibility: .init(), knowledge: knowledge,
+        rssStore: rssStore))
+    await clock.waitForSleepCount(1)
+    clock.advance(by: DebounceIntervals.commandPaletteContent)
+    await rssSearch.waitUntilEntered()
+    await fulfillment(of: [ready], timeout: 2)
+    XCTAssertEqual(controller.knowledgeResults, [result])
+    XCTAssertEqual(controller.rssState, .searching)
+    await rssSearch.release()
+    await task.value
+    XCTAssertEqual(controller.rssState, .ready)
+    observation.cancel()
   }
 
   private func makeStores() throws -> (KnowledgeStore, RSSReaderStore, URL) {
@@ -165,6 +273,20 @@ final class WorkspaceCommandPaletteContentSearchTests: XCTestCase {
       signals: [.fullText]
     )
   }
+
+  private func makeRSSResult(title: String) -> RSSWorkspacePaletteSearchResult {
+    let article = RSSArticle(
+      id: "article", feedID: UUID(), title: title,
+      link: URL(string: "https://example.com/article"), contentHTML: "<p>Saved</p>"
+    )
+    return RSSWorkspacePaletteSearchResult(
+      article: RSSArticleHeader(article: article), snippet: title)
+  }
+}
+
+private struct ContentSearchFailure: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
 }
 
 private actor ContentSearchGate {

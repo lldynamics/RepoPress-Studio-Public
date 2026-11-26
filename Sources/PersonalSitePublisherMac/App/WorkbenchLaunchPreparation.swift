@@ -1,6 +1,7 @@
 import Foundation
 import PublishingBackupCore
 import PublishingKnowledgeCore
+import PublishingMarkdownCore
 import PublishingWorkbenchCore
 
 struct WorkbenchRuntimePaths: Sendable {
@@ -119,6 +120,58 @@ enum WorkbenchLaunchPreparation: Sendable {
 /// Choosing which data folder the app opens: the fresh-install default, an
 /// existing folder picked in Settings, and resolving a user's folder choice.
 extension WorkbenchLaunchCoordinator {
+
+  nonisolated static func availableDataRootURL(
+    in parentURL: URL,
+    reuseEmptyExistingRoot: Bool
+  ) -> URL {
+    let fileManager = FileManager.default
+    let inspector = WorkbenchDataRootInspector()
+    for index in 1...999 {
+      let name = index == 1 ? "RepoPress Data" : "RepoPress Data \(index)"
+      let candidate = parentURL.appendingPathComponent(name, isDirectory: true)
+      if !fileManager.fileExists(atPath: candidate.path) {
+        return candidate
+      }
+      if reuseEmptyExistingRoot && inspector.probe(at: candidate) == .new {
+        return candidate
+      }
+    }
+    return parentURL.appendingPathComponent(
+      "RepoPress Data \(UUID().uuidString.prefix(8))",
+      isDirectory: true
+    )
+  }
+
+  func startBackgroundRefreshIfNeeded(
+    for rssStore: RSSReaderStore,
+    defaults: UserDefaults = .standard
+  ) {
+    // Restore the full-text policy before any refresh/retry timer can run.
+    // Opening the RSS reader or its settings must not be required after launch.
+    rssStore.isOfflineCacheFullTextEnabled =
+      RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabled(defaults: defaults)
+    configureRSSEcosystem(for: rssStore)
+    guard CandidateWorkspaceIsolation.allowsBackgroundServices(isSafeMode: isSafeMode) else {
+      // Safe mode must not start background work, even when the persisted
+      // preference is enabled. Explicit manual refresh remains available.
+      rssStore.stopBackgroundRefresh()
+      return
+    }
+    rssStore.configureBackgroundRefresh(
+      enabled: WorkspaceModuleVisibility.load(defaults: defaults).rssEnabled
+        && RSSReaderUserPreferences.backgroundRefreshEnabled(defaults: defaults),
+      interval: RSSReaderUserPreferences.backgroundRefreshIntervalSeconds(
+        RSSReaderUserPreferences.backgroundRefreshIntervalMinutes(defaults: defaults)
+      )
+    )
+  }
+
+  func retainExternalAccessLease(for persistenceURL: URL) throws {
+    let root = persistenceURL.deletingLastPathComponent().standardizedFileURL
+    guard externalAccessLeases[root] == nil else { return }
+    externalAccessLeases[root] = try WorkbenchDataAccessLease(rootURL: root, access: .application)
+  }
   /// The app's coordinator: a fresh install uses the recommended data folder.
   static func production() -> WorkbenchLaunchCoordinator {
     WorkbenchLaunchCoordinator(firstLaunchDataRootParentURL: recommendedDataRootParentURL)
@@ -253,5 +306,117 @@ extension WorkbenchLaunchCoordinator {
     default:
       return .notFound(selectedProbe)
     }
+  }
+}
+
+extension CandidateWorkspaceIsolation {
+  static func makePastedImageStore() -> PastedImageFileStore {
+    PastedImageFileStore(rootDirectoryURL: runtimeRoot?.appendingPathComponent("PastedImages"))
+  }
+
+  @MainActor
+  static func coordinator() throws -> WorkbenchLaunchCoordinator? {
+    guard
+      let root = try validatedRoot(
+        bundleID: Bundle.main.bundleIdentifier, info: Bundle.main.infoDictionary ?? [:])
+    else { return nil }
+    #if DEBUG
+      disableBackgroundTransfers(defaults: .standard)
+      let layout = WorkbenchDataRootLayout(rootURL: root)
+      return WorkbenchLaunchCoordinator(
+        persistence: WorkbenchPersistence(fileURL: layout.workbenchFileURL),
+        knowledgeLibraryService: KnowledgeLibraryService(
+          rootURL: layout.knowledgeLibraryURL, allowsCloudTransfers: false),
+        rssReaderFileURL: layout.rssReaderDatabaseURL,
+        managedAttachmentFileStore: ManagedAttachmentFileStore(
+          rootDirectoryURL: layout.managedAttachmentsURL),
+        workspaceBackupDirectoryURL: root.appendingPathComponent(
+          WorkspaceBackupService.automaticBackupDirectoryName, isDirectory: true))
+    #else
+      throw IsolationError.invalidConfiguration
+    #endif
+  }
+
+}
+
+extension WorkbenchRuntimePaths {
+  @MainActor
+  func makeWorkbenchStore(
+    snapshotSource: WorkbenchInitialSnapshotSource, safeMode: Bool
+  ) -> WorkbenchStore {
+    let credentials = WorkbenchLaunchDemoSupport.credentialStores()
+    return WorkbenchStore(
+      persistence: self.persistence,
+      initialSnapshotSource: snapshotSource,
+      safeMode: safeMode,
+      freshWorkspaceSeedPolicy: (safeMode || CandidateWorkspaceIsolation.isActive)
+        ? .blank : .softwareGuides,
+      knowledgeLibraryService: self.knowledgeLibraryService,
+      managedAttachmentFileStore: self.managedAttachmentFileStore,
+      rssReaderFileURL: self.rssReaderFileURL,
+      workspaceBackupDirectoryURL: self.workspaceBackupDirectoryURL,
+      keychainTokenStore: credentials.ai,
+      aiCredentialStore: CandidateWorkspaceIsolation.isActive
+        ? AICredentialStore(
+          keychainTokenStore: credentials.ai,
+          localFileURL: self.persistence.fileURL.deletingLastPathComponent()
+            .appendingPathComponent("synthetic-ai-credentials.json")) : nil,
+      repositoryTokenStore: credentials.repository,
+      deploymentTokenStore: credentials.deployment
+    )
+  }
+}
+
+extension WorkbenchLaunchCoordinator {
+  @MainActor
+  static func forCurrentLaunch() -> WorkbenchLaunchCoordinator {
+    if CandidateWorkspaceIsolation.isActive {
+      do {
+        guard let coordinator = try CandidateWorkspaceIsolation.coordinator() else {
+          fatalError("Synthetic workspace configuration is required")
+        }
+        return coordinator
+      } catch {
+        fatalError("Refusing candidate launch: synthetic workspace configuration is invalid")
+      }
+    }
+    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
+      if ScreenshotDemoDataService.isEnabledFromEnvironment {
+        let persistence = ScreenshotDemoDataService.preparePersistenceIfEnabled()
+        let demoRootURL = persistence.fileURL.deletingLastPathComponent()
+        let knowledgeLibraryRoot = demoRootURL.appendingPathComponent(
+          "KnowledgeLibrary", isDirectory: true
+        )
+        try? FileManager.default.createDirectory(
+          at: knowledgeLibraryRoot, withIntermediateDirectories: true
+        )
+        let knowledgeLibraryService =
+          ScreenshotDemoDataService.requestedSurfaceFromEnvironment == .knowledgeLibrary
+          ? ScreenshotDemoDataService.prepareKnowledgeLibraryServiceIfEnabled()
+          : KnowledgeLibraryService(rootURL: knowledgeLibraryRoot)
+        return WorkbenchLaunchCoordinator(
+          persistence: persistence,
+          knowledgeLibraryService: knowledgeLibraryService,
+          rssReaderFileURL:
+            demoRootURL
+            .appendingPathComponent("RSSReader", isDirectory: true)
+            .appendingPathComponent("reader.sqlite", isDirectory: false),
+          managedAttachmentFileStore: ManagedAttachmentFileStore(
+            rootDirectoryURL: demoRootURL.appendingPathComponent(
+              "ManagedAttachments",
+              isDirectory: true
+            )
+          ),
+          workspaceBackupDirectoryURL: demoRootURL.appendingPathComponent(
+            WorkspaceBackupService.automaticBackupDirectoryName,
+            isDirectory: true
+          )
+        )
+      } else {
+        return WorkbenchLaunchCoordinator.production()
+      }
+    #else
+      return WorkbenchLaunchCoordinator.production()
+    #endif
   }
 }

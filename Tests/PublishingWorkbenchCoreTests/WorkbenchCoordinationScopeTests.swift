@@ -66,7 +66,8 @@ final class WorkbenchCoordinationScopeTests: XCTestCase {
   }
 
   func testDraftImpactKeepsBodyAndImagesOutsideSidebarMetadata() {
-    let original = ArticleDraft(siteProfileID: UUID(), title: "Original", slug: "original", bodyMarkdown: "Body")
+    let original = ArticleDraft(
+      siteProfileID: UUID(), title: "Original", slug: "original", bodyMarkdown: "Body")
     var updated = original
     updated.bodyMarkdown += " more words"
     XCTAssertEqual(

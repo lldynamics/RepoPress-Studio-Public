@@ -24,53 +24,58 @@ extension WorkbenchAIStore {
   }
 
   func settingsAPIKey(for connection: AIConnectionProfile) throws -> String? {
-    if let profile = settingsLegacyProfile(for: connection) {
-      return try aiChatAvailableAPIKey(for: profile)
+    try settingsCredential(for: connection)?.value
+  }
+
+  func settingsCredential(
+    for connection: AIConnectionProfile
+  ) throws -> AICredentialStore.ResolvedToken? {
+    let config = connection.config
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
     }
-    return try aiChatAvailableAPIKey(for: connection)
+    let consent = aiDataSharingConsentStore.presentation(for: config)
+    guard consent.isGranted else {
+      throw AIPublishingAssistantError.dataSharingConsentRequired(
+        providerName: consent.providerName, destination: consent.destination)
+    }
+    guard config.requiresAPIKey else { return nil }
+    guard
+      let credential = try aiCredentialStore.resolvedToken(
+        forConnectionProfileID: connection.id, legacyProfile: settingsLegacyProfile(for: connection)
+      )
+    else {
+      throw AIPublishingAssistantError.missingAPIKey
+    }
+    return credential
   }
 
   public func refreshAIKeyAvailability() {
+    invalidateChatCredentialAvailability()
     refreshAIKeyAvailability(for: store.activeProfile)
+  }
+
+  func refreshAIKeyAvailability(forConnectionProfileID connectionID: UUID) {
+    invalidateChatCredentialAvailability(forConnectionProfileID: connectionID)
+    if store.activeAIConnectionProfile.id == connectionID {
+      refreshAIKeyAvailability(for: store.activeProfile)
+    }
   }
 
   public func aiKeyAvailability(
     forConnectionProfileID connectionProfileID: UUID
   ) -> KeychainTokenAvailability {
-    guard let connection = store.aiConnectionProfile(for: connectionProfileID),
-      connection.config.requiresAPIKey,
-      !connection.config.normalizedBaseURL.isEmpty
-    else {
+    guard let connection = store.aiConnectionProfile(for: connectionProfileID) else {
       return KeychainTokenAvailability(hasToken: false)
     }
-    do {
-      return try aiCredentialStore.availability(
-        forConnectionProfileID: connectionProfileID,
-        legacyProfile: settingsLegacyProfile(for: connection)
-      )
-    } catch {
-      return KeychainTokenAvailability(accessFailure: error)
-    }
+    return readAIKeyAvailability(
+      for: connection, legacyProfile: settingsLegacyProfile(for: connection))
   }
 
   func refreshAIKeyAvailability(for profile: SiteProfile) {
     let connection = store.aiConnectionProfile(for: profile)
-    guard connection.config.requiresAPIKey else {
-      aiTokenAvailability = KeychainTokenAvailability(hasToken: false)
-      return
-    }
-    guard !connection.config.normalizedBaseURL.isEmpty else {
-      aiTokenAvailability = KeychainTokenAvailability(hasToken: false)
-      return
-    }
-    do {
-      aiTokenAvailability = try aiCredentialStore.availability(
-        forConnectionProfileID: connection.id,
-        legacyProfile: connection.canUseLegacyCredentials ? profile : nil
-      )
-    } catch {
-      aiTokenAvailability = KeychainTokenAvailability(accessFailure: error)
-    }
+    aiTokenAvailability = readAIKeyAvailability(
+      for: connection, legacyProfile: connection.canUseLegacyCredentials ? profile : nil)
   }
 
   @discardableResult
@@ -78,10 +83,15 @@ extension WorkbenchAIStore {
     _ token: String, forConnectionProfileID connectionID: UUID? = nil
   ) -> Bool {
     guard let connection = settingsConnection(for: connectionID) else { return false }
+    guard !connection.config.isRetiredAccountConnection else {
+      aiActionMessage = AIChatCompletionClientError.retiredAccountConnection.localizedDescription
+      return false
+    }
     guard !connection.config.normalizedBaseURL.isEmpty else {
       aiActionMessage = CoreL10n.text("API Base URL 尚未配置。")
       return false
     }
+    aiModelBudgetSnapshots.removeValue(forKey: connection.id)
     do {
       try aiCredentialStore.saveToken(
         token.trimmedForPublishing,
@@ -90,15 +100,18 @@ extension WorkbenchAIStore {
       )
       cancelStreamingAuthorization(connectionID: connection.id, requiresCapturedCredential: true)
       cancelNonStreamingAuthorization(connectionID: connection.id, requiresCapturedCredential: true)
-      refreshAIKeyAvailability()
+      refreshAIKeyAvailability(forConnectionProfileID: connection.id)
       aiActionMessage = CoreL10n.format(
         "AI API Key 已保存到 %@。",
         credentialStorageModeName(
           aiCredentialStore.storageMode(forConnectionProfileID: connection.id))
       )
-      aiChatMessage = "AI API Key 已就绪，可以发送消息。"
+      if store.activeAIConnectionProfile.id == connection.id {
+        aiChatMessage = "AI API Key 已就绪，可以发送消息。"
+      }
       return true
     } catch {
+      refreshAIKeyAvailability(forConnectionProfileID: connection.id)
       aiActionMessage = aiCredentialFailureMessage(action: "保存", error: error)
       return false
     }
@@ -106,17 +119,25 @@ extension WorkbenchAIStore {
 
   public func deleteAIAPIKey(forConnectionProfileID connectionID: UUID? = nil) {
     guard let connection = settingsConnection(for: connectionID) else { return }
+    guard !connection.config.isRetiredAccountConnection else {
+      aiActionMessage = AIChatCompletionClientError.retiredAccountConnection.localizedDescription
+      return
+    }
+    aiModelBudgetSnapshots.removeValue(forKey: connection.id)
     do {
       try aiCredentialStore.deleteToken(
         forConnectionProfileID: connection.id,
         legacyProfiles: settingsLegacyProfile(for: connection).map { [$0] } ?? []
       )
-      refreshAIKeyAvailability()
+      refreshAIKeyAvailability(forConnectionProfileID: connection.id)
       cancelStreamingAuthorization(connectionID: connection.id)
       cancelNonStreamingAuthorization(connectionID: connection.id)
       aiActionMessage = "AI API Key 已删除。"
-      aiChatMessage = "AI API Key 已删除，请重新配置后再发送消息。"
+      if store.activeAIConnectionProfile.id == connection.id {
+        aiChatMessage = "AI API Key 已删除，请重新配置后再发送消息。"
+      }
     } catch {
+      refreshAIKeyAvailability(forConnectionProfileID: connection.id)
       aiActionMessage = aiCredentialFailureMessage(action: "删除", error: error)
     }
   }
@@ -133,11 +154,18 @@ extension WorkbenchAIStore {
 
   public func testAIConnection(
     connectionProfileID: UUID? = nil,
+    model: String? = nil,
+    expectedConfig: AIProviderConfig? = nil,
     probeCapabilities: Set<AIProviderCapabilityProbeKind> = []
   ) async -> AIConnectionTestReport? {
     guard !Task.isCancelled,
-      let connection = settingsConnection(for: connectionProfileID)
+      let connection = settingsConnection(for: connectionProfileID),
+      expectedConfig == nil || connection.config == expectedConfig
     else { return nil }
+    guard !connection.config.isRetiredAccountConnection else {
+      aiActionMessage = AIChatCompletionClientError.retiredAccountConnection.localizedDescription
+      return nil
+    }
     let lane = AIGenerationLane.connectionTest
     let generation = beginAIRequest(lane, showsActionLoading: true)
     defer { finishAIRequest(lane, generation: generation) }
@@ -152,48 +180,20 @@ extension WorkbenchAIStore {
     }
     let configKey = AIProviderCapabilityCacheKey(config: config)
     let consent = aiDataSharingConsentStore.presentation(for: config)
-    if config.usesCodexAppServer {
-      do {
-        try await awaitAIRequest(lane, generation: generation) { [self] in
-          try await CodexAppServerRequestAuthorizer(
-            consentStore: aiDataSharingConsentStore,
-            accountStatusProvider: CodexAppServerClient.shared
-          ).authorize(config: config)
-        }
-      } catch {
-        guard !(error is CancellationError), canPresentAIRequest(lane, generation: generation)
-        else { return nil }
-        aiActionMessage = error.localizedDescription
-        return nil
-      }
-    } else if !consent.isGranted {
+    if !consent.isGranted {
       aiActionMessage = "请先明确同意向 \(consent.destination) 发送 AI 连接测试数据。"
       return nil
     }
     do {
       try checkAIRequest(lane, generation: generation)
       let token = try settingsAPIKey(for: connection)
-      let report: AIConnectionTestReport
-      if config.usesCodexAppServer {
-        // WorkbenchStore's connection-test service is constructed before the
-        // Workbench consent store is available and therefore owns a default
-        // client. Route Codex's test through the already-bound publishing
-        // client so this prompt uses the same account authorization dependency
-        // as every other AI request.
-        report = try await awaitAIRequest(lane, generation: generation) { [self] in
-          try await testCodexConnection(
-            config: config,
-            probeCapabilities: probeCapabilities
-          )
-        }
-      } else {
-        report = try await awaitAIRequest(lane, generation: generation) { [self] in
-          try await aiConnectionTestService.testConnection(
-            config: config,
-            apiKey: token,
-            probeCapabilities: probeCapabilities
-          )
-        }
+      let report = try await awaitAIRequest(lane, generation: generation) { [self] in
+        try await aiConnectionTestService.testConnection(
+          config: config,
+          apiKey: token,
+          model: model,
+          probeCapabilities: probeCapabilities
+        )
       }
       try checkAIRequest(lane, generation: generation)
       guard settingsConnection(for: connectionProfileID)?.id == connection.id,
@@ -224,7 +224,7 @@ extension WorkbenchAIStore {
           }
         }
       }
-      refreshAIKeyAvailability()
+      refreshAIKeyAvailability(forConnectionProfileID: connection.id)
       if presentsReport {
         aiActionMessage = report.headline
         aiChatMessage = "AI 连接正常，可以发送消息。"
@@ -235,59 +235,97 @@ extension WorkbenchAIStore {
         return nil
       }
       store.setAIActionFailureMessage(
-        CoreL10n.format("AI 连接测试失败：%@", error.localizedDescription)
+        AIConnectionFailurePresentation(error: error).message
       )
       return nil
     }
   }
 
-  private func testCodexConnection(
-    config: AIProviderConfig,
-    probeCapabilities: Set<AIProviderCapabilityProbeKind>
-  ) async throws -> AIConnectionTestReport {
-    guard let endpoint = config.chatCompletionsURL else {
-      throw AIConnectionTestError.invalidBaseURL(config.normalizedBaseURL)
+  func aiChatAvailableAPIKey(for profile: SiteProfile) throws -> String? {
+    let connection = store.aiConnectionProfile(for: profile)
+    let config = connection.config
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
     }
-    let result = try await aiPublishingAssistantService.client.complete(
-      request: AIChatCompletionRequest(
-        model: config.normalizedModel,
-        messages: [
-          AIChatMessage(role: "system", content: "Return only OK."),
-          AIChatMessage(role: "user", content: "ping"),
-        ],
-        temperature: 0,
-        maximumOutputTokens: 8
-      ),
-      config: config,
-      apiKey: nil,
-      purpose: .connectionTest
-    )
-    let capabilityProbeReport: AIProviderCapabilityProbeReport?
-    if probeCapabilities.isEmpty {
-      capabilityProbeReport = nil
-    } else {
-      capabilityProbeReport = try await AIProviderCapabilityProbeService(
-        client: aiPublishingAssistantService.client
-      ).probe(
-        config: config,
-        apiKey: nil,
-        capabilities: probeCapabilities,
-        forceRefresh: false,
-        existingChatProof: probeCapabilities.contains(.chat)
-          ? AIProviderCapabilityChatProbeProof(
-            key: AIProviderCapabilityCacheKey(config: config),
-            result: result
-          )
-          : nil
+    let consent = aiDataSharingConsentStore.presentation(for: config)
+    guard consent.isGranted else {
+      throw AIPublishingAssistantError.dataSharingConsentRequired(
+        providerName: consent.providerName,
+        destination: consent.destination
       )
     }
-    return AIConnectionTestReport(
-      providerName: config.normalizedDisplayName,
-      model: config.normalizedModel,
-      endpoint: endpoint,
-      responsePreview: result.content,
-      capabilityProbeReport: capabilityProbeReport
-    )
+    guard config.requiresAPIKey else { return nil }
+    guard
+      let token = try aiCredentialStore.token(
+        forConnectionProfileID: connection.id,
+        legacyProfile: connection.canUseLegacyCredentials ? profile : nil
+      )?.nilIfEmpty
+    else {
+      throw AIPublishingAssistantError.missingAPIKey
+    }
+    return token
+  }
+
+  /// The final credential lookup must still refer to the connection that was
+  /// approved for this payload. This prevents a changed endpoint from using a
+  /// credential resolved under an earlier configuration.
+  func aiChatAvailableAPIKey(
+    for profile: SiteProfile,
+    matching expectedConfig: AIProviderConfig,
+    connectionProfileID expectedConnectionID: UUID
+  ) throws -> String? {
+    guard let currentProfile = store.profiles.first(where: { $0.id == profile.id }),
+      currentProfile.aiConnectionProfileID == expectedConnectionID,
+      let connection = store.aiConnectionProfile(for: expectedConnectionID)
+    else {
+      throw AIOutboundPayloadConfirmationError.drifted
+    }
+    let currentConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(connection.config)
+    guard currentConfig == expectedConfig else {
+      throw AIOutboundPayloadConfirmationError.drifted
+    }
+    guard !connection.config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
+    let consent = aiDataSharingConsentStore.presentation(for: connection.config)
+    guard consent.isGranted else {
+      throw AIPublishingAssistantError.dataSharingConsentRequired(
+        providerName: consent.providerName,
+        destination: consent.destination
+      )
+    }
+    guard connection.config.requiresAPIKey else { return nil }
+    guard
+      let token = try aiCredentialStore.token(
+        forConnectionProfileID: expectedConnectionID,
+        legacyProfile: connection.canUseLegacyCredentials ? currentProfile : nil
+      )?.nilIfEmpty
+    else {
+      throw AIPublishingAssistantError.missingAPIKey
+    }
+    return token
+  }
+
+  func aiChatAvailableAPIKey(for connection: AIConnectionProfile) throws -> String? {
+    let config = connection.config
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
+    let consent = aiDataSharingConsentStore.presentation(for: config)
+    guard consent.isGranted else {
+      throw AIPublishingAssistantError.dataSharingConsentRequired(
+        providerName: consent.providerName,
+        destination: consent.destination
+      )
+    }
+    guard config.requiresAPIKey else { return nil }
+    guard
+      let token = try aiCredentialStore
+        .token(forConnectionProfileID: connection.id)?.nilIfEmpty
+    else {
+      throw AIPublishingAssistantError.missingAPIKey
+    }
+    return token
   }
 
 }

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import PublishingCoreSupport
 
@@ -95,8 +94,8 @@ public enum AIModelDiscoveryError: LocalizedError, Equatable, Sendable {
       return CoreL10n.format("模型列表超过 %@ 字节的安全上限，已停止读取。", String(maximumBytes))
     case .httpStatus(let status, let body, let retryAfterSeconds):
       let retryHint =
-        retryAfterSeconds.map {
-          CoreL10n.format("\n服务器建议等待 %@ 后再手动重试。", Self.durationText($0))
+        AIRetryAfterPolicy.usableDelay(retryAfterSeconds).map {
+          CoreL10n.format("\n服务器建议等待 %@ 后再手动重试。", AIRetryAfterPolicy.durationText($0))
         } ?? ""
       return CoreL10n.format("AI 模型列表请求失败：HTTP %d\n%@%@", status, body, retryHint)
     case .paginationInvalid:
@@ -112,12 +111,6 @@ public enum AIModelDiscoveryError: LocalizedError, Equatable, Sendable {
     }
   }
 
-  private static func durationText(_ seconds: TimeInterval) -> String {
-    if seconds < 1 {
-      return CoreL10n.format("%.1f 秒", seconds)
-    }
-    return CoreL10n.format("%d 秒", Int(ceil(seconds)))
-  }
 }
 
 public struct AIModelDiscoveryService: Sendable {
@@ -157,6 +150,14 @@ public struct AIModelDiscoveryService: Sendable {
     self.defaultTransportFactory = defaultTransportFactory
   }
 
+  /// Reads limits from the catalog cache without creating a transport or refreshing it.
+  public func cachedBudgetSnapshot(
+    for config: AIProviderConfig,
+    apiKey: String?
+  ) async -> AIModelBudgetSnapshot? {
+    await cache.budgetSnapshot(for: AIModelCatalogIdentity(config: config, apiKey: apiKey))
+  }
+
   public func discoverModels(
     for config: AIProviderConfig,
     apiKey: String?,
@@ -167,7 +168,7 @@ public struct AIModelDiscoveryService: Sendable {
     // This prevents an accidental credential from being sent to a local
     // endpoint or being incorporated into its cache identity.
     let normalizedAPIKey = config.requiresAPIKey ? apiKey?.nilIfEmpty : nil
-    guard !config.usesCodexAppServer else {
+    guard !config.isRetiredAccountConnection else {
       throw AIModelDiscoveryError.unsupportedProvider
     }
     guard !config.requiresAPIKey || normalizedAPIKey != nil else {
@@ -198,12 +199,24 @@ public struct AIModelDiscoveryService: Sendable {
       }
     }
 
-    let cacheKey = Self.cacheKey(for: config, apiKey: normalizedAPIKey)
-    if !forceRefresh, let cachedModels = await cache.value(for: cacheKey) {
+    let catalog = AIModelCatalogIdentity(config: config, apiKey: normalizedAPIKey)
+    if !forceRefresh, let cachedModels = await cache.models(for: catalog) {
       try Task.checkCancellation()
       return cachedModels
     }
+    return try await cache.refreshCatalog(for: catalog) {
+      try await fetchCatalog(
+        from: url, config: config, apiKey: normalizedAPIKey, transport: requestTransport
+      )
+    }
+  }
 
+  private func fetchCatalog(
+    from url: URL,
+    config: AIProviderConfig,
+    apiKey: String?,
+    transport: any AIModelDiscoveryTransport
+  ) async throws -> (models: [AIModelDescriptor], isComplete: Bool) {
     var models: [AIModelDescriptor] = []
     var seenModelIDs: Set<String> = []
     var seenCursors: Set<String> = []
@@ -215,36 +228,22 @@ public struct AIModelDiscoveryService: Sendable {
         at: nextURL,
         endpointURL: url,
         config: config,
-        apiKey: normalizedAPIKey,
-        transport: requestTransport
+        apiKey: apiKey,
+        transport: transport
       )
 
       for model in page.models {
         guard models.count < Self.maximumModelCount else {
           // Return a bounded list, but do not cache a result that may be a
           // truncation of the provider's catalog.
-          return models.sorted(by: sortModels)
+          return (models.sorted(by: AIModelDescriptor.precedes), false)
         }
         guard seenModelIDs.insert(model.id).inserted else { continue }
         models.append(model)
       }
 
       guard page.hasMore else {
-        let result = models.sorted(by: sortModels)
-        try Task.checkCancellation()
-        let insertionToken = await cache.insert(result, for: cacheKey)
-        do {
-          try Task.checkCancellation()
-        } catch {
-          // A refresh can be cancelled after the actor writes its entry. Only
-          // remove the entry created by this refresh; a concurrent refresh
-          // for the same account may already have replaced it.
-          if let insertionToken {
-            await cache.removeValue(for: cacheKey, ifGeneration: insertionToken)
-          }
-          throw error
-        }
-        return result
+        return (models.sorted(by: AIModelDescriptor.precedes), true)
       }
 
       guard pageIndex + 1 < Self.maximumPageCount else {
@@ -268,7 +267,7 @@ public struct AIModelDiscoveryService: Sendable {
         Self.isSameOrigin(url, pageURL),
         CredentialedEndpointPolicy.isAllowedAIRequestURL(
           pageURL,
-          hasCredential: normalizedAPIKey != nil
+          hasCredential: apiKey != nil
         )
       else {
         throw AIModelDiscoveryError.invalidEndpoint
@@ -362,7 +361,7 @@ public struct AIModelDiscoveryService: Sendable {
       )
     }
 
-    return try parsePage(from: data)
+    return try parsePage(from: data, config: config)
   }
 
   private func pageURL(
@@ -395,6 +394,7 @@ public struct AIModelDiscoveryService: Sendable {
   }
 
   public func modelsEndpointURL(for config: AIProviderConfig) -> URL? {
+    guard !config.isRetiredAccountConnection else { return nil }
     let trimmed = config.normalizedBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: trimmed),
       let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
@@ -414,11 +414,13 @@ public struct AIModelDiscoveryService: Sendable {
     return URL(string: trimmed + "/models")
   }
 
-  public func parseModels(from data: Data) -> [AIModelDescriptor] {
-    (try? parsePage(from: data))?.models ?? []
+  public func parseModels(
+    from data: Data, config: AIProviderConfig? = nil
+  ) -> [AIModelDescriptor] {
+    (try? parsePage(from: data, config: config))?.models ?? []
   }
 
-  private func parsePage(from data: Data) throws -> ModelPage {
+  private func parsePage(from data: Data, config: AIProviderConfig? = nil) throws -> ModelPage {
     // 1. Standard OpenAI-compatible and Anthropic format:
     // {"data":[{"id":"..."}],"has_more":true,"last_id":"..."}
     if let openAIPayload = try? JSONDecoder().decode(OpenAIModelsResponse.self, from: data) {
@@ -427,10 +429,15 @@ public struct AIModelDiscoveryService: Sendable {
         item -> AIModelDescriptor? in
         let id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty, seen.insert(id).inserted else { return nil }
+        if let config,
+          AIKnownOpenAIChatCompatibility.isKnownResponsesOnly(config: config, model: id)
+        {
+          return nil
+        }
         return descriptor(for: item)
       }
       return ModelPage(
-        models: models.sorted(by: sortModels),
+        models: models.sorted(by: AIModelDescriptor.precedes),
         hasMore: openAIPayload.hasMore ?? false,
         nextCursor: openAIPayload.lastID
       )
@@ -449,35 +456,11 @@ public struct AIModelDiscoveryService: Sendable {
         guard !name.isEmpty, seen.insert(name).inserted else { return nil }
         return descriptor(for: name)
       }
-      return ModelPage(models: models.sorted(by: sortModels), hasMore: false, nextCursor: nil)
+      return ModelPage(
+        models: models.sorted(by: AIModelDescriptor.precedes), hasMore: false, nextCursor: nil)
     }
 
     throw AIModelDiscoveryError.invalidResponse
-  }
-
-  private static func cacheKey(
-    for config: AIProviderConfig,
-    apiKey: String?
-  ) -> String {
-    let material = [
-      "model-discovery-v1",
-      config.preset.rawValue,
-      config.dataSharingConsentIdentifier,
-      config.capabilityEndpointIdentity,
-      config.normalizedModel,
-      config.requiresAPIKey ? "credentialed" : "anonymous",
-      config.resolvedAdvancedSettings.proxyURL?.trimmingCharacters(
-        in: .whitespacesAndNewlines
-      ) ?? "direct",
-      apiKey.map(digest) ?? "no-credential",
-    ].joined(separator: "\u{001F}")
-    return digest(material)
-  }
-
-  private static func digest(_ value: String) -> String {
-    SHA256.hash(data: Data(value.utf8))
-      .map { String(format: "%02x", $0) }
-      .joined()
   }
 
   private func descriptor(for id: String) -> AIModelDescriptor {
@@ -544,14 +527,6 @@ public struct AIModelDiscoveryService: Sendable {
     let scaled = price * 1_000_000
     return scaled.isFinite ? scaled : nil
   }
-
-  private func sortModels(_ lhs: AIModelDescriptor, _ rhs: AIModelDescriptor) -> Bool {
-    if lhs.isReasoning != rhs.isReasoning {
-      return lhs.isReasoning && !rhs.isReasoning
-    }
-    return lhs.id.localizedCaseInsensitiveCompare(rhs.id) == .orderedAscending
-  }
-
   fileprivate static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
     guard let lhsScheme = lhs.scheme?.lowercased(),
       let rhsScheme = rhs.scheme?.lowercased(),
@@ -680,7 +655,6 @@ private struct OllamaModelsResponse: Decodable {
   }
   var models: [Item]
 }
-
 private struct ModelPage: Sendable {
   let models: [AIModelDescriptor]
   let hasMore: Bool

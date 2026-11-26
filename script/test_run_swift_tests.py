@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "script" / "run_swift_tests.sh"
 HELPER = ROOT / "script" / "run_swift_test_process.py"
 CACHE_MANAGER = ROOT / "script" / "manage_build_cache.py"
+COVERAGE_GATE = ROOT / "script" / "check_swift_coverage.py"
+QUALITY_COMMON = ROOT / "script" / "quality_gate_common.py"
 
 
 FIXTURE_TEST_TARGETS = (
@@ -84,6 +86,26 @@ environment_calls.append(
 environment_log.write_text(json.dumps(environment_calls), encoding="utf-8")
 
 inventory = [line for line in Path(os.environ["SWIFT_INVENTORY"]).read_text(encoding="utf-8").splitlines() if line]
+configuration = sys.argv[sys.argv.index("--configuration") + 1] if "--configuration" in sys.argv else "debug"
+if sys.argv[1] == "build" and "--build-tests" in sys.argv:
+    if os.environ.get("SWIFT_COVERAGE_BUILD_FAIL") == "1":
+        raise SystemExit(int(os.environ.get("SWIFT_COVERAGE_BUILD_FAIL_CODE", "31")))
+    build_root = Path.cwd() / ".build" / configuration
+    binary = build_root / "Fixture.xctest" / "Contents" / "MacOS" / "Fixture"
+    if os.environ.get("SWIFT_COVERAGE_BAD_BINARY") == "1":
+        binary = build_root.parent / "other-debug" / "Fixture.xctest" / "Contents" / "MacOS" / "Fixture"
+    if os.environ.get("SWIFT_COVERAGE_MISSING_DESCRIPTION") != "1":
+        build_root.mkdir(parents=True, exist_ok=True)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("SWIFT_COVERAGE_MISSING_BINARY") != "1":
+            binary.write_text("fixture executable\n", encoding="utf-8")
+            binary.chmod(0o755)
+        (build_root / "description.json").write_text(
+            json.dumps({"builtTestProducts": [{"binaryPath": str(binary)}]}),
+            encoding="utf-8",
+        )
+    raise SystemExit(0)
+
 if sys.argv[1] == "test" and "list" in sys.argv[1:]:
     print("\n".join(inventory))
     raise SystemExit(0)
@@ -92,9 +114,37 @@ fail_at = int(os.environ.get("SWIFT_FAIL_AT", "0"))
 if fail_at and len(calls) == fail_at:
     raise SystemExit(int(os.environ.get("SWIFT_FAIL_CODE", "19")))
 
+if sys.argv[1] == "test" and "--skip-build" in sys.argv and "--enable-code-coverage" in sys.argv:
+    try:
+        filter_value = sys.argv[sys.argv.index("--filter") + 1]
+    except (ValueError, IndexError):
+        raise SystemExit(91)
+    matched = [spec for spec in inventory if re.search(filter_value, spec)]
+    # Coverage builds and lists precede shard calls; keep shard controls
+    # one-based and independent of the two setup calls.
+    shard_number = len(calls) - 2 if "--enable-code-coverage" in sys.argv else len(calls) - 1
+    if os.environ.get("SWIFT_COVERAGE_FAIL_SHARD") == str(shard_number):
+        raise SystemExit(int(os.environ.get("SWIFT_COVERAGE_FAIL_CODE", "23")))
+    if os.environ.get("SWIFT_COVERAGE_BAD_COUNT") == str(shard_number):
+        print("Executed 0 tests, with 0 failures (0 unexpected)")
+        print("✔ Test run with 0 tests in 1 suite passed")
+        raise SystemExit(0)
+    if os.environ.get("SWIFT_COVERAGE_SOURCE_DRIFT") == str(shard_number):
+        drift = Path.cwd() / "Sources" / "Fixture.swift"
+        drift.parent.mkdir(parents=True, exist_ok=True)
+        drift.write_text("public struct Fixture { let drifted = true }\n", encoding="utf-8")
+    if os.environ.get("SWIFT_COVERAGE_NO_RAW") != str(shard_number):
+        binary = Path.cwd() / ".build" / configuration / "Fixture.xctest" / "Contents" / "MacOS" / "Fixture"
+        codecov = binary.parents[3] / "codecov"
+        codecov.mkdir(parents=True, exist_ok=True)
+        (codecov / f"shard-{shard_number}-attempt.profraw").write_text(
+            f"shard={shard_number};tests={len(matched)}\n", encoding="utf-8"
+        )
+
 hang_at = int(os.environ.get("SWIFT_HANG_AT", "0"))
 hang_always = os.environ.get("SWIFT_HANG_ALWAYS", "0") == "1"
-if hang_at and (len(calls) == hang_at or (hang_always and len(calls) >= hang_at)):
+hang_call = hang_at + 2 if "--enable-code-coverage" in sys.argv else hang_at
+if hang_at and (len(calls) == hang_call or (hang_always and len(calls) >= hang_call)):
     child = subprocess.Popen(
         [os.environ["FAKE_XCTEST"], "60"],
         start_new_session=True,
@@ -239,6 +289,33 @@ if "-file" in sys.argv:
 '''
 
 
+FAKE_XCRUN = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+log_path = Path(os.environ["XCRUN_CALL_LOG"])
+calls = json.loads(log_path.read_text(encoding="utf-8")) if log_path.exists() else []
+calls.append(sys.argv[1:])
+log_path.write_text(json.dumps(calls), encoding="utf-8")
+if os.environ.get("XCRUN_FAIL") == "1":
+    raise SystemExit(71)
+if sys.argv[1:3] == ["llvm-cov", "export"]:
+    print(json.dumps({"data": [{"files": [{"filename": "Sources/Fixture.swift", "summary": {"lines": {"count": 1, "covered": 1}}, "segments": [[1, 1, 1, 1, 0]]}]}]}))
+    raise SystemExit(0)
+if len(sys.argv) < 3 or sys.argv[1] != "llvm-profdata":
+    raise SystemExit(72)
+if sys.argv[1:3] == ["llvm-profdata", "merge"]:
+    output = Path(sys.argv[sys.argv.index("-o") + 1])
+    inputs = [Path(value) for value in sys.argv[3:] if value not in {"-sparse", "-o", str(output)}]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("merged\n" + "\n".join(path.name for path in inputs), encoding="utf-8")
+    raise SystemExit(0)
+raise SystemExit(72)
+'''
+
+
 def fixture_inventory() -> list[str]:
     rows = [
         "PersonalSitePublisherMacTests.SettingsSearchAndSavePresentationTests/testSetting1",
@@ -283,12 +360,6 @@ def fixture_inventory() -> list[str]:
         )
     )
     rows.extend(
-        (
-            "PublishingWorkbenchCoreTests.CodexAppServerClientTests/testAccountStatus",
-            "PublishingWorkbenchCoreTests.CodexAppServerClientTests/testProcessTransport",
-        )
-    )
-    rows.extend(
         f"PublishingWorkbenchCoreTests.CoreLarge/testValue{index}"
         for index in range(1, 152)
     )
@@ -317,6 +388,7 @@ def fixture_inventory() -> list[str]:
 
 def make_fixture(
     *,
+    coverage_minimal: bool = False,
     extra_target: bool = False,
     duplicate_inventory: bool = False,
     raise_baseline: bool = False,
@@ -334,6 +406,8 @@ def make_fixture(
     shutil.copy2(RUNNER, script_dir / RUNNER.name)
     shutil.copy2(HELPER, script_dir / HELPER.name)
     shutil.copy2(CACHE_MANAGER, script_dir / CACHE_MANAGER.name)
+    shutil.copy2(COVERAGE_GATE, script_dir / COVERAGE_GATE.name)
+    shutil.copy2(QUALITY_COMMON, script_dir / QUALITY_COMMON.name)
     (script_dir / RUNNER.name).chmod(0o755)
     (script_dir / HELPER.name).chmod(0o755)
     (root / "Package.swift").write_text(
@@ -350,8 +424,28 @@ def make_fixture(
         ),
         encoding="utf-8",
     )
+    if coverage_minimal:
+        (root / "Sources").mkdir()
+        (root / "Sources" / "Fixture.swift").write_text(
+            "public struct Fixture {}\n", encoding="utf-8"
+        )
 
     inventory = fixture_inventory()
+    if coverage_minimal:
+        inventory = [
+            "PersonalSitePublisherMacTests.SettingsSearchAndSavePresentationTests/testSetting1",
+            "PersonalSitePublisherMacTests.SettingsSearchAndSavePresentationTests/testSetting2",
+            "PublishingWorkbenchCoreTests.CoreSuite1/testValue1",
+            "PublishingWorkbenchCoreTests.CoreSuite1/testValue2",
+            *[
+                f"{target}.MinimalSuite/testValue"
+                for target in FIXTURE_TEST_TARGETS
+                if target not in {
+                    "PersonalSitePublisherMacTests",
+                    "PublishingWorkbenchCoreTests",
+                }
+            ],
+        ]
     if missing_suite is not None:
         inventory = [
             row
@@ -403,6 +497,9 @@ def make_fixture(
     fake_sample = bin_dir / "sample"
     fake_sample.write_text(FAKE_SAMPLE, encoding="utf-8")
     fake_sample.chmod(0o755)
+    fake_xcrun = bin_dir / "xcrun"
+    fake_xcrun.write_text(FAKE_XCRUN, encoding="utf-8")
+    fake_xcrun.chmod(0o755)
     fake_xctest = bin_dir / "Fixture.xctest"
     fake_xctest.symlink_to("/bin/sleep")
     fake_pgid_escape_xctest = bin_dir / "PGIDEscapeFixture.xctest"
@@ -425,6 +522,8 @@ def make_fixture(
         "invalid_utf8_ps": str(invalid_utf8_ps),
         "failing_ps": str(failing_ps),
         "fake_sample": str(fake_sample),
+        "fake_xcrun": str(fake_xcrun),
+        "xcrun_call_log": str(root / "xcrun-calls.json"),
         "fake_xctest": str(fake_xctest),
         "fake_pgid_escape_xctest": str(fake_pgid_escape_xctest),
         "pgid_escape_ready": str(root / "pgid-escape-ready"),
@@ -442,6 +541,9 @@ def fixture_environment(paths: dict[str, str], **extra: str) -> dict[str, str]:
         "CLANG_MODULE_CACHE_PATH",
         "SWIFT_MODULE_CACHE_PATH",
         "SWIFT_TEST_WARNINGS_AS_ERRORS",
+        "SWIFT_TEST_CONFIGURATION",
+        "SWIFT_TEST_ENABLE_COVERAGE",
+        "XCRUN_BIN",
     ):
         environment.pop(key, None)
     environment.pop("SWIFT_TEST_SHARD_TIMEOUT_SECONDS", None)
@@ -466,6 +568,8 @@ def fixture_environment(paths: dict[str, str], **extra: str) -> dict[str, str]:
             "PROCESS_SNAPSHOT_OBSERVED": paths["process_snapshot_observed"],
             "SLOW_PS_STARTED": paths["slow_ps_started"],
             "PGID_ESCAPE_READY": paths["pgid_escape_ready"],
+            "XCRUN_BIN": paths["fake_xcrun"],
+            "XCRUN_CALL_LOG": paths["xcrun_call_log"],
             "SWIFT_TEST_LIST_TIMEOUT_SECONDS": "5",
             **extra,
         }
@@ -474,13 +578,17 @@ def fixture_environment(paths: dict[str, str], **extra: str) -> dict[str, str]:
 
 
 def run_fixture(root: Path, paths: dict[str, str], **extra: str) -> subprocess.CompletedProcess[str]:
+    # The expanded inventory runs 45 child commands plus their process
+    # snapshots. This watchdog covers the whole fixture, including interpreter
+    # startup; per-child timeouts and cleanup deadlines remain independently
+    # exercised by the failure-path tests.
     return subprocess.run(
         [str(root / "script" / RUNNER.name)],
         cwd=root,
         env=fixture_environment(paths, **extra),
         text=True,
         capture_output=True,
-        timeout=20,
+        timeout=60,
     )
 
 
@@ -491,6 +599,11 @@ def read_calls(paths: dict[str, str]) -> list[list[str]]:
 
 def read_environment_calls(paths: dict[str, str]) -> list[dict[str, str | None]]:
     path = Path(paths["env_log"])
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def read_xcrun_calls(paths: dict[str, str]) -> list[list[str]]:
+    path = Path(paths["xcrun_call_log"])
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
 
 
@@ -527,7 +640,8 @@ def test_successful_partition_and_exact_argv() -> None:
             "test",
             "--build-system",
             "native",
-            "--disable-sandbox",
+            "--configuration",
+            "debug",
             "-Xswiftc",
             "-strict-concurrency=complete",
             "-Xswiftc",
@@ -535,12 +649,14 @@ def test_successful_partition_and_exact_argv() -> None:
             "list",
         ]
         assert all(
-            call[:6] == ["test", "--build-system", "native", "--disable-sandbox", "--skip-build", "--filter"]
+            call[:7] == ["test", "--build-system", "native", "--configuration", "debug", "--skip-build", "--filter"]
+            and "--disable-sandbox" not in call
             and "--skip" not in call
             for call in calls[1:]
         )
         payload = read_result(root)
         assert payload["status"] == "passed", payload
+        assert payload["swiftTestConfiguration"] == "debug", payload
         shards = payload["shards"]
         assert len(calls) == len(shards) + 1
         assigned = [test for shard in shards for test in shard["tests"]]
@@ -592,13 +708,13 @@ def test_successful_partition_and_exact_argv() -> None:
         core_cases = [
             shard for shard in shards if shard["slug"].startswith("core-case-")
         ]
-        assert len(core_cases) == 4
+        assert len(core_cases) == 2
         assert all(len(shard["tests"]) == 1 for shard in core_cases)
         assert {
             test.split("/", 1)[0].rsplit(".", 1)[-1]
             for shard in core_cases
             for test in shard["tests"]
-        } == {"AIModelDiscoveryServiceTests", "CodexAppServerClientTests"}
+        } == {"AIModelDiscoveryServiceTests"}
         assert all(
             shard["filter"] == f"^{re.escape(shard['tests'][0])}$"
             for shard in core_cases
@@ -790,7 +906,8 @@ def test_warnings_as_errors_can_be_explicitly_disabled() -> None:
             "test",
             "--build-system",
             "native",
-            "--disable-sandbox",
+            "--configuration",
+            "debug",
             "-Xswiftc",
             "-strict-concurrency=complete",
             "list",
@@ -800,6 +917,165 @@ def test_warnings_as_errors_can_be_explicitly_disabled() -> None:
             "-Xswiftc",
             "-strict-concurrency=complete",
         ]
+
+
+def test_release_configuration_reaches_inventory_and_every_shard() -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        result = run_fixture(root, paths, SWIFT_TEST_CONFIGURATION="release")
+        assert result.returncode == 0, result.stderr
+        calls = read_calls(paths)
+        payload = read_result(root)
+        assert payload["swiftTestConfiguration"] == "release", payload
+        assert payload["status"] == "passed", payload
+        assert len(calls) == len(payload["shards"]) + 1
+        assert calls[0][-1] == "list" and "--skip-build" not in calls[0]
+        assert "-strict-concurrency=complete" in calls[0]
+        assert "-warnings-as-errors" in calls[0]
+        assert all(call[call.index("--configuration") + 1] == "release" for call in calls)
+        assert all("--skip-build" in call for call in calls[1:])
+        assigned = [test for shard in payload["shards"] for test in shard["tests"]]
+        assert sorted(assigned) == sorted(Path(paths["inventory"]).read_text().splitlines())
+        assert len(assigned) == len(set(assigned))
+
+
+def test_invalid_build_configuration_fails_before_swift() -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        result = run_fixture(root, paths, SWIFT_TEST_CONFIGURATION="Release")
+        assert result.returncode == 2, result
+        assert "SWIFT_TEST_CONFIGURATION must be debug or release" in result.stderr
+        assert read_calls(paths) == []
+        payload = read_result(root)
+        assert payload["status"] == "failed", payload
+        assert payload["swiftTestConfiguration"] is None, payload
+
+
+def test_coverage_is_opt_in_and_merges_each_shard_profile(configuration: str = "debug") -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        stale = root / ".build" / "debug" / "codecov" / "stale.profraw"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("stale\n", encoding="utf-8")
+        # A stale opposite-configuration description must never be selected.
+        other_configuration = "debug" if configuration == "release" else "release"
+        other_description = root / ".build" / other_configuration / "description.json"
+        other_description.parent.mkdir(parents=True, exist_ok=True)
+        other_description.write_text("{}\n", encoding="utf-8")
+        result = run_fixture(root, paths, SWIFT_TEST_ENABLE_COVERAGE="1",
+                             SWIFT_TEST_CONFIGURATION=configuration)
+        assert result.returncode == 0, result.stderr
+        calls = read_calls(paths)
+        assert calls[0][0] == "build" and "--build-tests" in calls[0]
+        assert all("--disable-sandbox" not in call for call in calls)
+        assert "--enable-code-coverage" in calls[0]
+        assert "-strict-concurrency=complete" in calls[0] and "-warnings-as-errors" in calls[0]
+        assert ("-enable-testing" in calls[0]) == (configuration == "release")
+        if configuration == "release":
+            assert calls[0][calls[0].index("-enable-testing") - 1] == "-Xswiftc"
+        assert sum(call[0] == "build" for call in calls) == 1
+        assert calls[1][0] == "test" and calls[1][-1] == "list"
+        assert "--skip-build" in calls[1]
+        assert "--enable-code-coverage" not in calls[1]
+        assert all(
+            call[0:2] == ["test", "--build-system"]
+            and "--skip-build" in call
+            and "--enable-code-coverage" in call
+            for call in calls[2:]
+        )
+        payload = read_result(root)
+        coverage = payload["coverage"]
+        assert payload["swiftTestConfiguration"] == configuration, payload
+        assert all(call[call.index("--configuration") + 1] == configuration for call in calls)
+        assert coverage["configuration"] == configuration, payload
+        assert Path(coverage["testBinary"]).parents[3] == root.resolve() / ".build" / configuration
+        assert Path(coverage["codecovDirectory"]) == root.resolve() / ".build" / configuration / "codecov"
+        assert len(calls) == len(payload["shards"]) + 2
+        assert payload["coverageBuildCommand"][1:] == calls[0]
+        assert payload["inventoryCommand"][1:] == calls[1]
+        assert coverage["enabled"] is True
+        assert coverage["status"] == "passed", payload
+        assert coverage["profileCount"] == len(payload["shards"])
+        assert coverage["collectedShardCount"] == len(payload["shards"])
+        assert len(coverage["profiles"]) == coverage["profileCount"]
+        assert len(set(coverage["profiles"])) == coverage["profileCount"]
+        xcrun = read_xcrun_calls(paths)
+        assert len(xcrun) == 2
+        assert xcrun[0][:3] == ["llvm-profdata", "merge", "-sparse"]
+        assert xcrun[1][:2] == ["llvm-cov", "export"]
+        assert all(name not in " ".join(xcrun[0]) for name in ("stale.profraw",))
+        assert all(profile in xcrun[0] for profile in coverage["profiles"])
+
+
+def test_coverage_default_keeps_argv_and_reports_disabled() -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        result = run_fixture(root, paths)
+        assert result.returncode == 0, result.stderr
+        calls = read_calls(paths)
+        assert "--enable-code-coverage" not in " ".join(calls[0])
+        assert all("--enable-code-coverage" not in " ".join(call) for call in calls[1:])
+        assert read_result(root)["coverage"] == {"enabled": False, "status": "disabled"}
+        assert read_xcrun_calls(paths) == []
+
+
+def test_invalid_coverage_configuration_fails_before_swift() -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        result = run_fixture(root, paths, SWIFT_TEST_ENABLE_COVERAGE="perhaps")
+        assert result.returncode == 2, result
+        assert "SWIFT_TEST_ENABLE_COVERAGE must be a boolean value" in result.stderr
+        assert read_calls(paths) == []
+
+
+def test_coverage_missing_profile_or_bad_count_fails_closed() -> None:
+    for environment, expected in (
+        ({"SWIFT_COVERAGE_NO_RAW": "1"}, "coverage"),
+        ({"SWIFT_COVERAGE_BAD_COUNT": "1"}, "completed test counts"),
+        ({"SWIFT_COVERAGE_FAIL_SHARD": "1"}, "failed"),
+        ({"XCRUN_FAIL": "1"}, "coverage"),
+        ({"SWIFT_COVERAGE_BUILD_FAIL": "1"}, "build"),
+        ({"SWIFT_COVERAGE_MISSING_DESCRIPTION": "1"}, "description"),
+        ({"SWIFT_COVERAGE_MISSING_BINARY": "1"}, "coverage test product"),
+        ({"SWIFT_COVERAGE_BAD_BINARY": "1"}, "coverage test product"),
+        ({"SWIFT_COVERAGE_SOURCE_DRIFT": "1"}, "inputs changed"),
+    ):
+        temporary, root, paths = make_fixture(coverage_minimal=True)
+        with temporary:
+            result = run_fixture(root, paths, SWIFT_TEST_ENABLE_COVERAGE="1", **environment)
+            assert result.returncode != 0, (environment, result)
+            payload = read_result(root)
+            assert payload["status"] in {"failed", "timed_out"}, payload
+            assert expected.lower() in result.stderr.lower() or expected.lower() in json.dumps(payload).lower()
+            if "XCRUN_FAIL" not in environment:
+                assert read_xcrun_calls(paths) == [], environment
+
+
+def test_coverage_timeout_retry_collects_only_final_attempt() -> None:
+    temporary, root, paths = make_fixture(coverage_minimal=True)
+    with temporary:
+        result = run_fixture(
+            root,
+            paths,
+            SWIFT_TEST_ENABLE_COVERAGE="1",
+            SWIFT_HANG_AT="2",
+            # Keep the fixture's real 60-second hang well above the timeout,
+            # while allowing isolated Python process startup on a loaded host.
+            SWIFT_TEST_SHARD_TIMEOUT_SECONDS="2.0",
+            SWIFT_TEST_TERMINATION_GRACE_SECONDS="0.2",
+        )
+        assert result.returncode == 0, result.stderr
+        payload = read_result(root)
+        coverage = payload["coverage"]
+        assert coverage["status"] == "passed"
+        assert coverage["profileCount"] == len(payload["shards"])
+        assert coverage["collectedShardCount"] == len(payload["shards"])
+        retried = [shard for shard in payload["shards"] if len(shard["attempts"]) == 2]
+        assert len(retried) == 1, payload
+        assert [attempt["status"] for attempt in retried[0]["attempts"]] == ["timed_out", "passed"]
+        assert sum("-attempt-2-" in path for path in coverage["profiles"]) == 1
+        raw_text = "".join(Path(path).read_text() for path in coverage["profiles"])
+        assert "shard=2;" not in raw_text and "shard=3;" in raw_text
 
 
 def test_invalid_warnings_as_errors_configuration_fails_closed() -> None:
@@ -886,7 +1162,9 @@ def test_timeout_retries_once_then_passes_with_distinct_evidence() -> None:
             root,
             paths,
             SWIFT_HANG_AT="2",
-            SWIFT_TEST_SHARD_TIMEOUT_SECONDS="0.5",
+            # The fake process still hangs for 60 seconds; this budget only
+            # removes host startup jitter from the non-hanging retry shards.
+            SWIFT_TEST_SHARD_TIMEOUT_SECONDS="2.0",
             SWIFT_TEST_TERMINATION_GRACE_SECONDS="0.2",
         )
         assert result.returncode == 0, result.stderr
@@ -1062,6 +1340,14 @@ def main() -> int:
     test_process_snapshot_replaces_invalid_utf8_and_retains_ids()
     test_swift_cache_environment_is_local_and_explicit_values_are_preserved()
     test_warnings_as_errors_can_be_explicitly_disabled()
+    test_release_configuration_reaches_inventory_and_every_shard()
+    test_invalid_build_configuration_fails_before_swift()
+    test_coverage_is_opt_in_and_merges_each_shard_profile()
+    test_coverage_is_opt_in_and_merges_each_shard_profile("release")
+    test_coverage_default_keeps_argv_and_reports_disabled()
+    test_invalid_coverage_configuration_fails_before_swift()
+    test_coverage_missing_profile_or_bad_count_fails_closed()
+    test_coverage_timeout_retry_collects_only_final_attempt()
     test_invalid_warnings_as_errors_configuration_fails_closed()
     test_manifest_inventory_and_baseline_contracts()
     test_shard_retry_configuration_is_bounded()

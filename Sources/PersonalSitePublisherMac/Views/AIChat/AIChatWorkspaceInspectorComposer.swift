@@ -11,13 +11,6 @@ enum AIChatDataSharingConsentPolicy {
     presentation.requiresConsent && !presentation.isGranted
   }
 
-  static func requiresAccountSettingsRedirect(
-    for config: AIProviderConfig,
-    presentation: AIDataSharingConsentPresentation
-  ) -> Bool {
-    config.usesCodexAppServer
-      && requiresConfirmation(presentation)
-  }
 }
 
 extension AIChatContextInspectorView {
@@ -108,10 +101,10 @@ extension AIChatContextInspectorView {
             Text(
               ai.chatContextMode == .general
                 ? String(localized: "开始通用聊天…")
-                : String(localized: "询问当前文章…")
+                : String(localized: "询问上方写作草稿…")
             )
             .font(.workbenchBody)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.workbenchSecondary)
             .padding(.top, WorkbenchSpacing.control)
             .padding(.leading, WorkbenchSpacing.tight)
             .allowsHitTesting(false)
@@ -161,7 +154,7 @@ extension AIChatContextInspectorView {
           }
           .controlSize(.regular)
           .workbenchProminentActionStyle(
-            tint: isSending ? WorkbenchTheme.risk : WorkbenchTheme.primaryActionFill
+            tint: isSending ? WorkbenchTheme.risk : nil
           )
           .keyboardShortcut(.return, modifiers: [.command])
           .disabled(!isSending && (!canSubmitMessage || isChatBusyElsewhere))
@@ -187,12 +180,14 @@ extension AIChatContextInspectorView {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous)
           .strokeBorder(
             isComposerFocused
-              ? WorkbenchTheme.primary
+              ? workbenchAccentColor
               : Color(nsColor: .separatorColor).opacity(0.65),
             lineWidth: isComposerFocused ? 1.5 : 1
           )
           .allowsHitTesting(false)
       }
+
+      contextBudgetFooterBar
     }
     .padding(WorkbenchSpacing.card)
     .accessibilityElement(children: .contain)
@@ -205,7 +200,7 @@ extension AIChatContextInspectorView {
 
   var primaryChatContextReferences: [AIContextReference] {
     availableChatContextReferences.filter {
-      $0.kind != .specifiedArticle && $0.kind != .knowledgeEntry
+      $0.kind != .specifiedArticle && $0.kind != .knowledgeEntry && $0.kind != .rssArticle
     }
   }
 
@@ -288,7 +283,7 @@ extension AIChatContextInspectorView {
       } label: {
         Image(systemName: "xmark.circle.fill")
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
       .accessibilityLabel("移除上下文 \(label)")
     }
     .font(.workbenchMetadata)
@@ -326,7 +321,7 @@ extension AIChatContextInspectorView {
       } label: {
         Image(systemName: "xmark.circle.fill")
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
       .accessibilityLabel("移除图片 \(attachment.originalFilename)")
     }
     .font(.workbenchMetadata)
@@ -352,8 +347,7 @@ extension AIChatContextInspectorView {
   var canSubmitMessage: Bool {
     (!trimmedInput.isEmpty || !selectedChatImageAttachmentIDs.isEmpty)
       && !isComposerInputUnavailable
-      && !isAIKeyMissing
-      && isCodexConnectionReadyForSending
+      && connectionReadiness.isReady
   }
 
   func submitMessage() {
@@ -374,23 +368,13 @@ extension AIChatContextInspectorView {
 
   func grantPendingDataSharingConsentAndSubmit() {
     guard let config = pendingDataSharingConsentConfig else { return }
-    guard !config.usesCodexAppServer else {
-      openCodexAccountSettingsForConsent()
+    guard !config.isRetiredAccountConnection else {
+      clearPendingDataSharingConsent()
       return
     }
     ai.grantDataSharingConsent(for: config, enablingRemoteAI: true)
     clearPendingDataSharingConsent()
     submitMessage()
-  }
-
-  func openCodexAccountSettingsForConsent() {
-    clearPendingDataSharingConsent()
-    SettingsNavigation.present(
-      destination: .ai(.connection),
-      workspaceAction: settingsWorkspaceCommandAction
-    ) {
-      openSettings()
-    }
   }
 
   func clearPendingDataSharingConsent() {
@@ -588,90 +572,5 @@ extension AIChatContextInspectorView {
     updateInspectorSurfaceState { state in
       state.setImageAttachmentIDs(validIDs, for: conversationID)
     }
-  }
-
-  func setInspectorSurfaceConversationID(_ conversationID: UUID?) {
-    var updatedState = $surfaceState.wrappedValue
-    updatedState.selectedConversationID = conversationID
-    $surfaceState.wrappedValue = updatedState
-  }
-
-  func ensureInspectorSurfaceConversationSelection() {
-    if ai.chatContextMode == .general {
-      if let selectedConversationID = surfaceState.selectedConversationID,
-        ai.generalChatConversation(
-          withID: selectedConversationID,
-          includingArchived: false
-        ) != nil
-      {
-        return
-      }
-    } else if let draftID = inspectorDraft?.id {
-      if let selectedConversationID = surfaceState.selectedConversationID,
-        ai.chatConversations(for: draftID).contains(where: {
-          $0.id == selectedConversationID
-        })
-      {
-        return
-      }
-    }
-    synchronizeInspectorSurfaceWithActiveConversation()
-  }
-
-  func synchronizeInspectorSurfaceWithActiveConversation(
-    discarding discardedConversationID: UUID? = nil
-  ) {
-    var updatedState = $surfaceState.wrappedValue
-    if let discardedConversationID {
-      updatedState.discardState(for: discardedConversationID)
-    }
-    if ai.chatContextMode == .general {
-      updatedState.selectedConversationID =
-        ai.activeGeneralChatConversationID ?? inspectorTransientConversationID
-    } else if let draftID = inspectorDraft?.id {
-      updatedState.selectedConversationID =
-        ai.activeChatConversationID(for: draftID) ?? draftID
-    } else {
-      updatedState.selectedConversationID = inspectorTransientConversationID
-    }
-    $surfaceState.wrappedValue = updatedState
-  }
-
-  func synchronizeInspectorConversationForContextMode(
-    _ mode: AIPublishingChatContextMode
-  ) {
-    switch mode {
-    case .general:
-      let conversation =
-        ai.activeGeneralChatConversation
-        ?? ai.startNewGeneralChatConversation(
-          connectionProfileID: ai.activeChatConnectionProfile.id
-        )
-      setInspectorSurfaceConversationID(
-        conversation?.id ?? inspectorTransientConversationID
-      )
-    case .site:
-      setInspectorSurfaceConversationID(nil)
-      ensureInspectorSurfaceConversationSelection()
-      synchronizeChatDraftWithSelection()
-    }
-    focusComposerIfAvailable()
-  }
-
-  @discardableResult
-  func startNewInspectorConversation(draft: ArticleDraft?) -> AIConversation? {
-    let conversation: AIConversation?
-    if ai.chatContextMode == .general {
-      conversation = ai.startNewGeneralChatConversation(
-        connectionProfileID: ai.activeGeneralChatConnectionProfile.id
-      )
-    } else {
-      conversation = ai.startNewChatConversation(draft: draft)
-    }
-    guard let conversation else {
-      return nil
-    }
-    setInspectorSurfaceConversationID(conversation.id)
-    return conversation
   }
 }

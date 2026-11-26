@@ -42,7 +42,7 @@ struct KnowledgeNoteTransferSheet: View {
           if isWorking { ProgressView("正在处理笔记包…") }
           if let resultMessage {
             Label(resultMessage, systemImage: "checkmark.circle.fill")
-              .foregroundStyle(.green)
+              .foregroundStyle(WorkbenchTheme.success)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,7 +104,7 @@ struct KnowledgeNoteTransferSheet: View {
           .foregroundStyle(.workbenchSecondary)
         Text(syncStatusDescription)
           .font(.workbenchMetadata)
-          .foregroundStyle(syncStatusIsFailure ? .red : .secondary)
+          .foregroundStyle(syncStatusIsFailure ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText)
           .fixedSize(horizontal: false, vertical: true)
         if iCloudSyncEnabled {
           HStack {
@@ -131,7 +131,7 @@ struct KnowledgeNoteTransferSheet: View {
               systemImage: "exclamationmark.icloud.fill"
             )
             .font(.workbenchMetadata)
-            .foregroundStyle(.red)
+            .foregroundStyle(WorkbenchTheme.risk)
           }
         }
       }
@@ -175,7 +175,7 @@ struct KnowledgeNoteTransferSheet: View {
           if !automaticSnapshotError.isEmpty {
             Label("自动备份失败：\(automaticSnapshotError)", systemImage: "exclamationmark.icloud.fill")
               .font(.workbenchMetadata)
-              .foregroundStyle(.red)
+              .foregroundStyle(WorkbenchTheme.risk)
           }
         }
       }

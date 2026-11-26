@@ -1,20 +1,10 @@
 import AppKit
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 // Article loading, reader actions, translation, and knowledge workflows live
 // outside the layout root so RSSReaderView remains a composition surface.
 extension RSSReaderView {
-  var errorAlertBinding: Binding<Bool> {
-    Binding(
-      get: { presentation.errorMessage != nil },
-      set: { isPresented in
-        if !isPresented { presentation.errorMessage = nil }
-      }
-    )
-  }
-
   var selectedArticle: RSSArticle? {
     guard let article = selectedArticlePayload,
       article.id == presentation.selectedArticleID
@@ -88,7 +78,8 @@ extension RSSReaderView {
 
       selectedArticlePayload = article
       selectedArticleIsLoading = false
-      if automaticFullTextExtractionEnabled
+      triggerInlineMediaPrefetchIfAllowed(for: article.id)
+      if effectiveAutomaticFullTextExtraction(for: article.feedID)
         && presentation.isTruncatedCandidate(article)
         && (!restoredFullText || presentation.cachedFullTextNeedsRevalidation(for: article)) {
         Task {
@@ -99,7 +90,7 @@ extension RSSReaderView {
           )
         }
       }
-      if automaticTranslationEnabled {
+      if effectiveAutomaticTranslation(for: article.feedID) {
         requestTranslation(for: article, backend: translationBackend, force: false)
       }
     } catch is CancellationError {
@@ -170,7 +161,7 @@ extension RSSReaderView {
           storeTranslationResult(result, forKey: cacheKey)
           translationRouteTask = nil
         } catch is CancellationError {
-          return
+          // Revocation falls through to clear this request's loading state, not a newer one's.
         } catch {
           guard isCurrentTranslationRequest(
             requestID: requestID,
@@ -380,20 +371,6 @@ extension RSSReaderView {
     }
   }
 
-  var selectedArticleHeader: RSSArticleHeader? {
-    presentation.articleHeader(id: presentation.selectedArticleID, in: store)
-  }
-
-  var selectedFeedTitle: String? {
-    guard let article = selectedArticleHeader else { return nil }
-    return store.feeds.first { $0.id == article.feedID }?.displayTitle
-  }
-
-  var selectedFeed: RSSFeed? {
-    guard let article = selectedArticleHeader else { return nil }
-    return store.feeds.first { $0.id == article.feedID }
-  }
-
   var readerCommandActions: RSSReaderCommandActions? {
     RSSReaderCommandActions(
       canNavigatePrevious: relativeArticle(offset: -1) != nil,
@@ -494,21 +471,12 @@ extension RSSReaderView {
     }
   }
 
-  func beginHighlight(withNote: Bool) {
-    guard let article = selectedArticle else { return }
-    let text = selectedReaderText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else {
-      workflowMessage = String(localized: withNote ? "请先在正文中选取要批注的文字。" : "请先在正文中选取要高亮的文字。")
-      return
-    }
-    highlightDraft = RSSHighlightDraft(
-      articleID: article.id,
-      text: text,
-      initialNote: withNote ? "" : ""
-    )
-  }
-
-  func saveHighlight(_ draft: RSSHighlightDraft, note: String, tags: [String]) {
+  func saveHighlight(
+    _ draft: RSSHighlightDraft,
+    note: String,
+    tags: [String],
+    color: RSSHighlightColor = .amber
+  ) {
     guard !workflowIsBusy else {
       workflowMessage = String(localized: "正在处理另一项 RSS 操作，请稍候再保存批注。")
       return
@@ -519,6 +487,7 @@ extension RSSReaderView {
         text: draft.text,
         note: note,
         tags: tags,
+        color: color,
         existingID: draft.existingID
       )
       highlightDraft = nil

@@ -1,249 +1,253 @@
 import Foundation
+import PublishingCoreSupport
 
 public enum WorkbenchAutomationRegistry {
-  private static let entries: [WorkbenchAutomationRegistryEntry] = [
-    entry(
-      .openSection,
-      title: "打开工作区",
-      detail: "切换到命令面板允许的工作区",
-      systemImage: "sidebar.left",
-      risk: .readOnly,
-      arguments: [.section],
-      required: [.section]
-    ),
-    entry(
-      .selectDraft,
-      title: "打开文章",
-      detail: "按稳定文章 ID 选择并打开文章",
-      systemImage: "doc.text.magnifyingglass",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .createDraft,
-      title: "新建文章",
-      detail: "创建一篇可从回收站恢复的本地草稿",
-      systemImage: "square.and.pencil",
-      risk: .reversible,
-      arguments: [.value]
-    ),
-    entry(
-      .focusEditor,
-      title: "聚焦编辑器",
-      detail: "打开写作页并将焦点移到指定编辑字段",
-      systemImage: "cursorarrow.rays",
-      risk: .readOnly,
-      arguments: [.draftID, .editorField],
-      required: [.draftID, .editorField]
-    ),
-    entry(
-      .showInspector,
-      title: "打开详情栏",
-      detail: "显示当前工作区的检查面板",
-      systemImage: "sidebar.right",
-      risk: .readOnly
-    ),
-    entry(
-      .runPreflight,
-      title: "运行发布检查",
-      detail: "检查当前文章的元数据、正文和发布风险",
-      systemImage: "checkmark.seal",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .refreshPublishPreview,
-      title: "刷新发布预览",
-      detail: "重新生成当前文章的本地发布预览",
-      systemImage: "arrow.clockwise",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .saveWorkbench,
-      title: "保存工作台",
-      detail: "立即保存当前本地更改",
-      systemImage: "square.and.arrow.down",
-      risk: .reversible
-    ),
-    entry(
-      .updateMetadata,
-      title: "修改文章元数据",
-      detail: "预览后修改标题、Slug、摘要或 Tags",
-      systemImage: "tag",
-      risk: .contentChange,
-      arguments: [.draftID, .metadataField, .value, .values],
-      required: [.draftID, .metadataField],
-      semanticRule: .metadataValue
-    ),
-    entry(
-      .appendToBody,
-      title: "追加正文",
-      detail: "预览后把 Markdown 追加到文章末尾",
-      systemImage: "text.append",
-      risk: .contentChange,
-      arguments: [.draftID, .content],
-      required: [.draftID, .content]
-    ),
-    entry(
-      .replaceBody,
-      title: "替换正文",
-      detail: "预览后替换整篇 Markdown 正文",
-      systemImage: "arrow.left.arrow.right",
-      risk: .contentChange,
-      arguments: [.draftID, .content],
-      required: [.draftID, .content]
-    ),
-    entry(
-      .deleteDraft,
-      title: "移到回收站",
-      detail: "把文章移到回收站，不立即删除仓库文件",
-      systemImage: "trash",
-      risk: .externalEffect,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .writeLocalRepository,
-      title: "写入本地仓库",
-      detail: "把当前文章的发布文件写入已授权仓库",
-      systemImage: "externaldrive",
-      risk: .externalEffect,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .publishOnline,
-      title: "发布所有变更",
-      detail: "按当前发布策略提交并推送站点中所有通过检查的待发布变更",
-      systemImage: "paperplane",
-      risk: .externalEffect
-    ),
-    entry(
-      .draftRead,
-      title: "读取文章",
-      detail: "按大纲、全文或指定段落读取当前文章内容与字数统计",
-      systemImage: "doc.text.magnifyingglass",
-      risk: .readOnly,
-      arguments: [.draftID, .mode, .paragraphIndices],
-      required: [.draftID]
-    ),
-    entry(
-      .searchDrafts,
-      title: "搜索文章",
-      detail: "在允许读取的本地公开文章中搜索，并返回有界摘要与稳定文章 ID",
-      systemImage: "text.magnifyingglass",
-      risk: .readOnly,
-      arguments: [.query],
-      required: [.query]
-    ),
-    entry(
-      .knowledgeSearch,
-      title: "搜索资料库",
-      detail: "仅搜索明确允许远程 AI 使用的本地资料，并返回有界摘要与稳定资料 ID",
-      systemImage: "books.vertical",
-      risk: .readOnly,
-      arguments: [.query],
-      required: [.query]
-    ),
-    entry(
-      .knowledgeRead,
-      title: "读取资料库文档",
-      detail: "按稳定资料 ID 读取明确允许远程 AI 使用的文档，内容有长度上限",
-      systemImage: "doc.text.magnifyingglass",
-      risk: .readOnly,
-      arguments: [.documentID, .chunkID, .readCursor],
-      required: [.documentID]
-    ),
-    entry(
-      .auditContent,
-      title: "审计文章内容",
-      detail: "对指定文章运行本地 SEO 与内容结构检查，不访问网络",
-      systemImage: "checklist",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .applyDiff,
-      title: "应用局部修改",
-      detail: "预览后对文章指定片段进行精确替换",
-      systemImage: "text.badge.checkmark",
-      risk: .contentChange,
-      arguments: [.draftID, .originalText, .replacementText],
-      required: [.draftID, .originalText, .replacementText]
-    ),
-    entry(
-      .generateFrontmatter,
-      title: "设置文章标签",
-      detail: "根据明确传入的值更新文章标签；不会自动推断标题、分类或其他 Frontmatter 字段",
-      systemImage: "newspaper",
-      risk: .contentChange,
-      arguments: [.draftID, .value, .values],
-      required: [.draftID],
-      semanticRule: .valueOrValues
-    ),
-    entry(
-      .webFetch,
-      title: "抓取网页内容",
-      detail: "安全提取指定 URL 网页的纯文本与 Markdown 内容",
-      systemImage: "globe",
-      risk: .readOnly,
-      arguments: [.url],
-      required: [.url]
-    ),
-    entry(
-      .webSearch,
-      title: "联网搜索",
-      detail: "在线检索与文章主题相关的资料与技术规范",
-      systemImage: "magnifyingglass",
-      risk: .readOnly,
-      arguments: [.query],
-      required: [.query]
-    ),
-    entry(
-      .siteCheckLinks,
-      title: "静态检查文章链接",
-      detail: "在本地解析 Markdown 链接并报告格式与目标类型；不验证网络可用性",
-      systemImage: "link.badge.plus",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .siteOptimizeImages,
-      title: "检查图片资源",
-      detail: "巡检文章中引用的图片体积大小与 alt 描述完整性",
-      systemImage: "photo.badge.checkmark",
-      risk: .readOnly,
-      arguments: [.draftID],
-      required: [.draftID]
-    ),
-    entry(
-      .siteDeployStatus,
-      title: "查看部署状态",
-      detail: "查看站点最新构建与线上发布健康状态",
-      systemImage: "antenna.radiowaves.left.and.right",
-      risk: .readOnly
-    ),
-  ]
+  private static var entries: [WorkbenchAutomationRegistryEntry] {
+    [
+      entry(
+        .openSection,
+        title: CoreL10n.text("打开工作区"),
+        detail: CoreL10n.text("切换到命令面板允许的工作区"),
+        systemImage: "sidebar.left",
+        risk: .readOnly,
+        arguments: [.section],
+        required: [.section]
+      ),
+      entry(
+        .selectDraft,
+        title: CoreL10n.text("打开文章"),
+        detail: CoreL10n.text("按稳定文章 ID 选择并打开文章"),
+        systemImage: "doc.text.magnifyingglass",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .createDraft,
+        title: CoreL10n.text("新建文章"),
+        detail: CoreL10n.text("创建一篇可从回收站恢复的本地草稿"),
+        systemImage: "square.and.pencil",
+        risk: .reversible,
+        arguments: [.value]
+      ),
+      entry(
+        .focusEditor,
+        title: CoreL10n.text("聚焦编辑器"),
+        detail: CoreL10n.text("打开写作页并将焦点移到指定编辑字段"),
+        systemImage: "cursorarrow.rays",
+        risk: .readOnly,
+        arguments: [.draftID, .editorField],
+        required: [.draftID, .editorField]
+      ),
+      entry(
+        .showInspector,
+        title: CoreL10n.text("打开详情栏"),
+        detail: CoreL10n.text("显示当前工作区的检查面板"),
+        systemImage: "sidebar.right",
+        risk: .readOnly
+      ),
+      entry(
+        .runPreflight,
+        title: CoreL10n.text("运行发布检查"),
+        detail: CoreL10n.text("检查当前文章的元数据、正文和发布风险"),
+        systemImage: "checkmark.seal",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .refreshPublishPreview,
+        title: CoreL10n.text("刷新发布预览"),
+        detail: CoreL10n.text("重新生成当前文章的本地发布预览"),
+        systemImage: "arrow.clockwise",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .saveWorkbench,
+        title: CoreL10n.text("保存工作台"),
+        detail: CoreL10n.text("立即保存当前本地更改"),
+        systemImage: "square.and.arrow.down",
+        risk: .reversible
+      ),
+      entry(
+        .updateMetadata,
+        title: CoreL10n.text("修改文章元数据"),
+        detail: CoreL10n.text("预览后修改标题、Slug、摘要或 Tags"),
+        systemImage: "tag",
+        risk: .contentChange,
+        arguments: [.draftID, .metadataField, .value, .values],
+        required: [.draftID, .metadataField],
+        semanticRule: .metadataValue
+      ),
+      entry(
+        .appendToBody,
+        title: CoreL10n.text("追加正文"),
+        detail: CoreL10n.text("预览后把 Markdown 追加到文章末尾"),
+        systemImage: "text.append",
+        risk: .contentChange,
+        arguments: [.draftID, .content],
+        required: [.draftID, .content]
+      ),
+      entry(
+        .replaceBody,
+        title: CoreL10n.text("替换正文"),
+        detail: CoreL10n.text("预览后替换整篇 Markdown 正文"),
+        systemImage: "arrow.left.arrow.right",
+        risk: .contentChange,
+        arguments: [.draftID, .content],
+        required: [.draftID, .content]
+      ),
+      entry(
+        .deleteDraft,
+        title: CoreL10n.text("移到回收站"),
+        detail: CoreL10n.text("把文章移到回收站，不立即删除仓库文件"),
+        systemImage: "trash",
+        risk: .externalEffect,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .writeLocalRepository,
+        title: CoreL10n.text("写入本地仓库"),
+        detail: CoreL10n.text("把当前文章的发布文件写入已授权仓库"),
+        systemImage: "externaldrive",
+        risk: .externalEffect,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .publishOnline,
+        title: CoreL10n.text("发布所有变更"),
+        detail: CoreL10n.text("按当前发布策略提交并推送站点中所有通过检查的待发布变更"),
+        systemImage: "paperplane",
+        risk: .externalEffect
+      ),
+      entry(
+        .draftRead,
+        title: CoreL10n.text("读取文章"),
+        detail: CoreL10n.text("按大纲、全文或指定段落读取当前文章内容与字数统计"),
+        systemImage: "doc.text.magnifyingglass",
+        risk: .readOnly,
+        arguments: [.draftID, .mode, .paragraphIndices],
+        required: [.draftID]
+      ),
+      entry(
+        .searchDrafts,
+        title: CoreL10n.text("搜索文章"),
+        detail: CoreL10n.text("在允许读取的本地公开文章中搜索，并返回有界摘要与稳定文章 ID"),
+        systemImage: "text.magnifyingglass",
+        risk: .readOnly,
+        arguments: [.query],
+        required: [.query]
+      ),
+      entry(
+        .knowledgeSearch,
+        title: CoreL10n.text("搜索资料库"),
+        detail: CoreL10n.text("仅搜索明确允许远程 AI 使用的本地资料，并返回有界摘要与稳定资料 ID"),
+        systemImage: "books.vertical",
+        risk: .readOnly,
+        arguments: [.query],
+        required: [.query]
+      ),
+      entry(
+        .knowledgeRead,
+        title: CoreL10n.text("读取资料库文档"),
+        detail: CoreL10n.text("按稳定资料 ID 读取明确允许远程 AI 使用的文档，内容有长度上限"),
+        systemImage: "doc.text.magnifyingglass",
+        risk: .readOnly,
+        arguments: [.documentID, .chunkID, .readCursor],
+        required: [.documentID]
+      ),
+      entry(
+        .auditContent,
+        title: CoreL10n.text("审计文章内容"),
+        detail: CoreL10n.text("对指定文章运行本地 SEO 与内容结构检查，不访问网络"),
+        systemImage: "checklist",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .applyDiff,
+        title: CoreL10n.text("应用局部修改"),
+        detail: CoreL10n.text("预览后对文章指定片段进行精确替换"),
+        systemImage: "text.badge.checkmark",
+        risk: .contentChange,
+        arguments: [.draftID, .originalText, .replacementText],
+        required: [.draftID, .originalText, .replacementText]
+      ),
+      entry(
+        .generateFrontmatter,
+        title: CoreL10n.text("设置文章标签"),
+        detail: CoreL10n.text("根据明确传入的值更新文章标签；不会自动推断标题、分类或其他 Frontmatter 字段"),
+        systemImage: "newspaper",
+        risk: .contentChange,
+        arguments: [.draftID, .value, .values],
+        required: [.draftID],
+        semanticRule: .valueOrValues
+      ),
+      entry(
+        .webFetch,
+        title: CoreL10n.text("抓取网页内容"),
+        detail: CoreL10n.text("安全提取指定 URL 网页的纯文本与 Markdown 内容"),
+        systemImage: "globe",
+        risk: .readOnly,
+        arguments: [.url],
+        required: [.url]
+      ),
+      entry(
+        .webSearch,
+        title: CoreL10n.text("联网搜索"),
+        detail: CoreL10n.text("在线检索与文章主题相关的资料与技术规范"),
+        systemImage: "magnifyingglass",
+        risk: .readOnly,
+        arguments: [.query],
+        required: [.query]
+      ),
+      entry(
+        .siteCheckLinks,
+        title: CoreL10n.text("静态检查文章链接"),
+        detail: CoreL10n.text("在本地解析 Markdown 链接并报告格式与目标类型；不验证网络可用性"),
+        systemImage: "link.badge.plus",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .siteOptimizeImages,
+        title: CoreL10n.text("检查图片资源"),
+        detail: CoreL10n.text("巡检文章中引用的图片体积大小与 alt 描述完整性"),
+        systemImage: "photo.badge.checkmark",
+        risk: .readOnly,
+        arguments: [.draftID],
+        required: [.draftID]
+      ),
+      entry(
+        .siteDeployStatus,
+        title: CoreL10n.text("查看部署状态"),
+        detail: CoreL10n.text("查看站点最新构建与线上发布健康状态"),
+        systemImage: "antenna.radiowaves.left.and.right",
+        risk: .readOnly
+      ),
+    ]
+  }
 
-  public static let descriptors = entries.map(\.descriptor)
-  private static let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.descriptor.id, $0) })
+  public static var descriptors: [WorkbenchAutomationCommandDescriptor] {
+    entries.map(\.descriptor)
+  }
 
   public static func descriptor(
     for command: WorkbenchAutomationCommandID
   ) -> WorkbenchAutomationCommandDescriptor? {
-    byID[command]?.descriptor
+    entries.first { $0.descriptor.id == command }?.descriptor
   }
 
   static func specification(
     for command: WorkbenchAutomationCommandID
   ) -> WorkbenchAutomationCommandSpecification? {
-    byID[command]?.specification
+    entries.first { $0.descriptor.id == command }?.specification
   }
 
   private static func entry(
@@ -264,8 +268,8 @@ public enum WorkbenchAutomationRegistry {
     return WorkbenchAutomationRegistryEntry(
       descriptor: WorkbenchAutomationCommandDescriptor(
         id: id,
-        title: CoreL10n.text(title),
-        detail: CoreL10n.text(detail),
+        title: title,
+        detail: detail,
         systemImage: systemImage,
         risk: risk,
         requiresDraft: required.contains(.draftID)
@@ -294,22 +298,8 @@ private struct WorkbenchAutomationRegistryEntry: Sendable {
 }
 
 enum WorkbenchAutomationArgumentKey: String, CaseIterable, Hashable, Sendable {
-  case section
-  case draftID
-  case editorField
-  case metadataField
-  case value
-  case values
-  case content
-  case mode
-  case paragraphIndices
-  case url
-  case query
-  case documentID
-  case chunkID
-  case readCursor
-  case originalText
-  case replacementText
+  case section, draftID, editorField, metadataField, value, values, content, mode
+  case paragraphIndices, url, query, documentID, chunkID, readCursor, originalText, replacementText
 
   var allowedStringValues: [String] {
     switch self {

@@ -26,7 +26,8 @@ final class RepositoryRebaseRecoveryStoreTests: XCTestCase {
     let store = RepositoryRebaseRecoveryStore(recoveryArchiveDirectoryURL: root)
     try store.save(recoveryContext(phase: .rebaseConflict), profileID: profileID)
 
-    let recordURL = root
+    let recordURL =
+      root
       .appendingPathComponent("RepositoryRebaseRecovery", isDirectory: true)
       .appendingPathComponent(profileID.uuidString.lowercased() + ".json")
     try Data("not-json".utf8).write(to: recordURL, options: .atomic)

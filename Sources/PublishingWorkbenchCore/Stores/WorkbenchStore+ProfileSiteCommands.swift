@@ -2,6 +2,13 @@ import Foundation
 import PublishingDomainContracts
 
 extension WorkbenchStore {
+  static func restoredProfilesEnsuringPublishingSite(_ profiles: [SiteProfile]) -> [SiteProfile] {
+    guard !profiles.contains(where: { $0.purpose == .publishing }) else { return profiles }
+    var fallback = SiteProfile.defaultProfile
+    if profiles.contains(where: { $0.id == fallback.id }) { fallback.id = UUID() }
+    return profiles + [fallback]
+  }
+
   public func stopLocalSitePreview() {
     publishingStore.stopLocalSitePreview()
   }
@@ -151,13 +158,19 @@ extension WorkbenchStore {
     publishingStore.activeProfileDraftCount()
   }
 
+  public var activeProfileDeletionImpact: SiteProfileDeletionImpact? {
+    publishingStore.activeProfileDeletionImpact()
+  }
+
   public var recentlyDeletedProfile: RecentlyDeletedProfile? {
     publishingStore.recentlyDeletedProfile
   }
 
   @discardableResult
-  public func deleteActiveProfile() -> RecentlyDeletedProfile? {
-    publishingStore.deleteActiveProfile(store: self)
+  public func deleteActiveProfile(
+    expectedImpact: SiteProfileDeletionImpact? = nil
+  ) -> RecentlyDeletedProfile? {
+    publishingStore.deleteActiveProfile(store: self, expectedImpact: expectedImpact)
   }
 
   @discardableResult

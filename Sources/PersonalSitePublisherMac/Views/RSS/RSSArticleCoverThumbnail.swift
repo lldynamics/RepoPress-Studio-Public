@@ -248,7 +248,7 @@ struct RSSArticleCoverThumbnail: View {
 
   var body: some View {
     ZStack {
-      Color.secondary.opacity(0.10)
+      Color.primary.opacity(0.05)
 
       if let image {
         Image(nsImage: image)
@@ -257,7 +257,7 @@ struct RSSArticleCoverThumbnail: View {
       } else if didFail {
         Image(systemName: "photo")
           .font(.system(size: WorkbenchIconSize.prominent, weight: .medium))
-          .foregroundStyle(.tertiary)
+          .foregroundStyle(.workbenchSecondary)
       } else {
         ProgressView()
           .controlSize(.small)

@@ -1,0 +1,43 @@
+{
+  "编辑历史": "Edit history",
+  "仅显示本次会话的编辑记录。": "Shows edit records from this article session only.",
+  "撤销该作者最近的可撤销编辑": "Undo this author’s latest reversible edit",
+  "撤销 %@ 最近的可撤销编辑": "Undo the latest reversible edit by %@",
+  "本次会话还没有编辑记录。": "No edits have been recorded in this session.",
+  "此作者没有编辑记录。": "No edits have been recorded for this author.",
+  "%@，AI": "%@, AI",
+  "%@，作者": "%@, author",
+  "新增 %lld 字符，删除 %lld 字符": {
+    "en": {
+      "format": "Added %#@added@; removed %#@removed@",
+      "substitutions": {
+        "added": {
+          "argNum": 1,
+          "formatSpecifier": "lld",
+          "one": "%arg character",
+          "other": "%arg characters"
+        },
+        "removed": {
+          "argNum": 2,
+          "formatSpecifier": "lld",
+          "one": "%arg character",
+          "other": "%arg characters"
+        }
+      }
+    },
+    "zh-Hans": "新增 %lld 字符，删除 %lld 字符"
+  },
+  "定位 %@ 的编辑": "Locate the edit by %@",
+  "撤销 %@ 的编辑": "Undo the edit by %@",
+  "已执行撤销": "Undo was performed",
+  "此编辑当前无法撤销。": "This edit cannot currently be undone.",
+  "后续修改发生冲突，未撤销。": "Later edits conflict with this operation. It was not undone.",
+  "当前编辑器暂不能撤销此记录，请检查正文。": "The editor cannot undo this record right now. Check the current body.",
+  "已撤销这次编辑，后续不重叠的输入已保留。": "This edit was undone. Later non-overlapping input was preserved.",
+  "编辑已恢复，历史位置已重新校验。": "The edit was restored and history positions were rechecked.",
+  "后续编辑与此处重叠，保留记录但不能安全撤销。": "Later edits overlap this location. The record is retained, but cannot safely be undone.",
+  "撤销编辑记录": "Undo an edit record",
+  "按作者查看本次会话的编辑并安全撤销": "Review this session’s edits by author and undo them safely",
+  "本次会话的编辑历史": "Edit history for this session",
+  "本次会话的编辑位置": "Edit positions in this session"
+}

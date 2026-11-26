@@ -109,7 +109,7 @@ extension KnowledgeDatabase {
       }
       let now = Date()
       let folder = KnowledgeFolder(name: normalizedName, createdAt: now, updatedAt: now)
-      return try preservingSemanticIndexForFolderLabelWriteUnlocked {
+      return try preservingSemanticIndexForMetadataWriteUnlocked {
         try withCachedStatementUnlocked(
           """
           INSERT INTO knowledge_folders (id, name, created_at, updated_at)
@@ -143,7 +143,7 @@ extension KnowledgeDatabase {
         throw KnowledgeLibraryError.duplicateFolderName(normalizedName)
       }
       let now = Date()
-      return try preservingSemanticIndexForFolderLabelWriteUnlocked {
+      return try preservingSemanticIndexForMetadataWriteUnlocked {
         try withCachedStatementUnlocked(
           """
           UPDATE knowledge_folders SET name = ?, updated_at = ? WHERE id = ?;

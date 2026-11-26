@@ -278,6 +278,7 @@ extension KnowledgeDatabase {
         2,
         field: "knowledge_backlinks.chunk_id"
       ),
+      revisionID: text(statement, 10).flatMap(UUID.init(uuidString:)),
       targetKind: KnowledgeBacklinkTargetKind(rawValue: text(statement, 3) ?? "") ?? .articleDraft,
       targetID: text(statement, 4) ?? "",
       targetTitle: text(statement, 5) ?? "未命名目标",

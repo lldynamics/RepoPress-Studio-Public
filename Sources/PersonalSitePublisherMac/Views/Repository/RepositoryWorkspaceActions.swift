@@ -18,7 +18,7 @@ extension RepositoryWorkspaceView {
     case .failed:
       return AnyShapeStyle(WorkbenchTheme.risk)
     case .localOnly, .previewOnly, .reviewWithdrawn, .unknown:
-      return AnyShapeStyle(.secondary)
+      return AnyShapeStyle(WorkbenchTheme.secondaryText)
     }
   }
 }

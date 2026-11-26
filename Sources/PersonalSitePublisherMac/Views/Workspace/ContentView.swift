@@ -38,17 +38,17 @@ struct ContentView: View {
   @State private var isTaskCenterPresented = false
   @State var modalPresentation = WorkspaceModalPresentationState()
   @State private var firstRunHandoffProfile: SiteProfile?
-  @State private var commandPaletteArticleRequest: DraftFullTextSearchRequest?
+  @State var commandPaletteArticleRequest: DraftFullTextSearchRequest?
   @State private var deferredFullTextSearchRequest: DraftFullTextSearchRequest?
   @State var deferredPublishIssue = WorkspaceDeferredPublishIssueState()
   @StateObject private var healthInspectorActions = ContentHealthInspectorActions()
   @StateObject var publishSession = WorkspacePublishSession()
-  @State private var publishReadinessNavigationRequest: PublishReadinessNavigationRequest?
-  @State private var readinessInspectorSheet: PublishReadinessNavigationRequest?
-  @State private var articlePublishRepairSession: ArticlePublishRepairSession?
+  @State var publishReadinessNavigationRequest: PublishReadinessNavigationRequest?
+  @State var readinessInspectorSheet: PublishReadinessNavigationRequest?
+  @State var articlePublishRepairSession: ArticlePublishRepairSession?
   @State private var articleInspectorPresentation = ArticleInspectorPresentationState()
-  @State private var commandPaletteEditorCommands: MarkdownEditorCommandActions?
-  @State private var commandPaletteDraftID: UUID?
+  @State var commandPaletteEditorCommands: MarkdownEditorCommandActions?
+  @State var commandPaletteDraftID: UUID?
   @State var deferredPaletteAIRequest = WorkspaceDeferredAIRequestState()
   @State private var deferredContentSearchRequest = WorkspaceDeferredContentSearchRequest()
   @State private var responsiveLayout = WorkspaceResponsiveLayoutSnapshot.initial
@@ -58,8 +58,8 @@ struct ContentView: View {
   // These reference models need stable window lifetime, but ContentView does
   // not read their published values. Feature leaves observe them directly.
   @State private var aiChatInspectorOperationSession = AIChatSurfaceOperationSession()
-  @State private var rssPresentation = RSSReaderPresentationState()
-  @State private var contentHealthFilter: ContentHealthContextFilter = .overview
+  @State var rssPresentation = RSSReaderPresentationState()
+  @State var contentHealthFilter: ContentHealthContextFilter = .overview
   @State private var imageWorkbenchContextStage: ImageWorkbenchContextStage = .resources
   @State private var imageBrowserSession = RepositoryImageBrowserSession()
   @State private var repositoryContextStage: RepositoryContextStage = .overview
@@ -67,8 +67,8 @@ struct ContentView: View {
   @State private var knowledgeInspectorPresentation = KnowledgeLibraryInspectorPresentationState()
   @State private var localSitePreviewState: WorkbenchLocalSitePreviewFeatureFacade
   @StateObject private var externalBrowserPreviewCoordinator: ExternalBrowserPreviewCoordinator
-  @StateObject private var repositoryContentChangeMonitor: RepositoryContentChangeMonitorCoordinator
-  @State private var sceneCommandRouter = WorkspaceSceneCommandRouter()
+  private let repositoryContentChangeMonitor: RepositoryContentChangeMonitorCoordinator
+  @State var sceneCommandRouter = WorkspaceSceneCommandRouter()
   @StateObject var windowSession: WorkspaceWindowSession
   @State private var windowTitleRegistrationID = UUID()
 
@@ -110,9 +110,7 @@ struct ContentView: View {
     _externalBrowserPreviewCoordinator = StateObject(
       wrappedValue: ExternalBrowserPreviewCoordinator(store: store)
     )
-    _repositoryContentChangeMonitor = StateObject(
-      wrappedValue: RepositoryContentChangeMonitorCoordinator.shared(store: store)
-    )
+    repositoryContentChangeMonitor = RepositoryContentChangeMonitorCoordinator.shared(store: store)
     _windowSession = StateObject(
       wrappedValue: WorkspaceWindowSession(
         selectedSection: store.selectedSection,
@@ -146,30 +144,31 @@ struct ContentView: View {
           isInspectorVisible: isInspectorVisible
         )
 
-        if let progressTitle = publishSession.progressTitle, !publishSession.presentsSheet {
-          Label(progressTitle, systemImage: "paperplane")
-            .font(.workbenchBody.weight(.medium))
-            .padding(WorkbenchSpacing.card)
-            .background(
-              .regularMaterial, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
+        VStack(spacing: WorkbenchSpacing.control) {
+          if let progressTitle = publishSession.progressTitle, !publishSession.presentsSheet {
+            Label(progressTitle, systemImage: "paperplane")
+              .font(.workbenchBody.weight(.medium))
+              .padding(WorkbenchSpacing.card)
+              .background(
+                .regularMaterial, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
+              )
+              .accessibilityIdentifier("publish-progress")
+          }
+          if let repairSession = articlePublishRepairSession {
+            ArticlePublishRepairBar(
+              session: repairSession,
+              isReturningToPublishChecks: publishSession.isRefreshingChecks,
+              returnToPublishChecks: { returnToPublishChecks(from: repairSession) },
+              endRepair: { endArticlePublishRepair(repairSession) }
             )
-            .padding(.bottom, WorkbenchSpacing.page)
-            .zIndex(3)
-            .accessibilityIdentifier("publish-progress")
+            .transition(
+              accessibilityReduceMotion
+                ? .identity : .move(edge: .bottom).combined(with: .opacity)
+            )
+          }
         }
-
-        if let repairSession = articlePublishRepairSession {
-          ArticlePublishRepairBar(
-            session: repairSession,
-            isReturningToPublishChecks: publishSession.isRefreshingChecks,
-            returnToPublishChecks: { returnToPublishChecks(from: repairSession) },
-            endRepair: { endArticlePublishRepair(repairSession) }
-          )
-          .padding(.bottom, WorkbenchSpacing.content)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .zIndex(1)
-        }
-
+        .padding(.bottom, WorkbenchSpacing.content)
+        .zIndex(2)
       }
     }
   }
@@ -181,12 +180,9 @@ struct ContentView: View {
       .environment(\.publishReadinessNavigationRequest, publishReadinessNavigationRequest)
       .environment(\.workspaceWindowID, windowSession.windowID)
       .environment(\.workspaceWindowSession, windowSession)
-      .modifier(WritingListWindowStorageModifier(state: windowSession.writingListState))
+      .modifier(WritingListWindowStorageModifier(windowSession: windowSession))
       .environment(\.workspaceWindowIsKey, windowSession.isKeyWindow)
-      .environment(
-        \.settingsWorkspaceCommandAction,
-        settingsWorkspaceCommandAction
-      )
+      .environment(\.settingsWorkspaceCommandAction, settingsWorkspaceCommandAction)
       .background(WorkbenchAccessibilityStatusAnnouncer(activityStatus: store.activityStatus))
       .safeAreaInset(edge: .top, spacing: 0) {
         if store.isSafeMode {
@@ -194,19 +190,15 @@ struct ContentView: View {
         }
       }
       .environment(
-        \.publishCommandAction,
-        publishCommandAction
+        \.workspaceInspectorShowsArticleInfo,
+        inspectorPresentation.wrappedValue && windowSession.inspectorTab == .information
       )
+      .environment(\.publishCommandAction, publishCommandAction)
       .environment(
         \.localSitePreviewCommandAction,
-        LocalSitePreviewCommandAction {
-          openLocalSitePreview()
-        }
+        LocalSitePreviewCommandAction { openLocalSitePreview() }
       )
-      .environment(
-        \.aiChatWorkspaceCommandAction,
-        aiChatWorkspaceCommandAction
-      )
+      .environment(\.aiChatWorkspaceCommandAction, aiChatWorkspaceCommandAction)
       .focusedSceneValue(\.aiChatWorkspaceCommandAction, aiChatWorkspaceCommandAction)
       .environmentObject(localSitePreviewState)
       .environmentObject(sceneCommandRouter)
@@ -235,6 +227,7 @@ struct ContentView: View {
   private var workspaceLifecycleContent: some View {
     workspaceStateSynchronizationContent
       .workspacePersistenceRecovery(store: store)
+      .background { publishFieldReviewHost(isCompact: false) }
       .sheet(item: $readinessInspectorSheet) { request in
         readinessInspectorSheetContent(request)
       }
@@ -246,6 +239,7 @@ struct ContentView: View {
         WorkspaceTaskCenterView(store: store, windowSession: windowSession)
           .environment(\.workspaceWindowID, windowSession.windowID)
           .environment(\.workspaceWindowSession, windowSession)
+          .environment(\.settingsWorkspaceCommandAction, settingsWorkspaceCommandAction)
           .focusedSceneObject(sceneCommandRouter)
       }
       .sheet(
@@ -462,7 +456,8 @@ struct ContentView: View {
       onSelectDraft: selectWindowDraft,
       onFocusDraft: focusWindowDraft,
       openTaskCenter: openTaskCenter,
-      isSidebarPresented: shouldPresentWorkspaceSidebar
+      isSidebarPresented: shouldPresentWorkspaceSidebar,
+      isTaskCenterPresented: isTaskCenterPresented
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .inspector(isPresented: inspectorPresentation) {
@@ -472,12 +467,12 @@ struct ContentView: View {
         selectedDraftID: windowSession.selectedDraftID,
         imageBrowserSession: imageBrowserSession,
         onOpenImageDraft: { focusWindowDraft($0, section: .writing) },
-        rssStore: rssStore,
+        rssStore: rssStore, rssPresentation: rssPresentation,
         windowSession: windowSession,
         selectedHealthIssue: windowSession.selectedContentHealthIssue,
         healthInspectorActions: healthInspectorActions,
         onNavigatePublishIssue: navigateToPublishIssue,
-        onRequestAIFix: requestPublishAIFix,
+        onRequestAIFix: { requestPublishAIFix(draftID: $0, target: $1, isCompact: false) },
         repositoryChangedFileSelection: $repositoryChangedFileSelection,
         aiChatSurfaceState: $aiChatInspectorSurfaceState,
         knowledgeInspectorPresentation: $knowledgeInspectorPresentation,
@@ -490,7 +485,9 @@ struct ContentView: View {
       .inspectorColumnWidth(
         min: WorkbenchLayoutMode.inspectorMinimumWidth,
         ideal: WorkbenchLayoutMode.inspectorIdealWidth,
-        max: WorkbenchLayoutMode.inspectorMaximumWidth
+        max: compactLayout
+          ? WorkbenchLayoutMode.compactInspectorMaximumWidth
+          : WorkbenchLayoutMode.inspectorMaximumWidth
       )
     }
   }
@@ -637,23 +634,6 @@ struct ContentView: View {
 
   private func draftRecoveryPanel() -> some View {
     DraftRecoveryPanel(store: store)
-  }
-
-  func modalIsPresentedBinding(
-    _ presentation: WorkspaceModalPresentation
-  ) -> Binding<Bool> {
-    Binding(
-      get: { modalPresentation.presented == presentation },
-      set: { isPresented in
-        withAnimation(nil) {
-          if isPresented {
-            modalPresentation.present(presentation)
-          } else {
-            modalPresentation.dismiss(presentation)
-          }
-        }
-      }
-    )
   }
 
   @ViewBuilder
@@ -912,7 +892,7 @@ struct ContentView: View {
         store: store,
         isCompact: isCompactLayout,
         openSiteSettings: {
-          openSettings(destination: .tab(.configurationStatus))
+          openSettings(destination: .tab(.token))
         }
       )
     }
@@ -1003,7 +983,9 @@ struct ContentView: View {
       WorkspaceToolbarIconButtonStyle(isActive: isAIAssistantWorkspaceVisible)
     )
     .help(
-      String(localized: "在右侧打开 AI 助手")
+      isCompactLayout
+        ? String(localized: "打开 AI 助手并收起左侧栏")
+        : String(localized: "在右侧打开 AI 助手")
     )
     .accessibilityLabel(String(localized: "AI 助手"))
     .accessibilityValue(
@@ -1066,34 +1048,26 @@ struct ContentView: View {
   }
 
   private var inspectorToolbarHelp: String {
+    if inspectorPresentation.wrappedValue {
+      return String(localized: "隐藏详情栏")
+    }
     if effectiveFocusMode && canRequestInspectorInCurrentLayout {
       return String(localized: "显示详情栏并退出专注")
     }
-    if canOverrideInspectorInCurrentLayout && !allowsInspectorInCurrentLayout {
+    if canOverrideInspectorInCurrentLayout {
       return String(localized: "窗口较窄；点击后会收起左侧栏并显示详情栏")
     }
-    guard allowsInspectorInCurrentLayout else {
-      return String(localized: "扩大窗口后可使用详情栏")
-    }
-
-    return inspectorPresentation.wrappedValue
-      ? String(localized: "隐藏详情栏")
-      : String(localized: "显示详情栏")
+    return String(localized: "显示详情栏")
   }
 
   private var inspectorAccessibilityValue: String {
-    if canOverrideInspectorInCurrentLayout && !allowsInspectorInCurrentLayout {
-      return String(localized: "窗口较窄，已临时隐藏；点击后会收起左侧栏并显示")
-    }
-    guard allowsInspectorInCurrentLayout else {
-      return String(localized: "窗口过窄，已临时隐藏")
-    }
     if inspectorPresentation.wrappedValue {
       return windowSession.inspectorTab.title
     }
-    return inspectorPresentation.wrappedValue
-      ? String(localized: "已显示")
-      : String(localized: "已隐藏")
+    if canOverrideInspectorInCurrentLayout {
+      return String(localized: "窗口较窄，已临时隐藏；点击后会收起左侧栏并显示")
+    }
+    return String(localized: "已隐藏")
   }
 
   private var inspectorPresentation: Binding<Bool> {
@@ -1158,14 +1132,14 @@ struct ContentView: View {
         windowSession.revealsInspectorInCompactWorkspace = true
         store.setInspectorPresented(true)
       case .some(.settings):
-        openSettings(destination: .tab(.configurationStatus))
+        openSettings(destination: .tab(.token))
       default:
         break
       }
     }
   #endif
 
-  private func selectWorkspaceSection(_ section: WorkspaceSection) {
+  func selectWorkspaceSection(_ section: WorkspaceSection) {
     guard windowSession.selectedSection != section else { return }
 
     var transaction = Transaction(animation: nil)
@@ -1208,6 +1182,7 @@ struct ContentView: View {
         return
       }
       publishCommandAction.publishCurrentArticle()
+    default: handleExtendedShortcut(request)
     }
   }
 
@@ -1229,9 +1204,10 @@ struct ContentView: View {
 
   private func toggleWorkspaceInspector() {
     let wasCollapsedForEditing = windowSession.isInspectorCollapsedForEditing
+    let wasFocusMode = effectiveFocusMode
     let wasAllowed = allowsInspectorInCurrentLayout
     guard prepareInspectorForUserRequest() else { return }
-    if effectiveFocusMode || wasCollapsedForEditing {
+    if wasFocusMode || wasCollapsedForEditing {
       isFocusMode = false
       store.setInspectorPresented(true)
       return
@@ -1240,7 +1216,11 @@ struct ContentView: View {
       return
     }
 
-    store.setInspectorPresented(!shellState.isInspectorPresented)
+    if shellState.isInspectorPresented {
+      hideInspectorIfNeeded()
+    } else {
+      store.setInspectorPresented(true)
+    }
   }
 
   private func hideInspectorIfNeeded() {
@@ -1305,12 +1285,12 @@ struct ContentView: View {
 
   func navigateToPublishIssue(draftID: UUID, target: PublishReadinessTarget) {
     guard store.draft(for: draftID) != nil else { return }
+    clearArticlePublishRepair()
     isFocusMode = false
     let route = ArticlePublishRepairRoutePolicy.route(for: target)
 
     switch route {
     case .repository:
-      clearArticlePublishRepair()
       focusWindowDraft(draftID, section: route.workspaceSection)
       repositoryContextStage = .overview
 
@@ -1342,65 +1322,6 @@ struct ContentView: View {
         break
       }
     }
-  }
-
-  private func requestPublishAIFix(draftID: UUID, target: PublishReadinessTarget) {
-    focusWindowDraft(draftID, section: .writing)
-    _ = openAIAssistantWorkspace(for: draftID, quickPrompt: .publishReview)
-  }
-
-  private func returnToPublishChecks(from repairSession: ArticlePublishRepairSession) {
-    guard articlePublishRepairSession?.id == repairSession.id,
-      !publishSession.isRefreshingChecks
-    else {
-      return
-    }
-    guard let draft = store.draft(for: repairSession.draftID) else {
-      endArticlePublishRepair(
-        repairSession,
-        message: String(localized: "文章已不存在，无法返回发布检查。")
-      )
-      return
-    }
-
-    let currentContext: @MainActor () -> WorkspacePublishSession.Context? = {
-      publishSession.context(
-        window: windowSession, store: store, target: .article(repairSession.draftID))
-    }
-    guard let context = currentContext() else { return }
-    publishSession.refreshChecks(
-      context: context,
-      repairID: repairSession.id,
-      currentContext: currentContext,
-      currentRepairID: { articlePublishRepairSession?.id },
-      operation: {
-        store.runPreflight()
-        _ = await store.refreshPublishPreview(for: draft.id)
-      },
-      onResult: {
-        // The drawer clears repair state only after accepting this window's
-        // context. The session rejects results after owner/context changes.
-        openPublishChecks(message: String(localized: "发布检查已刷新。"))
-      }
-    )
-  }
-
-  private func endArticlePublishRepair(
-    _ repairSession: ArticlePublishRepairSession,
-    message: String? = nil
-  ) {
-    guard articlePublishRepairSession?.id == repairSession.id else { return }
-    clearArticlePublishRepair()
-    if let message {
-      store.setPublishActionMessage(message, status: .information)
-    }
-  }
-
-  func clearArticlePublishRepair() {
-    articlePublishRepairSession = nil
-    publishSession.cancelRepairRefresh()
-    publishReadinessNavigationRequest = nil
-    readinessInspectorSheet = nil
   }
 
   private func revealPublishIssueInspector(_ request: PublishReadinessNavigationRequest) {
@@ -1438,29 +1359,18 @@ struct ContentView: View {
     }
   }
 
-  @discardableResult
-  func activateCurrentWindowSharedContext() -> Bool {
-    guard controlActiveState == .key else { return false }
-    let activate: (WorkspaceSection, UUID?) -> Void = { section, draftID in
-      activateSharedContext(section: section, draftID: draftID)
+  func seedGeneralAIChatInspectorPrompt(_ prompt: String, for conversationID: UUID) {
+    let existing = aiChatInspectorSurfaceState.composerText(for: conversationID)
+    let existingTrimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+    if existingTrimmed.isEmpty {
+      aiChatInspectorSurfaceState.setComposerText(prompt, for: conversationID)
+    } else if existingTrimmed != prompt {
+      aiChatInspectorSurfaceState.setComposerText(
+        "\(existing)\n\n\(prompt)",
+        for: conversationID
+      )
     }
-    let wasKeyWindow = windowSession.isKeyWindow
-    windowSession.setKeyWindow(true, activateSharedContext: activate)
-    if wasKeyWindow {
-      windowSession.activateSharedContext(activate)
-    }
-    return true
-  }
-
-  private func activateSharedContext(
-    section: WorkspaceSection,
-    draftID: UUID?
-  ) {
-    if store.selectedSection != section {
-      store.selectSection(section)
-    }
-    let activatedDraftID = store.activateDraftSelectionContext(draftID)
-    windowSession.receiveSharedDraft(activatedDraftID)
+    aiChatInspectorSurfaceState.selectedConversationID = conversationID
   }
 
   private var isCompactLayout: Bool {
@@ -1468,14 +1378,7 @@ struct ContentView: View {
   }
 
   private var toolbarDensity: WorkspaceTopBarPresentation.Density {
-    switch responsiveLayout.band {
-    case .constrained:
-      return .minimal
-    case .compactInspector:
-      return .compact
-    case .standardInspector:
-      return .expanded
-    }
+    WorkspaceTopBarPresentation.density(for: responsiveLayout.band)
   }
 
   private func applyResponsiveLayout(_ snapshot: WorkspaceResponsiveLayoutSnapshot) {
@@ -1546,6 +1449,7 @@ struct ContentView: View {
       windowSession.revealsInspectorInCompactWorkspace = true
     }
 
+    isFocusMode = false
     windowSession.revealInspectorForUserRequest()
     return true
   }
@@ -1565,7 +1469,7 @@ struct ContentView: View {
 
     if hidesWorkspaceSidebarForCompactInspector {
       windowSession.revealsInspectorInCompactWorkspace = false
-      store.setInspectorPresented(false)
+      hideInspectorIfNeeded()
       isSidebarPresented = true
       revealsSidebarInCompactWorkspace = true
       return

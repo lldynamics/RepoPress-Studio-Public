@@ -10,6 +10,7 @@ struct AIBatchMaintenancePanel: View {
   let siteProfileID: UUID
   private let maintenance: AIBatchMaintenanceStore
   @State private var operation: AIBatchMaintenanceOperation = .summary
+  @State private var executionBackend: AIBatchMaintenanceExecutionBackend = .configuredProvider
   @State private var selectedDraftIDs: Set<UUID>
   @State private var draftSearch = ""
   @State private var showingResetConfirmation = false
@@ -22,14 +23,28 @@ struct AIBatchMaintenancePanel: View {
     let eligible = store.drafts.filter {
       initialDraftIDs.contains($0.id) && $0.belongs(toSiteProfileID: store.activeProfileID)
         && !$0.isPrivate && !$0.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }.prefix(100)
+    }.prefix(AIBatchMaintenanceQueue.maximumItemCount)
     _selectedDraftIDs = State(initialValue: Set(eligible.map(\.id)))
   }
 
   private var queue: AIBatchMaintenanceQueue? { maintenance.queue(for: siteProfileID) }
+  private var supportsOnDeviceBackend: Bool {
+    store.ai.appleFoundationModelAvailability.isAvailable && operation.supportsAppleFoundationModels
+  }
+  private var effectiveExecutionBackend: AIBatchMaintenanceExecutionBackend {
+    supportsOnDeviceBackend ? executionBackend : .configuredProvider
+  }
+  private var isOnDeviceMode: Bool {
+    effectiveExecutionBackend == .appleFoundationModels
+  }
+  private var activeBodyCharacterLimit: Int {
+    isOnDeviceMode
+      ? WorkbenchAIStore.appleFoundationMaximumBodyCharacters
+      : AIBatchMaintenanceService.maximumBodyCharacters
+  }
   private var siteDrafts: [ArticleDraft] {
     store.drafts.filter {
-      $0.belongs(toSiteProfileID: siteProfileID) && !$0.isPrivate
+      $0.belongs(toSiteProfileID: siteProfileID) && (isOnDeviceMode || !$0.isPrivate)
         && !$0.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
   }
@@ -76,6 +91,15 @@ struct AIBatchMaintenancePanel: View {
     } message: {
       Text("重置会丢弃当前队列中的预览结果。")
     }
+    .onChange(of: operation) { _, newValue in
+      if !newValue.supportsAppleFoundationModels {
+        executionBackend = .configuredProvider
+      }
+    }
+    .onChange(of: executionBackend) { _, _ in
+      let validIDs = Set(siteDrafts.map(\.id))
+      selectedDraftIDs = selectedDraftIDs.intersection(validIDs)
+    }
     .onDisappear { maintenance.pause(siteProfileID: siteProfileID) }
     .accessibilityIdentifier("ai-batch-maintenance-panel")
   }
@@ -89,11 +113,26 @@ struct AIBatchMaintenancePanel: View {
         }
       }
       .pickerStyle(.segmented)
-      Text(
-        "当前模型：\(store.aiProviderConfig(for: store.profiles.first { $0.id == siteProfileID } ?? store.activeProfile).normalizedModel) · 每篇文章生成一次建议；重试会再次请求 · 正文输入上限 24,000 字符"
-      )
-      .font(.workbenchMetadata)
-      .foregroundStyle(.workbenchSecondary)
+      if supportsOnDeviceBackend {
+        Picker("运行模型", selection: $executionBackend) {
+          ForEach(AIBatchMaintenanceExecutionBackend.allCases) { backend in
+            Text(backend.title).tag(backend)
+          }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("ai-batch-maintenance-backend-picker")
+      }
+      if isOnDeviceMode {
+        Text("当前模型：Apple 本机基础模型（离线、零 API 费用，支持私密文章） · 每篇文章生成一次建议 · 正文输入上限 8,000 字符")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      } else {
+        Text(
+          "当前模型：\(store.aiProviderConfig(for: currentProfile).normalizedModel) · 每篇文章生成一次建议；重试会再次请求 · 正文输入上限 48,000 字符"
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      }
     }
   }
 
@@ -101,11 +140,24 @@ struct AIBatchMaintenancePanel: View {
     GroupBox("选择文章") {
       VStack(alignment: .leading, spacing: 8) {
         HStack {
-          Text("仅显示当前站点的非私密文章 · 已选 \(selectedDraftIDs.count) / 最多 100 篇")
+          if isOnDeviceMode {
+            Text(
+              "显示当前站点全部文章（含私密文章） · 已选 \(selectedDraftIDs.count) / 最多 300 篇"
+            )
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
+          } else {
+            Text(
+              "仅显示当前站点的非私密文章 · 已选 \(selectedDraftIDs.count) / 最多 300 篇"
+            )
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+          }
           Spacer()
-          Button("全选") { selectedDraftIDs = Set(siteDrafts.prefix(100).map(\.id)) }
+          Button("全选") {
+            selectedDraftIDs = Set(
+              siteDrafts.prefix(AIBatchMaintenanceQueue.maximumItemCount).map(\.id))
+          }
           Button("清空") { selectedDraftIDs.removeAll() }
         }
         TextField("搜索文章标题", text: $draftSearch)
@@ -119,7 +171,10 @@ struct AIBatchMaintenancePanel: View {
                 isOn: Binding(
                   get: { selectedDraftIDs.contains(draft.id) },
                   set: { checked in
-                    if checked && selectedDraftIDs.count < 100 { selectedDraftIDs.insert(draft.id) }
+                    if checked && selectedDraftIDs.count < AIBatchMaintenanceQueue.maximumItemCount
+                    {
+                      selectedDraftIDs.insert(draft.id)
+                    }
                     if !checked { selectedDraftIDs.remove(draft.id) }
                   }
                 )
@@ -132,16 +187,24 @@ struct AIBatchMaintenancePanel: View {
         }
         .frame(maxHeight: 220)
         .scrollIndicators(.automatic)
-        if filteredSiteDrafts.isEmpty {
+        if siteDrafts.isEmpty {
+          Text(
+            isOnDeviceMode ? "当前站点没有可维护的文章。" : "当前站点没有可维护的非私密文章。"
+          )
+          .foregroundStyle(.workbenchSecondary)
+        } else if filteredSiteDrafts.isEmpty {
           Text("没有匹配的可维护文章。").foregroundStyle(.workbenchSecondary)
         }
-        if siteDrafts.isEmpty { Text("当前站点没有可维护的非私密文章。").foregroundStyle(.workbenchSecondary) }
+        if !selectedDrafts.isEmpty {
+          batchEstimateCard
+        }
         Button("创建批量队列") {
           if hasExistingQueue { showingResetConfirmation = true } else { createQueue() }
         }
         .workbenchProminentActionStyle()
         .disabled(
-          selectedDrafts.isEmpty || selectedDrafts.count > 100 || maintenance.runningSiteID != nil
+          selectedDrafts.isEmpty || selectedDrafts.count > AIBatchMaintenanceQueue.maximumItemCount
+            || maintenance.runningSiteID != nil
         )
         .accessibilityIdentifier("ai-batch-maintenance-create")
       }
@@ -264,7 +327,9 @@ struct AIBatchMaintenancePanel: View {
       }
       if let result = item.resultText {
         DisclosureGroup("展开结果预览") {
-          resultPreview(result: result, operation: operation, current: current)
+          resultPreview(
+            result: result, operation: operation, current: item.status == .failed ? nil : current
+          )
         }
       }
     }
@@ -296,9 +361,82 @@ struct AIBatchMaintenancePanel: View {
     }
   }
 
+  private var currentProfile: SiteProfile {
+    store.profiles.first { $0.id == siteProfileID } ?? store.activeProfile
+  }
+
+  private var batchEstimateCard: some View {
+    let profile = currentProfile
+    let modelID =
+      isOnDeviceMode
+      ? WorkbenchAIStore.appleFoundationModelIdentifier
+      : store.aiProviderConfig(for: profile).normalizedModel
+    let estimate = AIBatchMaintenanceCostEstimator().estimate(
+      drafts: selectedDrafts,
+      operation: operation,
+      profile: profile,
+      modelID: modelID,
+      relatedDraftCount: siteDrafts.count,
+      maximumBodyCharacters: activeBodyCharacterLimit
+    )
+    return VStack(alignment: .leading, spacing: 4) {
+      Text(
+        String(
+          format: String(localized: "运行前估算：%lld 篇 · 输入约 %@ tokens · 预计总计 %@–%@ tokens"),
+          Int64(estimate.articleCount),
+          estimate.estimatedInputTokens.formatted(),
+          estimate.estimatedTotalTokensLow.formatted(),
+          estimate.estimatedTotalTokensHigh.formatted()
+        )
+      )
+      .font(.workbenchMetadata.weight(.medium))
+      .monospacedDigit()
+
+      if let low = estimate.estimatedCostUSDLow, let high = estimate.estimatedCostUSDHigh {
+        Text(
+          String(
+            format: String(localized: "参考费用区间：$%.4f – $%.4f USD（本地估算，实际以服务商账单为准）"),
+            low,
+            high
+          )
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .monospacedDigit()
+      } else {
+        Text(String(localized: "当前模型暂无内置公开单价，仅展示 Token 规模估算。"))
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      }
+
+      if estimate.truncatedArticleCount > 0 {
+        Text(
+          String(
+            format: String(localized: "其中 %lld 篇文章超过 %@ 字符上限，发送时将自动截断正文。"),
+            Int64(estimate.truncatedArticleCount),
+            activeBodyCharacterLimit.formatted()
+          )
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(WorkbenchTheme.warning)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(WorkbenchSpacing.tight)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+    )
+    .accessibilityIdentifier("ai-batch-maintenance-estimate")
+  }
+
   private func createQueue() {
     _ = maintenance.create(
-      draftIDs: selectedDraftIDs, operation: operation, siteProfileID: siteProfileID)
+      draftIDs: selectedDraftIDs,
+      operation: operation,
+      siteProfileID: siteProfileID,
+      executionBackend: effectiveExecutionBackend
+    )
   }
 
   private func close() {

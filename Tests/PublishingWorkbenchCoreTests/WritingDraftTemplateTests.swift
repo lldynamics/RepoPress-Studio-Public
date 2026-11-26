@@ -35,7 +35,8 @@ final class WritingDraftTemplateTests: XCTestCase {
 
   func testGeneralTemplateKeepsGeneralOwnershipAndRejectsOtherSiteTemplate() throws {
     let store = makeStore()
-    var template = try XCTUnwrap(MarkdownSnippetLibraryService.builtIns.first { $0.kind == .articleTemplate })
+    var template = try XCTUnwrap(
+      MarkdownSnippetLibraryService.builtIns.first { $0.kind == .articleTemplate })
     let id = try XCTUnwrap(store.createDraft(from: template, asGeneralDraft: true))
     let draft = try XCTUnwrap(store.draft(for: id))
     XCTAssertTrue(draft.isGeneralDraft)
@@ -53,7 +54,8 @@ final class WritingDraftTemplateTests: XCTestCase {
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("template-draft-\(UUID().uuidString).json")
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 }

@@ -4,6 +4,7 @@ import Foundation
 /// has been launched with a temporary home or screenshot persistence directory.
 enum SharedInboxAccessPolicy {
   static var isEnabled: Bool {
+    guard !CandidateWorkspaceIsolation.isActive else { return false }
     #if SCREENSHOT_CAPTURE_BUILD
       let isScreenshotBuild = true
     #else

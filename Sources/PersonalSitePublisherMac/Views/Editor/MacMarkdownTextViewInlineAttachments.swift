@@ -1,133 +1,15 @@
 import AppKit
-import ImageIO
 import PublishingCoreSupport
 import PublishingDomainContracts
 import PublishingMarkdownCore
 import UniformTypeIdentifiers
 
-/// Paint-only state for an editable Markdown inline attachment.
-/// The source Markdown remains authoritative. The stable key and image describe
-/// the derived card for one visible source range and let viewport reconciliation
-/// reuse its presentation without creating an AppKit child view per attachment.
-struct MarkdownInlineAttachmentDrawing: Equatable {
-  struct RenderingAttributesSnapshot {
-    let range: NSRange
-    let attributes: [NSAttributedString.Key: Any]
-  }
-
-  enum Content: Equatable {
-    case image(path: String, accessibilityText: String)
-    case formula(
-      source: String,
-      displayMode: MarkdownFormulaDisplayMode,
-      fontSize: CGFloat
-    )
-  }
-
-  let key: String
-  let content: Content
-  let documentRange: NSRange
-  let sourceText: String
-  let frame: NSRect
-  let renderingAttributesSnapshots: [RenderingAttributesSnapshot]
-  let originalParagraphStyle: NSParagraphStyle?
-  let minimumLineHeight: CGFloat
-  let image: NSImage?
-  let isImageLoading: Bool
-
-  // Rendering attributes are dictionaries containing non-Equatable AppKit
-  // values. The snapshot is deliberately excluded from identity comparison:
-  // it belongs to the source range being painted and should not cause an
-  // otherwise reusable drawing to be recreated.
-  static func == (
-    lhs: MarkdownInlineAttachmentDrawing,
-    rhs: MarkdownInlineAttachmentDrawing
-  ) -> Bool {
-    lhs.key == rhs.key
-      && lhs.content == rhs.content
-      && lhs.documentRange == rhs.documentRange
-      && lhs.sourceText == rhs.sourceText
-      && lhs.frame == rhs.frame
-      && lhs.minimumLineHeight == rhs.minimumLineHeight
-      && lhs.image === rhs.image
-      && lhs.isImageLoading == rhs.isImageLoading
-  }
-}
-
-/// The layout reservation outlives an on-screen drawing.  Attachment cards are
-/// intentionally viewport-scoped, but their Markdown line still occupies space
-/// in the document while the card is off screen.  Keeping that small piece of
-/// state separate prevents a viewport repaint from changing the scrollable
-/// height of unrelated text.
-struct MarkdownInlineAttachmentGeometryReservation {
-  let content: MarkdownInlineAttachmentDrawing.Content
-  let documentRange: NSRange
-  let sourceText: String
-  let originalParagraphStyle: NSParagraphStyle?
-  let minimumLineHeight: CGFloat
-}
-
-/// Accessibility-only representation of a paint-only inline attachment.
-///
-/// Editable images and formulas no longer own an AppKit child view, but they
-/// still appear as children of the text view to VoiceOver. The stable key lets
-/// image completion update presentation without replacing the accessibility
-/// object.
-@MainActor
-final class MarkdownInlineAttachmentAccessibilityElement: NSAccessibilityElement {
-  let drawingKey: String
-
-  init(
-    drawing: MarkdownInlineAttachmentDrawing,
-    parent: DroppableMarkdownTextView
-  ) {
-    drawingKey = drawing.key
-    super.init()
-    setAccessibilityElement(true)
-    setAccessibilityParent(parent)
-    update(with: drawing)
-  }
-
-  required init?(coder: NSCoder) {
-    nil
-  }
-
-  func update(with drawing: MarkdownInlineAttachmentDrawing) {
-    setAccessibilityFrameInParentSpace(drawing.frame)
-    switch drawing.content {
-    case .image(_, let accessibilityText):
-      setAccessibilityRole(.image)
-      setAccessibilityLabel(accessibilityText)
-      setAccessibilityValue(nil)
-    case .formula(let source, _, _):
-      setAccessibilityRole(.staticText)
-      setAccessibilityLabel("数学公式")
-      setAccessibilityValue(source)
-    }
-  }
-}
-
-private struct MarkdownInlineAttachmentDrawingCandidate {
-  let content: MarkdownInlineAttachmentDrawing.Content
-  let sourceURL: URL?
-  let documentRange: NSRange
-  let layout: MarkdownInlineAttachmentDrawingLayoutMode
-  let preferredWidth: CGFloat?
-  let preferredHeight: CGFloat
-  let minimumLineHeight: CGFloat
-}
-
 extension MacMarkdownTextView.Coordinator {
-  private static let inlineAttachmentImageURLCacheLimit = 128
-
-  /// Invalidates attachment-derived caches without touching active drawings.
-  /// The caller subsequently schedules a full viewport repaint, which restores
-  /// source attributes and removes those drawings through the normal teardown
-  /// path.
+  /// Invalidates attachment caches; the next viewport repaint restores source attributes.
   func invalidateInlineAttachmentCaches() {
-    inlineAttachmentImageURLCache.removeAll(keepingCapacity: false)
-    inlineAttachmentUnsupportedImagePaths.removeAll(keepingCapacity: false)
-    inlineAttachmentFailedImagePaths.removeAll(keepingCapacity: false)
+    inlineAttachmentImagePreparation.reset()
+    for task in inlineAttachmentImageTasks.values { task.cancel() }
+    inlineAttachmentImageTasks.removeAll()
     inlineAttachmentReferenceLookupCache = nil
   }
 
@@ -253,17 +135,54 @@ extension MacMarkdownTextView.Coordinator {
     let attachmentByReference = attachmentReferenceLookup()
     var desiredCandidates: [String: MarkdownInlineAttachmentDrawingCandidate] = [:]
     var desiredKeys = Set<String>()
+    var liveBlockCount = 0
     for item in visibleItems {
       let documentRange = NSRange(
         location: bodyUTF16Offset + item.range.location,
         length: item.range.length
       )
+      let touchesSelection: Bool
+      if case .liveBlock(let block) = item.kind, block.kind == .table || block.kind == .mermaid,
+        selection.length == 0
+      {
+        touchesSelection = NSLocationInRange(selection.location, documentRange)
+      } else {
+        touchesSelection = Self.selection(selection, touches: documentRange)
+      }
       guard NSIntersectionRange(documentRange, applicationRange).length > 0,
-        !Self.selection(selection, touches: documentRange)
+        !touchesSelection,
+        !intersectsFoldedSection(documentRange)
       else { continue }
 
       let key = inlineAttachmentDrawingKey(for: documentRange)
       switch item.kind {
+      case .liveBlock(let block):
+        guard liveBlockCount < 8, !textView.hasMarkedText() else { continue }
+        liveBlockCount += 1
+        let width = min(
+          1200, max(0, textView.bounds.width - 2 * (textView.textContainerInset.width + 6)))
+        let dark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let fontSize = syntaxHighlightPalette.baseFont.pointSize
+        guard
+          let image = liveBlockPreviews.image(
+            for: block, width: width, fontSize: fontSize, dark: dark,
+            onReady: { [weak self, weak textView] in
+              guard let self, let textView, self.liveBlockPreviews.isEnabled else { return }
+              self.repaintVisibleSyntaxViewport(in: textView, reason: .appearance)
+            })
+        else { continue }
+        let sourceText = document.substring(with: documentRange)
+        let height = image.size.height + 8
+        desiredKeys.insert(key)
+        desiredCandidates[key] = MarkdownInlineAttachmentDrawingCandidate(
+          content: .liveBlock(block, width: Int(width), fontSize: Int(fontSize), dark: dark),
+          sourceURL: nil, documentRange: documentRange, layout: .block,
+          preferredWidth: width, preferredHeight: height,
+          minimumLineHeight: MarkdownInlineAttachmentDrawingLayout.formulaMinimumLineHeight(
+            presentationHeight: height, sourceText: sourceText,
+            laidOutSourceLineCount: inlineAttachmentSourceLineCount(
+              for: documentRange, using: rangeResolver)),
+          renderedImage: image)
       case .image(let reference, let altText):
         let attachment = Self.referenceVariants(reference).compactMap {
           attachmentByReference[$0]
@@ -272,8 +191,6 @@ extension MacMarkdownTextView.Coordinator {
         let sourceURL = sourcePath.flatMap(resolvedInlineAttachmentImageURL)
         guard
           let attachment,
-          let sourcePath,
-          !inlineAttachmentFailedImagePaths.contains(sourcePath),
           let sourceURL
         else { continue }
         let accessibilityText =
@@ -289,7 +206,11 @@ extension MacMarkdownTextView.Coordinator {
             layout: .block,
             preferredWidth: nil,
             preferredHeight: 164,
-            minimumLineHeight: 180
+            minimumLineHeight: MarkdownInlineAttachmentDrawingLayout.formulaMinimumLineHeight(
+              presentationHeight: 172,
+              sourceText: document.substring(with: documentRange),
+              laidOutSourceLineCount: inlineAttachmentSourceLineCount(
+                for: documentRange, using: rangeResolver))
           )
       case .formula(let source, let displayMode):
         let fontSize =
@@ -380,6 +301,11 @@ extension MacMarkdownTextView.Coordinator {
         // Keep the loaded image and task identity; all visible frames are
         // remeasured together once paragraph styles have settled below.
         applyInlineAttachmentDrawingRendering(current, in: textView)
+        if let url = candidate.sourceURL, inlineAttachmentImageTasks[key] == nil,
+          inlineAttachmentImagePreparation.needsRefresh(url.path)
+        {
+          loadInlineAttachmentImage(from: url, content: candidate.content, key: key, in: textView)
+        }
         continue
       }
       installInlineAttachmentDrawing(
@@ -483,7 +409,7 @@ extension MacMarkdownTextView.Coordinator {
       renderingAttributesSnapshots: renderingAttributesSnapshots,
       originalParagraphStyle: originalParagraphStyle,
       minimumLineHeight: candidate.minimumLineHeight,
-      image: nil,
+      image: candidate.renderedImage,
       isImageLoading: candidate.sourceURL != nil
     )
     applyInlineAttachmentDrawingRendering(provisionalDrawing, in: textView)
@@ -512,7 +438,7 @@ extension MacMarkdownTextView.Coordinator {
       renderingAttributesSnapshots: renderingAttributesSnapshots,
       originalParagraphStyle: originalParagraphStyle,
       minimumLineHeight: candidate.minimumLineHeight,
-      image: nil,
+      image: candidate.renderedImage,
       isImageLoading: candidate.sourceURL != nil
     )
     inlineAttachmentDrawingDescriptors[key] = drawing
@@ -521,42 +447,7 @@ extension MacMarkdownTextView.Coordinator {
     }
 
     guard let sourceURL = candidate.sourceURL else { return }
-    inlineAttachmentImageTasks[key]?.cancel()
-    inlineAttachmentImageTasks[key] = Task { @MainActor [weak self, weak textView] in
-      let payload = await MarkdownInlineAttachmentImageCache.shared.image(at: sourceURL)
-      guard let self, let textView, !Task.isCancelled,
-        let current = self.inlineAttachmentDrawingDescriptors[key],
-        current.content == candidate.content
-      else { return }
-      guard self.inlineAttachmentDrawingMatchesCurrentReservation(current, in: textView) else {
-        self.removeInlineAttachmentDrawing(forKey: key, in: textView)
-        return
-      }
-      guard let payload else {
-        self.inlineAttachmentFailedImagePaths.insert(sourceURL.path)
-        self.removeInlineAttachmentDrawing(forKey: key, in: textView)
-        return
-      }
-      let updated = MarkdownInlineAttachmentDrawing(
-        key: current.key,
-        content: current.content,
-        documentRange: current.documentRange,
-        sourceText: current.sourceText,
-        frame: current.frame,
-        renderingAttributesSnapshots: current.renderingAttributesSnapshots,
-        originalParagraphStyle: current.originalParagraphStyle,
-        minimumLineHeight: current.minimumLineHeight,
-        image: NSImage(cgImage: payload.image, size: .zero),
-        isImageLoading: false
-      )
-      self.inlineAttachmentDrawingDescriptors[key] = updated
-      self.inlineAttachmentImageTasks[key] = nil
-      if let droppableTextView = textView as? DroppableMarkdownTextView {
-        droppableTextView.markdownInlineAttachmentDrawings =
-          self
-          .inlineAttachmentDrawingDescriptors
-      }
-    }
+    loadInlineAttachmentImage(from: sourceURL, content: candidate.content, key: key, in: textView)
   }
 
   private func applyInlineAttachmentDrawingRendering(
@@ -599,7 +490,16 @@ extension MacMarkdownTextView.Coordinator {
     // from the live TextKit document so an attachment does not miss the edit
     // that introduced it while keeping Front Matter out of attachment parsing.
     let currentBodyMarkdown = document.substring(from: bodyUTF16Offset)
-    let plan = MarkdownInlineAttachmentPlanService.plan(in: currentBodyMarkdown)
+    liveBlockPreviews.cancelPending()
+    var plan = MarkdownInlineAttachmentPlanService.plan(in: currentBodyMarkdown)
+    if liveBlockPreviews.isEnabled {
+      let blocks = MarkdownLiveBlockPlanService.blocks(in: currentBodyMarkdown)
+      plan.items.removeAll { item in
+        blocks.contains { NSIntersectionRange($0.range, item.range).length > 0 }
+      }
+      plan.items.append(contentsOf: blocks.map { .init(range: $0.range, kind: .liveBlock($0)) })
+      plan.items.sort { $0.range.location < $1.range.location }
+    }
     inlineAttachmentPlanComputationCount += 1
     inlineAttachmentPlan = plan
     inlineAttachmentPlanDocumentRevision = syntaxDocumentRevision
@@ -645,7 +545,8 @@ extension MacMarkdownTextView.Coordinator {
         inlineAttachmentPlan,
         previousMarkdown: previousBodyMarkdown,
         currentMarkdown: currentBodyMarkdown,
-        replacedRange: bodyReplacedRange
+        replacedRange: bodyReplacedRange,
+        allowStructuralLineUpdates: !liveBlockPreviews.isEnabled
       )
     else {
       return
@@ -713,7 +614,7 @@ extension MacMarkdownTextView.Coordinator {
       width: textView.bounds.width > 0 ? textView.bounds.width : containerSize.width,
       height: textView.bounds.height > 0 ? textView.bounds.height : containerSize.height
     )
-    return MarkdownInlineAttachmentDrawingLayout.frame(
+    let frame = MarkdownInlineAttachmentDrawingLayout.frame(
       sourceRect: sourceRect,
       textViewBounds: viewBounds,
       horizontalInset: horizontalInset,
@@ -721,24 +622,11 @@ extension MacMarkdownTextView.Coordinator {
       preferredWidth: candidate.preferredWidth,
       preferredHeight: candidate.preferredHeight
     )
-  }
-
-  private func inlineAttachmentSourceLineCount(
-    for range: NSRange,
-    using resolver: MarkdownTextKit2RangeAdapter.RangeResolver
-  ) -> Int {
-    guard let textRange = resolver.textRange(for: range) else { return 0 }
-    resolver.manager.ensureLayout(for: textRange)
-    var lineOrigins: [CGFloat] = []
-    resolver.manager.enumerateTextSegments(in: textRange, type: .standard, options: []) {
-      _, rect, _, _ in
-      guard !rect.isEmpty else { return true }
-      if !lineOrigins.contains(where: { abs($0 - rect.minY) < 0.5 }) {
-        lineOrigins.append(rect.minY)
-      }
-      return true
-    }
-    return lineOrigins.count
+    guard let frame, case .image = candidate.content,
+      let source = MarkdownImageSource.parse(
+        (textView.string as NSString).substring(with: candidate.documentRange))
+    else { return frame }
+    return MarkdownInlineImageLayout.frame(for: source, in: frame)
   }
 
   private func captureRenderingAttributes(
@@ -785,7 +673,7 @@ extension MacMarkdownTextView.Coordinator {
     return snapshots
   }
 
-  private func removeInlineAttachmentDrawing(
+  func removeInlineAttachmentDrawing(
     forKey key: String,
     in textView: NSTextView,
     preservingGeometry: Bool = false
@@ -937,6 +825,8 @@ extension MacMarkdownTextView.Coordinator {
       let item = plan.items.first(where: { $0.range == bodyRange })
     else { return false }
     switch (reservation.content, item.kind) {
+    case (.liveBlock(let rendered, _, _, _), .liveBlock(let planned)):
+      return rendered.source == planned.source && rendered.kind == planned.kind
     case (.formula(let source, let displayMode, _), .formula(let itemSource, let itemDisplayMode)):
       return source == itemSource && displayMode == itemDisplayMode
     case (.image(let path, _), .image(let reference, _)):
@@ -1101,7 +991,7 @@ extension MacMarkdownTextView.Coordinator {
       && document.substring(with: reservation.documentRange) == reservation.sourceText
   }
 
-  private func inlineAttachmentDrawingMatchesCurrentReservation(
+  func inlineAttachmentDrawingMatchesCurrentReservation(
     _ drawing: MarkdownInlineAttachmentDrawing,
     in textView: NSTextView
   ) -> Bool {
@@ -1184,56 +1074,11 @@ extension MacMarkdownTextView.Coordinator {
     return result
   }
 
-  private static func referenceVariants(_ value: String) -> [String] {
-    var normalized =
-      value
-      .removingPercentEncoding?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      ?? value.trimmingCharacters(in: .whitespacesAndNewlines)
-    if normalized.hasPrefix("<"), normalized.hasSuffix(">"), normalized.count > 2 {
-      normalized.removeFirst()
-      normalized.removeLast()
-    }
-    while normalized.hasPrefix("./") { normalized.removeFirst(2) }
-    guard !normalized.isEmpty else { return [] }
-    let variants =
-      normalized.hasPrefix("/")
-      ? [normalized, String(normalized.dropFirst())]
-      : [normalized, "/" + normalized]
-    return Array(Set(variants))
-  }
-
-  private static func supportedImageURL(for path: String) -> URL? {
-    let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-    guard FileManager.default.isReadableFile(atPath: url.path),
-      CGImageSourceCreateWithURL(url as CFURL, nil) != nil
-    else {
-      return nil
-    }
-    return url
-  }
-
   private func resolvedInlineAttachmentImageURL(for path: String) -> URL? {
-    if let cached = inlineAttachmentImageURLCache[path] {
-      return cached
-    }
-    guard !inlineAttachmentUnsupportedImagePaths.contains(path) else {
-      return nil
-    }
-    guard let resolved = Self.supportedImageURL(for: path) else {
-      if inlineAttachmentUnsupportedImagePaths.count
-        >= Self.inlineAttachmentImageURLCacheLimit
-      {
-        inlineAttachmentUnsupportedImagePaths.removeAll(keepingCapacity: true)
-      }
-      inlineAttachmentUnsupportedImagePaths.insert(path)
-      return nil
-    }
-    if inlineAttachmentImageURLCache.count >= Self.inlineAttachmentImageURLCacheLimit {
-      inlineAttachmentImageURLCache.removeAll(keepingCapacity: true)
-    }
-    inlineAttachmentImageURLCache[path] = resolved
-    return resolved
+    // Explicit file kind avoids URL's directory inference. Standardization,
+    // symlink resolution, metadata, and decoding belong to the cache actor.
+    let url = URL(fileURLWithPath: path, isDirectory: false)
+    return inlineAttachmentImagePreparation.canAttempt(url.path) ? url : nil
   }
 
   private static func selection(_ selection: NSRange, touches range: NSRange) -> Bool {

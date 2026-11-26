@@ -33,18 +33,9 @@ enum AIApplicationContract {
   ) -> Bool {
     proposal.titles.allSatisfy(retained.titles.contains)
       && proposal.slugs.allSatisfy { proposalSlug in
-        let normalizedProposal = SlugService.slug(
-          from:
-            proposalSlug
-            .replacingOccurrences(of: ".markdown", with: "")
-            .replacingOccurrences(of: ".md", with: "")
-        )
+        let normalizedProposal = normalizedMetadataSlug(proposalSlug)
         return retained.slugs.contains { retainedSlug in
-          SlugService.slug(
-            from:
-              retainedSlug
-              .replacingOccurrences(of: ".markdown", with: "")
-              .replacingOccurrences(of: ".md", with: "")) == normalizedProposal
+          normalizedMetadataSlug(retainedSlug) == normalizedProposal
         }
       }
       && (proposal.summary == nil || proposal.summary == retained.summary)
@@ -55,5 +46,14 @@ enum AIApplicationContract {
         AIPublishingMetadataSuggestionParser.parseTagCandidates(
           retained.tags.joined(separator: "\n")
         ).contains)
+  }
+
+  static func normalizedMetadataSlug(_ value: String) -> String {
+    SlugService.slug(
+      from:
+        value
+        .replacingOccurrences(of: ".markdown", with: "")
+        .replacingOccurrences(of: ".md", with: "")
+    )
   }
 }

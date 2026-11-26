@@ -5,25 +5,23 @@ import Sparkle
 import SwiftUI
 
 struct AppAboutPresentation {
-  let marketingVersion: String
+  let identity: AppBuildIdentity
 
-  init(infoDictionary: [String: Any]) {
-    let value = (infoDictionary["CFBundleShortVersionString"] as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    marketingVersion = value.isEmpty ? "development" : value
+  var marketingVersion: String { identity.marketingVersion }
+
+  init(infoDictionary: [String: Any], isCandidate: Bool = false) {
+    identity = AppBuildIdentity(infoDictionary: infoDictionary, isCandidate: isCandidate)
   }
 
   init(bundle: Bundle = .main) {
-    self.init(infoDictionary: bundle.infoDictionary ?? [:])
+    identity = AppBuildIdentity(bundle: bundle)
   }
 
   var panelOptions: [NSApplication.AboutPanelOptionKey: Any] {
     [
-      // AppKit calls CFBundleVersion the `version` and the public marketing
-      // version the `applicationVersion`. Blank the former so the About panel
-      // shows only the user-facing version while the bundle keeps its build ID.
-      .version: "",
+      .applicationName: identity.applicationTitle,
       .applicationVersion: marketingVersion,
+      .version: identity.diagnosticDetails,
     ]
   }
 }
@@ -39,7 +37,8 @@ struct AppUpdateConfiguration: Equatable {
     } else {
       feedURL = nil
     }
-    publicEdKey = (infoDictionary["SUPublicEDKey"] as? String)?
+    publicEdKey =
+      (infoDictionary["SUPublicEDKey"] as? String)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let requestedChannel = (infoDictionary["RepoPressUpdateChannel"] as? String)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,7 +47,8 @@ struct AppUpdateConfiguration: Equatable {
   }
 
   init(bundle: Bundle = .main) {
-    self.init(infoDictionary: bundle.infoDictionary ?? [:])
+    self.init(
+      infoDictionary: CandidateWorkspaceIsolation.isActive ? [:] : (bundle.infoDictionary ?? [:]))
   }
 
   var isReady: Bool {

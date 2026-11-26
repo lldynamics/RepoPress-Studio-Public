@@ -10,11 +10,7 @@ struct WorkspaceTaskMetadataSection: View {
   private let store: WorkbenchStore
   let tagSuggestions: [String]
   let categorySuggestions: [String]
-  @State private var isGeneratingSummary = false
-  @State private var summaryGenerationMessage: String?
-  @State private var summaryGenerationSucceeded = false
-  @State private var summaryGenerationRequestID: UUID?
-  @State private var summaryGenerationTask: Task<Void, Never>?
+  @StateObject private var articleInfoAssist = ArticleInfoAssistController()
   @State private var isAddingDraftToProject = false
   @State private var provenancePresentationCache = ArticleProvenancePresentationCache()
   @State private var slugText: String
@@ -46,6 +42,7 @@ struct WorkspaceTaskMetadataSection: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
+      articleInfoPickerButton
       summaryField
         .id(PublishMetadataFieldAnchor.id(for: "summary"))
         .id(PublishMetadataFieldAnchor.id(for: "title"))
@@ -95,6 +92,7 @@ struct WorkspaceTaskMetadataSection: View {
         }
       }
       .accessibilityIdentifier("article-metadata-advanced")
+      ArticleBacklinksSection(draft: draft, store: store)
       if remoteSyncState.hasSyncProblem || draft.translationLink != nil {
         InspectorDisclosureSection("状态与归属", isExpanded: $isOwnershipExpanded) {
           if remoteSyncState.hasSyncProblem {
@@ -111,9 +109,12 @@ struct WorkspaceTaskMetadataSection: View {
         }
       }
     }
+    .background {
+      ArticleInfoAssistSheetHost(
+        controller: articleInfoAssist, store: store, isCurrentDraft: { draft.id == $0 })
+    }
     .onChange(of: draft.id) { _, _ in
-      cancelSummaryGeneration()
-      summaryGenerationMessage = nil
+      articleInfoAssist.cancel()
       slugText = draft.slug
       slugDraftID = draft.id
     }
@@ -123,7 +124,7 @@ struct WorkspaceTaskMetadataSection: View {
     .onDisappear {
       // Folding the group must commit a focused Slug before its field is removed.
       commitSlugEdit()
-      cancelSummaryGeneration()
+      articleInfoAssist.cancel()
     }
   }
 
@@ -199,26 +200,12 @@ struct WorkspaceTaskMetadataSection: View {
       }
       InspectorSection("创作信息") {
         metadataField("创作来源") {
-          Picker("创作来源", selection: provenanceBinding) {
-            ForEach(ArticleProvenance.allCases) { provenance in
-              Label(provenance.localizedDisplayName, systemImage: provenance.systemImage)
-                .tag(provenance)
-            }
-          }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .help(provenanceHelpText)
-          .accessibilityIdentifier("article-provenance-picker")
+          Label(
+            selectedProvenance.localizedDisplayName, systemImage: selectedProvenance.systemImage
+          )
+          .font(.workbenchMetadata)
           .accessibilityLabel("文章创作来源")
           .accessibilityValue(selectedProvenance.localizedDisplayName)
-          .accessibilityHint(provenanceHelpText)
-        }
-
-        if selectedProvenance != .humanOriginal {
-          Text(provenanceHelpText)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -267,24 +254,6 @@ struct WorkspaceTaskMetadataSection: View {
       bodyMarkdown: draft.bodyMarkdown
     ) {
       ArticleProvenanceService().provenance(for: draft)
-    }
-  }
-
-  private var provenanceBinding: Binding<ArticleProvenance> {
-    Binding(
-      get: { selectedProvenance },
-      set: { provenance in
-        store.applyArticleProvenance(provenance, to: draft.id)
-      }
-    )
-  }
-
-  private var provenanceHelpText: String {
-    switch selectedProvenance {
-    case .humanOriginal:
-      return String(localized: "真人原稿不会写入来源标签，也不会生成创作说明。")
-    case .aiAssisted, .aiAuthored, .hybrid:
-      return String(localized: "RepoPress 会维护对应标签，并在正文顶部生成可见的创作说明。")
     }
   }
 
@@ -340,7 +309,7 @@ struct WorkspaceTaskMetadataSection: View {
         Spacer(minLength: 0)
 
         Button(action: summaryAIButtonAction) {
-          if isGeneratingSummary {
+          if articleInfoAssist.isGenerating {
             HStack(spacing: 5) {
               ProgressView()
                 .controlSize(.small)
@@ -352,12 +321,12 @@ struct WorkspaceTaskMetadataSection: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .disabled(isGeneratingSummary)
+        .disabled(articleInfoAssist.isGenerating)
         .help(summaryAIUnavailableReason ?? summaryAIButtonHelp)
         .accessibilityIdentifier("metadata-summary-ai-button")
         .accessibilityLabel(summaryAIButtonTitle)
         .accessibilityValue(
-          isGeneratingSummary
+          articleInfoAssist.isGenerating
             ? String(localized: "生成中")
             : (summaryAIUnavailableReason ?? summaryAIButtonTitle)
         )
@@ -384,29 +353,13 @@ struct WorkspaceTaskMetadataSection: View {
         .accessibilityLabel("文章摘要")
         .accessibilityValue(draft.summary.isEmpty ? String(localized: "未填写") : draft.summary)
         .accessibilityIdentifier("article-summary-field")
-
-      if let summaryGenerationMessage {
-        Label {
-          Text(verbatim: summaryGenerationMessage)
-        } icon: {
-          Image(
-            systemName: summaryGenerationSucceeded ? "checkmark.circle" : "exclamationmark.triangle"
-          )
-        }
-        .font(.workbenchMetadata)
-        .foregroundStyle(
-          summaryGenerationSucceeded ? WorkbenchTheme.success : WorkbenchTheme.warning
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func summaryAIButtonAction() {
     if summaryAIAvailability.isEnabled {
-      generateAISummary()
+      presentAISummaryPicker()
     } else {
       isSummaryAIUnavailablePresented = true
     }
@@ -421,6 +374,21 @@ struct WorkspaceTaskMetadataSection: View {
       .font(.workbenchBody)
       .fixedSize(horizontal: false, vertical: true)
       .accessibilityIdentifier("metadata-summary-ai-unavailable-reason")
+      if store.ai.appleFoundationModelAvailability.isAvailable,
+        !draft.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        Button("使用 Apple 本机模型生成摘要") {
+          isSummaryAIUnavailablePresented = false
+          commitSlugEdit()
+          articleInfoAssist.generateOnDevice(
+            for: draft,
+            fields: [.summary],
+            store: store,
+            isCurrentDraft: { draft.id == $0 }
+          )
+        }
+        .accessibilityIdentifier("metadata-summary-apple-foundation-button")
+      }
       Button("前往 AI 设置") {
         isSummaryAIUnavailablePresented = false
         SettingsNavigation.present(
@@ -444,8 +412,8 @@ struct WorkspaceTaskMetadataSection: View {
 
   private var summaryAIButtonHelp: String {
     draft.summary.trimmedForPublishing.isEmpty
-      ? String(localized: "根据文章标题和正文自动生成摘要")
-      : String(localized: "根据当前文章重新生成并替换摘要")
+      ? String(localized: "根据文章标题和正文生成摘要建议，确认后才会填写")
+      : String(localized: "根据当前文章生成新的摘要建议，确认后才会替换")
   }
 
   private var summaryAIAvailability: AIPublishingActionAvailabilityPresentation {
@@ -456,7 +424,8 @@ struct WorkspaceTaskMetadataSection: View {
       for: .suggestSummary,
       draft: draft,
       isAIEnabled: isAIEnabled,
-      activeAction: isGeneratingSummary || summaryAI.isActionRunning ? .suggestSummary : nil
+      activeAction: articleInfoAssist.isGenerating || summaryAI.isActionRunning
+        ? .suggestSummary : nil
     )
   }
 
@@ -470,80 +439,66 @@ struct WorkspaceTaskMetadataSection: View {
     )
   }
 
-  private func generateAISummary() {
-    guard summaryAIAvailability.isEnabled else { return }
+  private var articleInfoPickerButton: some View {
+    HStack(spacing: WorkbenchSpacing.tight) {
+      Button {
+        commitSlugEdit()
+        articleInfoAssist.presentPicker(for: draft, store: store)
+      } label: {
+        Label("补全文章信息…", systemImage: "list.bullet.rectangle")
+      }
+      .controlSize(.small)
+      .disabled(!summaryAIAvailability.isEnabled)
+      .accessibilityIdentifier("metadata-article-info")
 
-    cancelSummaryGeneration()
-    let requestedDraft = draft
-    let originalSummary = requestedDraft.summary
-    let requestID = UUID()
-    summaryGenerationRequestID = requestID
-    isGeneratingSummary = true
-    summaryGenerationMessage = nil
-    summaryGenerationSucceeded = false
-
-    summaryGenerationTask = Task { @MainActor in
-      defer {
-        if summaryGenerationRequestID == requestID {
-          isGeneratingSummary = false
-          summaryGenerationRequestID = nil
-          summaryGenerationTask = nil
+      if store.ai.appleFoundationModelAvailability.isAvailable {
+        Menu {
+          Button("生成标题建议") {
+            commitSlugEdit()
+            articleInfoAssist.generateOnDevice(
+              for: draft,
+              fields: [.title],
+              store: store,
+              isCurrentDraft: { draft.id == $0 }
+            )
+          }
+          Button("生成摘要与标签") {
+            commitSlugEdit()
+            articleInfoAssist.generateOnDevice(
+              for: draft,
+              fields: [.summary, .tags],
+              store: store,
+              isCurrentDraft: { draft.id == $0 }
+            )
+          }
+          Button("生成标题、摘要与标签") {
+            commitSlugEdit()
+            articleInfoAssist.generateOnDevice(
+              for: draft,
+              fields: [.title, .summary, .tags],
+              store: store,
+              isCurrentDraft: { draft.id == $0 }
+            )
+          }
+        } label: {
+          Label("Apple 本机模型", systemImage: "apple.intelligence")
         }
+        .controlSize(.small)
+        .disabled(
+          articleInfoAssist.isGenerating
+            || draft.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+        .help("使用 Apple 本机基础模型离线生成标题、摘要与标签（支持私密文章，零 API 费用）")
+        .accessibilityIdentifier("metadata-article-info-apple-foundation")
       }
-
-      guard !Task.isCancelled, summaryGenerationRequestID == requestID,
-        draft.id == requestedDraft.id
-      else { return }
-      let result = await store.performAIAction(.suggestSummary, draft: requestedDraft)
-      guard !Task.isCancelled,
-        summaryGenerationRequestID == requestID,
-        draft.id == requestedDraft.id
-      else {
-        return
-      }
-      // nil also represents a cancelled/superseded request. Do not relabel it
-      // with another request's global action message.
-      guard let result else { return }
-      guard
-        let generatedSummary =
-          AIPublishingMetadataActionSuggestionFactory
-          .suggestion(from: result)?
-          .summary
-      else {
-        summaryGenerationMessage = String(localized: "AI 没有返回可用的摘要。")
-        return
-      }
-      guard let latestDraft = store.drafts.first(where: { $0.id == requestedDraft.id }) else {
-        summaryGenerationMessage = String(localized: "找不到当前文章，摘要未应用。")
-        return
-      }
-      guard latestDraft.summary == originalSummary else {
-        summaryGenerationMessage = String(localized: "摘要在生成期间已被修改，未自动覆盖。")
-        return
-      }
-      guard
-        store.applyAIMetadataSuggestion(
-          field: .summary,
-          value: generatedSummary,
-          draft: latestDraft
-        ) != nil
-      else {
-        summaryGenerationMessage =
-          summaryAI.actionMessage
-          ?? String(localized: "AI 没有返回新的摘要。")
-        return
-      }
-
-      summaryGenerationSucceeded = true
-      summaryGenerationMessage = String(localized: "摘要已自动生成并填写。")
     }
   }
 
-  private func cancelSummaryGeneration() {
-    summaryGenerationTask?.cancel()
-    summaryGenerationTask = nil
-    summaryGenerationRequestID = nil
-    isGeneratingSummary = false
+  private func presentAISummaryPicker() {
+    guard summaryAIAvailability.isEnabled else { return }
+    commitSlugEdit()
+    articleInfoAssist.presentPicker(
+      for: draft, store: store, fields: [.summary], explicitSingleField: true)
   }
 
   private func metadataField<Content: View>(

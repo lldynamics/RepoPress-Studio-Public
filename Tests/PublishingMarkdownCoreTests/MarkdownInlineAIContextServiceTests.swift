@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingMarkdownCore
 
 final class MarkdownInlineAIContextServiceTests: XCTestCase {
@@ -23,6 +24,43 @@ final class MarkdownInlineAIContextServiceTests: XCTestCase {
       "  下一"
     )
     XCTAssertNil(service.normalizedContinuation("\n  \n"))
+  }
+
+  func testCursorWindowBoundsBothSidesWithoutSplittingComposedCharacters() {
+    let markdown = "开头😀前e\u{301}后结尾"
+    let cursor = ("开头😀前" as NSString).length
+    let window = service.window(
+      in: markdown, cursorUTF16Location: cursor,
+      maximumPrefixUTF16Length: 2, maximumSuffixUTF16Length: 3
+    )
+    XCTAssertEqual(window?.textBeforeCursor, "前")
+    XCTAssertEqual(window?.textAfterCursor, "e\u{301}后")
+    XCTAssertEqual(window?.sourceRange, NSRange(location: cursor - 1, length: 4))
+    XCTAssertEqual(
+      service.window(in: markdown, cursorUTF16Location: cursor, maximumSuffixUTF16Length: 1)?
+        .textAfterCursor,
+      ""
+    )
+    let insideSequence = service.window(in: markdown, cursorUTF16Location: cursor + 1)
+    XCTAssertEqual(insideSequence?.textBeforeCursor, "开头😀前")
+    XCTAssertEqual(insideSequence?.textAfterCursor, "e\u{301}后结尾")
+    XCTAssertEqual(insideSequence?.sourceRange, NSRange(location: 0, length: markdown.utf16.count))
+  }
+
+  func testCursorWindowHandlesUnboundedSuffixAndInvalidCursor() {
+    XCTAssertEqual(
+      service.window(in: "前后", cursorUTF16Location: 1, maximumSuffixUTF16Length: Int.max)?
+        .textAfterCursor,
+      "后"
+    )
+    XCTAssertEqual(
+      service.window(in: "前后", cursorUTF16Location: 1, maximumSuffixUTF16Length: Int.min)?
+        .textAfterCursor,
+      ""
+    )
+    XCTAssertNil(service.window(in: "前后", cursorUTF16Location: -1))
+    XCTAssertNil(service.window(in: "前后", cursorUTF16Location: 3))
+    XCTAssertNil(service.window(in: " 前后", cursorUTF16Location: 1))
   }
 
   func testContextNeverReturnsPartialComposedCharacters() {

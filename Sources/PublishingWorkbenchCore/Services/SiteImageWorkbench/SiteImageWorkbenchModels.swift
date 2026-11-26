@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
-import PublishingCoreSupport
 import ImageIO
+import PublishingCoreSupport
 import UniformTypeIdentifiers
+
 public struct ImageDimensions: Codable, Hashable, Sendable {
   public var width: Int
   public var height: Int
@@ -100,15 +101,15 @@ public struct ImageWorkbenchIssue: Identifiable, Codable, Hashable, Sendable {
   }
 }
 
-public extension ImageWorkbenchIssue {
-  func isCovered(by preflightIssues: [PreflightIssue]) -> Bool {
+extension ImageWorkbenchIssue {
+  public func isCovered(by preflightIssues: [PreflightIssue]) -> Bool {
     guard let category = kind.preflightCategory else { return false }
     return preflightIssues.contains { $0.category == category }
   }
 
   /// Adapts resource findings to the article-wide check queue. The neutral
   /// no-images state is inventory information, not an article problem.
-  var preflightIssue: PreflightIssue? {
+  public var preflightIssue: PreflightIssue? {
     guard kind != .noImages else { return nil }
     let field: String?
     switch kind {
@@ -519,6 +520,7 @@ public struct ImageOptimizationResult: Sendable {
 }
 
 public enum ImageWorkbenchError: LocalizedError {
+  case conflictingImagePath(String)
   case cannotCreateOptimizedImage(String)
   case cannotFinalizeOptimizedImage(String)
   case unsafeImageDimensions(filename: String, width: Int, height: Int)
@@ -526,6 +528,8 @@ public enum ImageWorkbenchError: LocalizedError {
 
   public var errorDescription: String? {
     switch self {
+    case .conflictingImagePath(let path):
+      return CoreL10n.text("图片发布路径重复") + ": " + path
     case .cannotCreateOptimizedImage(let filename):
       return CoreL10n.format("无法创建优化图片：%@", filename)
     case .cannotFinalizeOptimizedImage(let filename):

@@ -1,3 +1,4 @@
+import PublishingDomainContracts
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -41,15 +42,11 @@ struct ReleaseArticleVerificationRows: View {
               checkingDraftID == target.draftID
                 ? String(localized: "正在检查…") : String(localized: "重新检查此文章")
             ) {
-              checkingDraftID = target.draftID
-              Task { @MainActor in
-                _ = await store.refreshDeploymentStatus(for: record, articleDraftID: target.draftID)
-                checkingDraftID = nil
-              }
+              recheck(target)
             }
             .disabled(
               checkingDraftID != nil || store.isDeploymentStatusChecking
-                || !store.canCheckDeploymentStatus(for: record)
+                || !canRecheck
             )
             .help(store.deploymentStatusReadiness(for: record).nextStep)
             if let articleURL, snapshot?.verifiesArticle(target, in: record) != true {
@@ -78,9 +75,28 @@ struct ReleaseArticleVerificationRows: View {
             Text("此文章尚未验证，请检查全部文章。")
               .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
           }
+
         }
         .accessibilityElement(children: .contain)
       }
+    }
+  }
+
+  private var canRecheck: Bool {
+    record.articlePublishTrackingRequest == nil
+      ? store.canCheckDeploymentStatus(for: record)
+      : store.canRecheckArticlePublication(record)
+  }
+
+  private func recheck(_ target: ReleaseRecordBatchItem) {
+    checkingDraftID = target.draftID
+    Task { @MainActor in
+      if record.articlePublishTrackingRequest != nil {
+        await store.recheckArticlePublication(record)
+      } else {
+        _ = await store.refreshDeploymentStatus(for: record, articleDraftID: target.draftID)
+      }
+      checkingDraftID = nil
     }
   }
 }

@@ -14,11 +14,11 @@ extension AIChatContextInspectorView {
           selectedModel: "",
           config: config
         ).activeModel
-    } else if inspectorDraft != nil {
+    } else if let draft = inspectorDraft {
       return
         AIChatModelSelectionPresentationService.presentation(
-          grade: chatState.chatModelGrade,
-          selectedModel: chatState.chatSelectedModel,
+          grade: ai.chatModelGrade(for: draft),
+          selectedModel: ai.chatSelectedModel(for: draft),
           config: config
         ).activeModel
     }
@@ -26,39 +26,64 @@ extension AIChatContextInspectorView {
   }
 
   var connectionReadiness: AIChatConnectionReadiness {
-    let config = currentAIProviderConfig
-    let hasToken: Bool
-    if ai.chatContextMode == .general, let connection = selectedGeneralConnectionProfile {
-      hasToken = ai.keyAvailability(forConnectionProfileID: connection.id).hasToken
-    } else {
-      hasToken = ai.tokenAvailability.hasToken
-    }
-    return AIChatConnectionStatusPresentation.readiness(
-      for: config,
+    AIChatConnectionStatusPresentation.readiness(
+      for: currentAIProviderConfig,
       activeModel: currentAIModel,
-      hasToken: hasToken,
+      hasToken: hasCurrentChatKey,
       hasDraft: ai.chatContextMode == .general || inspectorDraft != nil
     )
   }
 
   var isAIKeyMissing: Bool {
-    if ai.chatContextMode == .general {
-      guard let connection = selectedGeneralConnectionProfile else { return true }
-      return connection.config.requiresAPIKey
-        && generalKeyAvailabilityByConnectionID[connection.id]?.hasToken != true
+    guard let connection = currentChatConnectionProfile else {
+      return ai.chatContextMode == .general
     }
-    guard let draft = inspectorDraft else { return false }
-    return ai.chatProviderConfig(for: draft).requiresAPIKey
-      && !ai.tokenAvailability.hasToken
+    return connection.config.requiresAPIKey && !hasCurrentChatKey
+  }
+
+  private var hasCurrentChatKey: Bool {
+    if ai.chatContextMode == .general {
+      return selectedGeneralConnectionProfile.map {
+        chatState.keyAvailability(forConnectionProfileID: $0.id).hasToken
+      } ?? false
+    }
+    return inspectorDraft.map { chatState.keyAvailability(for: $0).hasToken } ?? false
   }
 
   var inspectorHeader: some View {
-    conversationNavigationRow
-      .padding(.horizontal, WorkbenchSpacing.card)
-      .padding(.vertical, WorkbenchSpacing.control)
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("AI 助手")
-      .accessibilityIdentifier("ai-assistant-inspector")
+    VStack(alignment: .leading, spacing: 8) {
+      conversationNavigationRow
+      if let connection = currentChatConnectionProfile {
+        Label(connection.name, systemImage: "point.3.connected.trianglepath.dotted")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(1).truncationMode(.middle)
+          .help(connection.name + "\n" + connection.config.dataSharingDestination)
+          .accessibilityIdentifier("ai-assistant-current-connection")
+      }
+
+      let summary = AIChatInspectorHeaderPresentation.contextSummary(
+        mode: ai.chatContextMode,
+        draftTitle: inspectorDraft?.title,
+        selectedReferences: selectedContextReferences
+      )
+      VStack(alignment: .leading, spacing: 4) {
+        Text(summary.title)
+          .font(.workbenchSupporting.weight(.semibold))
+        Text(summary.detail)
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .combine)
+      .accessibilityIdentifier("ai-assistant-active-context")
+    }
+    .padding(.horizontal, WorkbenchSpacing.card)
+    .padding(.vertical, WorkbenchSpacing.control)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("AI 助手")
+    .accessibilityIdentifier("ai-assistant-inspector")
   }
 
   var conversationNavigationRow: some View {
@@ -85,7 +110,7 @@ extension AIChatContextInspectorView {
           Image(systemName: "chevron.down")
             .font(.workbenchMetadata.weight(.bold))
             .foregroundStyle(
-              isHeaderTitleHovered ? Color.primary.opacity(0.7) : Color.secondary.opacity(0.5))
+              isHeaderTitleHovered ? Color.primary : WorkbenchTheme.secondaryText)
         }
         .padding(.horizontal, WorkbenchSpacing.control)
         .padding(.vertical, WorkbenchSpacing.tight)
@@ -94,7 +119,7 @@ extension AIChatContextInspectorView {
           in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card, style: .continuous)
         )
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
       .onHover { isHovered in
         isHeaderTitleHovered = isHovered
       }
@@ -114,14 +139,15 @@ extension AIChatContextInspectorView {
       }
 
       Text(verbatim: "·")
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.workbenchSecondary)
         .accessibilityHidden(true)
 
       AIChatConnectionStatusCapsule(
         statusSummary: connectionControlTitle,
         statusDetail: connectionControlDetail,
-        isReady: isCodexConnectionReadyForSending && codexConnectionPresentation == nil,
-        isEnabled: ai.chatContextMode == .general || inspectorDraft != nil
+        isReady: connectionReadiness.isReady,
+        isEnabled: (ai.chatContextMode == .general || inspectorDraft != nil)
+          && !isChatBusy && !ai.isAutomationRunning
       ) {
         if shouldShowConnectionBlocker {
           isConnectionPopoverPresented.toggle()
@@ -154,10 +180,11 @@ extension AIChatContextInspectorView {
     }
   }
 
+  var rssChatContextReferences: [AIContextReference] {
+    availableChatContextReferences.filter { $0.kind == .rssArticle }
+  }
+
   var connectionControlTitle: String {
-    if let presentation = codexConnectionPresentation {
-      return presentation.title
-    }
     guard connectionReadiness.isReady else { return connectionReadiness.title }
     return AIChatInspectorHeaderPresentation.compactModelTitle(
       for: currentAIProviderConfig,
@@ -166,8 +193,9 @@ extension AIChatContextInspectorView {
   }
 
   var connectionControlDetail: String {
-    let detail = codexConnectionPresentation?.detail ?? connectionReadiness.detail
-    return connectionModelSummary + "\n" + detail
+    let detail = connectionReadiness.detail
+    return [currentChatConnectionProfile?.name, connectionModelSummary, detail]
+      .compactMap { $0 }.joined(separator: "\n")
   }
 
   var connectionModelSummary: String {
@@ -196,8 +224,8 @@ extension AIChatContextInspectorView {
             connectionProfileID: ai.activeGeneralChatConnectionProfile.id
           ) {
             setInspectorSurfaceConversationID(conversation.id)
-            isConversationPopoverPresented = false
           }
+          isConversationPopoverPresented = false
         },
         renameConversation: { conversationID, title in
           _ = ai.renameChatConversation(conversationID, title: title)
@@ -296,6 +324,14 @@ extension AIChatContextInspectorView {
       if !knowledgeChatContextReferences.isEmpty {
         Menu("资料库（仅允许发送给远程 AI）") {
           ForEach(knowledgeChatContextReferences) { reference in
+            contextReferenceButton(reference)
+          }
+        }
+      }
+
+      if !rssChatContextReferences.isEmpty {
+        Menu("RSS 文章") {
+          ForEach(rssChatContextReferences) { reference in
             contextReferenceButton(reference)
           }
         }

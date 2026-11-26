@@ -46,7 +46,9 @@ SWIFT_BUILD_HOME="$TMP_DIR/swift-home" \
 
 grep -Fxq "build" "$ARGS_FILE" || fail "gate did not run swift build"
 grep -Fxq "release" "$ARGS_FILE" || fail "gate omitted release configuration"
-grep -Fxq -- "--disable-sandbox" "$ARGS_FILE" || fail "gate omitted --disable-sandbox"
+if grep -Fxq -- "--disable-sandbox" "$ARGS_FILE"; then
+  fail "gate must not pass --disable-sandbox"
+fi
 grep -Fxq "PersonalSitePublisherMac" "$ARGS_FILE" || fail "gate omitted the app product"
 if grep -Fq "KnowledgeNativeMessagingHost" "$ARGS_FILE"; then
   fail "gate still builds the deleted Native Messaging host"
@@ -55,6 +57,24 @@ grep -Fxq -- "--show-bin-path" "$ARGS_FILE" \
   || fail "gate did not verify the Release binary directory"
 grep -Fq "$TMP_DIR/swift-home" "$ENV_FILE" \
   || fail "gate did not isolate Swift build caches"
+
+RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
+RELEASE_BUILD_ENV_FILE="$ENV_FILE" \
+RELEASE_BUILD_STUB_BIN_DIR="$TMP_DIR/.build/out/Products/Release" \
+RELEASE_ARTIFACT_MANIFEST="$TMP_DIR/missing-release-artifact-manifest.json" \
+PATH="$BIN_DIR:$PATH" \
+SWIFT_BUILD_HOME="$TMP_DIR/swift-home-swiftbuild" \
+  bash "$ROOT_DIR/script/check_swift_release_build.sh" >/dev/null
+
+if RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
+  RELEASE_BUILD_ENV_FILE="$ENV_FILE" \
+  RELEASE_BUILD_STUB_BIN_DIR="$TMP_DIR/.build/out/Products/Debug" \
+  RELEASE_ARTIFACT_MANIFEST="$TMP_DIR/missing-release-artifact-manifest.json" \
+  PATH="$BIN_DIR:$PATH" \
+  SWIFT_BUILD_HOME="$TMP_DIR/swift-home-debug" \
+  bash "$ROOT_DIR/script/check_swift_release_build.sh" >/dev/null 2>&1; then
+  fail "gate accepted a Debug binary directory"
+fi
 
 if RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
   RELEASE_BUILD_ENV_FILE="$ENV_FILE" \
@@ -153,8 +173,7 @@ if [[ -e "$ROOT_DIR/Packaging/CodexRuntime" ]]; then
   fail "obsolete bundled Codex runtime packaging directory still exists"
 fi
 for path in \
-  "$ROOT_DIR/script/build_and_run.sh" \
-  "$ROOT_DIR/Sources/PublishingAICore/Services/CodexAppServerClient.swift"; do
+  "$ROOT_DIR/script/build_and_run.sh"; do
   if grep -Eq 'CodexRuntime|REPOPRESS_CODEX_RUNTIME_PATH|REPOPRESS_CODEX_LICENSE_PATH' "$path"; then
     fail "${path#$ROOT_DIR/} still exposes bundled Codex runtime packaging"
   fi
@@ -163,6 +182,106 @@ grep -Fq 'build_arguments=(--package-only --release)' "$ROOT_DIR/script/check_ui
   || fail "packaged UI artifact gate does not build a Release app bundle"
 grep -Fq 'packaged app must use the Release configuration' "$ROOT_DIR/script/check_ui_runtime.sh" \
   || fail "packaged UI artifact gate does not verify its embedded build configuration"
+
+# Exercise the actual resource guard against both SwiftPM bundle layouts.
+python3 - "$ROOT_DIR/script/check_ui_runtime.sh" "$TMP_DIR/query-fixtures" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = source.index('for grammar in TreeSitterMarkdown TreeSitterMarkdownInline; do')
+end = source.index('\nshare_extension=', start)
+guard = 'fail() { echo "$*" >&2; exit 1; };\n' + source[start:end]
+root = Path(sys.argv[2])
+grammars = ('TreeSitterMarkdown', 'TreeSitterMarkdownInline')
+
+def check(app, expected):
+    result = subprocess.run(
+        ['bash', '-c', guard], env={**os.environ, 'APP_BUNDLE': str(app)},
+        text=True, capture_output=True)
+    assert (result.returncode == 0) == expected, (app, result.stderr)
+
+for layout in ('flat', 'macos'):
+    app = root / layout / 'Fixture App.app'
+    queries = []
+    bundles = []
+    for grammar in grammars:
+        bundle = app / 'Contents/Resources' / f'TreeSitterMarkdown_{grammar}.bundle'
+        resources = bundle / 'Contents/Resources' if layout == 'macos' else bundle
+        query = resources / 'queries/highlights.scm'
+        query.parent.mkdir(parents=True)
+        query.write_text('(paragraph) @text\n')
+        bundles.append(bundle)
+        queries.append(query)
+    check(app, True)
+    for query in queries:
+        query.unlink()
+        check(app, False)
+        query.write_text('')
+        check(app, False)
+        query.write_text('(paragraph) @text\n')
+    if layout == 'macos':
+        # A valid flat copy must not mask a missing macOS resource entry.
+        for bundle, query in zip(bundles, queries):
+            query.unlink()
+            misplaced = bundle / 'queries/highlights.scm'
+            misplaced.parent.mkdir(parents=True)
+            misplaced.write_text('(paragraph) @text\n')
+            check(app, False)
+            misplaced.unlink()
+            query.write_text('(paragraph) @text\n')
+    check(app, True)
+PY
+
+# Exercise the packaged workspace-backup type check with valid and incomplete
+# registrations. The system picker needs both declarations to select a package.
+python3 - "$ROOT_DIR/script/check_ui_runtime.sh" "$TMP_DIR/backup-type-fixture.plist" <<'PY'
+import copy
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = source.index('# A workspace backup is a package directory')
+end = source.index('# End workspace backup package registration check.', start)
+guard = 'fail() { echo "$*" >&2; exit 1; };\n' + source[start:end]
+path = Path(sys.argv[2])
+identifier = 'com.jinfang.personalsitepublisher.workspace-backup'
+valid = {
+    'UTExportedTypeDeclarations': [{
+        'UTTypeIdentifier': identifier,
+        'UTTypeConformsTo': ['com.apple.package'],
+        'UTTypeTagSpecification': {'public.filename-extension': ['psworkspacebackup']},
+    }],
+    'CFBundleDocumentTypes': [{'LSItemContentTypes': [identifier], 'LSTypeIsPackage': True}],
+}
+
+def check(value, expected):
+    path.write_bytes(plistlib.dumps(value))
+    result = subprocess.run(['bash', '-c', guard],
+                            env={**os.environ, 'INFO_PLIST': str(path)},
+                            text=True, capture_output=True)
+    assert (result.returncode == 0) == expected, result.stderr
+
+check(valid, True)
+for change in ('type', 'extension', 'conformance', 'document', 'package'):
+    invalid = copy.deepcopy(valid)
+    if change == 'type':
+        invalid['UTExportedTypeDeclarations'] = []
+    elif change == 'extension':
+        invalid['UTExportedTypeDeclarations'][0]['UTTypeTagSpecification'] = {}
+    elif change == 'conformance':
+        invalid['UTExportedTypeDeclarations'][0]['UTTypeConformsTo'] = []
+    elif change == 'document':
+        invalid['CFBundleDocumentTypes'] = []
+    else:
+        invalid['CFBundleDocumentTypes'][0]['LSTypeIsPackage'] = False
+    check(invalid, False)
+PY
 
 # Release performance and XCUI tooling may opt into capture-only compilation,
 # while ordinary run/package builds must keep that code path disabled.

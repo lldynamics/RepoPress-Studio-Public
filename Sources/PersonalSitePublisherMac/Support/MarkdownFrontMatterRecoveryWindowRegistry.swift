@@ -7,15 +7,18 @@ import Foundation
 final class MarkdownFrontMatterRecoveryWindowRegistry {
   static let shared = MarkdownFrontMatterRecoveryWindowRegistry()
 
-  private var activeWindowIDs = Set<UUID>()
+  private var composersByWindow: [UUID: Set<UUID>] = [:]
 
-  func register(_ windowID: UUID) {
-    activeWindowIDs.insert(windowID)
+  func register(_ windowID: UUID, composerID: UUID) {
+    composersByWindow[windowID, default: []].insert(composerID)
   }
 
-  func unregister(_ windowID: UUID) {
-    activeWindowIDs.remove(windowID)
+  func unregister(_ windowID: UUID, composerID: UUID) {
+    composersByWindow[windowID]?.remove(composerID)
+    if composersByWindow[windowID]?.isEmpty == true {
+      composersByWindow.removeValue(forKey: windowID)
+    }
   }
 
-  var activeOwners: Set<UUID> { activeWindowIDs }
+  var activeOwners: Set<UUID> { Set(composersByWindow.keys) }
 }

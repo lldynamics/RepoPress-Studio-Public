@@ -10,7 +10,7 @@ final class UIOptimizationEditorViewportTests: XCTestCase {
   }
 
   func testInspectorWidthChangeKeepsViewportWhenBodyWidthIsUnchanged() throws {
-    try verifyResize(from: 1320, to: 1000)
+    try verifyResize(from: 1500, to: 1300)
   }
 
   func testWideningEditorKeepsVisibleParagraph() throws {
@@ -19,6 +19,65 @@ final class UIOptimizationEditorViewportTests: XCTestCase {
 
   func testReflowAtTopKeepsTheDocumentScrollable() throws {
     try verifyResize(from: 1000, to: 580, paragraph: 0)
+  }
+
+  func testViewportAnchorUsesTheWrappedLineWithoutTextViewHitTesting() throws {
+    _ = NSApplication.shared
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 130))
+    let textView = ViewportAnchorTestTextView(usingTextLayoutManager: true)
+    textView.frame = NSRect(x: 0, y: 0, width: 280, height: 1800)
+    textView.isVerticallyResizable = false
+    textView.textContainerInset = NSSize(width: 12, height: 16)
+    textView.font = .systemFont(ofSize: 14)
+    let container = try XCTUnwrap(textView.textContainer)
+    container.widthTracksTextView = false
+    container.heightTracksTextView = false
+    container.containerSize = NSSize(width: 250, height: CGFloat.greatestFiniteMagnitude)
+    scrollView.documentView = textView
+    XCTAssertNil(MarkdownEditorViewportAnchor.capture(in: scrollView))
+
+    let prefix = "标题😀\n\n"
+    let paragraphStart = prefix.utf16.count
+    let emoji = "👩🏽‍💻"
+    textView.string = prefix + String(repeating: emoji + " ", count: 500)
+    let source = textView.string as NSString
+    let manager = try XCTUnwrap(textView.textLayoutManager)
+    manager.ensureLayout(for: manager.documentRange)
+    let paragraphRange = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.textRange(
+        for: NSRange(location: paragraphStart, length: emoji.utf16.count), in: textView))
+    let paragraph = try XCTUnwrap(manager.textLayoutFragment(for: paragraphRange.location))
+    let wrappedLine = try XCTUnwrap(
+      paragraph.textLineFragments.dropFirst(12).first { line in
+        let start = paragraphStart + line.characterRange.location
+        return source.substring(with: source.rangeOfComposedCharacterSequence(at: start)) == emoji
+      })
+    let expectedRange = NSRange(
+      location: paragraphStart + wrappedLine.characterRange.location, length: emoji.utf16.count)
+    let lineRect = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.rect(for: expectedRange, in: textView))
+    let offset: CGFloat = 3
+    scrollView.contentView.scroll(to: NSPoint(x: 0, y: lineRect.minY + offset))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+
+    let anchor = try XCTUnwrap(MarkdownEditorViewportAnchor.capture(in: scrollView))
+    XCTAssertEqual(textView.insertionLookupCount, 0)
+    XCTAssertEqual(anchor.range, expectedRange)
+    XCTAssertEqual(anchor.visibleRange.location, expectedRange.location)
+    XCTAssertGreaterThan(NSMaxRange(anchor.visibleRange), NSMaxRange(expectedRange))
+    XCTAssertLessThan(NSMaxRange(anchor.visibleRange), source.length)
+    XCTAssertEqual(anchor.offset, offset, accuracy: 1)
+
+    container.containerSize.width = 160
+    let restoredOrigin = try XCTUnwrap(anchor.origin(afterReflowIn: textView))
+    let reflowedLineRect = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.rect(for: expectedRange, in: textView))
+    XCTAssertGreaterThan(reflowedLineRect.minY, lineRect.minY + 20)
+    XCTAssertEqual(restoredOrigin, reflowedLineRect.minY + offset, accuracy: 1)
+
+    textView.string = "短文本"
+    XCTAssertFalse(anchor.isValid(in: textView))
+    XCTAssertNil(anchor.origin(afterReflowIn: textView))
   }
 
   func testLiveResizeDefersContainerReflowUntilTheFinalWidthAndRestoresAnchor() throws {
@@ -442,4 +501,14 @@ final class UIOptimizationEditorViewportTests: XCTestCase {
 @MainActor
 private final class SelectionRevealTestWindow: NSWindow {
   override var isKeyWindow: Bool { true }
+}
+
+@MainActor
+private final class ViewportAnchorTestTextView: NSTextView {
+  private(set) var insertionLookupCount = 0
+
+  override func characterIndexForInsertion(at point: NSPoint) -> Int {
+    insertionLookupCount += 1
+    return 0
+  }
 }

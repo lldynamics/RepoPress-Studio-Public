@@ -1,18 +1,38 @@
 import AppKit
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 struct RSSHighlightEditorSheet: View {
   let text: String
   let initialNote: String
   let initialTags: [String]
+  let initialColor: RSSHighlightColor
   let isSaveUnavailable: Bool
-  let onSave: (String, [String]) -> Void
+  let onSave: (String, [String], RSSHighlightColor) -> Void
 
   @Environment(\.dismiss) private var dismiss
   @State private var note: String
   @State private var tagsText: String
+  @State private var selectedColor: RSSHighlightColor
+
+  init(
+    text: String,
+    initialNote: String = "",
+    initialTags: [String] = [],
+    initialColor: RSSHighlightColor = .amber,
+    isSaveUnavailable: Bool = false,
+    onSave: @escaping (String, [String], RSSHighlightColor) -> Void
+  ) {
+    self.text = text
+    self.initialNote = initialNote
+    self.initialTags = initialTags
+    self.initialColor = initialColor
+    self.isSaveUnavailable = isSaveUnavailable
+    self.onSave = onSave
+    _note = State(initialValue: initialNote)
+    _tagsText = State(initialValue: initialTags.joined(separator: ", "))
+    _selectedColor = State(initialValue: initialColor)
+  }
 
   init(
     text: String,
@@ -21,13 +41,16 @@ struct RSSHighlightEditorSheet: View {
     isSaveUnavailable: Bool = false,
     onSave: @escaping (String, [String]) -> Void
   ) {
-    self.text = text
-    self.initialNote = initialNote
-    self.initialTags = initialTags
-    self.isSaveUnavailable = isSaveUnavailable
-    self.onSave = onSave
-    _note = State(initialValue: initialNote)
-    _tagsText = State(initialValue: initialTags.joined(separator: ", "))
+    self.init(
+      text: text,
+      initialNote: initialNote,
+      initialTags: initialTags,
+      initialColor: .amber,
+      isSaveUnavailable: isSaveUnavailable,
+      onSave: { savedNote, savedTags, _ in
+        onSave(savedNote, savedTags)
+      }
+    )
   }
 
   var body: some View {
@@ -50,6 +73,47 @@ struct RSSHighlightEditorSheet: View {
       .padding(WorkbenchSpacing.card)
       .background(
         .quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        Text("语义高亮色彩")
+          .font(.workbenchMetadata.weight(.semibold))
+        HStack(spacing: WorkbenchSpacing.control) {
+          ForEach(RSSHighlightColor.allCases) { color in
+            Button {
+              selectedColor = color
+            } label: {
+              HStack(spacing: WorkbenchSpacing.tight) {
+                Circle()
+                  .fill(color.swatchColor)
+                  .frame(width: 10, height: 10)
+                  .accessibilityHidden(true)
+                Text(color.shortSemanticLabel)
+                  .font(.workbenchMetadata.weight(selectedColor == color ? .semibold : .regular))
+              }
+              .padding(.horizontal, WorkbenchSpacing.control)
+              .padding(.vertical, WorkbenchSpacing.tight)
+              .background(
+                selectedColor == color
+                  ? color.swatchColor.opacity(0.22)
+                  : Color.clear,
+                in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+              )
+              .overlay {
+                RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+                  .strokeBorder(
+                    selectedColor == color
+                      ? color.swatchColor
+                      : Color.primary.opacity(0.16)
+                  )
+              }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(color.displayTitle)
+            .accessibilityAddTraits(selectedColor == color ? [.isSelected] : [])
+            .accessibilityIdentifier("rss-highlight-color-\(color.rawValue)")
+          }
+        }
+      }
 
       Text("批注（可选）")
         .font(.workbenchMetadata.weight(.semibold))
@@ -74,10 +138,11 @@ struct RSSHighlightEditorSheet: View {
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
           .disabled(isSaveUnavailable)
+          .accessibilityIdentifier("rss-highlight-editor-save")
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(width: 520)
+    .frame(width: 560)
     .onAppear {
       // Keep the editor fully keyboard reachable without stealing focus from
       // the selected text or the user's current navigation context.
@@ -85,11 +150,12 @@ struct RSSHighlightEditorSheet: View {
   }
 
   private func save() {
-    let tags = tagsText
+    let tags =
+      tagsText
       .split { $0 == "," || $0 == "，" || $0 == "、" }
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
-    onSave(note.trimmingCharacters(in: .whitespacesAndNewlines), tags)
+    onSave(note.trimmingCharacters(in: .whitespacesAndNewlines), tags, selectedColor)
   }
 }
 
@@ -172,7 +238,7 @@ struct RSSReaderWelcomeView: View {
       Text("开始阅读")
         .font(.workbenchLargeTitle.weight(.semibold))
         .fixedSize(horizontal: false, vertical: true)
-      Text("把阅读、资料和写作连接起来。订阅内容只保存在本机，不会因为阅读而上传到第三方服务。")
+      Text("把阅读、资料和写作连接起来。")
         .foregroundStyle(.workbenchSecondary)
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -364,7 +430,7 @@ struct RSSAddSubscriptionView: View {
       Text("添加 RSS 订阅")
         .font(.workbenchTitle2.weight(.semibold))
         .fixedSize(horizontal: false, vertical: true)
-      Text("输入 RSS / Atom 地址，或粘贴博客首页自动发现。文章会缓存到本机，默认不会上传到第三方服务。")
+      Text("输入 RSS / Atom 地址，或粘贴博客首页自动发现。")
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
 

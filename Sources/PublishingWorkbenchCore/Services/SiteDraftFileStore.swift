@@ -1,6 +1,8 @@
 import Foundation
 import PublishingCoreSupport
 import PublishingGitCore
+import PublishingMarkdownCore
+import os
 
 public enum SiteDraftFileStoreError: LocalizedError, Equatable {
   case generalDraftCannotBeWritten
@@ -32,33 +34,37 @@ public struct SiteDraftFileWriteResult: Equatable, Sendable {
   }
 }
 
-/// Serializes live Markdown writes so rapid edits cannot leave an older path
+/// Serializes live draft writes so rapid edits cannot leave an older path
 /// behind when a draft's slug or date changes.
-public final class SiteDraftFileStore: @unchecked Sendable {
-  private struct DraftSiteKey: Hashable {
+public final class SiteDraftFileStore: Sendable {
+  private struct DraftSiteKey: Hashable, Sendable {
     let draftID: UUID
     let profileID: UUID
   }
 
-  private struct RepositoryFileBaseline {
+  private struct RepositoryFileBaseline: Sendable {
     let repositoryPath: String
     let contentDigest: String
   }
 
-  private let lock = NSLock()
   private let packageBuilder: PublishPackageBuilder
   private let previewService: LocalPublishPreviewService
   private let moveJournalURL: URL?
-  private var latestRepositoryBaselines: [DraftSiteKey: RepositoryFileBaseline] = [:]
+  private let managedAttachmentRootURL: URL
+  private let latestRepositoryBaselines = OSAllocatedUnfairLock<
+    [DraftSiteKey: RepositoryFileBaseline]
+  >(initialState: [:])
 
   public init(
     packageBuilder: PublishPackageBuilder = PublishPackageBuilder(),
     previewService: LocalPublishPreviewService = LocalPublishPreviewService(),
-    moveJournalURL: URL? = nil
+    moveJournalURL: URL? = nil,
+    managedAttachmentRootURL: URL = ManagedAttachmentFileStore.defaultRootDirectoryURL()
   ) {
     self.packageBuilder = packageBuilder
     self.previewService = previewService
     self.moveJournalURL = moveJournalURL
+    self.managedAttachmentRootURL = managedAttachmentRootURL
   }
 
   public func write(
@@ -75,17 +81,21 @@ public final class SiteDraftFileStore: @unchecked Sendable {
       throw LocalPublishPreviewError.missingRepositoryRoot
     }
 
-    lock.lock()
-    defer { lock.unlock() }
+    return try previewService.withRepositoryWriteLock(at: repositoryRootURL, profile: profile) {
+      // An interrupted write can temporarily expose content that does not
+      // match the draft binding. Recover it before comparing the baseline.
+      try previewService.recoverInterruptedTransactionWhileLocked(at: repositoryRootURL)
+      return try writeAfterRecovery(
+        draft: draft, profile: profile, root: repositoryRootURL)
+    }
+  }
 
-    // Check a restored/selected location before preview baseline comparison.
-    // Otherwise a disconnected volume or deleted folder produces a synthetic
-    // missing baseline and is incorrectly reported as an external edit.
-    try previewService.validateRepositoryRoot(profile: profile, rootURL: repositoryRootURL)
-
+  private func writeAfterRecovery(
+    draft: ArticleDraft, profile: SiteProfile, root: URL
+  ) throws -> SiteDraftFileWriteResult {
     let key = DraftSiteKey(draftID: draft.id, profileID: profile.id)
     let draftBaseline = repositoryFileBaseline(for: draft, profile: profile)
-    let expectedBaseline = draftBaseline ?? latestRepositoryBaselines[key]
+    let expectedBaseline = draftBaseline ?? latestRepositoryBaselines.withLock { $0[key] }
     var preparedDraft = draft
     if draftBaseline == nil, let expectedBaseline {
       preparedDraft.recordProjectFile(
@@ -96,7 +106,11 @@ public final class SiteDraftFileStore: @unchecked Sendable {
     }
 
     var package = packageBuilder.build(draft: preparedDraft, profile: profile)
-    package.files = package.files.filter { $0.kind == .markdown }
+    let autosaveImagePaths = try autosaveImageRepositoryPaths(
+      draft: preparedDraft, profile: profile, root: root)
+    package.files = package.files.filter {
+      $0.kind == .markdown || ($0.kind == .image && autosaveImagePaths.contains($0.repositoryPath))
+    }
     guard
       let writtenDocument = package.files.first(where: {
         $0.operation == .upsert
@@ -111,31 +125,133 @@ public final class SiteDraftFileStore: @unchecked Sendable {
     // mutation, so an external editor update between these operations fails
     // closed instead of being overwritten.  A moved draft's package includes
     // both the old deletion and new upsert, protecting both paths.
-    let preview = previewService.preview(package: package, profile: profile)
+    let preview = previewService.preview(package: package, rootURL: root)
+    try validateImageDestinations(in: preview)
+    let markdownFiles = package.files.filter { $0.kind == .markdown }
     let isIdempotentWrite = try validateRepositoryBaseline(
       preview: preview,
       expectedBaseline: expectedBaseline,
       destinationPath: package.markdownPath,
       intendedDocument: writtenDocument,
-      hasOnlyDestinationUpsert: package.files.count == 1
-        && package.files.first?.operation == .upsert
-        && package.files.first?.repositoryPath.normalizedRelativePath()
+      hasOnlyDestinationUpsert: markdownFiles.count == 1
+        && markdownFiles.first?.operation == .upsert
+        && markdownFiles.first?.repositoryPath.normalizedRelativePath()
           == package.markdownPath.normalizedRelativePath()
+        && preview.fileDiffs.filter { $0.kind == .image }.allSatisfy { $0.status == .unchanged }
     )
-    if !isIdempotentWrite {
+    let finalPackage = package
+    let writtenPaths: [String]
+    if isIdempotentWrite || preview.fileDiffs.allSatisfy({ $0.status == .unchanged }) {
+      writtenPaths = []
+    } else {
       // Persist ownership before the disk transaction removes the old path.
-      try recordMoves(package: package, profile: profile, root: repositoryRootURL)
+      try latestRepositoryBaselines.withLock { _ in
+        try recordMoves(package: finalPackage, profile: profile, root: root)
+      }
+      writtenPaths = try previewService.writeAfterRecoveryWhileLocked(
+        package: finalPackage, rootURL: root, preview: preview, preservingUnchangedImages: true
+      ).writtenPaths
     }
-    let writtenPaths =
-      isIdempotentWrite ? [] : try previewService.write(preview: preview, profile: profile)
-    latestRepositoryBaselines[key] = RepositoryFileBaseline(
-      repositoryPath: package.markdownPath.normalizedRelativePath(),
-      contentDigest: ArticleDraft.repositoryDocumentDigest(writtenDocument)
-    )
+    latestRepositoryBaselines.withLock { baselines in
+      baselines[key] = RepositoryFileBaseline(
+        repositoryPath: finalPackage.markdownPath.normalizedRelativePath(),
+        contentDigest: ArticleDraft.repositoryDocumentDigest(writtenDocument)
+      )
+    }
     return SiteDraftFileWriteResult(
       repositoryPath: package.markdownPath,
       writtenPaths: writtenPaths
     )
+  }
+
+  /// Only newly imported, app-owned images in this article's default Jinfang
+  /// asset directory can join an autosave. Imported repository media, custom
+  /// paths, videos, and attachments absent from the body retain the historical
+  /// Markdown-only behavior.
+  private func autosaveImageRepositoryPaths(
+    draft: ArticleDraft, profile: SiteProfile, root: URL
+  ) throws -> Set<String> {
+    guard draft.siteProfileID == profile.id,
+      profile.siteKind == .jinfang || profile.siteKind == .zola,
+      profile.contentRoot == "content", profile.assetRoot == "static",
+      profile.imagePathPattern == "static/images/{year}/{filename}",
+      profile.publicImagePathPattern == "/images/{year}/{filename}",
+      draft.repositoryBinding?.identity == nil
+        || draft.repositoryBinding?.identity == DraftRepositoryIdentity(profile: profile)
+    else { return [] }
+
+    let managedRoot = managedAttachmentRootURL.standardizedFileURL
+    let candidates = draft.attachments.filter { attachment in
+      guard attachment.mediaKind == .image,
+        ImageFileSupport.isSupportedImagePath(attachment.repositoryPath),
+        attachment.repositorySHA?.trimmedForPublishing.nilIfEmpty == nil,
+        attachment.remoteObjectKey == nil, attachment.remoteURL == nil,
+        attachment.remoteETag == nil,
+        let sourcePath = attachment.sourceFilePath,
+        SiteProfile.jinfangArticleSections.contains(where: {
+          attachment.repositoryPath.hasPrefix("static/" + $0 + "/")
+        })
+      else { return false }
+      return URL(fileURLWithPath: sourcePath).standardizedFileURL.deletingLastPathComponent().path
+        == managedRoot.appendingPathComponent(attachment.id.uuidString.lowercased()).path
+    }
+    // Most keystrokes have no newly managed site images. Do not scan body
+    // references or probe the repository engine for those Markdown-only edits.
+    guard !candidates.isEmpty, JinfangSiteRepository.matches(rootURL: root) else { return [] }
+    let references = referencedImagePaths(in: draft.bodyMarkdown)
+    return Set(
+      try candidates.compactMap { attachment in
+        guard let sourcePath = attachment.sourceFilePath,
+          let planned = profile.jinfangDefaultImagePaths(
+            filename: (attachment.repositoryPath as NSString).lastPathComponent, draft: draft),
+          attachment.repositoryPath == planned.repositoryPath,
+          attachment.relativePublishPath == planned.publicPath,
+          references.contains(planned.publicPath)
+        else { return nil }
+        let source = URL(fileURLWithPath: sourcePath).standardizedFileURL
+        let attachmentDirectory = managedRoot.appendingPathComponent(
+          attachment.id.uuidString.lowercased(), isDirectory: true)
+        // A replaced app-owned directory is an error, not permission to write
+        // Markdown while silently dropping its image from the transaction.
+        guard
+          source.resolvingSymlinksInPath().deletingLastPathComponent().path
+            == attachmentDirectory.resolvingSymlinksInPath().path,
+          attachmentDirectory.resolvingSymlinksInPath().deletingLastPathComponent().path
+            == managedRoot.resolvingSymlinksInPath().path
+        else { throw LocalPublishPreviewError.unsafeSource(attachment.repositoryPath) }
+        return attachment.repositoryPath
+      })
+  }
+
+  private func referencedImagePaths(in markdown: String) -> Set<String> {
+    var paths = Set(MarkdownImageSource.occurrences(in: markdown).map { $0.image.reference })
+    // Keep inline images as well as the editor's standalone/layout images.
+    // Code examples are not attachment references.
+    if let regex = try? NSRegularExpression(pattern: MarkdownPatterns.complexImagePattern) {
+      let text = markdown as NSString
+      let codeRanges = MarkdownCodeRangeScanner.scan(markdown).allRanges
+      for match in regex.matches(in: markdown, range: NSRange(location: 0, length: text.length))
+      where !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+        if let image = MarkdownImageSource.parse(text.substring(with: match.range)) {
+          paths.insert(image.reference)
+        }
+      }
+    }
+    return paths
+  }
+
+  /// Autosave may create an image or reuse identical bytes, but never replace
+  /// a different file already present in the repository. The shared writer
+  /// revalidates these preview baselines and sources before its transaction.
+  private func validateImageDestinations(in preview: LocalPublishPreview) throws {
+    for diff in preview.fileDiffs where diff.kind == .image {
+      guard let baseline = diff.baselineState, let source = diff.sourceState else {
+        throw LocalPublishPreviewError.invalidPreview(diff.path)
+      }
+      guard baseline == .missing || baseline == .fileDigest(source.sha256) else {
+        throw SiteDraftFileStoreError.projectFileChangedExternally(diff.path)
+      }
+    }
   }
 
   public func writeAsync(
@@ -195,10 +311,10 @@ public final class SiteDraftFileStore: @unchecked Sendable {
   }
 
   func recordPendingMoves(package: PublishPackage, profile: SiteProfile) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let root = profile.localRepositoryRootURL else { return }
-    try recordMoves(package: package, profile: profile, root: root)
+    try latestRepositoryBaselines.withLock { _ in
+      guard let root = profile.localRepositoryRootURL else { return }
+      try recordMoves(package: package, profile: profile, root: root)
+    }
   }
 
   /// Includes only explicit, still-uncommitted deletions owned by this article.
@@ -207,11 +323,31 @@ public final class SiteDraftFileStore: @unchecked Sendable {
     draft: ArticleDraft, profile: SiteProfile, otherArticlePaths: Set<String>,
     revision: String = "HEAD"
   ) throws -> [String] {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let moveJournalURL, let root = profile.localRepositoryRootURL,
-      FileManager.default.fileExists(atPath: moveJournalURL.path)
-    else { return [] }
+    guard let moveJournalURL, let root = profile.localRepositoryRootURL else { return [] }
+    return try previewService.withRepositoryWriteLock(at: root) {
+      try pendingMovePaths(
+        draft: draft, profile: profile, otherArticlePaths: otherArticlePaths, revision: revision,
+        root: root, moveJournalURL: moveJournalURL)
+    }
+  }
+
+  private func pendingMovePaths(
+    draft: ArticleDraft, profile: SiteProfile, otherArticlePaths: Set<String>,
+    revision: String, root: URL, moveJournalURL: URL
+  ) throws -> [String] {
+    try latestRepositoryBaselines.withLock { _ in
+      try pendingMovePathsLocked(
+        draft: draft, profile: profile, otherArticlePaths: otherArticlePaths,
+        revision: revision, root: root, moveJournalURL: moveJournalURL
+      )
+    }
+  }
+
+  private func pendingMovePathsLocked(
+    draft: ArticleDraft, profile: SiteProfile, otherArticlePaths: Set<String>,
+    revision: String, root: URL, moveJournalURL: URL
+  ) throws -> [String] {
+    guard FileManager.default.fileExists(atPath: moveJournalURL.path) else { return [] }
     var paths: Set<String> = []
     for url in try FileManager.default.contentsOfDirectory(
       at: moveJournalURL, includingPropertiesForKeys: nil)

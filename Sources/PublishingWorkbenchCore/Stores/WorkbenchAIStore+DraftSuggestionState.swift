@@ -6,6 +6,7 @@ struct AIDraftSuggestionEntry {
   let suggestion: AIPublishingMetadataSuggestion
   let baseline: DraftOperationBaseline
   let profile: SiteProfile
+  let reviewID: UUID
 }
 
 extension WorkbenchAIStore {
@@ -32,7 +33,12 @@ extension WorkbenchAIStore {
   /// for a deleted draft.
   func reconcileAIDraftSuggestionState(validDraftIDs: Set<UUID>) {
     let invalidRequests = aiRequests.filter { lane, request in
-      if case .metadata(let draftID) = lane, !validDraftIDs.contains(draftID) { return true }
+      if case .batchMaintenance = lane, request.contextCheck?() == false { return true }
+      switch lane {
+      case .metadata(let draftID), .inlineCompletion(let draftID):
+        if !validDraftIDs.contains(draftID) { return true }
+      default: break
+      }
       return request.draftBinding.map { !validDraftIDs.contains($0.baseline.draft.id) } ?? false
     }
     var didChange = !invalidRequests.isEmpty
@@ -92,7 +98,8 @@ extension WorkbenchAIStore {
   func installAIMetadataSuggestion(
     _ suggestion: AIPublishingMetadataSuggestion,
     for draftID: UUID,
-    generation: UInt64
+    generation: UInt64,
+    reviewID: UUID = UUID()
   ) -> Bool {
     guard !Task.isCancelled,
       currentAIRequestGeneration(.metadata(draftID)) == generation
@@ -103,7 +110,8 @@ extension WorkbenchAIStore {
       return false
     }
     aiDraftSuggestionEntries[draftID] = AIDraftSuggestionEntry(
-      suggestion: suggestion, baseline: baseline, profile: store.profile(for: baseline.draft)
+      suggestion: suggestion, baseline: baseline, profile: store.profile(for: baseline.draft),
+      reviewID: reviewID
     )
     if store.selectedDraftID == draftID {
       restoreDraftSuggestionProjectionForCurrentSelection()
@@ -144,7 +152,8 @@ extension WorkbenchAIStore {
     }
 
     aiDraftSuggestionEntries[updatedDraft.id] = AIDraftSuggestionEntry(
-      suggestion: remaining, baseline: baseline, profile: store.profile(for: updatedDraft)
+      suggestion: remaining, baseline: baseline, profile: store.profile(for: updatedDraft),
+      reviewID: UUID()
     )
     if store.selectedDraftID == updatedDraft.id {
       restoreDraftSuggestionProjectionForCurrentSelection()
@@ -217,7 +226,8 @@ extension WorkbenchAIStore {
   /// their request baseline before any caller can apply their values.
   func currentDraftForAIMetadataApplication(
     _ suggestion: AIPublishingMetadataSuggestion,
-    requestedDraft: ArticleDraft
+    requestedDraft: ArticleDraft,
+    reviewID: UUID? = nil
   ) -> ArticleDraft? {
     guard let currentDraft = store.draft(for: requestedDraft.id) else {
       aiActionMessage = "找不到要应用 AI 元数据建议的文章。"
@@ -225,6 +235,12 @@ extension WorkbenchAIStore {
     }
     guard let entry = aiDraftSuggestionEntries[requestedDraft.id] else {
       aiActionMessage = "AI 元数据建议已过期，未应用。"
+      return nil
+    }
+    if let reviewID,
+      entry.reviewID != reviewID || currentDraft.siteProfileID != requestedDraft.siteProfileID
+    {
+      aiActionMessage = "AI 元数据建议与当前文章不匹配，未应用。"
       return nil
     }
     guard draftOperationStillMatches(entry.baseline, profile: entry.profile) else {

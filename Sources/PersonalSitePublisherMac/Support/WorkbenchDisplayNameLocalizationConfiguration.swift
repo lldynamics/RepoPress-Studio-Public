@@ -31,6 +31,7 @@ extension SiteKind {
   var workbenchDisplayNameSemanticKey: String {
     switch self {
     case .zola: "display.site-kind.zola"
+    case .jinfang: "display.site-kind.jinfang"
     case .astro: "display.site-kind.astro"
     case .hugo: "display.site-kind.hugo"
     case .vitePress: "display.site-kind.vitepress"
@@ -47,6 +48,7 @@ extension SiteKind {
   var fallbackDisplayName: String {
     switch self {
     case .zola: "Zola"
+    case .jinfang: "锦方站点"
     case .astro: "Astro"
     case .hugo: "Hugo"
     case .vitePress: "VitePress"
@@ -148,7 +150,7 @@ extension SiteProfilePurpose {
 extension AIProviderPreset {
   var workbenchDisplayNameSemanticKey: String {
     switch self {
-    case .codexAppServer: "display.ai-provider-preset.codex-app-server"
+    case .codexAppServer: "display.ai-provider-preset.retired-account"
     case .openAICompatible: "display.ai-provider-preset.openai-compatible"
     case .deepSeek: "display.ai-provider-preset.deepseek"
     case .anthropic: "display.ai-provider-preset.anthropic"
@@ -164,7 +166,7 @@ extension AIProviderPreset {
 
   var fallbackDisplayName: String {
     switch self {
-    case .codexAppServer: "Codex Subscription"
+    case .codexAppServer: "Retired account connection"
     case .openAICompatible: displayName
     case .deepSeek: "DeepSeek"
     case .anthropic: "Anthropic (Claude)"

@@ -9,6 +9,7 @@ struct WorkspaceBackupArticleSelectionView: View {
   let compatibilityMessage: String
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @State private var selectionPreview: WorkspaceBackupArticleSelectionPreview?
   @State private var selectedDraftIDs = Set<UUID>()
   @State private var searchText = ""
@@ -75,19 +76,22 @@ struct WorkspaceBackupArticleSelectionView: View {
                         ? "checkmark.circle.fill" : "circle"
                     )
                     .foregroundStyle(
-                      selectedDraftIDs.contains(article.id) ? Color.accentColor : .secondary)
+                      selectedDraftIDs.contains(article.id)
+                        ? workbenchAccentColor : WorkbenchTheme.secondaryText)
                     VStack(alignment: .leading, spacing: 3) {
                       Text(article.title).frame(maxWidth: .infinity, alignment: .leading)
                       Text(attachmentSummary(for: article))
                         .font(.workbenchMetadata)
                         .foregroundStyle(
                           article.unresolvedAttachmentCount > 0
-                            ? WorkbenchTheme.warning : .secondary)
+                            ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText)
                     }
                   }
                   .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                )
                 .disabled(isRestoring || successMessage != nil)
                 .padding(.vertical, WorkbenchSpacing.tight)
                 .accessibilityValue(selectedDraftIDs.contains(article.id) ? "已选择" : "未选择")
@@ -237,14 +241,15 @@ struct WorkspaceBackupArticleSelectionView: View {
   }
 }
 
-
 struct WorkspaceExchangeRestorePreviewSheet: View {
   let preview: WorkspaceExchangePreview
-  let store: WorkbenchStore
+  @ObservedObject var store: WorkbenchStore
   let onImported: (Int) -> Void
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @State private var choices: [UUID: ProfileChoice] = [:]
   @State private var slugOverrides: [UUID: String] = [:]
+  @State private var skippedDraftIDs = Set<UUID>()
   @State private var isImporting = false
   @State private var errorMessage: String?
 
@@ -278,25 +283,31 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
   }
 
   private var selectedMappings: [UUID: WorkspaceExchangeProfileMapping] {
-    Dictionary(uniqueKeysWithValues: choices.compactMap { sourceID, choice -> (UUID, WorkspaceExchangeProfileMapping)? in
-      switch choice {
-      case .choose: nil
-      case .importAsNew: (sourceID, .importAsNewProfile)
-      case .existing(let destinationID): (sourceID, .existing(destinationID))
-      }
-    })
+    Dictionary(
+      uniqueKeysWithValues: choices.compactMap {
+        sourceID, choice -> (UUID, WorkspaceExchangeProfileMapping)? in
+        switch choice {
+        case .choose: nil
+        case .importAsNew: (sourceID, .importAsNewProfile)
+        case .existing(let destinationID): (sourceID, .existing(destinationID))
+        }
+      })
   }
 
   private var pathValidation: (conflicts: [WorkspaceExchangePublishPathConflict], error: String?) {
     guard mappingsAreComplete else { return ([], nil) }
     do {
-      return (try WorkspaceExchangePathConflictService.conflicts(
-        package: preview.package,
-        profileMappings: selectedMappings,
-        slugOverrides: slugOverrides,
-        existingProfiles: store.profiles,
-        existingDrafts: store.drafts
-      ), nil)
+      var selectedPackage = preview.package
+      selectedPackage.payload.drafts.removeAll { skippedDraftIDs.contains($0.id) }
+      return (
+        try WorkspaceExchangePathConflictService.conflicts(
+          package: selectedPackage,
+          profileMappings: selectedMappings,
+          slugOverrides: slugOverrides.filter { !skippedDraftIDs.contains($0.key) },
+          existingProfiles: store.profiles,
+          existingDrafts: store.drafts
+        ), nil
+      )
     } catch {
       return ([], error.localizedDescription)
     }
@@ -307,7 +318,7 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
     return VStack(alignment: .leading, spacing: 16) {
       Text("跨端交换文件预览")
         .font(.workbenchTitle2.weight(.semibold))
-      Text("文件会作为新草稿追加。重复导入也会创建新副本；现有草稿和站点配置不会被覆盖。")
+      Text("默认保留新副本。可核对同源草稿的差异并明确跳过；现有内容不会被覆盖。")
         .foregroundStyle(.workbenchSecondary)
 
       Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
@@ -318,7 +329,8 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
       }
 
       if !preview.conflictingProfileNames.isEmpty {
-        warning("同名站点配置：\(preview.conflictingProfileNames.joined(separator: "、"))。导入后仍会创建或映射到你选择的目标。")
+        warning(
+          "同名站点配置：\(preview.conflictingProfileNames.joined(separator: "、"))。导入后仍会创建或映射到你选择的目标。")
       }
       if preview.unmappedSiteDraftCount > 0 {
         warning("\(preview.unmappedSiteDraftCount) 篇站点文章需要显式映射来源站点配置。")
@@ -326,9 +338,8 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
       if preview.attachmentAccessibilityMetadataCount > 0 {
         warning(
           String(
-            localized:
-              "有 \(preview.attachmentAccessibilityMetadataCount) 个附件包含替代文字或说明。此版本会保留这些内容；通过旧版 iOS 再次导出时仍可能丢失。"
-          ))
+            format: String(localized: "有 %lld 个附件包含替代文字或说明；旧版 iOS 再次导出时仍可能丢失。"),
+            Int64(preview.attachmentAccessibilityMetadataCount)))
       }
       warning("Markdown 正文中的附件链接保持原样；导入会保留相对发布路径，不会改写正文链接。")
 
@@ -346,10 +357,13 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
         .frame(maxHeight: 260)
       }
 
+      comparisonSection
+
       let conflictsByDraftID = Dictionary(
         uniqueKeysWithValues: validation.conflicts.map { ($0.sourceDraftID, $0) })
       let editableDrafts = preview.package.payload.drafts.filter { draft in
-        conflictsByDraftID[draft.id] != nil || slugOverrides[draft.id] != nil
+        !skippedDraftIDs.contains(draft.id)
+          && (conflictsByDraftID[draft.id] != nil || slugOverrides[draft.id] != nil)
       }
       if !editableDrafts.isEmpty {
         Text("调整重复的发布路径")
@@ -367,7 +381,7 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
                 if let conflict {
                   Text("\(conflict.destinationProfileName) · \(conflict.path)")
                     .font(.workbenchMetadata.monospaced())
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(WorkbenchTheme.warning)
                     .textSelection(.enabled)
                 } else {
                   Text("发布路径冲突已解决")
@@ -416,11 +430,79 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(isImporting || !mappingsAreComplete || !validation.conflicts.isEmpty || validation.error != nil)
+        .disabled(
+          isImporting || !mappingsAreComplete || !validation.conflicts.isEmpty
+            || validation.error != nil)
       }
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 620, minHeight: 480)
+  }
+
+  private var comparisonSection: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 8) {
+        ForEach(preview.comparisonRows) { row in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(row.title).font(.workbenchHeadline)
+            Text(comparisonTitle(isComparisonMasked(row) ? .unknown : row.match))
+              .font(.workbenchMetadata.weight(.semibold))
+            Text(isComparisonMasked(row) ? String(localized: "私密内容已遮挡，无法完成版本核对。") : row.reason)
+              .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+            if !isComparisonMasked(row) && !row.changedFields.isEmpty {
+              Text(row.changedFields.joined(separator: "、")).font(.workbenchMetadata)
+              DisclosureGroup("查看版本差异") {
+                HStack(alignment: .top) {
+                  differenceText("本机版本", body: row.localBody, frontMatter: row.localFrontMatter)
+                  differenceText(
+                    "导入版本", body: row.incomingBody, frontMatter: row.incomingFrontMatter)
+                }
+              }
+            }
+            Toggle(
+              "跳过这篇草稿",
+              isOn: Binding(
+                get: { skippedDraftIDs.contains(row.id) },
+                set: {
+                  if $0 { skippedDraftIDs.insert(row.id) } else { skippedDraftIDs.remove(row.id) }
+                }
+              )
+            )
+            .disabled(isImporting || isComparisonMasked(row) || row.localEvidenceSHA256 == nil)
+          }
+          Divider()
+        }
+      }
+    }
+    .frame(maxHeight: 200)
+  }
+
+  private func isComparisonMasked(_ row: WorkspaceExchangeComparisonRow) -> Bool {
+    store.privacySettings.masksPrivateContent && row.containsPrivateContent
+  }
+
+  private func comparisonTitle(_ match: WorkspaceExchangeComparisonRow.Match) -> String {
+    switch match {
+    case .sameOriginIdentical: String(localized: "同源 · 内容相同")
+    case .sameOriginDifferent: String(localized: "同源 · 内容不同")
+    case .possible: String(localized: "可能匹配")
+    case .unknown: String(localized: "无法核对")
+    }
+  }
+
+  private func differenceText(_ title: LocalizedStringKey, body: String?, frontMatter: String?)
+    -> some View
+  {
+    VStack(alignment: .leading) {
+      Text(title).font(.workbenchMetadata.weight(.semibold))
+      ScrollView {
+        Text([frontMatter, body].compactMap { $0 }.joined(separator: "\n\n"))
+          .font(.workbenchMetadata.monospaced()).textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .frame(maxHeight: 140)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func metric(_ title: LocalizedStringKey, value: Int) -> some View {
@@ -503,7 +585,8 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
         let count = try await store.importWorkspaceExchange(
           preview,
           profileMappings: mappings,
-          slugOverrides: slugOverrides
+          slugOverrides: slugOverrides,
+          skippedDraftIDs: skippedDraftIDs
         )
         onImported(count)
         dismiss()

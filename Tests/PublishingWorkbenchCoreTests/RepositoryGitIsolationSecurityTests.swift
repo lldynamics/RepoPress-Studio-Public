@@ -157,25 +157,6 @@ final class RepositoryGitIsolationSecurityTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
   }
 
-  private func makePackage(path: String, body: String) -> PublishPackage {
-    PublishPackage(
-      draftID: UUID(),
-      title: "Git isolation",
-      markdownPath: path,
-      files: [
-        PublishPackageFile(
-          kind: .markdown,
-          repositoryPath: path,
-          content: body
-        )
-      ],
-      commitMessage: "Git isolation",
-      reviewBranchName: "git-isolation",
-      reviewTitle: "Git isolation",
-      reviewChecklist: []
-    )
-  }
-
   private func makeTrackedRepository(prefix: String) throws -> URL {
     let rootURL = try temporaryDirectoryURL(prefix: prefix)
     try runGit(["init", "-b", "main"], rootURL: rootURL)

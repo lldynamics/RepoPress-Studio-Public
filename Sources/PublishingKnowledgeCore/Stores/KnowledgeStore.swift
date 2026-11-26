@@ -4,7 +4,17 @@ import PublishingCoreSupport
 
 @MainActor
 public final class KnowledgeStore: ObservableObject {
+  public var allowsCloudTransfers: Bool { service.allowsCloudTransfers }
   let service: KnowledgeLibraryService
+
+  public func applyLocalEmbeddingConfiguration(
+    _ configuration: KnowledgeLocalEmbeddingConfiguration
+  ) async {
+    let service = service
+    await Task.detached(priority: .utility) {
+      service.applyLocalEmbeddingConfiguration(configuration)
+    }.value
+  }
 
   public func setCacheRetentionEnabled(_ isEnabled: Bool, generation: UInt64) async {
     // Opening a database may hold its initialization lock; never wait for it on AppKit's thread.
@@ -22,6 +32,8 @@ public final class KnowledgeStore: ObservableObject {
   var selectedTextTask: Task<Void, Never>?
   var selectedCapturedTextTask: Task<Void, Never>?
   var relatedChaptersTask: Task<Void, Never>?
+  var backlinksProjectionGeneration: UInt64 = 0
+  var beforeBacklinksProjectionPublication: (@MainActor () async -> Void)?
   var documentInsightsTask: Task<Void, Never>?
   var articleBacklinksTask: Task<Void, Never>?
   var articleBacklinksTargetID: String?
@@ -96,6 +108,7 @@ public final class KnowledgeStore: ObservableObject {
   @Published public internal(set) var importProgress: Double?
   @Published public internal(set) var importOperationTitle: String?
   @Published public internal(set) var lastImportFailure: String?
+  @Published public internal(set) var lastImportRecoveryMessage: String?
   @Published public internal(set) var statusMessage: String?
   @Published public internal(set) var lastError: String?
   @Published public internal(set) var pinnedDocumentIDs: Set<UUID> = [] {
@@ -125,7 +138,14 @@ public final class KnowledgeStore: ObservableObject {
     self.service = service
     let cloudAdapter = KnowledgeNoteCloudSyncAdapter(service: service)
     noteCloudSyncAdapter = cloudAdapter
-    noteCloudSyncEngine = RPNoteCloudSyncEngine(adapter: cloudAdapter, isEnabled: false)
+    let entitlementCheck: (@Sendable () -> Bool)?
+    if service.allowsCloudTransfers {
+      entitlementCheck = nil
+    } else {
+      entitlementCheck = { false }
+    }
+    noteCloudSyncEngine = RPNoteCloudSyncEngine(
+      adapter: cloudAdapter, isEnabled: false, entitlementCheck: entitlementCheck)
     self.operationEventRecorder = operationEventRecorder
     guard startsAutomaticServices else { return }
     startupReloadTask = Task { [weak self] in
@@ -134,17 +154,31 @@ public final class KnowledgeStore: ObservableObject {
         await self?.reloadAfterRemoteNoteCloudApply()
       }
       await performReload()
-      if UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled") {
+      if service.allowsCloudTransfers,
+        UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
+      {
         _ = try? await createAutomaticNoteSnapshotIfDue()
       }
       startupReloadTask = nil
     }
-    if UserDefaults.standard.bool(forKey: "knowledgeNoteICloudSyncEnabled") {
+    if service.allowsCloudTransfers,
+      UserDefaults.standard.bool(forKey: "knowledgeNoteICloudSyncEnabled")
+    {
       Task { [weak self] in await self?.startNoteCloudSync() }
     }
   }
 
+  public func createICloudNoteSnapshot(_ package: RPNotePackage) async throws
+    -> KnowledgeNoteSnapshotCreation
+  {
+    let service = service
+    return try await Task.detached(priority: .userInitiated) {
+      try KnowledgeNoteSnapshotBackupService.createICloudSnapshot(package, service: service)
+    }.value
+  }
+
   public func startNoteCloudSync() async {
+    guard service.allowsCloudTransfers else { return }
     do {
       try await noteCloudSyncEngine.setEnabled(true)
       noteCloudSyncStatus = await noteCloudSyncEngine.currentStatus()
@@ -155,6 +189,7 @@ public final class KnowledgeStore: ObservableObject {
   }
 
   public func confirmNoteCloudAccountChangeAndStart() async {
+    guard service.allowsCloudTransfers else { return }
     do {
       try await noteCloudSyncEngine.setEnabled(true)
       try await noteCloudSyncEngine.confirmAccountChangeAndStart()
@@ -166,6 +201,7 @@ public final class KnowledgeStore: ObservableObject {
   }
 
   public func confirmNoteCloudZoneRecoveryAndStart() async {
+    guard service.allowsCloudTransfers else { return }
     do {
       try await noteCloudSyncEngine.setEnabled(true)
       try await noteCloudSyncEngine.confirmZoneRecoveryAndStart()
@@ -186,6 +222,7 @@ public final class KnowledgeStore: ObservableObject {
   }
 
   public func refreshNoteCloudSync() async {
+    guard service.allowsCloudTransfers else { return }
     do {
       try await noteCloudSyncEngine.syncNow()
       noteCloudSyncStatus = await noteCloudSyncEngine.currentStatus()
@@ -204,7 +241,9 @@ public final class KnowledgeStore: ObservableObject {
     await performQueuedKnowledgeMutation {}
     await reloadAfterAcceptedMutation()
     await refreshNoteCloudSyncStatus()
-    if UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled") {
+    if service.allowsCloudTransfers,
+      UserDefaults.standard.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled")
+    {
       _ = try? await createAutomaticNoteSnapshotIfDue()
     }
   }

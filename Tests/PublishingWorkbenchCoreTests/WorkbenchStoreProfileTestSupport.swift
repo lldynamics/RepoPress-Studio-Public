@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 extension WorkbenchStoreProfileTests {
@@ -24,7 +25,8 @@ extension WorkbenchStoreProfileTests {
     try git(["init", "-b", "main"], rootURL: rootURL)
     try git(["config", "user.email", "tests@example.com"], rootURL: rootURL)
     try git(["config", "user.name", "Tests"], rootURL: rootURL)
-    try "initial\n".write(to: rootURL.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    try "initial\n".write(
+      to: rootURL.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
     try git(["add", "README.md"], rootURL: rootURL)
     try git(["commit", "-m", "Initial"], rootURL: rootURL)
     return rootURL

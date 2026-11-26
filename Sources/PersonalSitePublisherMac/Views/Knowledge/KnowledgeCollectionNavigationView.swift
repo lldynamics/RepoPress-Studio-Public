@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingKnowledgeCore
 import SwiftUI
 
 struct KnowledgeCollectionNavigationView: View {
@@ -71,7 +71,7 @@ struct KnowledgeCollectionNavigationView: View {
           }
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .help(isNavigationExpanded ? "收起资料整理" : "展开资料整理")
         .accessibilityLabel(isNavigationExpanded ? "收起资料整理" : "展开资料整理")
         .accessibilityValue(
@@ -86,7 +86,7 @@ struct KnowledgeCollectionNavigationView: View {
             .frame(width: 28, height: 28)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .help("新建资料文件夹")
         .accessibilityLabel("新建资料文件夹")
         Button {
@@ -97,7 +97,7 @@ struct KnowledgeCollectionNavigationView: View {
             .frame(width: 28, height: 28)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .help("保存组合智能集合")
         .accessibilityLabel("新建组合智能集合")
       }
@@ -202,7 +202,8 @@ struct KnowledgeCollectionNavigationView: View {
         Image(systemName: item.systemImage)
           .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
           .foregroundStyle(
-            knowledge.folderScope == item.scope ? workbenchAccentColor : Color.secondary
+            knowledge.folderScope == item.scope
+              ? workbenchAccentColor : WorkbenchTheme.secondaryText
           )
           .frame(width: 18)
           .accessibilityHidden(true)
@@ -235,7 +236,7 @@ struct KnowledgeCollectionNavigationView: View {
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .onHover { hovering in
       hoveredCollectionItemID = hovering ? item.id : nil
     }

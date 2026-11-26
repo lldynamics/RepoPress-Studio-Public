@@ -14,21 +14,29 @@ extension PublishingStore {
     store: WorkbenchStore
   ) async -> RemoteRepositoryPublishResult? {
 
-    let profile = store.profile(for: record)
-    let draft: RemoteRepositoryReviewRecoveryDraft
-    do {
-      draft = try RemoteRepositoryReviewRecoveryDraft.make(record: record)
-    } catch {
+    guard remoteRepositoryMutationContext == nil else {
       setPublishingActionMessage(
-        CoreL10n.format("继续创建 PR/MR 不可用：%@", error.localizedDescription),
+        CoreL10n.text("已有远端仓库操作正在运行，请等待完成。"),
         status: .warning
       )
       return nil
     }
 
-    guard remoteRepositoryMutationContext == nil else {
+    let profile: SiteProfile
+    let draft: RemoteRepositoryReviewRecoveryDraft
+    do {
+      draft = try RemoteRepositoryReviewRecoveryDraft.make(record: record)
+      guard let profileID = record.siteProfileID,
+        let recordedProfile = profiles.first(where: { $0.id == profileID })
+      else {
+        throw RemoteRepositoryPublishError.reviewRecoveryUnavailable(
+          CoreL10n.text("发布记录对应的站点配置已不存在，无法继续创建 PR/MR。"))
+      }
+      try draft.validateRepositoryIdentity(profile: recordedProfile)
+      profile = recordedProfile
+    } catch {
       setPublishingActionMessage(
-        CoreL10n.text("已有远端仓库操作正在运行，请等待完成。"),
+        CoreL10n.format("继续创建 PR/MR 不可用：%@", error.localizedDescription),
         status: .warning
       )
       return nil

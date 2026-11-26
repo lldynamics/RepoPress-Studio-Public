@@ -23,14 +23,13 @@ final class SettingsSubsectionAnchorLayoutTests: XCTestCase {
     try assertFullWidthAnchorsAndScroll(anchored)
   }
 
-  func testAdvancedSettingsKeepOneAnchorWithAndWithoutTheProxySection() {
-    for usesCodex in [false, true] {
+  func testAdvancedSettingsKeepOneFullWidthAnchor() {
+    do {
       let state = AnchorLayoutState()
       let content = Form {
         AIAdvancedSettingsSection(
           settings: .constant(AIProviderAdvancedSettings()),
           reasoningSupport: .unsupported,
-          usesCodexAppServer: usesCodex,
           subsectionAnchor: .aiAdvanced
         )
       }
@@ -46,6 +45,107 @@ final class SettingsSubsectionAnchorLayoutTests: XCTestCase {
       XCTAssertGreaterThan(state.anchorFrames[.aiAdvanced]?.width ?? 0, 400)
       XCTAssertLessThan(state.anchorFrames[.aiAdvanced]?.minY ?? .infinity, 50)
     }
+  }
+
+  func testMaskingSectionKeepsItsHeaderAndControlAnchorsWithoutStatusAnchor() throws {
+    for width: CGFloat in [440, 800] {
+      let state = AnchorLayoutState()
+      let content = Form {
+        PrivacySettingsVisibilitySection(
+          masksPrivateContent: .constant(false), subsectionAnchor: .privacyMasking
+        )
+        SettingsPrivacySupportSection()
+      }
+      .formStyle(.grouped)
+      .padding(WorkbenchSpacing.content)
+      .coordinateSpace(name: SettingsSubsectionAnchor.coordinateSpaceName)
+      .onPreferenceChange(SettingsSubsectionAnchorFramePreferenceKey.self) {
+        state.anchorFrames = $0
+      }
+      .onPreferenceChange(SettingsControlAnchorFramePreferenceKey.self) {
+        state.controlFrames = $0
+      }
+      let window = makeWindow(content, width: width)
+      settle(window)
+      XCTAssertEqual(Set(state.anchorFrames.keys), [.privacyMasking])
+      XCTAssertEqual(Set(state.controlFrames.keys), [.privacyMasking])
+      let header = try XCTUnwrap(state.anchorFrames[.privacyMasking])
+      let control = try XCTUnwrap(state.controlFrames[.privacyMasking])
+      XCTAssertGreaterThan(header.width, width - 150)
+      XCTAssertGreaterThan(control.width, width - 150)
+      XCTAssertGreaterThan(control.height, 0)
+      XCTAssertGreaterThanOrEqual(control.minY, header.minY)
+    }
+  }
+
+  func testAppearanceUsesTheExistingMaskingBindingWithoutResettingIt() {
+    for originalValue in [false, true] {
+      var value = originalValue
+      var writes: [Bool] = []
+      let binding = Binding(
+        get: { value },
+        set: {
+          value = $0
+          writes.append($0)
+        }
+      )
+      let view = AppearanceSettingsView(
+        autoRunPreflightBinding: .constant(false),
+        scanRepositoryOnLaunch: .constant(false),
+        masksPrivateContent: binding
+      )
+      XCTAssertEqual(view.masksPrivateContent.wrappedValue, originalValue)
+      XCTAssertTrue(writes.isEmpty)
+      view.masksPrivateContent.wrappedValue = !originalValue
+      XCTAssertEqual(value, !originalValue)
+      XCTAssertEqual(writes, [!originalValue])
+      value = originalValue
+      XCTAssertEqual(view.masksPrivateContent.wrappedValue, originalValue)
+    }
+  }
+
+  func testPaddedFormReportsTypographyViewportInsteadOfKeepingThePreviousPageBottom() throws {
+    let rendered = render(width: 580, placement: .header)
+    let state = rendered.state
+    XCTAssertFalse(try XCTUnwrap(state.scrollPosition).isAtBottom)
+
+    state.target = .editorTypography
+    settle(rendered.window)
+
+    let position = try XCTUnwrap(state.scrollPosition)
+    XCTAssertFalse(position.isAtBottom)
+    XCTAssertGreaterThan(position.visibleOriginY, 0)
+    XCTAssertEqual(
+      SettingsSubsectionVisibilityPolicy.visibleSubsection(
+        in: .editor, anchorFrames: state.anchorFrames, isAtBottom: position.isAtBottom
+      ), .editorTypography
+    )
+
+    state.target = .appearanceDefaults
+    settle(rendered.window)
+    XCTAssertTrue(try XCTUnwrap(state.scrollPosition).isAtBottom)
+    XCTAssertEqual(
+      SettingsSubsectionVisibilityPolicy.visibleSubsection(
+        in: .editor, anchorFrames: state.anchorFrames,
+        isAtBottom: try XCTUnwrap(state.scrollPosition).isAtBottom
+      ), .appearanceDefaults
+    )
+
+    state.target = .editorTypography
+    settle(rendered.window)
+    XCTAssertFalse(try XCTUnwrap(state.scrollPosition).isAtBottom)
+  }
+
+  func testPaddedFormScrollObservationsStayInTheirOwnWindow() throws {
+    let first = render(width: 580, placement: .header)
+    let second = render(width: 580, placement: .header)
+    let secondPosition = try XCTUnwrap(second.state.scrollPosition)
+    first.state.target = .appearanceDefaults
+    settle(first.window)
+
+    XCTAssertTrue(try XCTUnwrap(first.state.scrollPosition).isAtBottom)
+    XCTAssertEqual(second.state.scrollPosition, secondPosition)
+    XCTAssertFalse(secondPosition.isAtBottom)
   }
 
   private func assertMatchingContentFrames(
@@ -72,36 +172,42 @@ final class SettingsSubsectionAnchorLayoutTests: XCTestCase {
     for subsection in SettingsSubsection.sections(for: .editor) {
       let anchor = try XCTUnwrap(state.anchorFrames[subsection], file: file, line: line)
       let content = try XCTUnwrap(state.contentFrames[subsection], file: file, line: line)
+      XCTAssertGreaterThan(content.width, 0, file: file, line: line)
       XCTAssertEqual(anchor.minY, content.minY, accuracy: 1, file: file, line: line)
       XCTAssertEqual(anchor.minX, content.minX, accuracy: 1, file: file, line: line)
       XCTAssertEqual(anchor.width, content.width, accuracy: 1, file: file, line: line)
-      XCTAssertGreaterThan(anchor.width, 300, file: file, line: line)
       XCTAssertEqual(anchor.height, 0, file: file, line: line)
     }
-    let originalTarget = try XCTUnwrap(state.anchorFrames[.editorAssistance]).minY
-    XCTAssertGreaterThan(originalTarget, 300, file: file, line: line)
-    state.target = .editorAssistance
+    // The first two sections put the target below the viewport even when
+    // the system renders grouped Form rows more compactly.
+    let target = SettingsSubsection.editorAutomation
+    let viewport = try XCTUnwrap(rendered.window.contentView, file: file, line: line).bounds
+    let originalTarget = try XCTUnwrap(state.anchorFrames[target], file: file, line: line)
+    XCTAssertGreaterThan(originalTarget.minY, viewport.maxY, file: file, line: line)
+    state.target = target
     settle(rendered.window)
-    let scrolledTarget = try XCTUnwrap(state.anchorFrames[.editorAssistance])
+    let scrolledTarget = try XCTUnwrap(state.anchorFrames[target], file: file, line: line)
     XCTAssertEqual(
       scrolledTarget.minY, WorkbenchSpacing.content, accuracy: 1, file: file, line: line
     )
     XCTAssertLessThan(
-      try XCTUnwrap(state.anchorFrames[.editorPreview]).minY, 0,
+      try XCTUnwrap(state.anchorFrames[.editorTypography]).minY, 0,
       file: file, line: line
     )
     XCTAssertEqual(
       SettingsSubsectionVisibilityPolicy.visibleSubsection(
         in: .editor, anchorFrames: state.anchorFrames
       ),
-      .editorAssistance, file: file, line: line
+      target, file: file, line: line
     )
-    let highlight = SettingsSearchHighlight(subsection: .editorAssistance)
-    let frame = highlight.visibleFrame(
-      anchorFrames: state.anchorFrames,
-      viewport: CGRect(x: 0, y: 0, width: rendered.window.frame.width, height: 300)
+    let highlight = SettingsSearchHighlight(subsection: target)
+    let frame = try XCTUnwrap(
+      highlight.visibleFrame(anchorFrames: state.anchorFrames, viewport: viewport),
+      file: file, line: line
     )
-    XCTAssertGreaterThan(try XCTUnwrap(frame).width, 300, file: file, line: line)
+    let content = try XCTUnwrap(state.contentFrames[target], file: file, line: line)
+    XCTAssertEqual(frame.minX, content.minX, accuracy: 1, file: file, line: line)
+    XCTAssertEqual(frame.width, content.width, accuracy: 1, file: file, line: line)
   }
 
   private func render(
@@ -143,6 +249,8 @@ private final class AnchorLayoutState: ObservableObject {
   @Published var target: SettingsSubsection?
   var anchorFrames: [SettingsSubsection: CGRect] = [:]
   var contentFrames: [SettingsSubsection: CGRect] = [:]
+  var controlFrames: [SettingsControl: CGRect] = [:]
+  var scrollPosition: SettingsDetailScrollPosition?
 }
 
 private struct AnchorContentFrameKey: PreferenceKey {
@@ -186,6 +294,7 @@ private struct AnchorLayoutFixture: View {
         state.anchorFrames = $0
       }
       .onPreferenceChange(AnchorContentFrameKey.self) { state.contentFrames = $0 }
+      .onSettingsDetailScroll { state.scrollPosition = $0 }
       .onChange(of: state.target) { _, target in
         if let target { proxy.scrollTo(target.id, anchor: .top) }
       }

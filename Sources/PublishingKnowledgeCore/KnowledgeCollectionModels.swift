@@ -153,7 +153,8 @@ public enum KnowledgeSmartCollectionRule: Codable, Hashable, Sendable {
   }
 }
 
-public enum KnowledgeSmartCollectionMatchMode: String, Codable, CaseIterable, Identifiable, Sendable {
+public enum KnowledgeSmartCollectionMatchMode: String, Codable, CaseIterable, Identifiable, Sendable
+{
   case all
   case any
 
@@ -263,7 +264,9 @@ public struct KnowledgeDocumentSort: Hashable, Sendable {
     }
   }
 
-  private func primaryComparison(_ lhs: KnowledgeDocument, _ rhs: KnowledgeDocument) -> ComparisonResult {
+  private func primaryComparison(_ lhs: KnowledgeDocument, _ rhs: KnowledgeDocument)
+    -> ComparisonResult
+  {
     switch field {
     case .title:
       return lhs.title.localizedStandardCompare(rhs.title)

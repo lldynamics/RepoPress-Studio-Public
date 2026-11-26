@@ -291,6 +291,30 @@ public final class WorkbenchLocalSitePreviewFeatureFacade: ObservableObject {
     return store.publishingStore.startLocalSitePreview()
   }
 
+  /// A page editor belongs to the repository it opened, even if another window changes sites.
+  public func startSitePagePreview(profileID: UUID, root: URL, includeDrafts: Bool)
+    -> LocalSitePreviewStartDisposition
+  {
+    let profile = store.activeProfile
+    let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+    guard profile.id == profileID,
+      profile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath().path == rootPath
+    else { return .failed(CoreL10n.text("本地预览计划不属于当前站点，请重新检查后再启动。")) }
+    store.publishingStore.refreshLocalSitePreviewPlan(
+      for: profile, repositoryReport: store.repositoryReport(for: profile)
+    )
+    guard let plan, plan.siteKind == .jinfang, plan.executionIdentity?.profileID == profileID,
+      plan.executionIdentity?.canonicalRootPath == rootPath
+    else { return .failed(CoreL10n.text("本地预览依赖检查未通过。")) }
+    if includeDrafts && !plan.includesDrafts,
+      let disposition = setJinfangPreviewIncludesDrafts(true)
+    {
+      return disposition
+    }
+    if runtimeStatus.isRunning { return .started }
+    return store.publishingStore.startLocalSitePreview()
+  }
+
   public func authorizeAndStart(
     _ request: LocalSitePreviewAuthorizationRequest
   ) -> LocalSitePreviewStartDisposition {
@@ -308,6 +332,16 @@ public final class WorkbenchLocalSitePreviewFeatureFacade: ObservableObject {
   @discardableResult
   public func reload() -> LocalSitePreviewStartDisposition? {
     store.publishingStore.reloadLocalSitePreview()
+  }
+
+  @discardableResult
+  public func setJinfangPreviewIncludesDrafts(_ includeDrafts: Bool)
+    -> LocalSitePreviewStartDisposition?
+  {
+    store.publishingStore.setJinfangPreviewIncludesDrafts(
+      includeDrafts, profile: store.activeProfile,
+      repositoryReport: store.repositoryReport(for: store.activeProfile)
+    )
   }
 
   public func verifyReachability() async {
@@ -408,6 +442,7 @@ public final class WorkbenchReleaseHistoryObservationFacade: ObservableObject {
     observe(store.publishingStore.publishSession.$publishActionFeedback)
     observe(store.repositoryStore.$isRemoteRepositoryPublishing)
     observe(store.repositoryStore.$localRepositoryReleaseHistory)
+    observe(store.repositoryStore.$remotePublicationEvidence)
     observe(store.deploymentStore.$deploymentStatusSnapshots)
     observe(store.deploymentStore.$articleTrackingClock)
     observe(store.deploymentStore.$deploymentStatusHistory)

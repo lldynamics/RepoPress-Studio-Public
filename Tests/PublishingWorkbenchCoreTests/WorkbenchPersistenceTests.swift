@@ -1,4 +1,6 @@
+import Combine
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -52,7 +54,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: url),
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: snapshot)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     XCTAssertEqual(store.selectedDraft?.title, "后台预加载的工作台")
@@ -125,7 +128,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
       )
     )
 
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     XCTAssertEqual(store.deploymentStatusSnapshots[releaseRecordID]?.title, "Newer")
     XCTAssertEqual(store.seoSocialPreviewSnapshots[draft.id]?.signature, "newer")
@@ -215,7 +220,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let store = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     XCTAssertEqual(
@@ -249,7 +255,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let reloaded = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertEqual(reloaded.drafts.map(\.id), initialIDs)
   }
@@ -357,7 +364,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let store = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     XCTAssertEqual(Set(store.drafts.compactMap(\.softwareGuideID)).count, 6)
@@ -412,7 +420,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let store = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let guideIDs = Set(store.drafts.compactMap(\.softwareGuideID))
 
@@ -445,7 +454,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let store = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     XCTAssertEqual(Set(store.drafts.compactMap(\.softwareGuideID)).count, 6)
@@ -470,7 +480,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let reopenedAfterUserRemoval = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertEqual(reopenedAfterUserRemoval.drafts.count, 1)
     XCTAssertEqual(reopenedAfterUserRemoval.selectedDraft?.title, "未命名文章")
@@ -480,7 +491,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
   func testInstallingSoftwareGuidesIsIdempotentAndPreservesExistingDraft() async throws {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let originalDraftID = store.drafts[0].id
 
     XCTAssertEqual(store.installSoftwareGuides(), 6)
@@ -519,7 +532,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     )
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.drafts.count, 7)
     XCTAssertEqual(Set(reloaded.drafts.compactMap(\.softwareGuideID)).count, 6)
   }
@@ -528,7 +543,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
   {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var userDraft = store.drafts[0]
     userDraft.title = "User-owned article"
     userDraft.slug = "personal-site-publisher-getting-started"
@@ -562,7 +579,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
         releaseRecords: []
       )
     )
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     XCTAssertEqual(store.installSoftwareGuides(), 5)
     await store.waitForPendingSave()
@@ -608,7 +627,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     XCTAssertEqual(migrated.releaseRecords.first?.title, "Release 0")
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.setReleaseRecords(records)
     XCTAssertEqual(store.releaseRecords.count, ReleaseRecord.maximumRetainedRecords)
   }
@@ -718,7 +739,8 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     let store = WorkbenchStore(
       persistence: persistence,
-      freshWorkspaceSeedPolicy: .softwareGuides
+      freshWorkspaceSeedPolicy: .softwareGuides, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertEqual(store.drafts.count, 1)
     XCTAssertEqual(store.selectedDraft?.title, "Only backup copy")
@@ -737,7 +759,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     try primaryData.write(to: url, options: .atomic)
     try backupData.write(to: persistence.lastKnownGoodURL, options: .atomic)
 
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(store.isPersistenceRecoveryWriteProtected)
     XCTAssertNotNil(store.persistenceRecoveryMessage)
 
@@ -768,7 +792,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     try primaryData.write(to: url, options: .atomic)
     try backupData.write(to: persistence.lastKnownGoodURL, options: .atomic)
 
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let archiveURL = try XCTUnwrap(store.resetPersistenceAfterUnrecoverableSnapshot())
     await store.waitForPendingSave()
 
@@ -952,7 +978,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     try "blocking file".write(to: blockingURL, atomically: true, encoding: .utf8)
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
-        fileURL: blockingURL.appendingPathComponent("workbench.json")))
+        fileURL: blockingURL.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
 
     store.save()
     await store.waitForPendingSave()
@@ -996,7 +1024,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
   func testDraftEditsAutosaveAfterDebounceAndClearDirtyState() async throws {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var firstEdit = try XCTUnwrap(store.selectedDraft)
     firstEdit.title = "First edit"
     store.updateDraft(firstEdit)
@@ -1009,7 +1039,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
 
     XCTAssertFalse(store.hasUnsavedChanges)
     XCTAssertEqual(store.lastSaveStatus, "已保存")
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.selectedDraft?.title, "Final debounced edit")
   }
 
@@ -1112,13 +1144,180 @@ final class WorkbenchPersistenceTests: XCTestCase {
     XCTAssertEqual(try persistence.load()?.drafts.first?.title, "Latest snapshot wins")
   }
 
+  func testImmediateSaveBurstPreparesOnlyActiveAndLatestSnapshots() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let observations = OSAllocatedUnfairLock(
+      initialState: (titles: [String](), active: 0, maximum: 0, timedOut: false))
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      prepareBackgroundSave: { persistence, snapshot in
+        let title = snapshot.drafts.first?.title ?? ""
+        observations.withLock {
+          $0.titles.append(title)
+          $0.active += 1
+          $0.maximum = max($0.maximum, $0.active)
+        }
+        defer { observations.withLock { $0.active -= 1 } }
+        if title == "active" {
+          started.signal()
+          let timedOut = release.wait(timeout: .now() + 5) != .success
+          observations.withLock { $0.timedOut = timedOut }
+        }
+        return try persistence.prepareSave(snapshot, reclaimUnreferencedAttachments: false)
+      })
+    var snapshot = makeSnapshot()
+    snapshot.drafts[0].title = "active"
+    store.saveImmediately(snapshot: snapshot)
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    for title in ["obsolete one", "obsolete two", "latest"] {
+      snapshot.drafts[0].title = title
+      store.saveImmediately(snapshot: snapshot)
+    }
+
+    release.signal()
+    await store.waitForCurrentBackgroundSave()
+
+    let result = observations.withLock { $0 }
+    XCTAssertEqual(result.titles, ["active", "latest"])
+    XCTAssertEqual(result.maximum, 1)
+    XCTAssertFalse(result.timedOut)
+    XCTAssertFalse(store.hasUnsavedChanges)
+    XCTAssertEqual(try persistence.loadPrimarySnapshot().drafts.first?.title, "latest")
+  }
+
+  func testReplacedQueuedCheckpointReturnsSupersededBeforeActivePreparationFinishes() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let source = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let input = persistence.snapshotInput(from: source)
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let observations = OSAllocatedUnfairLock(initialState: (count: 0, timedOut: false))
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      prepareBackgroundSave: { persistence, snapshot in
+        let isFirst = observations.withLock {
+          $0.count += 1
+          return $0.count == 1
+        }
+        if isFirst {
+          started.signal()
+          let timedOut = release.wait(timeout: .now() + 5) != .success
+          observations.withLock { $0.timedOut = timedOut }
+        }
+        return try persistence.prepareSave(snapshot, reclaimUnreferencedAttachments: false)
+      })
+    store.saveImmediately(snapshot: makeSnapshot())
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    let enqueued = expectation(description: "Checkpoint entered pending slot")
+    let observation = store.$status.dropFirst().filter { $0 == "正在后台保存…" }.prefix(1)
+      .sink { _ in enqueued.fulfill() }
+    defer { observation.cancel() }
+    let checkpoint = Task { await store.checkpointInBackground(input: input) }
+    await fulfillment(of: [enqueued], timeout: 2)
+    var latest = makeSnapshot()
+    latest.drafts[0].title = "replacement checkpoint"
+    store.saveImmediately(snapshot: latest)
+
+    let outcome = await checkpoint.value
+    XCTAssertEqual(outcome, .superseded)
+    XCTAssertEqual(observations.withLock { $0.count }, 1)
+    XCTAssertFalse(observations.withLock { $0.timedOut })
+    release.signal()
+    await store.waitForCurrentBackgroundSave()
+    XCTAssertEqual(
+      try persistence.loadPrimarySnapshot().drafts.first?.title, "replacement checkpoint")
+  }
+
+  func testRecoveryProtectionDiscardsQueuedSnapshotBeforeItIsPrepared() async throws {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let observations = OSAllocatedUnfairLock(initialState: (count: 0, timedOut: false))
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      prepareBackgroundSave: { persistence, snapshot in
+        observations.withLock { $0.count += 1 }
+        started.signal()
+        let timedOut = release.wait(timeout: .now() + 5) != .success
+        observations.withLock { $0.timedOut = timedOut }
+        return try persistence.prepareSave(snapshot, reclaimUnreferencedAttachments: false)
+      })
+    store.saveImmediately(snapshot: makeSnapshot())
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    store.saveImmediately(snapshot: makeSnapshot())
+    store.protectWritesForUnrecoverableSnapshot(message: "fixture recovery protection")
+    release.signal()
+    await store.waitForCurrentBackgroundSave()
+
+    XCTAssertEqual(observations.withLock { $0.count }, 1)
+    XCTAssertFalse(observations.withLock { $0.timedOut })
+    XCTAssertTrue(store.isRecoveryWriteProtected)
+    XCTAssertTrue(store.hasUnsavedChanges)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  func testSynchronousFlushDiscardsPendingSaveAndCannotBeOverwrittenByActivePreparation()
+    async throws
+  {
+    let url = temporaryPersistenceURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let persistence = WorkbenchPersistence(fileURL: url)
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let observations = OSAllocatedUnfairLock(initialState: (count: 0, timedOut: false))
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      prepareBackgroundSave: { persistence, snapshot in
+        observations.withLock { $0.count += 1 }
+        started.signal()
+        let timedOut = release.wait(timeout: .now() + 5) != .success
+        observations.withLock { $0.timedOut = timedOut }
+        return try persistence.prepareSave(snapshot, reclaimUnreferencedAttachments: false)
+      })
+    store.saveImmediately(snapshot: makeSnapshot())
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    store.saveImmediately(snapshot: makeSnapshot())
+    var finalSnapshot = makeSnapshot()
+    finalSnapshot.drafts[0].title = "final exit checkpoint"
+
+    XCTAssertTrue(store.flush(snapshot: finalSnapshot))
+    release.signal()
+    await store.waitForCurrentBackgroundSave()
+
+    XCTAssertEqual(observations.withLock { $0.count }, 1)
+    XCTAssertFalse(observations.withLock { $0.timedOut })
+    XCTAssertFalse(store.hasUnsavedChanges)
+    XCTAssertNil(store.lastSaveError)
+    XCTAssertEqual(
+      try persistence.loadPrimarySnapshot().drafts.first?.title, "final exit checkpoint")
+  }
+
   func testAutosaveNormalizesFrozenInputOffMainActor() async throws {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     let persistence = WorkbenchPersistence(fileURL: url)
     let sourceStore = WorkbenchStore(
       persistence: persistence,
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let frozenInput = persistence.snapshotInput(from: sourceStore)
     let preparationProbe = PersistencePreparationProbe()
@@ -1141,7 +1340,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
   func testFlushPendingChangesWritesImmediatelyBeforeExit() throws {
     let url = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var edited = try XCTUnwrap(store.selectedDraft)
     edited.bodyMarkdown = "# Flush before exit"
     store.updateDraft(edited)
@@ -1149,7 +1350,9 @@ final class WorkbenchPersistenceTests: XCTestCase {
     XCTAssertTrue(store.hasUnsavedChanges)
     XCTAssertTrue(store.flushPendingChanges())
     XCTAssertFalse(store.hasUnsavedChanges)
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.selectedDraft?.bodyMarkdown, "# Flush before exit")
   }
 
@@ -1200,19 +1403,20 @@ final class WorkbenchPersistenceTests: XCTestCase {
   }
 }
 
-private final class ControlledPersistenceCommit: @unchecked Sendable {
+private final class ControlledPersistenceCommit: Sendable {
+  private struct State: Sendable {
+    var commitCount = 0
+    var didRunOnMainThread = false
+  }
+
   let commitStarted = DispatchSemaphore(value: 0)
   let firstCommitStartedForProbe = DispatchSemaphore(value: 0)
 
   private let allowCommit = DispatchSemaphore(value: 0)
-  private let lock = NSLock()
-  private var commitCount = 0
-  private var didRunOnMainThread = false
+  private let state = OSAllocatedUnfairLock(initialState: State())
 
   var commitRanOnMainThread: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return didRunOnMainThread
+    state.withLock { $0.didRunOnMainThread }
   }
 
   func allowNextCommit() {
@@ -1223,11 +1427,11 @@ private final class ControlledPersistenceCommit: @unchecked Sendable {
     _ preparedSave: WorkbenchPreparedPersistenceSave,
     persistence: WorkbenchPersistence
   ) throws -> WorkbenchPersistenceSaveResult {
-    lock.lock()
-    commitCount += 1
-    let isFirstCommit = commitCount == 1
-    didRunOnMainThread = didRunOnMainThread || Thread.isMainThread
-    lock.unlock()
+    let isFirstCommit = state.withLock { current -> Bool in
+      current.commitCount += 1
+      current.didRunOnMainThread = current.didRunOnMainThread || Thread.isMainThread
+      return current.commitCount == 1
+    }
 
     commitStarted.signal()
     if isFirstCommit {
@@ -1238,27 +1442,157 @@ private final class ControlledPersistenceCommit: @unchecked Sendable {
   }
 }
 
-private final class PersistencePreparationProbe: @unchecked Sendable {
-  private let lock = NSLock()
-  private var didRunValue = false
-  private var ranOnMainThreadValue = false
+private final class PersistencePreparationProbe: Sendable {
+  private struct State: Sendable {
+    var didRun = false
+    var ranOnMainThread = false
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
 
   var didRun: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return didRunValue
+    state.withLock { $0.didRun }
   }
 
   var ranOnMainThread: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return ranOnMainThreadValue
+    state.withLock { $0.ranOnMainThread }
   }
 
   func record() {
-    lock.lock()
-    didRunValue = true
-    ranOnMainThreadValue = Thread.isMainThread
-    lock.unlock()
+    state.withLock { current in
+      current.didRun = true
+      current.ranOnMainThread = Thread.isMainThread
+    }
+  }
+}
+
+@MainActor
+final class WorkbenchAsyncCheckpointTests: XCTestCase {
+  func testExplicitCheckpointSuspendsWhileDiskCommitRunsOffMainThread() async throws {
+    let (root, persistence, input) = makeInput()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let observations = OSAllocatedUnfairLock(initialState: (mainThread: false, timedOut: false))
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      commitBackgroundSave: { persistence, prepared in
+        observations.withLock { $0.mainThread = Thread.isMainThread }
+        started.signal()
+        let timedOut = release.wait(timeout: .now() + 5) != .success
+        observations.withLock { $0.timedOut = timedOut }
+        return try persistence.commit(prepared)
+      })
+
+    let task = Task { await store.flushInBackground(input: input) }
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    XCTAssertTrue(store.hasUnsavedChanges)
+    XCTAssertEqual(store.status, "正在后台保存…")
+    release.signal()
+    let saved = await task.value
+
+    XCTAssertTrue(saved)
+    XCTAssertFalse(observations.withLock { $0.mainThread })
+    XCTAssertFalse(observations.withLock { $0.timedOut })
+    XCTAssertEqual(
+      try persistence.loadPrimarySnapshot(), try normalized(persistence.snapshot(from: input)))
+  }
+
+  func testEditDuringExplicitCheckpointCannotReceiveStaleSuccess() async throws {
+    let (root, persistence, input) = makeInput()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      prepareBackgroundSave: { persistence, snapshot in
+        started.signal()
+        _ = release.wait(timeout: .now() + 5)
+        return try persistence.prepareSave(snapshot)
+      })
+
+    let task = Task { await store.flushInBackground(input: input) }
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    store.markUnsavedChanges()
+    release.signal()
+    let saved = await task.value
+
+    XCTAssertFalse(saved)
+    XCTAssertTrue(store.hasUnsavedChanges)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.fileURL.path))
+    release.signal()
+    let retried = await store.flushInBackground(input: input)
+    XCTAssertTrue(retried)
+    XCTAssertFalse(store.hasUnsavedChanges)
+  }
+
+  func testCancelledCheckpointDoesNotReportSuccessOrLoseCommittedData() async throws {
+    let (root, persistence, input) = makeInput()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      commitBackgroundSave: { persistence, prepared in
+        started.signal()
+        _ = release.wait(timeout: .now() + 5)
+        return try persistence.commit(prepared)
+      })
+
+    let task = Task { await store.flushInBackground(input: input) }
+    let didStart = await waitForSignal(started)
+    XCTAssertTrue(didStart)
+    task.cancel()
+    release.signal()
+    let saved = await task.value
+
+    XCTAssertFalse(saved)
+    XCTAssertEqual(
+      try persistence.loadPrimarySnapshot(), try normalized(persistence.snapshot(from: input)))
+  }
+
+  func testFailureAndRecoveryProtectionDoNotReportSuccess() async throws {
+    let (root, persistence, input) = makeInput()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchPersistenceStore(
+      persistence: persistence,
+      commitBackgroundSave: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+    let saved = await store.flushInBackground(input: input)
+    XCTAssertFalse(saved)
+    XCTAssertTrue(store.hasUnsavedChanges)
+    XCTAssertNotNil(store.lastSaveError)
+
+    store.protectWritesForUnrecoverableSnapshot(message: "Keep original evidence")
+    let protected = await store.flushInBackground(input: input)
+    XCTAssertFalse(protected)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.fileURL.path))
+  }
+
+  private func makeInput() -> (URL, WorkbenchPersistence, WorkbenchPersistenceSnapshotInput) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "async-checkpoint-\(UUID().uuidString)")
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json"))
+    let source = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    return (root, persistence, persistence.snapshotInput(from: source))
+  }
+
+  private func waitForSignal(_ semaphore: DispatchSemaphore) async -> Bool {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .utility).async {
+        continuation.resume(returning: semaphore.wait(timeout: .now() + 5) == .success)
+      }
+    }
+  }
+
+  private func normalized(_ snapshot: WorkbenchSnapshot) throws -> WorkbenchSnapshot {
+    try JSONDecoder.workbench.decode(
+      WorkbenchSnapshot.self, from: JSONEncoder.workbench.encode(snapshot))
   }
 }

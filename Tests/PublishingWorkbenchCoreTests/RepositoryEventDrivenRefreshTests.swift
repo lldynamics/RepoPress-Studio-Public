@@ -1,5 +1,8 @@
+import Combine
 import Foundation
 import XCTest
+import os
+
 @testable import PublishingWorkbenchCore
 
 final class RepositoryEventDrivenRefreshTests: XCTestCase {
@@ -37,7 +40,7 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
         relativePath: "static/images/post.png",
         allowedPrefixes: ["content", "private"]
       ),
-      .ignore // outside an explicitly scoped content watch
+      .ignore  // outside an explicitly scoped content watch
     )
     XCTAssertEqual(
       RepositoryContentChangeEventDecision.classify(
@@ -143,7 +146,9 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
       )
     }
 
-    let topologyEvents: [RepositoryContentChangeEventFlags] = [.itemCreated, .itemRemoved, .itemRenamed]
+    let topologyEvents: [RepositoryContentChangeEventFlags] = [
+      .itemCreated, .itemRemoved, .itemRenamed,
+    ]
     for flags in topologyEvents {
       XCTAssertEqual(
         RepositoryContentChangeEventDecision.classify(
@@ -231,26 +236,453 @@ final class RepositoryEventDrivenRefreshTests: XCTestCase {
 
     XCTAssertEqual(state.callbackCount, 0)
   }
+
+  func testMonitorDeallocatesWithoutExplicitStopAndStopsStream() async throws {
+    let rootURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("repository-event-deinit-\(UUID().uuidString)", isDirectory: true)
+    let contentURL = rootURL.appendingPathComponent("content", isDirectory: true)
+    try FileManager.default.createDirectory(at: contentURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+
+    let state = LockedRepositoryEventState()
+    weak var weakMonitor: RepositoryContentChangeMonitor?
+    do {
+      let monitor = RepositoryContentChangeMonitor(debounceInterval: 0.4) { paths in
+        state.record(paths)
+      }
+      weakMonitor = monitor
+      monitor.reconfigure(repositoryRootPath: rootURL.path, watchedPath: contentURL.path)
+      try await Task.sleep(for: .milliseconds(300))
+      XCTAssertNotNil(weakMonitor)
+    }
+
+    // Drain any already-enqueued serial queue block without retaining monitor.
+    try await Task.sleep(for: .milliseconds(200))
+    XCTAssertNil(weakMonitor)
+
+    try Data("# after-deinit".utf8).write(to: contentURL.appendingPathComponent("after.md"))
+    try await Task.sleep(for: .milliseconds(600))
+    XCTAssertEqual(state.callbackCount, 0)
+  }
 }
 
-private final class LockedRepositoryEventState: @unchecked Sendable {
-  private let lock = NSLock()
-  private(set) var callbackCount = 0
-  private(set) var paths: [String] = []
-  private(set) var receivedFullScan = false
+private final class LockedRepositoryEventState: Sendable {
+  private struct State: Sendable {
+    var callbackCount = 0
+    var paths: [String] = []
+    var receivedFullScan = false
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var callbackCount: Int { state.withLock { $0.callbackCount } }
+  var paths: [String] { state.withLock { $0.paths } }
+  var receivedFullScan: Bool { state.withLock { $0.receivedFullScan } }
 
   @discardableResult
   func record(_ changedPaths: [String]?) -> Bool {
-    lock.lock()
-    callbackCount += 1
-    if let changedPaths {
-      paths = changedPaths.sorted()
-    } else {
-      paths = []
-      receivedFullScan = true
+    state.withLock { current in
+      current.callbackCount += 1
+      if let changedPaths {
+        current.paths = changedPaths.sorted()
+      } else {
+        current.paths = []
+        current.receivedFullScan = true
+      }
+      return current.callbackCount == 1
     }
-    let isFirstCallback = callbackCount == 1
-    lock.unlock()
-    return isFirstCallback
   }
 }
+
+#if DEBUG
+  @MainActor
+  final class RepositoryWritingPreparationCoordinationTests: XCTestCase {
+    func testProfileCommitLetsWritingPreparationFinishBeforeAutomaticDiscovery() async throws {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: fixture.store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+
+      let automaticImport = AutomaticImportGate()
+      fixture.store.repositoryStore.remoteFileSnapshotTestHook = {
+        await automaticImport.waitForCancellationOnFirstCall()
+      }
+
+      XCTAssertTrue(fixture.store.commitActiveProfileSynchronously(fixture.profile))
+      await fulfillment(of: [automaticImport.entered], timeout: 5)
+
+      let result = await fixture.store.prepareRepositoryForWriting(expectedProfile: fixture.profile)
+      await automaticImport.release()
+
+      XCTAssertEqual(result.outcome, .succeeded)
+      XCTAssertEqual(result.summary.insertedCount, 1)
+      XCTAssertTrue(fixture.store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+    }
+
+    func testFinalLeaseResumesFullDiscoveryForDeferredPathsAndFullEvent() async throws {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      store.updateActiveProfile(fixture.profile)
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+
+      let first = coordinator.pauseAutomaticDiscoveryForWriting()
+      let second = coordinator.pauseAutomaticDiscoveryForWriting()
+      coordinator.handleFileChange(paths: [fixture.articlePath])
+      coordinator.handleFileChange(paths: nil)
+      let secondArticlePath = "content/posts/after.md"
+      let root = try XCTUnwrap(fixture.profile.localRepositoryRootURL)
+      try writeArticle("after", to: root.appendingPathComponent(secondArticlePath))
+      coordinator.handleFileChange(paths: [secondArticlePath])
+
+      coordinator.resumeAutomaticDiscoveryAfterWriting(first)
+      await coordinator.waitForAutomaticDiscoveryTasks()
+      XCTAssertFalse(store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+      coordinator.resumeAutomaticDiscoveryAfterWriting(second)
+      await coordinator.waitForAutomaticDiscoveryTasks()
+      XCTAssertTrue(store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+      XCTAssertTrue(store.drafts.contains { $0.repositoryPath == secondArticlePath })
+    }
+
+    func testCancelledWritingPreparationResumesDiscoveryForTheNewSite() async throws {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      let newSiteID = store.createProfile(named: "Second site").id
+      let secondRoot = fixture.directory.appendingPathComponent("second", isDirectory: true)
+      let secondPath = "content/posts/second.md"
+      let secondArticle = secondRoot.appendingPathComponent(secondPath)
+      try FileManager.default.createDirectory(
+        at: secondArticle.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try writeArticle("second", to: secondArticle)
+      store.updateActiveProfile {
+        $0.rememberLocalRepositoryRoot(secondRoot)
+        $0.contentRoot = "content"
+        $0.markdownPathPattern = "content/posts/{slug}.md"
+      }
+      store.selectProfile(fixture.profile.id)
+      store.updateActiveProfile(fixture.profile)
+
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+
+      let preparationGate = WritingPreparationGate(
+        description: "The foreground scan captured the initial site")
+      var scanCount = 0
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = {
+        scanCount += 1
+        if scanCount == 1 { await preparationGate.waitForRelease() }
+      }
+      let discovered = expectation(description: "Automatic discovery imported the new site")
+      let subscription = store.publishingStore.documents.$drafts.sink { drafts in
+        if drafts.contains(where: {
+          $0.siteProfileID == newSiteID && $0.repositoryPath == secondPath
+        }) {
+          discovered.fulfill()
+        }
+      }
+      defer { subscription.cancel() }
+
+      let preparation = Task {
+        await store.prepareRepositoryForWriting(expectedProfile: fixture.profile)
+      }
+      await fulfillment(of: [preparationGate.entered], timeout: 5)
+      store.selectProfile(newSiteID)
+      coordinator.handleFileChange(paths: [secondPath])
+      preparation.cancel()
+      preparationGate.release()
+      let result = await preparation.value
+      await fulfillment(of: [discovered], timeout: 5)
+
+      XCTAssertEqual(result.outcome, .cancelled)
+      XCTAssertFalse(store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+      XCTAssertTrue(
+        store.drafts.contains { $0.siteProfileID == newSiteID && $0.repositoryPath == secondPath })
+    }
+
+    func testSiteSwitchDrainsCancelledDiscoveryBeforeDiscoveringNewSite() async throws {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      let newSiteID = store.createProfile(named: "Second site").id
+      let secondRoot = fixture.directory.appendingPathComponent("second", isDirectory: true)
+      let secondPath = "content/posts/second.md"
+      let secondArticle = secondRoot.appendingPathComponent(secondPath)
+      try FileManager.default.createDirectory(
+        at: secondArticle.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try writeArticle("second", to: secondArticle)
+      store.updateActiveProfile {
+        $0.rememberLocalRepositoryRoot(secondRoot)
+        $0.contentRoot = "content"
+        $0.markdownPathPattern = "content/posts/{slug}.md"
+      }
+      store.selectProfile(fixture.profile.id)
+      store.updateActiveProfile(fixture.profile)
+
+      let firstDiscovery = AutomaticImportGate(releaseOnCancellation: false)
+      store.repositoryStore.remoteFileSnapshotTestHook = {
+        await firstDiscovery.waitForCancellationOnFirstCall()
+      }
+      let earlyScan = expectation(description: "No new-site scan while old discovery is draining")
+      earlyScan.isInverted = true
+      var firstDiscoveryReleased = false
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = {
+        if store.activeProfileID == newSiteID, !firstDiscoveryReleased {
+          earlyScan.fulfill()
+        }
+      }
+
+      let discovered = expectation(description: "Automatic discovery imports the selected site")
+      discovered.assertForOverFulfill = false
+      let subscription = store.publishingStore.documents.$drafts.sink { drafts in
+        if drafts.contains(where: {
+          $0.siteProfileID == newSiteID && $0.repositoryPath == secondPath
+        }) {
+          discovered.fulfill()
+        }
+      }
+      defer { subscription.cancel() }
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+      coordinator.requestImport()
+
+      await fulfillment(of: [firstDiscovery.entered], timeout: 5)
+      store.selectProfile(newSiteID)
+      await fulfillment(of: [firstDiscovery.cancelled], timeout: 5)
+      await fulfillment(of: [earlyScan], timeout: 1)
+      firstDiscoveryReleased = true
+      await firstDiscovery.release()
+      await fulfillment(of: [discovered], timeout: 5)
+
+      XCTAssertFalse(store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+      XCTAssertTrue(
+        store.drafts.contains { $0.siteProfileID == newSiteID && $0.repositoryPath == secondPath })
+    }
+
+    func testRememberRepositoryRootImportsWithActiveMonitorAndAutomaticImportDisabled() async throws
+    {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      let root = try XCTUnwrap(fixture.profile.localRepositoryRootURL)
+      store.updateActiveProfile {
+        $0.contentRoot = fixture.profile.contentRoot
+        $0.markdownPathPattern = fixture.profile.markdownPathPattern
+        $0.resolvedAutomaticallyImportsNewRepositoryArticles = false
+      }
+
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+
+      let manual = WritingPreparationGate(description: "Manual root selection started scanning")
+      let earlyScan = expectation(description: "Monitor does not displace the manual scan")
+      earlyScan.isInverted = true
+      var scanCount = 0
+      var manualScanReleased = false
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = {
+        scanCount += 1
+        if scanCount == 1 {
+          await manual.waitForRelease()
+        } else if !manualScanReleased {
+          earlyScan.fulfill()
+        }
+      }
+      let request = Task {
+        await store.rememberRepositoryRootAsync(root)
+      }
+
+      await fulfillment(of: [manual.entered], timeout: 5)
+      await fulfillment(of: [earlyScan], timeout: 1)
+      manualScanReleased = true
+      manual.release()
+      await request.value
+      await coordinator.waitForAutomaticDiscoveryTasks()
+
+      XCTAssertEqual(store.activeProfile.localRepositoryRootURL, root)
+      XCTAssertTrue(
+        store.drafts.contains {
+          $0.siteProfileID == fixture.profile.id && $0.repositoryPath == fixture.articlePath
+        })
+    }
+
+    func testRememberRepositoryRootDoesNotRetargetWhenSiteChangesWhileDiscoveryDrains() async throws
+    {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      let otherSite = store.createProfile(named: "Other site")
+      store.selectProfile(fixture.profile.id)
+      store.updateActiveProfile(fixture.profile)
+      let newRoot = fixture.directory.appendingPathComponent("new", isDirectory: true)
+      let newPath = "content/posts/new.md"
+      let article = newRoot.appendingPathComponent(newPath)
+      try FileManager.default.createDirectory(
+        at: article.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try writeArticle("new", to: article)
+
+      let automatic = AutomaticImportGate(releaseOnCancellation: false)
+      store.repositoryStore.remoteFileSnapshotTestHook = {
+        await automatic.waitForCancellationOnFirstCall()
+      }
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+      coordinator.requestImport()
+      await fulfillment(of: [automatic.entered], timeout: 5)
+
+      await store.waitForPendingSave()
+      let saved = expectation(description: "The manual scan returned and saved the new root")
+      let subscription = store.persistenceStore.$successfulSaveSequence
+        .dropFirst()
+        .first()
+        .sink { _ in saved.fulfill() }
+      defer { subscription.cancel() }
+      var requestReturned = false
+      let request = Task {
+        await store.rememberRepositoryRootAsync(newRoot)
+        requestReturned = true
+      }
+      await fulfillment(of: [automatic.cancelled, saved], timeout: 5)
+      XCTAssertEqual(store.activeProfile.localRepositoryRootURL, newRoot)
+      XCTAssertNotNil(store.repositoryReport(for: store.activeProfile))
+      XCTAssertFalse(requestReturned)
+      store.selectProfile(otherSite.id)
+      await automatic.release()
+      await request.value
+      await coordinator.waitForAutomaticDiscoveryTasks()
+
+      XCTAssertEqual(store.activeProfile.id, otherSite.id)
+      XCTAssertNil(store.activeProfile.localRepositoryRootURL)
+      XCTAssertEqual(
+        store.profiles.first { $0.id == fixture.profile.id }?.localRepositoryRootURL, newRoot)
+      XCTAssertFalse(store.drafts.contains { $0.repositoryPath == newPath })
+    }
+
+    func testDisplacedMonitorScanCannotContinueIntoAutomaticImport() async throws {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.directory) }
+      let store = fixture.store
+      store.updateActiveProfile(fixture.profile)
+      let coordinator = RepositoryContentChangeMonitorCoordinator.shared(store: store)
+      let client = UUID()
+      coordinator.start(clientID: client)
+      defer { coordinator.stop(clientID: client) }
+
+      let automatic = WritingPreparationGate(
+        description: "Automatic discovery is waiting to publish its report")
+      var scans = 0
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = {
+        scans += 1
+        if scans == 1 { await automatic.waitForRelease() }
+      }
+      coordinator.requestImport()
+      await fulfillment(of: [automatic.entered], timeout: 5)
+      await store.refreshRepositoryReportAsync()
+      automatic.release()
+      await coordinator.waitForAutomaticDiscoveryTasks()
+
+      XCTAssertNotNil(store.repositoryReport(for: fixture.profile))
+      XCTAssertFalse(store.drafts.contains { $0.repositoryPath == fixture.articlePath })
+    }
+
+    private func writeArticle(_ slug: String, to url: URL) throws {
+      try "+++\ntitle = \"Article \(slug)\"\nslug = \"\(slug)\"\n+++\n\nBody.\n".write(
+        to: url, atomically: true, encoding: .utf8
+      )
+    }
+
+    private func makeFixture() throws -> (
+      directory: URL, store: WorkbenchStore, profile: SiteProfile, articlePath: String
+    ) {
+      let directory = try TestWorkbenchFactory.temporaryDirectoryURL(
+        prefix: "RepositoryWritingPreparation")
+      let root = directory.appendingPathComponent("site", isDirectory: true)
+      let articlePath = "content/posts/first.md"
+      let article = root.appendingPathComponent(articlePath)
+      try FileManager.default.createDirectory(
+        at: article.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try "+++\ntitle = \"First article\"\nslug = \"first\"\n+++\n\nBody.\n".write(
+        to: article, atomically: true, encoding: .utf8)
+      let store = WorkbenchStore(
+        persistence: WorkbenchPersistence(
+          fileURL: directory.appendingPathComponent("workbench.json")),
+        keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+        deploymentTokenStore: .inMemoryDeployment()
+      )
+      var profile = store.activeProfile
+      profile.rememberLocalRepositoryRoot(root)
+      profile.contentRoot = "content"
+      profile.markdownPathPattern = "content/posts/{slug}.md"
+      return (directory, store, profile, articlePath)
+    }
+  }
+
+  @MainActor
+  private final class WritingPreparationGate {
+    let entered: XCTestExpectation
+    private var isReleased = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(description: String) { entered = XCTestExpectation(description: description) }
+
+    func waitForRelease() async {
+      entered.fulfill()
+      guard !isReleased else { return }
+      await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+      isReleased = true
+      continuation?.resume()
+      continuation = nil
+    }
+  }
+
+  private actor AutomaticImportGate {
+    nonisolated let entered = XCTestExpectation(
+      description: "Automatic discovery started importing")
+    nonisolated let cancelled = XCTestExpectation(
+      description: "Automatic discovery requested cancellation")
+    private let releaseOnCancellation: Bool
+    private var didEnter = false
+    private var isReleased = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(releaseOnCancellation: Bool = true) {
+      self.releaseOnCancellation = releaseOnCancellation
+    }
+
+    func waitForCancellationOnFirstCall() async {
+      guard !didEnter else { return }
+      didEnter = true
+      entered.fulfill()
+      await withTaskCancellationHandler {
+        guard !isReleased else { return }
+        await withCheckedContinuation { continuation = $0 }
+      } onCancel: {
+        self.cancelled.fulfill()
+        if self.releaseOnCancellation {
+          Task { await self.release() }
+        }
+      }
+    }
+
+    func release() {
+      isReleased = true
+      continuation?.resume()
+      continuation = nil
+    }
+  }
+#endif

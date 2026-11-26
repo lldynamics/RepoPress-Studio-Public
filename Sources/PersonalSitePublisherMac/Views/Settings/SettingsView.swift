@@ -13,8 +13,6 @@ struct SettingsView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("autoRunPreflight") private var autoRunPreflight = true
   @AppStorage("scanRepositoryOnLaunch") private var scanRepositoryOnLaunch = false
-  @AppStorage(WorkbenchInterfaceDensity.storageKey)
-  private var interfaceDensityRawValue = WorkbenchInterfaceDensity.comfortable.rawValue
   // One-shot requests can arrive before the native Settings scene exists.
   // Every value is consumed and cleared independently of tab restoration.
   @AppStorage(SettingsNavigation.requestedTabStorageKey)
@@ -24,18 +22,18 @@ struct SettingsView: View {
   @State private var navigationSession: SettingsNavigationSession
   @State private var pendingSiteKind: SiteKindChangeConfirmation?
   @State private var searchSession = SettingsSearchSession()
-  @FocusState private var isSearchFocused: Bool
+  @State private var isSearchFocused = false
   @State private var subsectionAnchorFrames: [SettingsSubsection: CGRect] = [:]
+  @State private var controlAnchorFrames: [SettingsControl: CGRect] = [:]
   @State private var detailScrollObservation = 0
   @State private var detailScrollIsAtBottom = false
-  @State private var appliedScrollRequestID: UUID?
   @ScaledMetric(relativeTo: .body)
   private var scaledSidebarWidth = WorkbenchSettingsMetrics.sidebarWidth
 
   init(
     store: WorkbenchStore,
     rssStore: RSSReaderStore? = nil,
-    launchCoordinator: WorkbenchLaunchCoordinator
+    launchCoordinator: WorkbenchLaunchCoordinator, initialRoute: SettingsRoute? = nil
   ) {
     self.store = store
     _settingsState = ObservedObject(wrappedValue: store.settings)
@@ -44,7 +42,7 @@ struct SettingsView: View {
     self.launchCoordinator = launchCoordinator
     _navigationSession = State(
       initialValue: SettingsNavigationSession(
-        selectedRoute: Self.initialSettingsRoute()
+        selectedRoute: initialRoute ?? Self.initialSettingsRoute()
       )
     )
   }
@@ -55,8 +53,7 @@ struct SettingsView: View {
       let presentation = SettingsWorkspaceLayout.presentation(
         width: geometry.size.width,
         height: geometry.size.height,
-        scaledSidebarWidth: scaledSidebarWidth,
-        density: selectedInterfaceDensity
+        scaledSidebarWidth: scaledSidebarWidth
       )
 
       VStack(spacing: 0) {
@@ -78,6 +75,9 @@ struct SettingsView: View {
     .onChange(of: navigationSession.selectedRoute) { _, route in
       lastViewedSettingsTabID = route.tab.id
     }
+    .onChange(of: matchingSearchItems.map(\.id)) { _, _ in
+      searchSession.reconcileResults(matchingSearchItems)
+    }
     .onChange(of: moduleVisibility, initial: true) { _, visibility in
       let route = visibility.resolvedSettingsRoute(navigationSession.selectedRoute)
       if route != navigationSession.selectedRoute {
@@ -93,8 +93,8 @@ struct SettingsView: View {
     .onChange(of: store.activeProfile) {
       pendingSiteKind = nil
     }
-    .task(id: searchSession.highlight?.id) {
-      guard let highlightID = searchSession.highlight?.id else { return }
+    .task(id: searchSession.presentedHighlightID) {
+      guard let highlightID = searchSession.presentedHighlightID else { return }
       do {
         try await Task.sleep(for: .seconds(3))
         searchSession.dismissHighlight(id: highlightID)
@@ -126,7 +126,11 @@ struct SettingsView: View {
           tab: selectedSettingsTab,
           subsection: selectedSubsection,
           minimumHeight: presentation.pageHeaderHeight
-        )
+        ) {
+          if selectedSettingsTab.showsSiteSwitcher {
+            profileBar
+          }
+        }
 
         Divider()
 
@@ -177,12 +181,6 @@ struct SettingsView: View {
       .padding(.top, WorkbenchSpacing.content)
       .padding(.bottom, WorkbenchSpacing.card)
 
-      if selectedSettingsTab.showsSiteSwitcher {
-        profileBar
-          .padding(.horizontal, WorkbenchSpacing.content)
-          .padding(.bottom, WorkbenchSpacing.card)
-      }
-
       if searchSession.canReturnToResults {
         Button {
           searchSession.showResults()
@@ -193,7 +191,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .foregroundStyle(workbenchAccentColor)
         .padding(.horizontal, WorkbenchSpacing.content)
         .padding(.bottom, WorkbenchSpacing.card)
@@ -211,6 +209,11 @@ struct SettingsView: View {
         tabsNeedingAttention: tabsNeedingAttention,
         rowVerticalPadding: presentation.sidebarRowVerticalPadding,
         subsectionVerticalPadding: presentation.subsectionRowVerticalPadding,
+        selectedSearchResultID: searchSession.selectedResultID,
+        moveSearchSelection: { direction in
+          searchSession.moveResultSelection(direction, in: matchingSearchItems)
+        },
+        openSearchSelection: openSelectedSettingsSearchResult,
         selectSearchItem: selectSettingsSearchItem
       )
     }
@@ -225,18 +228,19 @@ struct SettingsView: View {
         .foregroundStyle(.workbenchSecondary)
         .accessibilityHidden(true)
 
-      TextField(
-        "搜索所有设置",
+      SettingsSearchField(
         text: Binding(
           get: { searchSession.query },
           set: { searchSession.updateQuery($0) }
-        )
+        ),
+        isFocused: $isSearchFocused,
+        moveSelection: { direction in
+          if !searchSession.isShowingResults { searchSession.showResults() }
+          return searchSession.moveResultSelection(direction, in: matchingSearchItems)
+        },
+        openSelection: openSelectedSettingsSearchResult
       )
-      .font(.workbenchBody)
-      .textFieldStyle(.plain)
-      .focused($isSearchFocused)
-      .accessibilityLabel("搜索所有设置")
-      .accessibilityIdentifier("settings-search-field")
+      .frame(maxWidth: .infinity)
 
       if !searchSession.query.isEmpty {
         Button {
@@ -245,7 +249,7 @@ struct SettingsView: View {
           Image(systemName: "xmark.circle.fill")
             .foregroundStyle(.workbenchSecondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .help("清除搜索")
         .accessibilityLabel("清除设置搜索")
         .accessibilityIdentifier("settings-clear-search")
@@ -259,11 +263,24 @@ struct SettingsView: View {
     )
     .overlay {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        .stroke(
+          isSearchFocused ? workbenchAccentColor : Color.primary.opacity(0.10),
+          lineWidth: 1
+        )
     }
   }
 
+  private func openSelectedSettingsSearchResult() {
+    guard let item = searchSession.resultToOpen(in: matchingSearchItems) else { return }
+    selectSettingsSearchItem(item)
+  }
+
   private func selectSettingsSearchItem(_ item: SettingsSearchItem) {
+    // A result row may outlive a query or module-visibility update by one render.
+    guard searchSession.isShowingResults,
+      matchingSearchItems.contains(where: { $0.id == item.id }),
+      moduleVisibility.allowsSettingsTab(item.tab)
+    else { return }
     let target = SettingsNavigationTarget.searchItem(item)
     selectSettingsDestination(
       target.destination,
@@ -271,45 +288,12 @@ struct SettingsView: View {
       targetRoute: target.route
     )
     searchSession.open(item)
-    isSearchFocused = false
-  }
-
-  private var tabsNeedingAttention: Set<SettingsTab> {
-    Set(SettingsTab.allCases.filter(tabNeedsAttention))
-  }
-
-  private func tabNeedsAttention(_ tab: SettingsTab) -> Bool {
-    switch tab {
-    case .configurationStatus:
-      let profile = store.activeProfile
-      let isRepoReady = profile.localRepositoryRootURL != nil
-      let isRulesReady =
-        !profile.markdownPathPattern.trimmedForPublishing.isEmpty
-        && !profile.imagePathPattern.trimmedForPublishing.isEmpty
-        && !profile.publicImagePathPattern.trimmedForPublishing.isEmpty
-        && !profile.dateFormat.trimmedForPublishing.isEmpty
-      return !isRepoReady || !isRulesReady
-    case .token:
-      let accessState = store.repositoryTokenAvailability.accessState
-      let hasRemoteTarget =
-        !store.activeProfile.repoOwner.trimmedForPublishing.isEmpty
-        && !store.activeProfile.repoName.trimmedForPublishing.isEmpty
-      return accessState == .accessFailed || (hasRemoteTarget && accessState != .available)
-    case .ai:
-      let config = store.aiProviderConfig(for: store.activeProfile)
-      // Codex account/login state is fetched by the account section itself;
-      // the sidebar cannot safely infer a live account from Keychain state.
-      guard !config.usesCodexAppServer else { return false }
-      let missingConnectionValue =
-        config.normalizedBaseURL.isEmpty || config.normalizedModel.isEmpty
-      let missingAPIKey = Self.shouldOpenAIKeyConnection(
-        for: config,
-        tokenAvailability: store.ai.tokenAvailability
+    if let highlight = searchSession.highlight {
+      navigationSession.requestDetailScroll(
+        to: highlight.subsection, control: highlight.control, id: highlight.id
       )
-      return missingConnectionValue || missingAPIKey
-    default:
-      return false
     }
+    isSearchFocused = false
   }
 
   private var profileBar: some View {
@@ -324,10 +308,15 @@ struct SettingsView: View {
       duplicateActiveProfile: {
         _ = store.duplicateActiveProfile()
       },
-      deleteActiveProfile: {
-        _ = store.deleteActiveProfile()
+      deletionImpact: {
+        store.activeProfileDeletionImpact
       },
-      activeProfileDraftCount: store.activeProfileDraftCount,
+      deleteActiveProfile: { impact in
+        store.deleteActiveProfile(expectedImpact: impact) != nil
+      },
+      openBackup: {
+        openSettingsDestination(.data(.backup))
+      },
       recentlyDeletedProfile: store.recentlyDeletedProfile,
       restoreRecentlyDeletedProfile: {
         _ = store.restoreRecentlyDeletedProfile()
@@ -366,6 +355,8 @@ struct SettingsView: View {
   /// ScrollView for site overview and data management.
   @ViewBuilder
   private var settingsPageContent: some View {
+    let tab = selectedSettingsTab
+    let pageID = navigationSession.detailPageID
     ScrollViewReader { proxy in
       selectedSettingsTab.makeContent(context: settingsContext)
         // Child pages render every subsection for their selected tab. Keep the
@@ -380,18 +371,29 @@ struct SettingsView: View {
         .coordinateSpace(name: SettingsSubsectionAnchor.coordinateSpaceName)
         .overlay {
           SettingsSearchHighlightOverlay(
-            highlight: searchSession.highlight,
-            anchorFrames: subsectionAnchorFrames
+            highlight: searchSession.presentedHighlight,
+            anchorFrames: subsectionAnchorFrames,
+            controlFrames: controlAnchorFrames
           )
         }
         .onPreferenceChange(SettingsSubsectionAnchorFramePreferenceKey.self) { frames in
+          guard selectedSettingsTab == tab, navigationSession.detailPageID == pageID else { return }
           subsectionAnchorFrames = frames
           if let request = navigationSession.detailScrollRequest,
-            appliedScrollRequestID != request.id
+            navigationSession.needsDetailScroll
           {
-            scroll(proxy, to: request)
+            scroll(proxy, in: tab, pageID: pageID, to: request)
           } else {
             synchronizeVisibleSubsection()
+          }
+        }
+        .onPreferenceChange(SettingsControlAnchorFramePreferenceKey.self) { frames in
+          guard selectedSettingsTab == tab, navigationSession.detailPageID == pageID else { return }
+          controlAnchorFrames = frames
+          if let request = navigationSession.detailScrollRequest,
+            navigationSession.needsDetailScroll
+          {
+            scroll(proxy, in: tab, pageID: pageID, to: request)
           }
         }
         .onChange(of: detailScrollObservation) { _, _ in
@@ -399,21 +401,17 @@ struct SettingsView: View {
         }
         .onChange(of: navigationSession.detailScrollRequest) { _, request in
           guard let request else { return }
-          scroll(proxy, to: request)
+          scroll(proxy, in: tab, pageID: pageID, to: request)
         }
         .onAppear {
           if let detailScrollRequest = navigationSession.detailScrollRequest {
-            scroll(proxy, to: detailScrollRequest)
+            scroll(proxy, in: tab, pageID: pageID, to: detailScrollRequest)
           }
         }
-        .overlay(alignment: .top) {
-          SettingsDetailScrollBridge { position in
-            detailScrollIsAtBottom = position.isAtBottom
-            detailScrollObservation &+= 1
-          }
-          .frame(width: 1, height: 1)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
+        .onSettingsDetailScroll { position in
+          guard selectedSettingsTab == tab, navigationSession.detailPageID == pageID else { return }
+          detailScrollIsAtBottom = position.isAtBottom
+          detailScrollObservation &+= 1
         }
     }
     // The identity belongs to the top-level tab only. Subsection selection is
@@ -438,10 +436,6 @@ struct SettingsView: View {
         )
       )
     )
-  }
-
-  private var selectedInterfaceDensity: WorkbenchInterfaceDensity {
-    WorkbenchInterfaceDensity.resolved(rawValue: interfaceDensityRawValue)
   }
 
   private var activeProfileBinding: Binding<SiteProfile> {
@@ -549,30 +543,69 @@ struct SettingsView: View {
     }
     if selection.clearsSubsectionAnchors {
       subsectionAnchorFrames = [:]
+      controlAnchorFrames = [:]
+      detailScrollIsAtBottom = false
     }
   }
 
   private func scroll(
     _ proxy: ScrollViewProxy,
+    in tab: SettingsTab,
+    pageID: UUID,
     to request: SettingsSubsectionScrollRequest
   ) {
-    guard request.subsection.tab == selectedSettingsTab,
+    guard tab == selectedSettingsTab, navigationSession.detailPageID == pageID,
+      request.subsection.tab == tab,
       subsectionAnchorFrames.keys.contains(where: { $0.tab == selectedSettingsTab }),
-      appliedScrollRequestID != request.id
+      navigationSession.needsDetailScroll
     else { return }
+    let controlIsLaidOut =
+      request.control.map {
+        guard let frame = controlAnchorFrames[$0] else { return false }
+        return frame.width > 0 && frame.height > 0
+      } ?? false
+    let revealsSubsectionOnly = request.control != nil && !controlIsLaidOut
+    // Form may realize the row only after its containing subsection is
+    // revealed. Wait for its preference rather than completing a missing ID.
+    guard
+      !revealsSubsectionOnly
+        || navigationSession.revealedDetailSubsectionRequestID != request.id
+    else { return }
+    let scrollTargetID =
+      controlIsLaidOut ? (request.control?.id ?? request.subsection.id) : request.subsection.id
     DispatchQueue.main.async {
-      guard navigationSession.detailScrollRequest?.id == request.id,
-        appliedScrollRequestID != request.id
+      guard selectedSettingsTab == tab, navigationSession.detailPageID == pageID,
+        navigationSession.beginDetailScroll(request)
       else { return }
-      appliedScrollRequestID = request.id
       let performScroll = {
-        proxy.scrollTo(request.subsection.id, anchor: .top)
+        proxy.scrollTo(scrollTargetID, anchor: .top)
+      }
+      let completeScroll = {
+        // Let the final geometry/scroll notification publish before resuming
+        // observation. A newer request or page invalidates this completion.
+        DispatchQueue.main.async {
+          guard selectedSettingsTab == tab, navigationSession.detailPageID == pageID,
+            navigationSession.completeDetailScroll(
+              request, revealedSubsectionOnly: revealsSubsectionOnly
+            )
+          else { return }
+          if revealsSubsectionOnly {
+            // The row preference may already have arrived during animation.
+            scroll(proxy, in: tab, pageID: pageID, to: request)
+          } else {
+            searchSession.presentHighlight(id: request.id)
+            synchronizeVisibleSubsection()
+          }
+        }
       }
       if reduceMotion {
         performScroll()
+        completeScroll()
       } else {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(.easeInOut(duration: 0.2), completionCriteria: .removed) {
           performScroll()
+        } completion: {
+          completeScroll()
         }
       }
     }
@@ -582,7 +615,10 @@ struct SettingsView: View {
     // Initial/deep-link scrolling waits for the page's first layout. The
     // destination itself may be outside a lazily realized Form viewport.
     // Observations from the old viewport must not replace that selection.
-    guard navigationSession.detailScrollRequest?.id == appliedScrollRequestID else { return }
+    guard
+      searchSession.presentedHighlight == nil,
+      navigationSession.detailScrollRequest?.id == navigationSession.appliedDetailScrollRequestID
+    else { return }
     guard
       let visibleSubsection = SettingsSubsectionVisibilityPolicy.visibleSubsection(
         in: selectedSettingsTab,
@@ -597,110 +633,5 @@ struct SettingsView: View {
     // Do not call `selectRoute` here: this state change comes from native
     // scrolling and must never produce a compensating scrollTo feedback loop.
     _ = navigationSession.synchronizeManuallyScrolledSubsection(visibleSubsection)
-  }
-
-  static func settingsDestination(
-    for healthDestination: SettingsConfigurationHealthDestination
-  ) -> SettingsDestination {
-    switch healthDestination {
-    case .repository:
-      return .token(.repository)
-    case .defaultRules:
-      return .rules(.paths)
-    case .repositoryToken:
-      return .token(.repository)
-    case .aiKey:
-      return .ai(.connection)
-    }
-  }
-
-  static func shouldOpenAIKeyConnection(
-    for config: AIProviderConfig,
-    tokenAvailability: KeychainTokenAvailability
-  ) -> Bool {
-    !config.usesCodexAppServer
-      && config.requiresAPIKey
-      && !tokenAvailability.hasToken
-  }
-}
-
-private struct SettingsSaveStatusBarOverlay: View {
-  let isPresented: Bool
-  let hasUnsavedChanges: Bool
-  let lastSaveError: String?
-  let isRecoveryWriteProtected: Bool
-  let recoveryMessage: String?
-  let retry: () -> Void
-
-  var body: some View {
-    if isPresented {
-      VStack(spacing: 0) {
-        Divider()
-        SettingsSaveStatusBar(
-          hasUnsavedChanges: hasUnsavedChanges,
-          lastSaveError: lastSaveError,
-          isRecoveryWriteProtected: isRecoveryWriteProtected,
-          recoveryMessage: recoveryMessage,
-          retry: retry
-        )
-      }
-    }
-  }
-}
-
-enum SettingsSidebarPresentation {
-  static let minimumWidth: CGFloat = 232
-  static let maximumWidth: CGFloat = 320
-  static var attentionBadgeTitle: String { String(localized: "需配置") }
-  static var attentionAccessibilityValue: String { String(localized: "需要配置") }
-
-  static func clampedWidth(_ scaledWidth: CGFloat) -> CGFloat {
-    min(max(scaledWidth, minimumWidth), maximumWidth)
-  }
-}
-
-enum SettingsWorkspaceLayout {
-  struct Presentation {
-    let usesCompactVerticalMetrics: Bool
-    let primarySidebarWidth: CGFloat
-    let searchFieldHeight: CGFloat
-    let pageHeaderHeight: CGFloat
-    let sidebarRowVerticalPadding: CGFloat
-    let subsectionRowVerticalPadding: CGFloat
-  }
-
-  static let compactHeightThreshold: CGFloat = 720
-  static let minimumDetailWidth: CGFloat = 560
-
-  static func presentation(
-    width: CGFloat,
-    height: CGFloat = WorkbenchSettingsMetrics.idealHeight,
-    scaledSidebarWidth: CGFloat,
-    density: WorkbenchInterfaceDensity = .comfortable
-  ) -> Presentation {
-    let preferredSidebarWidth = SettingsSidebarPresentation.clampedWidth(scaledSidebarWidth)
-    let availableSidebarWidth = max(
-      SettingsSidebarPresentation.minimumWidth,
-      width - minimumDetailWidth
-    )
-    let compactPrimaryWidth = min(preferredSidebarWidth, availableSidebarWidth)
-    let usesCompactVerticalMetrics =
-      density == .compact || height < compactHeightThreshold
-
-    return Presentation(
-      usesCompactVerticalMetrics: usesCompactVerticalMetrics,
-      primarySidebarWidth: compactPrimaryWidth,
-      searchFieldHeight: usesCompactVerticalMetrics ? 32 : 36,
-      pageHeaderHeight: usesCompactVerticalMetrics ? 68 : 76,
-      sidebarRowVerticalPadding: usesCompactVerticalMetrics ? 4 : 6,
-      subsectionRowVerticalPadding: usesCompactVerticalMetrics ? 3 : 5
-    )
-  }
-
-  static func availableDetailWidth(
-    totalWidth: CGFloat,
-    presentation: Presentation
-  ) -> CGFloat {
-    totalWidth - presentation.primarySidebarWidth
   }
 }

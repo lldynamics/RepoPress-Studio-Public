@@ -273,8 +273,10 @@ public struct WorkbenchDataRootMigrator: Sendable {
       throw WorkbenchDataRootMigrationError.sourceChangedDuringCopy
     }
     if let expectedManifest = preparation.expectedSourceManifest {
-      guard WorkbenchDataRootInspector().probe(at: preparation.sourceLayout.rootURL)
-        == .existing(expectedManifest) else {
+      guard
+        WorkbenchDataRootInspector().probe(at: preparation.sourceLayout.rootURL)
+          == .existing(expectedManifest)
+      else {
         throw WorkbenchDataRootMigrationError.sourceChangedDuringCopy
       }
     }
@@ -329,10 +331,12 @@ public struct WorkbenchDataRootMigrator: Sendable {
       throw WorkbenchDataRootMigrationError.sourceIsSymbolicLink
     }
     var isDirectoryValue: ObjCBool = false
-    guard fileManager.fileExists(
-      atPath: sourceLayout.rootURL.path,
-      isDirectory: &isDirectoryValue
-    ) else {
+    guard
+      fileManager.fileExists(
+        atPath: sourceLayout.rootURL.path,
+        isDirectory: &isDirectoryValue
+      )
+    else {
       throw WorkbenchDataRootMigrationError.sourceDoesNotExist
     }
     guard isDirectoryValue.boolValue else {
@@ -348,7 +352,8 @@ public struct WorkbenchDataRootMigrator: Sendable {
     let destinationPath = destinationURL.resolvingSymlinksInPath().standardizedFileURL.path
     if sourcePath == destinationPath
       || destinationPath.hasPrefix(sourcePath + "/")
-      || sourcePath.hasPrefix(destinationPath + "/") {
+      || sourcePath.hasPrefix(destinationPath + "/")
+    {
       throw WorkbenchDataRootMigrationError.sourceAndDestinationOverlap
     }
   }

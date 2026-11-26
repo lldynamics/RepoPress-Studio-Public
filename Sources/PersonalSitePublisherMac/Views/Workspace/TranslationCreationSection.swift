@@ -8,25 +8,95 @@ struct TranslationCreationSection: View {
   @Environment(\.workspaceWindowSession) private var windowSession
   @State private var isPresented = false
 
+  private var linkedTranslations: [ArticleDraft] {
+    guard let key = draft.translationKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !key.isEmpty
+    else { return [] }
+    return store.drafts.filter {
+      $0.id != draft.id
+        && $0.siteProfileID == draft.siteProfileID
+        && $0.translationKey?.trimmingCharacters(in: .whitespacesAndNewlines) == key
+    }
+  }
+
   var body: some View {
     InspectorSection("多语言版本") {
-      Button {
-        isPresented = true
-      } label: {
-        Label("创建译文版本…", systemImage: "character.book.closed")
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        if !linkedTranslations.isEmpty {
+          ForEach(linkedTranslations) { peer in
+            linkedTranslationRow(peer)
+          }
+        }
+
+        Button {
+          isPresented = true
+        } label: {
+          Label("创建译文版本…", systemImage: "character.book.closed")
+        }
+        .disabled(draft.bodyMarkdown.trimmedForPublishing.isEmpty)
+        .accessibilityLabel("创建译文版本")
+        .accessibilityIdentifier("create-translation-version")
+        .help("选择目标语言，审阅翻译计划后创建独立草稿。")
       }
-      .disabled(draft.bodyMarkdown.trimmedForPublishing.isEmpty)
-      .accessibilityLabel("创建译文版本")
-      .accessibilityIdentifier("create-translation-version")
-      .help("选择目标语言，审阅翻译计划后创建独立草稿。")
     }
     .sheet(isPresented: $isPresented) {
-      TranslationCreationSheet(sourceDraftID: draft.id, store: store) { draftID in
-        windowSession?.selectContext(section: .writing, draftID: draftID) { section, selectedID in
-          store.selectSection(section)
-          store.selectDraft(selectedID)
+      TranslationCreationSheet(
+        sourceDraftID: draft.id,
+        store: store,
+        onCreated: { draftID in
+          windowSession?.selectContext(section: .writing, draftID: draftID) { section, selectedID in
+            store.selectSection(section)
+            store.selectDraft(selectedID)
+          }
+        },
+        onCreatedForSplitComparison: { draftID in
+          if let session = windowSession {
+            session.openDraftInTab(draft.id, pinned: true) { section, activeID in
+              store.selectSection(section)
+              _ = store.activateDraftSelectionContext(activeID)
+            }
+            session.openDraftInSplitComparison(draftID, pinPrimary: true) { section, activeID in
+              store.selectSection(section)
+              _ = store.activateDraftSelectionContext(activeID)
+            }
+          } else {
+            store.selectSection(.writing)
+            store.selectDraft(draftID)
+          }
+        }
+      )
+    }
+  }
+
+  private func linkedTranslationRow(_ peer: ArticleDraft) -> some View {
+    let display = store.privateContentDisplay(for: peer)
+    let title =
+      display.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? String(localized: "未命名文章")
+      : display.title
+    return HStack(spacing: WorkbenchSpacing.control) {
+      Image(systemName: "character.book.closed")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      Text(title)
+        .font(.workbenchMetadata)
+        .lineLimit(1)
+        .help(title)
+      Spacer(minLength: WorkbenchSpacing.tight)
+      Button("并排对照") {
+        if let session = windowSession {
+          session.openDraftInSplitComparison(peer.id, pinPrimary: true) { section, activeID in
+            store.selectSection(section)
+            _ = store.activateDraftSelectionContext(activeID)
+          }
+        } else {
+          _ = store.focusDraft(peer.id, section: .writing)
         }
       }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .accessibilityLabel(String(localized: "在右侧并排对照此译文"))
+      .accessibilityIdentifier("translation-open-split-\(peer.id.uuidString)")
     }
   }
 }
@@ -35,6 +105,7 @@ private struct TranslationCreationSheet: View {
   let sourceDraftID: UUID
   @ObservedObject var store: WorkbenchStore
   let onCreated: (UUID) -> Void
+  let onCreatedForSplitComparison: ((UUID) -> Void)?
   @ObservedObject private var ai: WorkbenchAIFeatureFacade
   @State private var languageCode = "en"
   @State private var preview: AITranslationDraftPlan?
@@ -45,10 +116,16 @@ private struct TranslationCreationSheet: View {
   @State private var ownerToken: UUID?
   @Environment(\.dismiss) private var dismiss
 
-  init(sourceDraftID: UUID, store: WorkbenchStore, onCreated: @escaping (UUID) -> Void) {
+  init(
+    sourceDraftID: UUID,
+    store: WorkbenchStore,
+    onCreated: @escaping (UUID) -> Void,
+    onCreatedForSplitComparison: ((UUID) -> Void)? = nil
+  ) {
     self.sourceDraftID = sourceDraftID
     self.store = store
     self.onCreated = onCreated
+    self.onCreatedForSplitComparison = onCreatedForSplitComparison
     _ai = ObservedObject(wrappedValue: store.ai)
   }
 
@@ -115,7 +192,7 @@ private struct TranslationCreationSheet: View {
 
       if let issue {
         Label(issue, systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.orange)
+          .foregroundStyle(WorkbenchTheme.warning)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("translation-creation-conflict")
       }
@@ -155,6 +232,20 @@ private struct TranslationCreationSheet: View {
             .accessibilityIdentifier("generate-translation-plan")
         }
         if let plan {
+          if let onCreatedForSplitComparison {
+            Button("创建并左右对照") {
+              if let created = ai.createLinkedTranslationDraft(from: plan) {
+                onCreatedForSplitComparison(created.id)
+                dismiss()
+              } else {
+                message = ai.chatMessage
+              }
+            }
+            .buttonStyle(.bordered)
+            .disabled(isGenerating || issue != nil)
+            .accessibilityLabel("创建译文草稿并在右侧并排对照")
+            .accessibilityIdentifier("confirm-translation-split-open")
+          }
           Button("确认创建并打开") {
             if let created = ai.createLinkedTranslationDraft(from: plan) {
               onCreated(created.id)

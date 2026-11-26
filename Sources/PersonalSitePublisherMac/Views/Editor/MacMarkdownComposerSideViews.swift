@@ -3,99 +3,6 @@ import Foundation
 import PublishingWorkbenchCore
 import SwiftUI
 
-struct SelectionEditPreviewPanel: View {
-  let preview: AIPublishingSelectionEditPreview
-  let onApply: (AIPublishingSelectionEditPreview) -> Void
-  let onDiscard: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Label("\(preview.kind.localizedDisplayName)预览", systemImage: "doc.text.magnifyingglass")
-          .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.workbenchSecondary)
-        Text(preview.application.localizedDisplayName)
-          .font(.workbenchMetadata.weight(.medium))
-          .foregroundStyle(.workbenchSecondary)
-          .padding(.horizontal, WorkbenchSpacing.icon)
-          .padding(.vertical, 2)
-          .background(WorkbenchBackgroundStyle.control, in: Capsule())
-        if let modelSummary = preview.modelSummary {
-          Text(modelSummary)
-            .font(.workbenchMetadata.weight(.medium))
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, WorkbenchSpacing.icon)
-            .padding(.vertical, 2)
-            .background(WorkbenchBackgroundStyle.control, in: Capsule())
-        }
-        Spacer()
-        Button {
-          onDiscard()
-        } label: {
-          Image(systemName: "xmark")
-        }
-        .buttonStyle(.borderless)
-        .help("丢弃预览")
-        .accessibilityLabel("丢弃 AI 预览")
-      }
-
-      HStack(alignment: .top, spacing: 10) {
-        selectionPreviewColumn(
-          title: preview.application == .replaceRange ? "原文" : "插入位置",
-          text: preview.originalText.nilIfEmpty ?? "将在当前光标位置插入。"
-        )
-        selectionPreviewColumn(title: "AI 建议", text: preview.trimmedReplacementText)
-      }
-
-      HStack {
-        Button {
-          onApply(preview)
-        } label: {
-          Label("应用到选区", systemImage: "checkmark.circle")
-        }
-        .keyboardShortcut(.return, modifiers: [.command])
-
-        Button {
-          onDiscard()
-        } label: {
-          Label("丢弃", systemImage: "xmark.circle")
-        }
-
-        Spacer()
-      }
-    }
-    .padding(WorkbenchSpacing.card)
-    .frame(maxWidth: 720)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55))
-    }
-  }
-
-  private func selectionPreviewColumn(title: String, text: String) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
-      Text(title)
-        .font(.workbenchMetadata.weight(.semibold))
-        .foregroundStyle(.workbenchSecondary)
-      ScrollView {
-        Text(text)
-          .font(.workbenchMetadata)
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .frame(maxHeight: 150)
-      .padding(WorkbenchSpacing.control)
-      .background(
-        WorkbenchBackgroundStyle.card,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-}
-
 struct MarkdownShortcutHelpPanel: View {
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   @Environment(\.dismiss) private var dismiss
@@ -151,16 +58,27 @@ struct MarkdownShortcutHelpPanel: View {
         [
           (String(localized: "加粗"), "⌘B"),
           (String(localized: "斜体"), "⌘I"),
+          (String(localized: "删除线"), "⇧⌘X"),
+          (String(localized: "行内代码"), "⌘E"),
           (String(localized: "插入链接"), "⌘K"),
+          (String(localized: "清除格式"), "⌘\\"),
           (String(localized: "一级标题"), "⌥⌘1"),
           (String(localized: "二级标题"), "⌥⌘2"),
           (String(localized: "三级标题"), "⌥⌘3"),
+          (String(localized: "有序列表"), "⇧⌘7"),
+          (String(localized: "无序列表"), "⇧⌘8"),
+          (String(localized: "引用块"), "⇧⌘."),
+          (String(localized: "上移当前行"), "⌃⇧↑"),
+          (String(localized: "下移当前行"), "⌃⇧↓"),
+          (String(localized: "向下复制当前行"), "⇧⌥↓"),
+          (String(localized: "删除当前行"), "⌃⇧K"),
+          (String(localized: "切换注释"), "⌘/"),
           (String(localized: "续写列表或引用"), "Return"),
           (String(localized: "退出空列表项"), String(localized: "空项再按 Return")),
           (String(localized: "增加列表层级"), "⇥"),
           (String(localized: "减少列表层级"), "⇧⇥"),
-          (String(localized: "表格、代码、图片、脚注补全"), "/表格、/代码、/图片、/脚注"),
-          (String(localized: "文章链接补全"), "[[文章]]"),
+          (String(localized: "表格、代码、图片、脚注补全"), String(localized: "/表格、/代码、/图片、/脚注")),
+          (String(localized: "文章链接补全"), String(localized: "[[文章]]")),
           (String(localized: "代码语言补全"), "```swift"),
         ]
       ),
@@ -315,7 +233,7 @@ struct MacMarkdownEditorTitleArea: View {
               .replacingOccurrences(of: "\r", with: " ")
           }
         ),
-        prompt: Text("未命名文章").italic().foregroundColor(.secondary),
+        prompt: Text("未命名文章").italic().foregroundStyle(.workbenchSecondary),
         axis: .vertical
       )
       .textFieldStyle(.plain)

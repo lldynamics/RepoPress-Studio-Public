@@ -5,7 +5,9 @@ import XCTest
 final class SlugRedirectWorkflowTests: XCTestCase {
   func testReviewedReferenceUpdateRejectsNewReferencesWithoutWriting() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { $0.markdownPathPattern = "content/posts/{slug}.md" }
     let target = ArticleDraft(
@@ -32,7 +34,9 @@ final class SlugRedirectWorkflowTests: XCTestCase {
 
   func testReviewedReferenceUpdateRejectsChangedWikiTargetSlug() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { $0.markdownPathPattern = "content/posts/{slug}.md" }
     let target = ArticleDraft(
@@ -54,7 +58,9 @@ final class SlugRedirectWorkflowTests: XCTestCase {
 
   func testOneClickReferenceUpdateUsesTokenRangesAndClearsPendingRoute() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -100,7 +106,9 @@ final class SlugRedirectWorkflowTests: XCTestCase {
 
   func testAliasResolutionWritesFrontMatterMetadataWithoutChangingReferences() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -131,7 +139,9 @@ final class SlugRedirectWorkflowTests: XCTestCase {
 
   func testEditorSlugChangeRecordsPreviousRouteForLaterResolution() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.markdownPathPattern = "content/posts/{slug}.md"

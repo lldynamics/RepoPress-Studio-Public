@@ -6,12 +6,12 @@ import XCTest
 final class AIPublishingChatParagraphServiceTests: XCTestCase {
   func testDraftParagraphParserExtractsStableParagraphs() throws {
     let markdown = """
-    # 第一段标题
-    第一段正文。
+      # 第一段标题
+      第一段正文。
 
-    > 第二段引用
-    继续说明内容。
-    """
+      > 第二段引用
+      继续说明内容。
+      """
 
     let paragraphs = AIPublishingChatDraftParagraphParser.extract(from: markdown)
 
@@ -29,10 +29,12 @@ final class AIPublishingChatParagraphServiceTests: XCTestCase {
   }
 
   func testDraftParagraphParserSkipsShortBlocksAndCapsResults() {
-    let markdown = (["短"] + (0..<45).map { index in
-      "段落 \(index + 1) 内容足够长"
-    })
-    .joined(separator: "\n\n")
+    let markdown =
+      (["短"]
+      + (0..<45).map { index in
+        "段落 \(index + 1) 内容足够长"
+      })
+      .joined(separator: "\n\n")
 
     let paragraphs = AIPublishingChatDraftParagraphParser.extract(from: markdown)
 

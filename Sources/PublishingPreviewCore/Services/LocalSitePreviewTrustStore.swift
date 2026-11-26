@@ -45,6 +45,8 @@ public enum LocalSitePreviewExecutionFingerprint {
     switch siteKind {
     case .astro, .vitePress, .nextJS, .hexo, .docusaurus:
       return ["package.json"]
+    case .jinfang:
+      return ["package.json", "engine/dev.mjs", "build.sh"]
     case .quartz:
       return [
         "package.json", "quartz.config.ts", "quartz.layout.ts", "quartz/bootstrap-cli.mjs",
@@ -56,12 +58,47 @@ public enum LocalSitePreviewExecutionFingerprint {
     }
   }
 
+  /// Jinfang's entrypoint imports engine code and launches repository shell helpers.
+  /// Include the bounded executable source set so edited imports invalidate trust too.
+  private static func manifestRelativePaths(rootPath: String, siteKind: SiteKind) throws -> [String]
+  {
+    var paths = manifestRelativePaths(for: siteKind)
+    guard siteKind == .jinfang else { return paths }
+    let root = URL(fileURLWithPath: rootPath, isDirectory: true)
+    var pending = ["engine", "scripts"]
+    var visitedCount = 0
+    while let relativeDirectory = pending.popLast() {
+      let directory = root.appendingPathComponent(relativeDirectory, isDirectory: true)
+      let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard values.isDirectory == true, values.isSymbolicLink != true else {
+        throw CocoaError(.fileReadNoPermission)
+      }
+      for entry in try FileManager.default.contentsOfDirectory(
+        at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+        options: [.skipsHiddenFiles]
+      ) {
+        visitedCount += 1
+        guard visitedCount <= 512 else { throw CocoaError(.fileReadTooLarge) }
+        let relative = relativeDirectory + "/" + entry.lastPathComponent
+        let entryValues = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard entryValues.isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+        if entryValues.isDirectory == true {
+          pending.append(relative)
+        } else if ["mjs", "js", "cjs", "sh", "py"].contains(entry.pathExtension) {
+          paths.append(relative)
+        }
+      }
+    }
+    return Array(Set(paths)).sorted()
+  }
+
   public static func captureManifest(
     rootPath: String,
     siteKind: SiteKind
   ) throws -> ManifestSnapshot {
     let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
-    let entries = try manifestRelativePaths(for: siteKind).map { relativePath in
+    let entries = try manifestRelativePaths(rootPath: rootPath, siteKind: siteKind).map {
+      relativePath in
       let fileURL = rootURL.appendingPathComponent(relativePath, isDirectory: false)
       guard pathExistsWithoutFollowing(at: fileURL) else {
         return ManifestEntry(relativePath: relativePath, data: nil)
@@ -103,7 +140,8 @@ public enum LocalSitePreviewExecutionFingerprint {
       .resolvingSymlinksInPath()
       .standardizedFileURL
       .path
-    let manifestRelativePaths = manifestRelativePaths(for: siteKind)
+    let manifestRelativePaths = try manifestRelativePaths(
+      rootPath: canonicalRootPath, siteKind: siteKind)
     let snapshot =
       try manifestSnapshot
       ?? captureManifest(
@@ -180,7 +218,7 @@ public enum LocalSitePreviewExecutionFingerprint {
   }
 }
 
-public final class LocalSitePreviewTrustStore: @unchecked Sendable {
+public final class LocalSitePreviewTrustStore: Sendable {
   private static let schemaVersion = 1
   private static let maximumStoreByteCount = 512 * 1_024
 
@@ -237,15 +275,16 @@ public final class LocalSitePreviewTrustStore: @unchecked Sendable {
   let fileURL: URL
   let maximumRecordCount: Int
 
-  private let fileManager: FileManager
+  private let fileSystem: SendableFileManager
   private let lock = NSLock()
+  private var fileManager: FileManager { fileSystem.value }
 
   public init(
     fileURL: URL? = nil,
     maximumRecordCount: Int = 64,
     fileManager: FileManager = .default
   ) {
-    self.fileManager = fileManager
+    fileSystem = SendableFileManager(fileManager)
     self.fileURL = fileURL ?? Self.defaultFileURL(fileManager: fileManager)
     self.maximumRecordCount = min(max(maximumRecordCount, 1), 256)
   }

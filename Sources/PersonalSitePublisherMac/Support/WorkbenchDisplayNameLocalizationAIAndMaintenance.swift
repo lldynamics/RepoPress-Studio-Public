@@ -8,6 +8,7 @@ extension AIPublishingActionConvergence {
     case .publishAssetPack: "display.ai-publishing-action-convergence.publish-asset-pack"
     case .rewriteSelection: "display.ai-publishing-action-convergence.rewrite-selection"
     case .contentReview: "display.ai-publishing-action-convergence.content-review"
+    case .articleInfo: "display.ai-publishing-action-convergence.article-info"
     }
   }
 
@@ -88,16 +89,6 @@ extension AIPublishingChatQuickAction {
     case .summary: "display.ai-publishing-chat-quick-action.summary"
     case .proofread: "display.ai-publishing-chat-quick-action.proofread"
     case .englishSummary: "display.ai-publishing-chat-quick-action.english-summary"
-    }
-  }
-
-  var compactWorkbenchDisplayNameSemanticKey: String {
-    switch self {
-    case .polishSuggestions: "display.ai-publishing-chat-quick-action.polish-suggestions.compact"
-    case .tagSuggestions: "display.ai-publishing-chat-quick-action.tag-suggestions.compact"
-    case .summary: "display.ai-publishing-chat-quick-action.summary.compact"
-    case .proofread: "display.ai-publishing-chat-quick-action.proofread.compact"
-    case .englishSummary: "display.ai-publishing-chat-quick-action.english-summary.compact"
     }
   }
 
@@ -239,6 +230,7 @@ extension AIContextReferenceKind {
     case .specifiedArticle: "display.ai-context-reference-kind.specified-article"
     case .siteProfile: "display.ai-context-reference-kind.site-profile"
     case .knowledgeEntry: "display.ai-context-reference-kind.knowledge-entry"
+    case .rssArticle: "display.ai-context-reference-kind.rss-article"
     case .publishCheck: "display.ai-context-reference-kind.publish-check"
     }
   }

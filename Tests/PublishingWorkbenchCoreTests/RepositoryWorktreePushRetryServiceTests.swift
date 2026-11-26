@@ -14,6 +14,51 @@ final class RepositoryWorktreePushRetryServiceTests: XCTestCase {
     let remoteBaseline: String
   }
 
+  func testRetryPreparationAndPushRequireSeparateExplicitBuildConsent() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
+    try Data("base_url = \"https://example.com\"\n".utf8).write(
+      to: fixture.worktreeURL.appendingPathComponent("config.toml"))
+    _ = try git(["add", "config.toml"], at: fixture.worktreeURL)
+    _ = try git(["commit", "-m", "build config"], at: fixture.worktreeURL)
+    try Data("ahead change\n".utf8).write(
+      to: fixture.worktreeURL.appendingPathComponent("tracked.md"))
+    _ = try git(["commit", "-am", "ahead change"], at: fixture.worktreeURL)
+    let sequence = RetryPreflightSequence()
+    let preflight = RepositoryPublishPreflightService(
+      commandRunner: sequence.runner,
+      trustedZolaExecutable: { "/usr/bin/true" })
+    let service = RepositoryWorktreePushRetryService(sitePreflightService: preflight)
+    var preparationRequest: RepositoryPublishBuildAuthorizationRequest?
+    XCTAssertThrowsError(try service.prepare(profile: fixture.profile)) {
+      guard case RepositoryPublishBuildAuthorizationError.required(let request) = $0 else {
+        return XCTFail("Expected build consent: \($0)")
+      }
+      preparationRequest = request
+    }
+    XCTAssertEqual(sequence.commandCount, 0)
+    let grant = try XCTUnwrap(preparationRequest).authorize()
+    let review = try service.prepare(profile: fixture.profile, buildAuthorization: grant)
+    var pushRequest: RepositoryPublishBuildAuthorizationRequest?
+    XCTAssertThrowsError(try service.push(profile: fixture.profile, confirmation: review)) {
+      guard case RepositoryPublishBuildAuthorizationError.required(let request) = $0 else {
+        return XCTFail("Expected second build consent: \($0)")
+      }
+      pushRequest = request
+    }
+    XCTAssertThrowsError(
+      try service.push(profile: fixture.profile, confirmation: review, buildAuthorization: grant))
+    XCTAssertEqual(sequence.commandCount, 2)
+    XCTAssertEqual(
+      try git(["rev-parse", "main"], at: fixture.remoteURL).trimmedForPublishing,
+      fixture.remoteBaseline)
+    let result = try service.push(
+      profile: fixture.profile, confirmation: review,
+      buildAuthorization: try XCTUnwrap(pushRequest).authorize())
+    XCTAssertTrue(result.pushed)
+    XCTAssertEqual(sequence.commandCount, 4)
+  }
+
   func testRebuildsReviewFromGitAndPushesLocalAheadCommit() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
@@ -247,7 +292,8 @@ final class RepositoryWorktreePushRetryServiceTests: XCTestCase {
     let sequence = RetryPreflightSequence()
     let preflight = RepositoryPublishPreflightService(
       commandRunner: sequence.runner,
-      trustedZolaExecutable: { "/usr/local/bin/zola" }
+      authorizationProvider: { $0.authorize() },
+      trustedZolaExecutable: { "/usr/bin/true" }
     )
     let service = RepositoryWorktreePushRetryService(sitePreflightService: preflight)
 

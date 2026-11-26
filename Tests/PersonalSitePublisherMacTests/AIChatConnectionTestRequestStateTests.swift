@@ -1,5 +1,6 @@
 import PublishingAICore
 import XCTest
+
 @testable import PersonalSitePublisherMac
 
 final class AIChatConnectionTestRequestStateTests: XCTestCase {
@@ -25,8 +26,21 @@ final class AIChatConnectionTestRequestStateTests: XCTestCase {
     XCTAssertFalse(state.isTesting)
   }
 
+  func testLateResultCannotFinishForAnotherConversationWithSameConnectionAndModel() {
+    let original = identity(baseURL: "https://same.example.com/v1", model: "model-a")
+    let changed = AIChatConnectionTestRequestIdentity(
+      scope: .general(conversationID: UUID(), followsActiveConversation: false),
+      connectionProfileID: original.connectionProfileID, config: original.config,
+      model: original.model)
+    var state = AIChatConnectionTestRequestState()
+    let request = state.begin(for: original)
+
+    XCTAssertFalse(state.finish(request, whileCurrentIdentityIs: changed))
+  }
+
   private func identity(baseURL: String, model: String) -> AIChatConnectionTestRequestIdentity {
     AIChatConnectionTestRequestIdentity(
+      scope: .newGeneral,
       connectionProfileID: UUID(),
       config: AIProviderConfig(
         preset: .custom,

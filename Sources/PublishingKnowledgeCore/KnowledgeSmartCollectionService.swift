@@ -76,8 +76,9 @@ public struct KnowledgeSmartCollectionService: Sendable {
 
   public func sourceDomain(for url: URL) -> String? {
     guard !url.isFileURL,
-          var host = url.host(percentEncoded: false)?.lowercased(),
-          !host.isEmpty else { return nil }
+      var host = url.host(percentEncoded: false)?.lowercased(),
+      !host.isEmpty
+    else { return nil }
     if host.hasPrefix("www.") {
       host.removeFirst(4)
     }
@@ -108,7 +109,8 @@ public struct KnowledgeSmartCollectionService: Sendable {
       var documentScore = 0.0
       var reasons = Set<KnowledgeImportFolderSuggestionReason>()
       if let incomingDomain,
-         matches(document, rule: .sourceDomain(incomingDomain)) {
+        matches(document, rule: .sourceDomain(incomingDomain))
+      {
         documentScore += 6
         reasons.insert(.sourceDomain)
       }

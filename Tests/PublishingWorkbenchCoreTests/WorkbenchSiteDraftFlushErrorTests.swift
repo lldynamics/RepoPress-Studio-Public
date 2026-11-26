@@ -205,7 +205,9 @@ final class WorkbenchSiteDraftFlushErrorTests: XCTestCase {
     let rootURL = try temporaryDirectory(prefix: prefix)
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
-        fileURL: rootURL.appendingPathComponent("app-data/workbench.json"))
+        fileURL: rootURL.appendingPathComponent("app-data/workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
@@ -250,17 +252,20 @@ final class WorkbenchSiteDraftFlushErrorTests: XCTestCase {
 
 @MainActor
 final class WorkbenchExplicitDraftSaveTests: XCTestCase {
-  func testImmediateSaveWritesOnlyCurrentBoundDraftAndDoesNotRetryOtherFailure() async throws {
+  func testAsyncSaveWritesOnlyCurrentBoundDraftAndDoesNotRetryOtherFailure() async throws {
     let rootURL = try makeRepositoryRoot(prefix: "explicit-draft-save-scoped")
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workspace.json")))
+      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workspace.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updateActiveProfile {
       $0.localRepositoryRootPath = rootURL.path
       $0.markdownPathPattern = "content/posts/{slug}.md"
     }
 
-    let current = try await makeBoundDraft(slug: "current", body: "当前初始正文", in: store, rootURL: rootURL)
+    let current = try await makeBoundDraft(
+      slug: "current", body: "当前初始正文", in: store, rootURL: rootURL)
     let other = try await makeBoundDraft(slug: "other", body: "其他初始正文", in: store, rootURL: rootURL)
 
     var failedOther = try XCTUnwrap(store.draft(for: other.id))
@@ -283,14 +288,16 @@ final class WorkbenchExplicitDraftSaveTests: XCTestCase {
     _ = store.stageDraftBody(
       "其他窗口仍在编辑的内容", for: other.id, baseRevision: otherBuffer.revision)
 
-    XCTAssertTrue(store.saveDraftImmediately(draftID: current.id))
+    let saved = await store.saveDraft(draftID: current.id)
+    XCTAssertTrue(saved)
     XCTAssertTrue(
       try String(contentsOf: current.fileURL, encoding: .utf8)
         .contains("当前草稿的立即保存正文"))
     XCTAssertEqual(try String(contentsOf: other.fileURL, encoding: .utf8), externallyChangedOther)
     XCTAssertTrue(store.draftBodyEditorBuffer(for: other.id).isDirty)
     XCTAssertEqual(store.draft(for: other.id)?.bodyMarkdown, failedOther.bodyMarkdown)
-    let currentStatus = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: current.id)
+    let currentStatus = WorkbenchMarkdownEditorSaveStatusFeatureFacade(
+      store: store, draftID: current.id)
     XCTAssertNil(currentStatus.saveFailure)
     XCTAssertEqual(currentStatus.shortSaveStatus, "已保存到项目")
     guard case .failed = store.siteDraftFileSaveStates[other.id] else {
@@ -301,8 +308,11 @@ final class WorkbenchExplicitDraftSaveTests: XCTestCase {
   func testImmediateSaveLeavesUnboundDraftLocalAndPersistsItsEditorBuffer() throws {
     let rootURL = try makeRepositoryRoot(prefix: "explicit-draft-save-unbound")
     defer { try? FileManager.default.removeItem(at: rootURL) }
-    let persistence = WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workspace.json"))
-    let store = WorkbenchStore(persistence: persistence)
+    let persistence = WorkbenchPersistence(
+      fileURL: rootURL.appendingPathComponent("workspace.json"))
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.createDraft()
     let draft = try XCTUnwrap(store.selectedDraft)
     let buffer = store.draftBodyEditorBuffer(for: draft.id)
@@ -318,7 +328,8 @@ final class WorkbenchExplicitDraftSaveTests: XCTestCase {
       FileManager.default.fileExists(
         atPath: rootURL.appendingPathComponent("content/posts").path))
     XCTAssertEqual(
-      try persistence.loadPrimarySnapshot().drafts.first(where: { $0.id == draft.id })?.bodyMarkdown,
+      try persistence.loadPrimarySnapshot().drafts.first(where: { $0.id == draft.id })?
+        .bodyMarkdown,
       "未绑定草稿只保存到工作台快照"
     )
   }
@@ -329,26 +340,58 @@ final class WorkbenchExplicitDraftSaveTests: XCTestCase {
     XCTAssertFalse(store.saveDraftImmediately(draftID: UUID()))
   }
 
-  func testImmediateSaveReportsCurrentProjectConflictWithoutOverwritingDisk() async throws {
+  func testAsyncSaveIncludesDerivedWordCountWithoutReportingAFalseFailure() async throws {
+    let rootURL = try makeRepositoryRoot(prefix: "explicit-draft-save-word-count")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let persistence = WorkbenchPersistence(
+      fileURL: rootURL.appendingPathComponent("workspace.json"))
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    store.createDraft()
+    await store.waitForPendingSave()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let buffer = store.draftBodyEditorBuffer(for: draft.id)
+    let body = "A new body with freshly derived statistics."
+    _ = store.stageDraftBody(body, for: draft.id, baseRevision: buffer.revision)
+
+    let saved = await store.saveDraft(draftID: draft.id)
+
+    XCTAssertTrue(saved)
+    let persisted = try XCTUnwrap(
+      persistence.loadPrimarySnapshot().drafts.first { $0.id == draft.id })
+    XCTAssertEqual(persisted.bodyMarkdown, body)
+    XCTAssertFalse(persisted.wordCountNeedsRefresh)
+    XCTAssertGreaterThan(persisted.wordCount, 0)
+    XCTAssertNil(persisted.repositoryBinding)
+  }
+
+  func testAsyncSaveReportsCurrentProjectConflictWithoutOverwritingDisk() async throws {
     let rootURL = try makeRepositoryRoot(prefix: "explicit-draft-save-project-conflict")
     defer { try? FileManager.default.removeItem(at: rootURL) }
-    let persistence = WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workspace.json"))
-    let store = WorkbenchStore(persistence: persistence)
+    let persistence = WorkbenchPersistence(
+      fileURL: rootURL.appendingPathComponent("workspace.json"))
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.updateActiveProfile {
       $0.localRepositoryRootPath = rootURL.path
       $0.markdownPathPattern = "content/posts/{slug}.md"
     }
-    let current = try await makeBoundDraft(slug: "current", body: "initial", in: store, rootURL: rootURL)
+    let current = try await makeBoundDraft(
+      slug: "current", body: "initial", in: store, rootURL: rootURL)
     let buffer = store.draftBodyEditorBuffer(for: current.id)
     _ = store.stageDraftBody("local edits", for: current.id, baseRevision: buffer.revision)
     let externalText = "External editor changed this file"
     try externalText.write(to: current.fileURL, atomically: true, encoding: .utf8)
 
-    XCTAssertFalse(store.saveDraftImmediately(draftID: current.id))
+    let saved = await store.saveDraft(draftID: current.id)
+    XCTAssertFalse(saved)
     XCTAssertEqual(try String(contentsOf: current.fileURL, encoding: .utf8), externalText)
     XCTAssertEqual(store.siteDraftFileSaveFailures[current.id]?.reason, .externalChange)
     XCTAssertEqual(
-      try persistence.loadPrimarySnapshot().drafts.first(where: { $0.id == current.id })?.bodyMarkdown,
+      try persistence.loadPrimarySnapshot().drafts.first(where: { $0.id == current.id })?
+        .bodyMarkdown,
       "local edits"
     )
   }

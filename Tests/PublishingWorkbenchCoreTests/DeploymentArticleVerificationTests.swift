@@ -5,6 +5,80 @@ import XCTest
 
 @MainActor
 final class DeploymentArticleVerificationTests: XCTestCase {
+  func testCloudflareOfficialCheckRequiresExactProjectAndCommit() throws {
+    var profile = SiteProfile.defaultProfile
+    profile.deploymentAccountID = "account"
+    profile.deploymentProjectID = "site"
+    let sha = String(repeating: "a", count: 40)
+    let valid: [String: Any] = [
+      "id": 10, "name": "Cloudflare Pages", "status": "completed", "conclusion": "success",
+      "head_sha": sha,
+      "details_url": "https://dash.cloudflare.com/?to=/account/pages/view/site/deployment",
+      "external_id": "deployment", "app": ["id": 85455, "slug": "cloudflare-workers-and-pages"],
+    ]
+    func check(_ payload: [String: Any]) throws -> Bool {
+      try JSONDecoder().decode(
+        CloudflareGitHubCheck.self, from: JSONSerialization.data(withJSONObject: payload)
+      ).matches(profile: profile, commit: sha)
+    }
+    XCTAssertTrue(try check(valid))
+    for (key, value) in [
+      ("head_sha", String(sha.prefix(7))),
+      ("details_url", "https://dash.cloudflare.com/?to=/other/pages/view/site/deployment"),
+      ("details_url", "https://dash.cloudflare.com/?to=/account/pages/view/other/deployment"),
+      ("details_url", "https://attacker.example/?to=/account/pages/view/site/deployment"),
+      ("external_id", "different"),
+    ] {
+      var invalid = valid
+      invalid[key] = value
+      XCTAssertFalse(try check(invalid))
+    }
+    var impostor = valid
+    impostor["app"] = ["id": 1, "slug": "cloudflare-workers-and-pages"]
+    XCTAssertFalse(try check(impostor))
+  }
+
+  func testLegacyBodyRequiresFullProviderCommitIdentity() {
+    var (_, record) = fixture()
+    record.commitSHA = String(repeating: "a", count: 40)
+    for observed in [String(repeating: "a", count: 7), String(repeating: "b", count: 40), ""] {
+      let signal = DeploymentStatusSignal(
+        level: .success, title: "", message: "", observedCommitSHA: observed,
+        attributionVerified: true)
+      XCTAssertFalse(
+        DeploymentStatusService.hasExactLegacyDeploymentAttribution(signal, record: record))
+    }
+    let signal = DeploymentStatusSignal(
+      level: .success, title: "", message: "", observedCommitSHA: String(repeating: "A", count: 40),
+      attributionVerified: true)
+    XCTAssertTrue(
+      DeploymentStatusService.hasExactLegacyDeploymentAttribution(signal, record: record))
+  }
+
+  func testLegacyRenderedEvidenceStillRequiresExactSuccessfulDeploymentIdentity() throws {
+    let (profile, record) = fixture()
+    let target = record.batchItems[0]
+    let signal = DeploymentStatusSignal(
+      level: .success, title: "Rendered body", message: "Exact body",
+      verifiedRenderedSourceDocumentDigest: target.sourceDocumentDigest)
+    XCTAssertNil(signal.verifiedSourceDocumentDigest)
+    let decoded = try JSONDecoder().decode(
+      DeploymentStatusSignal.self, from: JSONEncoder().encode(signal))
+    XCTAssertEqual(decoded.verifiedRenderedSourceDocumentDigest, target.sourceDocumentDigest)
+    var snapshot = DeploymentStatusSnapshot(
+      profileID: profile.id, releaseRecordID: record.id, provider: .custom,
+      level: .success, title: "Verified", message: "", siteURLText: nil, signals: [],
+      expectedBranch: record.deploymentBranchName, expectedCommitSHA: record.deploymentCommitSHA,
+      attributionVerified: true, platformLevel: .success,
+      articleResults: [DeploymentArticleVerificationResult(target: target, signals: [signal])])
+    XCTAssertTrue(snapshot.verifiesArticle(target, in: record))
+    snapshot.attributionVerified = false
+    XCTAssertFalse(snapshot.verifiesArticle(target, in: record))
+    snapshot.attributionVerified = true
+    snapshot.expectedCommitSHA = "wrong-commit"
+    XCTAssertFalse(snapshot.verifiesArticle(target, in: record))
+  }
+
   func testBatchFailureRetainsPerArticleEvidenceAndRetriesOnlySelectedPage() async throws {
     let (profile, record) = fixture()
     let transport = ArticleVerificationTransport(failingPaths: ["/second/"])
@@ -269,4 +343,193 @@ private actor ArticleVerificationTransport: RemoteRepositoryHTTPTransport {
         headerFields: nil))
     return (Data(body.utf8), response)
   }
+}
+
+final class LegacyArticleBodyEvidenceTests: XCTestCase {
+  func testExactAllParagraphsMatch() {
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(
+        html: html(paragraphs: ["第一段。", "第二段完整正文。", "最后一段。"]),
+        markdownBody: "第一段。\n\n第二段完整正文。\n\n最后一段。"
+      ))
+  }
+
+  func testWholeOrderedBodyMustMatch() {
+    let page = html(paragraphs: ["第一段。", "第二段。", "第三段。"])
+    for markdown in [
+      "第一段。\n\n旧的第二段。\n\n第三段。",
+      "第一段。\n\n第三段。",
+      "第二段。\n\n第一段。\n\n第三段。",
+      "第一段。\n\n第二段。\n\n第三段。\n\n额外段落。",
+      "第二段。",
+    ] {
+      XCTAssertFalse(
+        LegacyArticleBodyEvidence.verifies(html: page, markdownBody: markdown), markdown)
+    }
+  }
+
+  func testRejectsHiddenMarkupAndAnyNonParagraphBodyTag() {
+    let cases = [
+      "<p>第一段。<span hidden>旧内容</span><p>第二段。",
+      "<p>第一段。<span style='display:none'>旧内容</span><p>第二段。",
+      "<p>第一段。<script>旧内容</script><p>第二段。",
+      "<p>第一段。<template>旧内容</template><p>第二段。",
+      "<p class=body>第一段。<p>第二段。",
+      "正文外的文字<p>第一段。<p>第二段。",
+      "<p>第一段。</p>正文外的文字<p>第二段。</p>",
+    ]
+    for body in cases {
+      XCTAssertFalse(
+        LegacyArticleBodyEvidence.verifies(
+          html: html(body: body), markdownBody: "第一段。\n\n第二段。"), body)
+    }
+  }
+
+  func testRejectsMalformedOrAmbiguousArticleBoundaries() {
+    let valid = article(body: "<p>正文。")
+    let cases = [
+      valid + valid,
+      valid.replacingOccurrences(of: "</header>", with: "</header></header>"),
+      valid.replacingOccurrences(
+        of: "<div class=\"post-share s\">",
+        with: "<div class=\"post-share s\"></div><div class=\"post-share s\">"),
+      valid.replacingOccurrences(of: "<article data-reading-progress-article>", with: "<article>"),
+      valid.replacingOccurrences(of: "<header>", with: "<header hidden>"),
+      valid.replacingOccurrences(of: "</article>", with: ""),
+      valid.replacingOccurrences(of: "<p>正文。", with: "<p hidden>正文。"),
+      valid.replacingOccurrences(
+        of: "</article>", with: "<div class=\"post-share-copy\"></div><p>额外正文。</p></article>"),
+    ]
+    for page in cases {
+      XCTAssertFalse(
+        LegacyArticleBodyEvidence.verifies(html: page, markdownBody: "正文。"), page)
+    }
+  }
+
+  func testRejectsHiddenArticleAncestors() {
+    let valid = article(body: "<p>正文。")
+    for wrapper in ["hidden", "inert", "aria-hidden=true", "style='display:none'"] {
+      XCTAssertFalse(
+        LegacyArticleBodyEvidence.verifies(
+          html: "<div \(wrapper)>\(valid)</div>", markdownBody: "正文。"), wrapper)
+    }
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(
+        html: "<div aria-hidden=false>\(valid)</div>", markdownBody: "正文。"))
+  }
+
+  func testScriptTemplateAndCommentCannotSupplyFakeArticle() {
+    let fake = article(body: "<p>正文。")
+    for html in [
+      "<script>const fake = '\(fake)'</script>",
+      "<template>\(fake)</template>",
+      "<!-- \(fake) -->",
+    ] {
+      XCTAssertFalse(LegacyArticleBodyEvidence.verifies(html: html, markdownBody: "正文。"))
+    }
+
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(
+        html: "<script>const fake = '<article data-reading-progress-article>'</script>\(fake)",
+        markdownBody: "正文。"
+      ))
+  }
+
+  func testRejectsUnsupportedMarkdownConstructs() {
+    let page = html(paragraphs: ["普通正文。"])
+    let unsupported = [
+      "# 标题",
+      "- 列表",
+      "> 引用",
+      "**强调**",
+      "[链接](https://example.com)",
+      "![图片](image.png)",
+      "`代码`",
+      "```\n代码\n```",
+      "<em>原始 HTML</em>",
+      "第一行\n第二行",
+      "| 表格 |",
+      "1. 列表",
+      "1) 列表",
+      "---",
+    ]
+    for markdown in unsupported {
+      XCTAssertFalse(
+        LegacyArticleBodyEvidence.verifies(html: page, markdownBody: markdown), markdown)
+    }
+  }
+
+  func testDecodesEscapedEntitiesAndSupportsOptionalParagraphClosingTags() {
+    let markdown = "A & B，\"双引号\"，'单引号'。\n\n第二段。"
+    let minified = article(
+      body: "<p>A &amp; B，&quot;双引号&quot;，&#39;单引号&#39;。<p>第二段。")
+    let explicitlyClosed = article(
+      body: "<p>A &amp; B，&quot;双引号&quot;，&#x27;单引号&#x27;。</p><p>第二段。</p>")
+
+    XCTAssertTrue(LegacyArticleBodyEvidence.verifies(html: minified, markdownBody: markdown))
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(html: explicitlyClosed, markdownBody: markdown))
+  }
+
+  func testMatchesOctoberLegacySiteFixtureShape() {
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(
+        html: Self.october13ArticleHTML, markdownBody: Self.october13MarkdownBody))
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(
+        html: Self.october14ArticleHTML, markdownBody: Self.october14MarkdownBody))
+  }
+
+  private func html(paragraphs: [String]) -> String {
+    html(body: paragraphs.map { "<p>\($0)" }.joined())
+  }
+
+  private func html(body: String) -> String {
+    "<!doctype html><html><body><main>\(article(body: body))</main></body></html>"
+  }
+
+  private func article(body: String) -> String {
+    """
+    <article data-reading-progress-article><header><h1>标题</h1></header>\(body)<div class="post-share s"><button>分享</button></div></article>
+    """
+  }
+
+  // Exact legacy body/header shape copied from the 2026-10-19 deployment captures.
+  private static let october13ArticleHTML = """
+    <article data-reading-progress-article><header><h1>2026-10-13｜花了很多时间，工具却没有让我更省事</h1><div class="post-meta s"><time datetime=2026-10-13T00:00:00Z> 2026-10-13 </time></div></header><p>2026年10月13日<p>做这个编辑器，原本是想让自己方便一点。写好文章，直接在界面里推送出去，不用再敲命令。这应该是它最基本的用处。<p>但实际用起来，频繁失败，各种状态弄得我没法顺利推送。折腾到最后，还是只能通过命令把事情做完。想省掉的麻烦没省掉，反而又多了一件要修的事。<p>今天最让我失落的，是花了很多时间做软件，做出来却感觉没有存在的必要。已经有那么多更好的现成软件，自己的效果又不好。我开始怀疑，自己是不是不适合做提高效率的工具。连自己用着都不省事，又怎么说它能提高效率？<p>可我还是想把它修好。对我来说，修好的标准很具体：写完一篇文章，能在界面里顺利发布，不用命令补救。<p>眼下的动摇是真的，想把它修好的念头也还在。<div class="post-share s"><button>分享此文</button></div></article>
+    """
+
+  private static let october13MarkdownBody = """
+    2026年10月13日
+
+    做这个编辑器，原本是想让自己方便一点。写好文章，直接在界面里推送出去，不用再敲命令。这应该是它最基本的用处。
+
+    但实际用起来，频繁失败，各种状态弄得我没法顺利推送。折腾到最后，还是只能通过命令把事情做完。想省掉的麻烦没省掉，反而又多了一件要修的事。
+
+    今天最让我失落的，是花了很多时间做软件，做出来却感觉没有存在的必要。已经有那么多更好的现成软件，自己的效果又不好。我开始怀疑，自己是不是不适合做提高效率的工具。连自己用着都不省事，又怎么说它能提高效率？
+
+    可我还是想把它修好。对我来说，修好的标准很具体：写完一篇文章，能在界面里顺利发布，不用命令补救。
+
+    眼下的动摇是真的，想把它修好的念头也还在。
+    """
+
+  private static let october14ArticleHTML = """
+    <article data-reading-progress-article><header><h1>2026-10-14｜还是想把工具修好</h1><div class="post-meta s"><time datetime=2026-10-14> 2026-10-14 </time></div></header><p>2026年10月14日<p>还是想把自己做的工具修好。原本想让发布文章方便些，可前面用起来，操作繁琐，也会失败，最后仍然需要用命令补救。<p>测试和各种任务安排，我也希望能再偏向自动化一点。可以自动跑的检查、可以接着做下去的步骤，希望尽量由工具完成，少一些重复操作，也少一些来回安排。<p>比如上架应用商店，整理、填写商店资料这些重复的事，我希望能交给工具完成，不必自己逐项填一遍。<p>上架应用只是一个例子。还有很多重复、琐碎的事情，我都希望能交给 AI 接着完成，少一些需要自己盯着、一步步操作的环节，把时间留给更想做的事。<p>有些硬性测试，我还是觉得没有意义。自动化本来就应该把能自动做的事接起来。该验证的地方继续验证，重复、固定的步骤，我更希望交给工具处理。<p>我还是愿意继续修。希望以后写完文章，保存和发布都能顺利做下去，测试和后续安排也能更省心。这是我想继续改的方向。<div class="post-share s"><button>分享此文</button></div></article>
+    """
+
+  private static let october14MarkdownBody = """
+    2026年10月14日
+
+    还是想把自己做的工具修好。原本想让发布文章方便些，可前面用起来，操作繁琐，也会失败，最后仍然需要用命令补救。
+
+    测试和各种任务安排，我也希望能再偏向自动化一点。可以自动跑的检查、可以接着做下去的步骤，希望尽量由工具完成，少一些重复操作，也少一些来回安排。
+
+    比如上架应用商店，整理、填写商店资料这些重复的事，我希望能交给工具完成，不必自己逐项填一遍。
+
+    上架应用只是一个例子。还有很多重复、琐碎的事情，我都希望能交给 AI 接着完成，少一些需要自己盯着、一步步操作的环节，把时间留给更想做的事。
+
+    有些硬性测试，我还是觉得没有意义。自动化本来就应该把能自动做的事接起来。该验证的地方继续验证，重复、固定的步骤，我更希望交给工具处理。
+
+    我还是愿意继续修。希望以后写完文章，保存和发布都能顺利做下去，测试和后续安排也能更省心。这是我想继续改的方向。
+    """
 }

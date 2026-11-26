@@ -36,10 +36,47 @@ private enum WorkbenchBackgroundCommitOutcome: Sendable {
   )
 }
 
+enum WorkbenchAsyncCheckpointResult {
+  case saved
+  case superseded
+  case failed
+}
+
+private enum WorkbenchBackgroundSavePayload: Sendable {
+  case snapshot(WorkbenchSnapshot)
+  case input(WorkbenchPersistenceSnapshotInput)
+}
+
+/// A waiter belongs to one revision, even if a newer pending request replaces it.
+@MainActor
+private final class WorkbenchBackgroundSaveRequest {
+  let payload: WorkbenchBackgroundSavePayload
+  let revision: UInt64
+  private var isFinished = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  init(payload: WorkbenchBackgroundSavePayload, revision: UInt64) {
+    self.payload = payload
+    self.revision = revision
+  }
+
+  func wait() async {
+    guard !isFinished else { return }
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  func finish() {
+    isFinished = true
+    let completed = waiters
+    waiters.removeAll()
+    for continuation in completed { continuation.resume() }
+  }
+}
+
 /// Serializes every disk commit, including the synchronous exit flush. A
 /// cancelled task cannot interrupt an atomic write, so ordering is enforced by
 /// this queue and revision checks instead of task-cancellation assumptions.
-private final class WorkbenchPersistenceCommitCoordinator: @unchecked Sendable {
+private final class WorkbenchPersistenceCommitCoordinator: Sendable {
   typealias CommitBackgroundSave =
     @Sendable (
       WorkbenchPersistence,
@@ -119,10 +156,12 @@ final class WorkbenchPersistenceStore: ObservableObject {
   @Published private(set) var lastSaveError: String?
   @Published private(set) var recoveryMessage: String?
   @Published private(set) var isRecoveryWriteProtected = false
+  @Published private(set) var successfulSaveSequence: UInt64 = 0
   @Published var status = "尚未保存"
 
   private var autosaveTask: Task<Void, Never>?
-  private var backgroundSaveTask: Task<Void, Never>?
+  private var activeBackgroundSave: WorkbenchBackgroundSaveRequest?
+  private var pendingBackgroundSave: WorkbenchBackgroundSaveRequest?
   private let revisionState = WorkbenchPersistenceRevisionState()
   private let prepareBackgroundSave: PrepareBackgroundSave
   private let commitCoordinator: WorkbenchPersistenceCommitCoordinator
@@ -154,7 +193,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   func protectWritesForUnrecoverableSnapshot(message: String) {
     autosaveTask?.cancel()
     autosaveTask = nil
-    revisionState.advance()
+    advanceRevision()
     isRecoveryWriteProtected = true
     recoveryMessage = message
     lastSaveError = "必须先恢复备份或明确重置，当前工作台不会覆盖原始数据。"
@@ -164,7 +203,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   @discardableResult
   func resetAfterUnrecoverableSnapshot() throws -> URL {
     let archiveURL = try persistence.archiveUnrecoverableSnapshotFiles()
-    revisionState.advance()
+    advanceRevision()
     isRecoveryWriteProtected = false
     recoveryMessage = nil
     lastSaveError = nil
@@ -182,11 +221,17 @@ final class WorkbenchPersistenceStore: ObservableObject {
   @discardableResult
   func installRecoverySnapshot(from sourceURL: URL) throws -> URL {
     let archiveURL = try persistence.installRecoverySnapshot(from: sourceURL)
-    revisionState.advance()
+    advanceRevision()
     recoveryMessage = "恢复文件已安装。应用将重新启动并载入该快照。"
     lastSaveError = nil
     status = "恢复文件已安装，等待重新启动"
     return archiveURL
+  }
+
+  private func advanceRevision() {
+    revisionState.advance()
+    pendingBackgroundSave?.finish()
+    pendingBackgroundSave = nil
   }
 
   func markStatus(_ value: String) {
@@ -200,7 +245,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func markUnsavedChanges() {
-    revisionState.advance()
+    advanceRevision()
     if !hasUnsavedChanges {
       hasUnsavedChanges = true
     }
@@ -230,7 +275,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   func flush(snapshot: WorkbenchSnapshot) -> Bool {
     autosaveTask?.cancel()
     autosaveTask = nil
-    revisionState.advance()
+    advanceRevision()
     if isRecoveryWriteProtected {
       status = "恢复保护中：原始数据尚未被覆盖"
       return true
@@ -244,7 +289,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   func flush(input: WorkbenchPersistenceSnapshotInput) -> Bool {
     autosaveTask?.cancel()
     autosaveTask = nil
-    revisionState.advance()
+    advanceRevision()
     if isRecoveryWriteProtected {
       status = "恢复保护中：原始数据尚未被覆盖"
       return true
@@ -253,6 +298,25 @@ final class WorkbenchPersistenceStore: ObservableObject {
     status = "正在保存…"
     persist(input)
     return !hasUnsavedChanges
+  }
+
+  /// Wait for this frozen revision without blocking the UI. A newer edit,
+  /// recovery action, or cancelled caller must never receive a stale success.
+  func flushInBackground(input: WorkbenchPersistenceSnapshotInput) async -> Bool {
+    await checkpointInBackground(input: input) == .saved
+  }
+
+  func checkpointInBackground(input: WorkbenchPersistenceSnapshotInput) async
+    -> WorkbenchAsyncCheckpointResult
+  {
+    guard !isRecoveryWriteProtected, !Task.isCancelled else { return .failed }
+    saveImmediately(input: input)
+    let expectedRevision = revisionState.current()
+    let request = pendingBackgroundSave ?? activeBackgroundSave
+    await request?.wait()
+    guard !Task.isCancelled, !isRecoveryWriteProtected else { return .failed }
+    guard revisionState.isCurrent(expectedRevision) else { return .superseded }
+    return hasUnsavedChanges ? .failed : .saved
   }
 
   func scheduleAutosave(snapshot: @escaping @MainActor () -> WorkbenchSnapshot?) {
@@ -273,8 +337,22 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   func scheduleAutosave(input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?) {
-    autosaveTask?.cancel()
     markUnsavedChanges()
+    enqueueAutosave(input: input)
+  }
+
+  /// A rejected staged write superseded any pending snapshot. Requeue the live
+  /// state without replacing the failure feedback from that write.
+  func resumeAutosaveAfterFailedCommit(
+    input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?
+  ) {
+    guard hasUnsavedChanges else { return }
+    enqueueAutosave(input: input)
+  }
+
+  private func enqueueAutosave(input: @escaping @MainActor () -> WorkbenchPersistenceSnapshotInput?)
+  {
+    autosaveTask?.cancel()
     guard !isRecoveryWriteProtected else { return }
     autosaveTask = Task { [weak self] in
       do {
@@ -305,11 +383,14 @@ final class WorkbenchPersistenceStore: ObservableObject {
     hasUnsavedChanges = false
     lastSaveError = backupWarning
     status = backupWarning == nil ? "已保存" : "已保存（备份失败）"
+    if backupWarning == nil {
+      successfulSaveSequence &+= 1
+    }
   }
 
   func waitForCurrentBackgroundSave() async {
-    let task = backgroundSaveTask
-    await task?.value
+    let request = pendingBackgroundSave ?? activeBackgroundSave
+    await request?.wait()
   }
 
   func waitForPendingSave() async {
@@ -319,97 +400,90 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   private func saveInBackground(snapshot: WorkbenchSnapshot) {
-    guard hasUnsavedChanges, !isRecoveryWriteProtected else { return }
-    let expectedRevision = revisionState.current()
-    let persistence = persistence
-    let prepareBackgroundSave = prepareBackgroundSave
-    let commitCoordinator = commitCoordinator
-    let revisionState = revisionState
-    status = "正在后台保存…"
-    backgroundSaveTask = Task.detached {
-      [
-        weak self,
-        persistence,
-        snapshot,
-        expectedRevision,
-        prepareBackgroundSave,
-        commitCoordinator,
-        revisionState,
-      ] in
-      let outcome: WorkbenchBackgroundCommitOutcome
-      do {
-        let prepared = try prepareBackgroundSave(persistence, snapshot)
-        outcome = commitCoordinator.commit(
-          prepared,
-          persistence: persistence,
-          expectedRevision: expectedRevision,
-          revisionState: revisionState
-        )
-      } catch {
-        outcome = .attempted(
-          .failure(WorkbenchBackgroundSaveError(message: error.localizedDescription)),
-          revisionWasCurrentAfterAttempt: revisionState.isCurrent(expectedRevision)
-        )
-      }
-      await self?.finishBackgroundSave(outcome, expectedRevision: expectedRevision)
-    }
+    enqueueBackgroundSave(.snapshot(snapshot))
   }
 
   private func saveInBackground(input: WorkbenchPersistenceSnapshotInput) {
+    enqueueBackgroundSave(.input(input))
+  }
+
+  private func enqueueBackgroundSave(_ payload: WorkbenchBackgroundSavePayload) {
     guard hasUnsavedChanges, !isRecoveryWriteProtected else { return }
-    let expectedRevision = revisionState.current()
+    let request = WorkbenchBackgroundSaveRequest(
+      payload: payload, revision: revisionState.current())
+    status = "正在后台保存…"
+    if activeBackgroundSave != nil {
+      pendingBackgroundSave?.finish()
+      pendingBackgroundSave = request
+    } else {
+      startBackgroundSave(request)
+    }
+  }
+
+  private func startBackgroundSave(_ request: WorkbenchBackgroundSaveRequest) {
+    guard revisionState.isCurrent(request.revision), !isRecoveryWriteProtected else {
+      request.finish()
+      return
+    }
+    activeBackgroundSave = request
+    let payload = request.payload
+    let expectedRevision = request.revision
     let persistence = persistence
     let prepareBackgroundSave = prepareBackgroundSave
     let commitCoordinator = commitCoordinator
     let revisionState = revisionState
-    status = "正在后台保存…"
-    backgroundSaveTask = Task.detached {
-      [
-        weak self,
-        persistence,
-        input,
-        expectedRevision,
-        prepareBackgroundSave,
-        commitCoordinator,
-        revisionState,
-      ] in
+    Task.detached { [weak self] in
       let outcome: WorkbenchBackgroundCommitOutcome
       do {
-        // The frozen input contains no store reference. Normalization and
-        // encoding therefore stay on this detached persistence worker.
-        let snapshot = persistence.snapshot(from: input)
-        let prepared = try prepareBackgroundSave(persistence, snapshot)
-        outcome = commitCoordinator.commit(
-          prepared,
-          persistence: persistence,
-          expectedRevision: expectedRevision,
-          revisionState: revisionState
-        )
+        if !revisionState.isCurrent(expectedRevision) {
+          outcome = .superseded
+        } else {
+          let snapshot: WorkbenchSnapshot
+          switch payload {
+          case .snapshot(let frozen): snapshot = frozen
+          case .input(let frozen): snapshot = persistence.snapshot(from: frozen)
+          }
+          // Only one request prepares/commits at a time. New requests replace
+          // the pending value before its normalization or encoding begins.
+          let prepared = try prepareBackgroundSave(persistence, snapshot)
+          outcome = commitCoordinator.commit(
+            prepared, persistence: persistence, expectedRevision: expectedRevision,
+            revisionState: revisionState)
+        }
       } catch {
         outcome = .attempted(
           .failure(WorkbenchBackgroundSaveError(message: error.localizedDescription)),
           revisionWasCurrentAfterAttempt: revisionState.isCurrent(expectedRevision)
         )
       }
-      await self?.finishBackgroundSave(outcome, expectedRevision: expectedRevision)
+      if let self {
+        await self.finishBackgroundSave(outcome, request: request)
+      } else {
+        await request.finish()
+      }
     }
   }
 
   private func finishBackgroundSave(
     _ outcome: WorkbenchBackgroundCommitOutcome,
-    expectedRevision: UInt64
+    request: WorkbenchBackgroundSaveRequest
   ) {
-    guard revisionState.isCurrent(expectedRevision) else { return }
-    guard case .attempted(let result, let revisionWasCurrentAfterAttempt) = outcome,
+    guard activeBackgroundSave === request else { return }
+    if revisionState.isCurrent(request.revision),
+      case .attempted(let result, let revisionWasCurrentAfterAttempt) = outcome,
       revisionWasCurrentAfterAttempt
-    else {
-      return
+    {
+      do {
+        finish(try result.get())
+      } catch {
+        recordFailure(error)
+      }
     }
-    backgroundSaveTask = nil
-    do {
-      finish(try result.get())
-    } catch {
-      recordFailure(error)
+    activeBackgroundSave = nil
+    request.finish()
+    if let next = pendingBackgroundSave {
+      pendingBackgroundSave = nil
+      startBackgroundSave(next)
     }
   }
 
@@ -440,14 +514,11 @@ final class WorkbenchPersistenceStore: ObservableObject {
   }
 
   private func finish(_ result: WorkbenchPersistenceSaveResult) {
-    hasUnsavedChanges = false
     switch result {
     case .saved:
-      lastSaveError = nil
-      status = "已保存"
+      recordSuccess()
     case .savedWithoutBackup(let message):
-      lastSaveError = message
-      status = "已保存（备份失败）"
+      recordSuccess(backupWarning: message)
     }
   }
 }

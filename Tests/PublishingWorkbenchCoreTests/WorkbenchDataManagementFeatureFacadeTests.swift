@@ -86,6 +86,8 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
       softwareGuideID: "built-in-guide"
     )
     let archiveURL = rootURL.appendingPathComponent("source.psworkspacebackup")
+    _ = try KnowledgeDatabase(
+      fileURL: rootURL.appendingPathComponent("SourceKnowledgeLibrary/library.sqlite"))
     _ = try WorkspaceBackupService().createBackup(
       at: archiveURL,
       snapshot: WorkbenchSnapshot(
@@ -170,6 +172,8 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
     let profile = SiteProfile.defaultProfile
     let archivedDraft = ArticleDraft(siteProfileID: profile.id, title: "受保护操作")
     let archiveURL = rootURL.appendingPathComponent("source.psworkspacebackup")
+    _ = try KnowledgeDatabase(
+      fileURL: rootURL.appendingPathComponent("KnowledgeLibrary/library.sqlite"))
     _ = try WorkspaceBackupService().createBackup(
       at: archiveURL,
       snapshot: WorkbenchSnapshot(
@@ -220,7 +224,9 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: persistence,
       safeMode: true,
-      managedAttachmentFileStore: ManagedAttachmentFileStore(rootDirectoryURL: attachmentRootURL)
+      managedAttachmentFileStore: ManagedAttachmentFileStore(rootDirectoryURL: attachmentRootURL),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let sourceAttachmentURL = rootURL.appendingPathComponent("source.bin")
     let attachmentBytes = Data("must remain after uncertain persistence".utf8)
@@ -238,6 +244,8 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
       attachments: [attachment]
     )
     let archiveURL = rootURL.appendingPathComponent("source.psworkspacebackup")
+    _ = try KnowledgeDatabase(
+      fileURL: rootURL.appendingPathComponent("KnowledgeLibrary/library.sqlite"))
     _ = try WorkspaceBackupService().createBackup(
       at: archiveURL,
       snapshot: WorkbenchSnapshot(
@@ -282,7 +290,8 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
       .appendingPathComponent("data-management-facade-\(UUID().uuidString).json")
     return WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fileURL),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 
@@ -293,7 +302,9 @@ final class WorkbenchDataManagementFeatureFacadeTests: XCTestCase {
     WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       safeMode: true,
-      managedAttachmentFileStore: ManagedAttachmentFileStore(rootDirectoryURL: attachmentRootURL)
+      managedAttachmentFileStore: ManagedAttachmentFileStore(rootDirectoryURL: attachmentRootURL),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
   }
 

@@ -4,20 +4,30 @@ import PublishingWorkbenchCore
 
 @MainActor
 final class MarkdownComposerEditorSessionState: ObservableObject {
+  var completionInsertionState = MarkdownCompletionInsertionState()
   let commandTarget = MarkdownEditorCommandTarget()
+  let liveEditingController = MacLiveEditingController()
+  let splitPreviewController = MarkdownSplitPreviewController()
   let findReplacePlanningCoordinator = MarkdownFindReplacePlanningCoordinator()
   /// The cursor service lives for the lifetime of the editor session so
   /// selection changes can reuse the index for the current body revision.
   /// Body replacement explicitly invalidates it because revisions are local
   /// to a draft and can repeat when switching drafts.
   let markdownCursorContextService = MarkdownCursorContextService()
+  let markdownCursorCompletionService = MarkdownCursorCompletionService()
+  let markdownCompletionArticleCatalog = MarkdownCompletionArticleCatalog()
+  private(set) var markdownCompletionBodyVersion: UInt64 = 0
 
   @Published var editorBody: String {
     didSet {
       markdownCursorContextService.prepareForBodyChange()
+      markdownCompletionBodyVersion &+= 1
     }
   }
   @Published var editorDocument: String
+  /// The latest rejected body for quick inspection. Independent recovery
+  /// drafts live in the workbench and survive this editor session.
+  @Published var rejectedBodyEdit: MarkdownRejectedBodyEdit?
   @Published var isFrontMatterSelection = false
   @Published var frontMatterIssue: MarkdownFrontMatterEditingIssue?
   @Published var ignoredCanonicalFrontMatter: String?
@@ -34,6 +44,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
   var findScopeSnapshot: MarkdownFindScopeSnapshot?
   @Published var pendingFindReplacePreview: MarkdownFindReplacePreview?
   @Published var collapsedOutlineItemIDs: Set<String>
+  @Published var foldedBodyHeadingLocations: Set<Int>
   @Published var editorEditRequest: MarkdownTextEditRequest?
   @Published var markdownTextFocusRequest: MarkdownTextFocusRequest?
   @Published var editorScrollRestorationUpdate: MarkdownScrollSyncUpdate?
@@ -78,7 +89,8 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     markdownCursorCompletionSnapshot: MarkdownCompletionContext? = nil,
     findScopeSnapshot: MarkdownFindScopeSnapshot? = nil,
     pendingFindReplacePreview: MarkdownFindReplacePreview? = nil,
-    collapsedOutlineItemIDs: Set<String> = []
+    collapsedOutlineItemIDs: Set<String> = [],
+    foldedBodyHeadingLocations: Set<Int> = []
   ) {
     self.editorBody = editorBody
     self.editorDocument = editorDocument
@@ -94,6 +106,7 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
     self.findScopeSnapshot = findScopeSnapshot
     self.pendingFindReplacePreview = pendingFindReplacePreview
     self.collapsedOutlineItemIDs = collapsedOutlineItemIDs
+    self.foldedBodyHeadingLocations = foldedBodyHeadingLocations
     self.editorScrollRestorationUpdate = editorScrollRestorationUpdate
     self.editorScrollProgress = editorScrollProgress
     self.editorBodyRevision = editorBodyRevision
@@ -152,87 +165,6 @@ struct MarkdownComposerCitationBacklinkRetry: Identifiable {
   let target: KnowledgeBacklinkTarget
 }
 
-/// Value state for the delayed selection bubble presentation.
-///
-/// The view owns the actual cancellation-aware task; this type only records
-/// the latest selection and whether its delay has completed. Keeping the
-/// transition rules here makes rapid selection changes deterministic without
-/// making tests depend on wall-clock scheduling.
-struct MarkdownSelectionBubblePresentationState: Equatable {
-  static let presentationDelay: Duration = .milliseconds(200)
-
-  private(set) var activeSelection: NSRange?
-  private(set) var isVisible = false
-  private(set) var selectionGeneration: UInt64 = 0
-
-  @discardableResult
-  mutating func selectionDidChange(to selection: NSRange) -> UInt64? {
-    guard selection.length > 0 else {
-      reset()
-      return nil
-    }
-
-    if let activeSelection, NSEqualRanges(activeSelection, selection) {
-      return selectionGeneration
-    }
-
-    selectionGeneration &+= 1
-    activeSelection = selection
-    isVisible = false
-    return selectionGeneration
-  }
-
-  mutating func reset() {
-    selectionGeneration &+= 1
-    activeSelection = nil
-    isVisible = false
-  }
-
-  @discardableResult
-  mutating func revealIfCurrentSelection(
-    _ selection: NSRange,
-    generation: UInt64? = nil
-  ) -> Bool {
-    guard
-      selection.length > 0,
-      generation == nil || generation == selectionGeneration,
-      let activeSelection,
-      NSEqualRanges(activeSelection, selection)
-    else {
-      return false
-    }
-
-    isVisible = true
-    return true
-  }
-
-  func shouldRender(for selection: NSRange) -> Bool {
-    guard
-      isVisible,
-      selection.length > 0,
-      let activeSelection
-    else {
-      return false
-    }
-    return NSEqualRanges(activeSelection, selection)
-  }
-}
-
-/// Stable identity for the cancellation-aware selection presentation task.
-/// The draft ID prevents a restored selection in another document from
-/// inheriting a previous document's pending or visible bubble.
-struct MarkdownSelectionBubbleTaskID: Equatable {
-  let draftID: UUID
-  let location: Int
-  let length: Int
-
-  init(draftID: UUID, selectedRange: NSRange) {
-    self.draftID = draftID
-    location = selectedRange.location
-    length = selectedRange.length
-  }
-}
-
 enum MarkdownWritingContextPanel: String, CaseIterable, Identifiable {
   case selectionTools
   case aiReview
@@ -275,13 +207,27 @@ struct MarkdownComposerPresentationState {
   var isDiagnosticsPresented = false
   var isSnippetLibraryPresented = false
   var isAITemplateLibraryPresented = false
+  var pendingArticleInfoTemplate: AIPublishingActionKind?
 }
 
 struct MarkdownComposerAnalysisState {
   var markdownAnalysis = MarkdownEditorAnalysisSnapshot.empty
+  /// Identity of the draft owning the currently displayed analysis. A draft
+  /// switch clears this before the replacement analysis arrives.
+  var markdownAnalysisDraftID: UUID?
   var markdownAnalysisGeneration: UInt64 = 0
   var appliedMarkdownAnalysisGeneration: UInt64 = 0
   var markdownAnalysisTask: Task<Void, Never>?
+
+  func displayedOutlineItems(for draftID: UUID) -> [MarkdownOutlineItem] {
+    guard markdownAnalysisDraftID == draftID else { return [] }
+    return markdownAnalysis.outlineItems
+  }
+
+  func isOutlineSnapshotCurrent(for draftID: UUID) -> Bool {
+    markdownAnalysisDraftID == draftID
+      && appliedMarkdownAnalysisGeneration == markdownAnalysisGeneration
+  }
 }
 
 extension MacMarkdownComposerView {
@@ -363,6 +309,11 @@ extension MacMarkdownComposerView {
   var collapsedOutlineItemIDs: Set<String> {
     get { editorSessionState.collapsedOutlineItemIDs }
     nonmutating set { editorSessionState.collapsedOutlineItemIDs = newValue }
+  }
+
+  var foldedBodyHeadingLocations: Set<Int> {
+    get { editorSessionState.foldedBodyHeadingLocations }
+    nonmutating set { editorSessionState.foldedBodyHeadingLocations = newValue }
   }
 
   var findReplaceMessage: String {
@@ -535,6 +486,11 @@ extension MacMarkdownComposerView {
     nonmutating set { analysisState.markdownAnalysis = newValue }
   }
 
+  var markdownAnalysisDraftID: UUID? {
+    get { analysisState.markdownAnalysisDraftID }
+    nonmutating set { analysisState.markdownAnalysisDraftID = newValue }
+  }
+
   var markdownAnalysisGeneration: UInt64 {
     get { analysisState.markdownAnalysisGeneration }
     nonmutating set { analysisState.markdownAnalysisGeneration = newValue }
@@ -565,5 +521,18 @@ struct MarkdownDuplicateTitleRemovalSnapshot {
       && self.metadataRevision == metadataRevision && storedMetadataRevision == metadataRevision
       && buffer.revision == bodyRevision && buffer.bodyMarkdown == expectedBody
       && !hasFrontMatterConflict
+  }
+}
+
+struct MarkdownCompletionInsertionState {
+  var pending: (requestID: UUID, draftID: UUID, candidate: MarkdownCompletionCandidate)?
+
+  mutating func consume(
+    _ outcome: MarkdownTextEditRequestOutcome, currentDraftID: UUID
+  ) -> MarkdownCompletionCandidate? {
+    guard let pending, pending.requestID == outcome.id else { return nil }
+    self.pending = nil
+    guard outcome.wasApplied, pending.draftID == currentDraftID else { return nil }
+    return pending.candidate
   }
 }

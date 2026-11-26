@@ -8,7 +8,8 @@ final class SitePublishingContractsTests: XCTestCase {
     XCTAssertEqual(
       SiteKind.allCases.map(\.rawValue),
       [
-        "zola", "astro", "hugo", "vitePress", "nextJS", "quartz", "foam", "hexo", "jekyll",
+        "zola", "jinfang", "astro", "hugo", "vitePress", "nextJS", "quartz", "foam", "hexo",
+        "jekyll",
         "docusaurus", "mkDocs",
       ]
     )
@@ -58,6 +59,19 @@ final class SitePublishingContractsTests: XCTestCase {
     let expected = [
       SitePublishingDefaults(
         siteKind: .zola,
+        frontMatterStyle: .toml,
+        contentRoot: "content",
+        assetRoot: "static",
+        markdownPathPattern: "content/posts/{year}/{slug}.md",
+        imagePathPattern: "static/images/{year}/{filename}",
+        publicImagePathPattern: "/images/{year}/{filename}",
+        dateFormat: "yyyy-MM-dd",
+        includeDraftFlagInFrontMatter: true,
+        includeCoverInFrontMatter: true,
+        slugValidationRule: .lowercaseKebab
+      ),
+      SitePublishingDefaults(
+        siteKind: .jinfang,
         frontMatterStyle: .toml,
         contentRoot: "content",
         assetRoot: "static",

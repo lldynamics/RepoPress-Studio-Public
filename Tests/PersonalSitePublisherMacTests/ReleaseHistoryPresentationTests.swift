@@ -6,6 +6,19 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class ReleaseHistoryPresentationTests: XCTestCase {
+  func testReviewRecoveryConfirmationIdentifiesRepositoryWithoutURLCredentials() {
+    let record = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Release", summary: "Failed review",
+      repositoryBaseURL: "https://user:secret@git.example.com/api",
+      repoOwner: "team", repoName: "site", branchName: "publish-branch"
+    )
+    let message = DangerousReleaseAction.resumeReview(record).confirmationMessage
+    XCTAssertTrue(message.contains("git.example.com"))
+    XCTAssertTrue(message.contains("team/site"))
+    XCTAssertTrue(message.contains("publish-branch"))
+    XCTAssertFalse(message.contains("secret"))
+  }
+
   func testArticleAttemptsCollapseVisuallyWithoutRemovingDifferentVersions() throws {
     let first = trackedAttempt(at: 1)
     var latest = first

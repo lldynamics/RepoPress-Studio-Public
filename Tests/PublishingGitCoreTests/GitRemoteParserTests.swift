@@ -79,7 +79,7 @@ final class GitRemoteParserTests: XCTestCase {
       "github.com:owner",
       "git@github.com:",
       "git@github.com:owner/repo?token=secret",
-      "https://github.com/owner/../repo.git"
+      "https://github.com/owner/../repo.git",
     ]
 
     for remote in invalidRemotes {
@@ -90,18 +90,33 @@ final class GitRemoteParserTests: XCTestCase {
     }
   }
 
-  func testPreservesLegacyURLSchemeAcceptanceWhileRedactingCredentials() throws {
-    for scheme in ["http", "ssh"] {
+  func testPreservesTransportIdentityWhileRedactingCredentials() throws {
+    for scheme in ["http", "ssh", "git"] {
       let remote = try XCTUnwrap(
         GitRemoteParser.parseRepositoryRemote(
           "\(scheme)://git:secret@github.com/owner/repo.git?token=hidden#fragment"
         )
       )
       XCTAssertEqual(remote.remoteURL, "\(scheme)://github.com/owner/repo.git")
-      XCTAssertEqual(remote.repositoryBaseURL, "https://api.github.com")
+      XCTAssertEqual(
+        remote.repositoryBaseURL,
+        "\(scheme == "ssh" ? "https" : scheme)://api.github.com")
       XCTAssertFalse(remote.remoteURL.contains("secret"))
       XCTAssertFalse(remote.remoteURL.contains("hidden"))
     }
+  }
+
+  func testHTTPSAuthorityIncludesPortAndSSHPortRemainsTransportOnly() throws {
+    let https = try XCTUnwrap(
+      GitRemoteParser.parseRepositoryRemote(
+        "https://gitlab.internal.example:8443/group/site.git"))
+    XCTAssertEqual(https.repositoryBaseURL, "https://gitlab.internal.example:8443")
+    let ssh = try XCTUnwrap(
+      GitRemoteParser.parseRepositoryRemote(
+        "ssh://git@gitlab.internal.example:2222/group/site.git"))
+    XCTAssertEqual(ssh.repositoryBaseURL, "https://gitlab.internal.example")
+    XCTAssertEqual(ssh.remoteURL, "ssh://gitlab.internal.example:2222/group/site.git")
+    XCTAssertNil(GitRemoteParser.parseRepositoryRemote("custom://github.com/owner/site.git"))
   }
 
   func testValidatesUpstreamNameBeforeExtractingRemote() {
@@ -116,7 +131,7 @@ final class GitRemoteParserTests: XCTestCase {
       "origin\\main",
       "origin/../main",
       "https://github.com/owner/repo",
-      "orig!n/main"
+      "orig!n/main",
     ] {
       XCTAssertNil(
         GitRemoteParser.remoteName(fromUpstreamName: upstream),

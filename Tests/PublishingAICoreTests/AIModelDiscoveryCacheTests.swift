@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 import XCTest
 
 @testable import PublishingAICore
@@ -54,13 +55,13 @@ final class AIModelDiscoveryCacheTests: XCTestCase {
       isVision: true,
       isChat: false
     )
-    XCTAssertEqual(reasoningDescriptor.badgeTitle, "深度思考")
+    XCTAssertEqual(reasoningDescriptor.badgeTitle, CoreL10n.text("深度思考"))
 
     let visionDescriptor = AIModelDescriptor(
       id: "vision-model",
       isVision: true
     )
-    XCTAssertEqual(visionDescriptor.badgeTitle, "多模态")
+    XCTAssertEqual(visionDescriptor.badgeTitle, CoreL10n.text("多模态"))
 
     let encoded = try JSONEncoder().encode(reasoningDescriptor)
     XCTAssertEqual(

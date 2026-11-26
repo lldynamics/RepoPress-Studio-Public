@@ -1,7 +1,5 @@
 import AppKit
-import PublishingAICore
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 /// 后台准备的 RSS 列表派生数据（过滤/排序/分页/分组）。
@@ -26,8 +24,6 @@ struct RSSArticleList: View {
   @WorkspaceModuleVisibilityStorage var moduleVisibility
   @Environment(\.workbenchAccentColor) var workbenchAccentColor
   @ObservedObject var store: RSSReaderStore
-  @ObservedObject var ai: WorkbenchRSSListTitleTranslationFeatureFacade
-  let aiConfiguration: () -> AIProviderConfig
   @ObservedObject var presentation: RSSReaderPresentationState
   @ObservedObject var searchDraft: RSSArticleSearchDraft
   @Binding var selectedArticleID: String?
@@ -37,20 +33,11 @@ struct RSSArticleList: View {
   @State var feedPendingAddressEdit: RSSFeed?
   @State var isBatchSelectionMode = false
   @State var selectedBatchArticleIDs = Set<String>()
+  @State var isLoadingNextPage = false
+  @State var showsSearchSyntaxHelp = false
   @FocusState var isArticleListFocused: Bool
   /// 后台准备的列表数据（过滤/排序/分组）。nil 表示首次准备中。
   @State var preparedList: RSSPreparedPresentationSnapshot?
-  @StateObject var titleTranslator = RSSListTitleTranslationController()
-  @StateObject var titleAppleBridge = RSSListTitleAppleTranslationBridge()
-  @State var titleTranslationRetryRevision = 0
-  @AppStorage(RSSReaderUserPreferences.automaticTitleTranslationEnabledKey)
-  var automaticTitleTranslationEnabled = RSSReaderUserPreferences
-    .defaultAutomaticTitleTranslationEnabled
-  @AppStorage(RSSReaderUserPreferences.translationBackendKey)
-  var titleTranslationBackendRawValue = RSSReaderUserPreferences.defaultTranslationBackend.rawValue
-  @AppStorage("rssReaderTranslationTargetCode")
-  var titleTranslationTargetCode = RSSArticleTranslationTarget.simplifiedChinese.languageCode
-  @AppStorage("rssReaderTranslationCustomLanguage") var titleTranslationCustomLanguage = ""
 
   var body: some View {
     let prepared = preparedList
@@ -88,7 +75,6 @@ struct RSSArticleList: View {
             .foregroundStyle(.workbenchSecondary)
           }
           Spacer(minLength: 8)
-          listTitleTranslationMenu
           if !isBatchSelectionMode {
             Menu {
               if !unreadMatchingArticleIDs.isEmpty {
@@ -127,7 +113,6 @@ struct RSSArticleList: View {
         if isBatchSelectionMode {
           batchSelectionControls(visibleArticles: visibleArticles)
         }
-        listTitleTranslationStatus
       }
       .padding(WorkbenchSpacing.content)
 
@@ -138,6 +123,7 @@ struct RSSArticleList: View {
       } else if let showsRefreshBanner = listContentPresentation(for: currentListState) {
         articleList(
           visibleArticles,
+          matchingArticles: matchingArticles,
           sections: visibleArticleSections,
           matchingCount: matchingArticles.count,
           feedLookup: feedLookup,
@@ -190,16 +176,6 @@ struct RSSArticleList: View {
     }
     .task(id: prepareInput) {
       await prepareList()
-    }
-    .task(id: titleTranslationInput) {
-      await translateListTitles(titleTranslationInput)
-    }
-    .background {
-      RSSListTitleAppleTranslationHost(bridge: titleAppleBridge)
-    }
-    .onDisappear {
-      titleTranslator.cancel()
-      titleAppleBridge.cancel()
     }
     .sheet(item: $feedPendingAddressEdit) { feed in
       RSSEditFeedURLSheet(feed: feed) { newURL in

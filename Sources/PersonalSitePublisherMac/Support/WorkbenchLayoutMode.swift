@@ -19,12 +19,20 @@ public enum WorkbenchLayoutMode {
   /// Inspector at its ideal width. The sidebar yields down to its 240 pt
   /// minimum when the user widens the Inspector. Below this width the
   /// contextual column and Inspector remain on-demand so the editor is never
-  /// squeezed below 560 pt.
+  /// squeezed below its compact minimum.
   public static let expandedWorkspaceWidth: CGFloat =
     primaryNavigationRailWidth + workspaceSplitDividerBudget + defaultSidebarWidth + 560
     + inspectorIdealWidth
+  /// The contextual list starts collapsed below this width; manual Inspector
+  /// access is independent and remains available at the 900 pt window minimum.
   public static let minimumCompactInspectorWorkspaceWidth: CGFloat = 960
-  public static let minimumRSSReaderSplitWidth: CGFloat = 900
+  public static let compactEditorMinimumWidth: CGFloat = 460
+  /// Bound native Inspector resizing while the contextual sidebar yields.
+  /// Even the narrowest supported window retains the compact editor minimum.
+  public static let compactInspectorMaximumWidth: CGFloat =
+    minimumWindowWidth - primaryNavigationRailWidth - workspaceSplitDividerBudget
+    - compactEditorMinimumWidth
+  public static let minimumRSSReaderSplitWidth: CGFloat = 760
   public static let minimumInspectorWorkspaceWidth: CGFloat = expandedWorkspaceWidth
 
   public static func isCompact(width: CGFloat) -> Bool {
@@ -45,7 +53,7 @@ public enum WorkbenchLayoutMode {
     guard !allowsInspector(width: width) else {
       return false
     }
-    return width >= minimumCompactInspectorWorkspaceWidth
+    return width >= minimumWindowWidth
   }
 
   /// Without the Inspector, the sidebar may claim at most this share of the

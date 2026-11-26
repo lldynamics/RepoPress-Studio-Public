@@ -11,19 +11,22 @@ public struct RSSFeedFetchResult: Sendable {
   public let etag: String?
   public let lastModified: String?
   public let notModified: Bool
+  public let permanentRedirectURL: URL?
 
   public init(
     parsedFeed: RSSParsedFeed?,
     responseURL: URL?,
     etag: String?,
     lastModified: String?,
-    notModified: Bool
+    notModified: Bool,
+    permanentRedirectURL: URL? = nil
   ) {
     self.parsedFeed = parsedFeed
     self.responseURL = responseURL
     self.etag = etag
     self.lastModified = lastModified
     self.notModified = notModified
+    self.permanentRedirectURL = permanentRedirectURL
   }
 }
 
@@ -33,15 +36,35 @@ public struct RSSFeedClient: Sendable {
   public let maximumResponseByteCount: Int
   public let timeoutInterval: TimeInterval
   public let allowsPrivateNetworkAccess: Bool
+  private let metadataResolver: RSSNetworkURLPolicy.Resolver
+  private let metadataTransport: RSSNetworkHTTPClient.Transport
 
   public init(
     maximumResponseByteCount: Int = RSSFeedClient.defaultMaximumResponseByteCount,
     timeoutInterval: TimeInterval = 30,
     allowsPrivateNetworkAccess: Bool = false
   ) {
+    self.init(
+      maximumResponseByteCount: maximumResponseByteCount,
+      timeoutInterval: timeoutInterval,
+      allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+      resolver: RSSNetworkURLPolicy.defaultResolver,
+      transport: RSSNetworkHTTPClient.defaultTransport
+    )
+  }
+
+  package init(
+    maximumResponseByteCount: Int = RSSFeedClient.defaultMaximumResponseByteCount,
+    timeoutInterval: TimeInterval = 30,
+    allowsPrivateNetworkAccess: Bool = false,
+    resolver: @escaping RSSNetworkURLPolicy.Resolver,
+    transport: @escaping RSSNetworkHTTPClient.Transport
+  ) {
     self.maximumResponseByteCount = maximumResponseByteCount
     self.timeoutInterval = timeoutInterval
     self.allowsPrivateNetworkAccess = allowsPrivateNetworkAccess
+    self.metadataResolver = resolver
+    self.metadataTransport = transport
   }
 
   public func fetch(
@@ -74,7 +97,7 @@ public struct RSSFeedClient: Sendable {
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = timeoutInterval
     request.setValue(
-      "application/atom+xml, application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
+      "application/atom+xml, application/rss+xml, application/feed+json, application/json;q=0.8, application/xml, text/xml;q=0.9, */*;q=0.1",
       forHTTPHeaderField: "Accept")
     request.setValue("RepoPress Studio RSS Reader", forHTTPHeaderField: "User-Agent")
     if let etag, !etag.isEmpty {
@@ -85,25 +108,32 @@ public struct RSSFeedClient: Sendable {
     }
 
     do {
-      let (data, response) = try await RSSNetworkHTTPClient.data(
+      let fetched = try await RSSNetworkHTTPClient.dataWithMetadata(
         for: request,
         maximumByteCount: maximumResponseByteCount,
-        allowsPrivateNetworkAccess: allowsPrivateNetworkAccess
+        allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+        resolver: metadataResolver,
+        transport: metadataTransport
       )
-      let httpResponse = response
+      let data = fetched.data
+      let httpResponse = fetched.response
       let responseHeaders = httpResponse.allHeaderFields
       let responseETag =
         responseHeaders["Etag"] as? String
         ?? responseHeaders["ETag"] as? String
       let responseLastModified = responseHeaders["Last-Modified"] as? String
+      let permanentRedirectURL =
+        (fetched.permanentRedirectURL?.absoluteString != validatedURL.absoluteString)
+        ? fetched.permanentRedirectURL : nil
 
       if httpResponse.statusCode == 304 {
         return RSSFeedFetchResult(
           parsedFeed: nil,
-          responseURL: response.url,
+          responseURL: httpResponse.url,
           etag: responseETag ?? etag,
           lastModified: responseLastModified ?? lastModified,
-          notModified: true
+          notModified: true,
+          permanentRedirectURL: permanentRedirectURL
         )
       }
       guard (200..<300).contains(httpResponse.statusCode) else {
@@ -125,11 +155,12 @@ public struct RSSFeedClient: Sendable {
       }
 
       return RSSFeedFetchResult(
-        parsedFeed: try RSSFeedParser.parse(data: data, feedURL: response.url ?? feedURL),
-        responseURL: response.url,
+        parsedFeed: try RSSFeedParser.parse(data: data, feedURL: httpResponse.url ?? feedURL),
+        responseURL: httpResponse.url,
         etag: responseETag,
         lastModified: responseLastModified,
-        notModified: false
+        notModified: false,
+        permanentRedirectURL: permanentRedirectURL
       )
     } catch let error as RSSReaderError {
       switch error {

@@ -89,7 +89,7 @@ extension RepositoryStore {
           recoveryCleanupError = error
           repositoryRebaseRecoveryDiagnostic = error.localizedDescription
         }
-        await scanRepositoryAsync(store: store, autoSyncGeneration: nil)
+        await scanRepositoryAsync(store: store, autoSyncRunID: nil)
         guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return nil }
         if let recoveryCleanupError {
           store.setPublishActionMessage(
@@ -127,7 +127,7 @@ extension RepositoryStore {
         // The service may have durably advanced a recovery phase before a later
         // diagnostic command failed. Always rescan so the persistent banner is
         // installed in this process, not only after the next app launch.
-        await scanRepositoryAsync(store: store, autoSyncGeneration: nil)
+        await scanRepositoryAsync(store: store, autoSyncRunID: nil)
         guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return nil }
         presentRepositoryRebaseSyncFailure(error, store: store)
         if let recoverySaveError {
@@ -232,7 +232,7 @@ extension RepositoryStore {
         }.value
         guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return nil }
 
-        await scanRepositoryAsync(store: store, autoSyncGeneration: nil)
+        await scanRepositoryAsync(store: store, autoSyncRunID: nil)
         guard repositorySafeSyncOperationIsCurrent(operation, store: store) else { return nil }
         let recoveryMessage =
           result.recoveryArchiveURL.map {

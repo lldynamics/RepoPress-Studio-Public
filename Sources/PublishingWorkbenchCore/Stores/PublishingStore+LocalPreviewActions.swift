@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 import PublishingPreviewCore
 
 extension PublishingStore {
@@ -42,7 +43,12 @@ extension PublishingStore {
     for profile: SiteProfile,
     repositoryReport: RepositoryScanReport?
   ) {
-    let expectedSiteKind = repositoryReport?.detectedKind ?? profile.siteKind
+    let expectedSiteKind: SiteKind =
+      profile.localRepositoryRootURL.map {
+        JinfangSiteRepository.matches(rootURL: $0)
+          ? .jinfang
+          : (repositoryReport?.detectedKind ?? profile.siteKind)
+      } ?? (repositoryReport?.detectedKind ?? profile.siteKind)
     let profileRootPath = profile.localRepositoryRootURL?
       .standardizedFileURL
       .resolvingSymlinksInPath()
@@ -81,7 +87,9 @@ extension PublishingStore {
     let updatedPlan = localSitePreviewService.plan(
       profile: profile,
       repositoryReport: repositoryReport,
-      preferredPort: preferredPort
+      preferredPort: preferredPort,
+      includeDrafts: localSitePreviewPlan?.executionIdentity?.profileID == profile.id
+        ? (localSitePreviewPlan?.includesDrafts ?? false) : false
     )
     guard updatedPlan != localSitePreviewPlan else { return }
 
@@ -107,6 +115,34 @@ extension PublishingStore {
     localSitePreviewPlan = updatedPlan
   }
 
+  /// Switching visibility invalidates delayed page opens and restarts the owned server.
+  /// A changed command goes through the same trust confirmation as any other start.
+  @discardableResult
+  public func setJinfangPreviewIncludesDrafts(
+    _ includeDrafts: Bool,
+    profile: SiteProfile,
+    repositoryReport: RepositoryScanReport? = nil
+  ) -> LocalSitePreviewStartDisposition? {
+    guard profile.id == activeProfileID, let currentPlan = localSitePreviewPlan,
+      currentPlan.siteKind == .jinfang, currentPlan.includesDrafts != includeDrafts,
+      let replacement = localSitePreviewService.plan(
+        profile: profile, repositoryReport: repositoryReport,
+        includeDrafts: includeDrafts
+      )
+    else { return nil }
+    let shouldRestart = localSitePreviewRuntimeStatus.isRunning
+    if shouldRestart {
+      requestLocalSitePreviewStop(message: CoreL10n.text("预览范围已变更，正在重新启动本地预览。"))
+    } else {
+      localSitePreviewGeneration &+= 1
+    }
+    stopLocalSitePreviewFileWatcher()
+    localSitePreviewPlan = replacement
+    localSitePreviewRuntimeStatus.isReachable = false
+    localSitePreviewRefreshToken &+= 1
+    return shouldRestart ? startLocalSitePreview() : nil
+  }
+
   public func stopLocalSitePreview() {
     requestLocalSitePreviewStop(message: "正在停止本地预览。")
   }
@@ -121,6 +157,7 @@ extension PublishingStore {
   }
 
   public func refreshLocalSitePreviewRuntimeStatus() {
+    guard localSitePreviewStopTask == nil else { return }
     var refreshed = localSitePreviewProcessService.status
     if refreshed.isRunning,
       refreshed.processIdentifier == localSitePreviewRuntimeStatus.processIdentifier,
@@ -342,10 +379,10 @@ extension PublishingStore {
       startLocalSitePreviewFileWatcher(for: plan, generation: generation)
       setPublishActionMessage(localSitePreviewRuntimeStatus.message, status: .inProgress)
       Task { [weak self] in
-        if plan.siteKind == .quartz {
+        if plan.siteKind == .quartz || plan.siteKind == .jinfang {
           let clock = ContinuousClock()
           let deadline =
-            clock.now + LocalSitePreviewStartupBudget.maximumReadinessWait(for: .quartz)
+            clock.now + LocalSitePreviewStartupBudget.maximumReadinessWait(for: plan.siteKind)
           while clock.now < deadline {
             do {
               try await Task.sleep(for: .seconds(1))
@@ -478,9 +515,9 @@ extension PublishingStore {
     )
     setPublishActionMessage(message, status: .inProgress)
 
-    let processService = localSitePreviewProcessService
+    let stopTask = localSitePreviewProcessService.makeStopTask()
     localSitePreviewStopTask = Task { [weak self] in
-      await processService.stopAsync()
+      await stopTask.value
       guard let self, self.localSitePreviewStopOperationID == operationID else { return }
       self.localSitePreviewStopTask = nil
       self.localSitePreviewStopOperationID = nil

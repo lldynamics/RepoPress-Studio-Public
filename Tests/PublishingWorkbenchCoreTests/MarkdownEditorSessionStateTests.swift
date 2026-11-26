@@ -163,7 +163,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
   func testInvalidFrontMatterRecoveryRebasesAfterEditorBufferRevisionResetsOnReload() throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "FrontMatterRecoveryRestart")
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -193,7 +194,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     XCTAssertTrue(store.flushPendingChanges())
 
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let reloadedState = reloaded.markdownEditorSessionState(for: draft.id)
     let reloadedBuffer = reloaded.draftBodyEditorBuffer(for: draft.id)
@@ -221,7 +223,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: try temporaryPersistenceURL(prefix: "FrontMatterRecoveryConflict")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -250,7 +253,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: try temporaryPersistenceURL(prefix: "FrontMatterRecoveryOwner")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let ownerWindowID = UUID()
@@ -289,7 +293,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: try temporaryPersistenceURL(prefix: "FrontMatterRecoveryTwoWindows")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let firstWindowID = UUID()
@@ -325,7 +330,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
       let store = WorkbenchStore(
         persistence: WorkbenchPersistence(
           fileURL: try temporaryPersistenceURL(prefix: "FrontMatterRecoveryWhitespace")
-        )
+        ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+        deploymentTokenStore: .inMemoryDeployment()
       )
       let draft = try XCTUnwrap(store.selectedDraft)
       let windowID = UUID()
@@ -345,7 +351,8 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: try temporaryPersistenceURL(prefix: "FrontMatterRecoveryOrphan")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let formerWindowID = UUID()
@@ -381,7 +388,9 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
   func testStorePersistsWritingSessionPerArticleAndRemovesItAfterPermanentDeletion() throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "MarkdownEditorSessionState")
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "Persistent session",
@@ -403,7 +412,9 @@ final class MarkdownEditorSessionStateTests: XCTestCase {
     store.updateMarkdownEditorSessionState(state, for: draft.id, bodyUTF16Count: 10)
     XCTAssertTrue(store.flushPendingChanges())
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.markdownEditorSessionState(for: draft.id), state)
 
     reloaded.deleteDraft(id: draft.id)

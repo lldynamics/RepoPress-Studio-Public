@@ -20,6 +20,7 @@ public final class DraftListStore {
 
   public private(set) var presentationRevision: UInt64 = 0
   public private(set) var taskQueueStateVersion = 0
+  public private(set) var articleStatusRevision: UInt64 = 0
   @ObservationIgnored private(set) var searchIndexBuildCount = 0
   @ObservationIgnored private var searchIndexCache: [SearchIndexCacheKey: DraftSearchIndex] = [:]
   @ObservationIgnored private var lastPresentationInput: PresentationInput?
@@ -68,6 +69,9 @@ public final class DraftListStore {
     observe(navigation.contentScopeDidChange)
     observeTaskQueueValue(auxiliary.repositoryReportDidChange)
     observe(auxiliary.masksPrivateContentDidChange)
+    auxiliary.articleStatusDidChange
+      .sink { [weak self] _ in self?.articleStatusRevision &+= 1 }
+      .store(in: &cancellables)
     _ = recordCurrentPresentationInputIfChanged()
   }
 

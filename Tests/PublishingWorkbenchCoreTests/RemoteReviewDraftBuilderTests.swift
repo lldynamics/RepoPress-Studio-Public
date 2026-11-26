@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class RemoteReviewDraftBuilderTests: XCTestCase {
@@ -26,7 +27,9 @@ final class RemoteReviewDraftBuilderTests: XCTestCase {
     XCTAssertEqual(review.branchName, "publish/publish-me-20260829")
     XCTAssertEqual(review.targetBranch, "main")
     XCTAssertEqual(review.webURL?.host, "github.com")
-    XCTAssertTrue(review.webURL?.absoluteString.contains("/owner/site/compare/main...publish/publish-me-20260829") == true)
+    XCTAssertTrue(
+      review.webURL?.absoluteString.contains(
+        "/owner/site/compare/main...publish/publish-me-20260829") == true)
     XCTAssertTrue(review.body.contains("文章路径：`content/posts/2026/publish-me.md`"))
   }
 
@@ -51,29 +54,11 @@ final class RemoteReviewDraftBuilderTests: XCTestCase {
 
     XCTAssertEqual(review.webURL?.host, "gitlab.com")
     XCTAssertEqual(review.webURL?.path, "/group/site/-/merge_requests/new")
-    let queryItems = URLComponents(url: review.webURL!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-    XCTAssertTrue(queryItems.contains {
-      $0.name == "merge_request[source_branch]" && $0.value == "publish/gitlab-draft-20260829"
-    })
-  }
-
-  private func writableBatchItem(package: PublishPackage) -> BatchPublishPlanItem {
-    let preview = LocalPublishPreview(
-      package: package,
-      fileDiffs: [
-        PublishFileDiff(path: package.markdownPath, kind: .markdown, status: .added)
-      ],
-      issues: []
-    )
-
-    return BatchPublishPlanItem(
-      draftID: package.draftID,
-      draftTitle: package.title,
-      markdownPath: package.markdownPath,
-      readiness: .ready,
-      package: package,
-      preview: preview,
-      preflightIssues: []
-    )
+    let queryItems =
+      URLComponents(url: review.webURL!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    XCTAssertTrue(
+      queryItems.contains {
+        $0.name == "merge_request[source_branch]" && $0.value == "publish/gitlab-draft-20260829"
+      })
   }
 }

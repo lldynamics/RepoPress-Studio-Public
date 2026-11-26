@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 
@@ -25,6 +26,38 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     consentSuiteName = nil
   }
 
+  func testRetiredConnectionPreservesHistoryButCannotBindNewGeneralChat() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("store.json")),
+      safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults))
+    let retired = AIConnectionProfile(
+      name: "Historical connection", config: AIProviderConfig(preset: .codexAppServer))
+    let current = store.activeAIConnectionProfile
+    store.aiConnectionProfiles.append(retired)
+    let message = AIPublishingChatMessage(role: .user, content: "Historical message")
+    let existing = AIConversation(
+      scope: .general, connectionProfileID: retired.id, messages: [message])
+    store.aiStore.aiConversations = [existing]
+    XCTAssertTrue(store.ai.selectGeneralChatConversation(existing.id))
+
+    XCTAssertNil(store.ai.startNewGeneralChatConversation(connectionProfileID: retired.id))
+    XCTAssertEqual(
+      store.aiChatMessage, AIChatCompletionClientError.retiredAccountConnection.localizedDescription
+    )
+    XCTAssertEqual(store.ai.activeGeneralChatConversation, existing)
+    XCTAssertTrue(store.ai.setGeneralChatConnectionProfile(current.id))
+    XCTAssertFalse(store.ai.setGeneralChatConnectionProfile(retired.id))
+    XCTAssertEqual(store.ai.activeGeneralChatConversation?.connectionProfileID, current.id)
+    XCTAssertEqual(store.ai.activeGeneralChatConversation?.messages, [message])
+    XCTAssertEqual(store.aiConnectionProfile(for: retired.id), retired)
+  }
+
   func testConnectionProfileKeyAvailabilityIsScopedToDisplayedGeneralConnection() throws {
     let persistenceURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("WorkbenchGeneralKeyAvailability-\(UUID().uuidString).json")
@@ -36,17 +69,20 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: tokenStore,
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
-    let configured = store.createAIConnectionProfile(
-      named: "已配置 Key",
-      preset: .openAICompatible
-    )
-    let missing = store.createAIConnectionProfile(
-      named: "未配置 Key",
-      preset: .openAICompatible
-    )
+    let configured = try XCTUnwrap(
+      store.createAIConnectionProfile(
+        named: "已配置 Key",
+        preset: .openAICompatible
+      ))
+    let missing = try XCTUnwrap(
+      store.createAIConnectionProfile(
+        named: "未配置 Key",
+        preset: .openAICompatible
+      ))
     try tokenStore.saveAIToken(
       "general-secret",
       forConnectionProfileID: configured.id
@@ -71,7 +107,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json")
-      ),
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let draft = try XCTUnwrap(store.selectedDraft)
@@ -101,7 +138,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("GeneralConversationExpectation-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -148,7 +186,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: persistenceURL
-      ),
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
@@ -184,7 +223,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralExplicitReference-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     var draft = try XCTUnwrap(store.selectedDraft)
@@ -222,7 +262,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json")
-      ),
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let initialDraftCount = store.drafts.count
@@ -258,13 +299,15 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralProfileDelete-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
-    let profile = store.createAIConnectionProfile(
-      named: "通用会话专用档案",
-      preset: .custom
-    )
+    let profile = try XCTUnwrap(
+      store.createAIConnectionProfile(
+        named: "通用会话专用档案",
+        preset: .custom
+      ))
     let conversation = try XCTUnwrap(
       store.aiStore.startNewGeneralAIChatConversation(connectionProfileID: profile.id)
     )
@@ -288,7 +331,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("WorkbenchGeneralMissingProfileSend-\(UUID().uuidString).json")
-      ),
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let conversation = try XCTUnwrap(
@@ -317,7 +361,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("WorkbenchGeneralMissingProfileRetry-\(UUID().uuidString).json")
-      ),
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let conversation = try XCTUnwrap(
@@ -399,7 +444,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PersonalSitePublisherMac.Tests.GeneralImageBudget.\(UUID().uuidString)",
         accountPrefix: "general-image-budget-tests",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -459,7 +504,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PSPMGeneralPayloadCancelTests.\(UUID().uuidString.prefix(8))",
         accountPrefix: "ai-test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -611,7 +656,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PSPMGeneralChatTests.\(UUID().uuidString.prefix(8))",
         accountPrefix: "ai-test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -678,7 +723,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "WorkbenchGeneralAgent.\(UUID().uuidString.prefix(8))",
         accountPrefix: "general-agent",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -988,7 +1033,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "WorkbenchGeneralKnowledgeAgent.\(UUID().uuidString.prefix(8))",
         accountPrefix: "general-knowledge-agent",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1059,7 +1104,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "GeneralExplicitKnowledgeRevocation.\(UUID().uuidString)",
         accountPrefix: "general-explicit-revocation",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1128,7 +1173,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "WorkbenchGeneralTextOnly.\(UUID().uuidString.prefix(8))",
         accountPrefix: "general-text-only",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1213,7 +1258,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PSPMGeneralCancelTests.\(UUID().uuidString.prefix(8))",
         accountPrefix: "ai-test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1287,7 +1332,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PSPMGeneralRetryTests.\(UUID().uuidString.prefix(8))",
         accountPrefix: "ai-test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(
           transport: transport,
@@ -1322,7 +1367,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralModelSelection-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let conversation = try XCTUnwrap(store.aiStore.startNewGeneralAIChatConversation())
@@ -1346,7 +1392,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralReasoning-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let conversation = try XCTUnwrap(
@@ -1372,7 +1419,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralExplicitSettings-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let displayed = try XCTUnwrap(
@@ -1413,7 +1461,8 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       .appendingPathComponent("WorkbenchGeneralRunningSettings-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let conversation = try XCTUnwrap(
@@ -1422,10 +1471,11 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     let original = try XCTUnwrap(
       store.aiStore.generalAIChatConversation(withID: conversation.id)
     )
-    let replacementProfile = store.createAIConnectionProfile(
-      named: "运行中不应切换的档案",
-      preset: .custom
-    )
+    let replacementProfile = try XCTUnwrap(
+      store.createAIConnectionProfile(
+        named: "运行中不应切换的档案",
+        preset: .custom
+      ))
     let operationID = try XCTUnwrap(
       store.aiStore.beginAIChatOperation(
         statusMessage: "测试运行中",
@@ -1465,19 +1515,295 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
     )
   }
 
-  func testGeneralPartialRetrySecondFailureRestoresOriginalPartialAndRetryState() async throws {
-    let transport = ScriptedAIChatStreamingTransport(
-      attempts: [
-        ScriptedAIChatStreamAttempt(
-          lines: [#"data: {"choices":[{"delta":{"content":"第一次部分"}}]}"#, ""],
-          terminalError: .connectionLost
-        ),
+  func testGeneralPartialRetrySecondFailureRestoresOriginalPartialAndUpdatesRetryOperation()
+    async throws
+  {
+    let (store, transport, persistenceURL) = makeGeneralManualRetryStore(
+      secondAttempt:
         ScriptedAIChatStreamAttempt(
           lines: [#"data: {"choices":[{"delta":{"content":"第二次部分"}}]}"#, ""],
           terminalError: .connectionLost
-        ),
-      ]
+        )
     )
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+
+    let firstReply = await store.aiStore.sendGeneralAIChatMessage("请保留部分回复")
+    XCTAssertEqual(firstReply?.content, "第一次部分")
+    let originalConversation = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    let originalRetryState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertTrue(originalRetryState.requiresDuplicateChargeConfirmation)
+
+    let secondReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      confirmingPossibleDuplicateCharge: true
+    )
+
+    XCTAssertEqual(secondReply?.content, "第二次部分")
+    XCTAssertEqual(
+      store.aiStore.activeGeneralAIChatConversation?.messages, originalConversation.messages)
+    let updatedRetryState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertEqual(updatedRetryState.conversationID, originalRetryState.conversationID)
+    XCTAssertNotEqual(updatedRetryState.operationID, originalRetryState.operationID)
+    XCTAssertTrue(updatedRetryState.requiresDuplicateChargeConfirmation)
+    XCTAssertTrue(store.aiChatMessage?.contains("失败") == true)
+
+    let staleReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      confirmingPossibleDuplicateCharge: true, conversationID: originalConversation.id,
+      operationID: originalRetryState.operationID
+    )
+    XCTAssertNil(staleReply)
+    XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, updatedRetryState)
+    let requestCount = await transport.capturedRequestCount()
+    XCTAssertEqual(requestCount, 2)
+  }
+
+  func testGeneralManualRetryRateLimitPreservesPartialAndBlocksFurtherTransport() async throws {
+    let (store, transport, persistenceURL) = makeGeneralManualRetryStore(
+      secondAttempt:
+        ScriptedAIChatStreamAttempt(statusCode: 429, headerFields: ["Retry-After": "60"])
+    )
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    _ = await store.aiStore.sendGeneralAIChatMessage("请保留部分回复")
+    let originalConversation = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    let originalRetryState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertNil(originalRetryState.retryAfter)
+
+    let beforeRetry = Date()
+    let secondReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      confirmingPossibleDuplicateCharge: true
+    )
+
+    XCTAssertNil(secondReply)
+    XCTAssertTrue(store.aiChatMessage?.contains("HTTP 429") == true)
+    let updatedState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    let retryAfter = try XCTUnwrap(updatedState.retryAfter)
+    XCTAssertGreaterThanOrEqual(retryAfter, beforeRetry.addingTimeInterval(60))
+    XCTAssertLessThanOrEqual(retryAfter, Date().addingTimeInterval(60))
+    XCTAssertTrue(updatedState.requiresDuplicateChargeConfirmation)
+    XCTAssertNotEqual(updatedState.operationID, originalRetryState.operationID)
+    XCTAssertEqual(
+      store.aiStore.activeGeneralAIChatConversation?.messages, originalConversation.messages)
+
+    let earlyReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      confirmingPossibleDuplicateCharge: true, conversationID: updatedState.conversationID,
+      operationID: updatedState.operationID
+    )
+
+    XCTAssertNil(earlyReply)
+    XCTAssertTrue(store.aiChatMessage?.contains("服务器要求稍后重试") == true)
+    XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, updatedState)
+    let requestCount = await transport.capturedRequestCount()
+    XCTAssertEqual(requestCount, 2)
+  }
+
+  func testGeneralManualRetryAcceptedEmptyFailureRequiresFreshDuplicateChargeConfirmation()
+    async throws
+  {
+    let (store, transport, persistenceURL) = makeGeneralManualRetryStore(
+      firstAttempt: ScriptedAIChatStreamAttempt(statusCode: 503),
+      secondAttempt: ScriptedAIChatStreamAttempt(terminalError: .connectionLost)
+    )
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    _ = await store.aiStore.sendGeneralAIChatMessage("开始请求")
+    let originalRetryState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertFalse(originalRetryState.requiresDuplicateChargeConfirmation)
+
+    let acceptedReply = await store.aiStore.retryLastFailedGeneralAIChatReply()
+
+    XCTAssertNil(acceptedReply)
+    let updatedState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertEqual(updatedState.conversationID, originalRetryState.conversationID)
+    XCTAssertNotEqual(updatedState.operationID, originalRetryState.operationID)
+    XCTAssertTrue(updatedState.requiresDuplicateChargeConfirmation)
+    XCTAssertEqual(store.aiStore.activeGeneralAIChatConversation?.messages.map(\.content), ["开始请求"])
+
+    let unconfirmedReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      conversationID: updatedState.conversationID, operationID: updatedState.operationID
+    )
+
+    XCTAssertNil(unconfirmedReply)
+    XCTAssertTrue(store.aiChatMessage?.contains("费用") == true)
+    XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, updatedState)
+    let requestCount = await transport.capturedRequestCount()
+    XCTAssertEqual(requestCount, 2)
+  }
+
+  func testGeneralManualRetryNonRetryableFailurePreservesPartialAndClearsRetry() async throws {
+    let (store, transport, persistenceURL) = makeGeneralManualRetryStore(
+      secondAttempt: ScriptedAIChatStreamAttempt(statusCode: 401)
+    )
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    _ = await store.aiStore.sendGeneralAIChatMessage("请保留部分回复")
+    let originalConversation = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    XCTAssertNotNil(store.aiStore.aiGeneralChatManualRetryState)
+
+    let secondReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
+      confirmingPossibleDuplicateCharge: true
+    )
+
+    XCTAssertNil(secondReply)
+    XCTAssertTrue(store.aiChatMessage?.contains("HTTP 401") == true)
+    XCTAssertNil(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertEqual(
+      store.aiStore.activeGeneralAIChatConversation?.messages, originalConversation.messages)
+    let requestCount = await transport.capturedRequestCount()
+    XCTAssertEqual(requestCount, 2)
+  }
+
+  func testGeneralManualRetryOwnerCancellationRestoresPartialAndPreviousRetry() async throws {
+    let (store, transport, persistenceURL) = makeGeneralManualRetryStore(
+      secondAttempt: ScriptedAIChatStreamAttempt()
+    )
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    _ = await store.aiStore.sendGeneralAIChatMessage("请保留部分回复")
+    let originalConversation = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    let originalRetryState = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    let gate = AIChatRequestBoundaryGate()
+    AIOutboundPayloadApprovalBroker.shared.testingDecisionProvider = { _ in
+      _ = try? await gate.suspend()
+      return .confirm
+    }
+    let ownerToken = UUID()
+    let retry = Task {
+      await store.aiStore.retryLastFailedGeneralAIChatReply(
+        confirmingPossibleDuplicateCharge: true, ownerToken: ownerToken
+      )
+    }
+    defer { retry.cancel() }
+    try await gate.waitUntilEntered()
+    store.aiStore.cancelAIChatReply(expectedOwnerToken: UUID())
+    XCTAssertFalse(store.aiStore.aiChatCancellationRequested())
+    store.aiStore.cancelAIChatReply(expectedOwnerToken: ownerToken)
+    let reply = await retry.value
+
+    XCTAssertNil(reply)
+    XCTAssertFalse(store.isAIChatRunning)
+    XCTAssertEqual(store.aiChatMessage, "AI 回复已停止。")
+    XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, originalRetryState)
+    XCTAssertEqual(
+      store.aiStore.activeGeneralAIChatConversation?.messages, originalConversation.messages)
+    let requestCount = await transport.capturedRequestCount()
+    XCTAssertEqual(requestCount, 1)
+  }
+
+  func testGeneralManualRetryPersistsOriginalUntilReplacementCompletes() async throws {
+    let transport = ControlledGeneralChatRetryTransport()
+    let (store, persistenceURL) = makeGeneralRetryStore(transport: transport)
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    let persistence = WorkbenchPersistence(fileURL: persistenceURL)
+    _ = await store.aiStore.sendGeneralAIChatMessage("保留真实的历史记录")
+    let original = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    XCTAssertEqual(original.messages.map(\.content), ["保留真实的历史记录", "第一次部分"])
+    let previewPublished = expectation(description: "Retry body is visible")
+    let observation = store.aiStore.$generalChatRetryPreview
+      .compactMap { $0?.message.content }
+      .filter { $0 == "替代回复" }
+      .prefix(1)
+      .sink { _ in previewPublished.fulfill() }
+    defer { observation.cancel() }
+
+    let retry = Task {
+      await store.aiStore.retryLastFailedGeneralAIChatReply(confirmingPossibleDuplicateCharge: true)
+    }
+    defer { retry.cancel() }
+    try await transport.gate.waitUntilEntered()
+    XCTAssertEqual(store.aiStore.activeGeneralAIChatConversation?.messages, original.messages)
+    let request = await transport.retryRequest
+    let body = try XCTUnwrap(request?.httpBody)
+    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+    XCTAssertFalse(messages.contains { $0["role"] as? String == "assistant" })
+    XCTAssertTrue(messages.contains { $0["role"] as? String == "user" })
+
+    await transport.gate.release()
+    await fulfillment(of: [previewPublished], timeout: 3)
+    XCTAssertEqual(
+      store.aiStore.activeGeneralAIChatConversation?.messages.map(\.content),
+      ["保留真实的历史记录", "替代回复"])
+    XCTAssertEqual(
+      store.aiConversations.first { $0.id == original.id }?.messages, original.messages)
+    store.save()
+    await store.waitForPendingSave()
+    let autosaved = try persistence.loadPrimarySnapshot()
+    XCTAssertEqual(
+      autosaved.aiConversations.first { $0.id == original.id }?.messages.map(\.content),
+      original.messages.map(\.content))
+    let termination = await store.prepareForSafeTermination()
+    XCTAssertEqual(termination, .saved)
+    XCTAssertTrue(store.validatePreparedSafeTermination())
+    let beforeReplacement = try persistence.loadPrimarySnapshot()
+    let savedOriginal = try XCTUnwrap(
+      beforeReplacement.aiConversations.first { $0.id == original.id })
+    XCTAssertEqual(savedOriginal.messages.map(\.id), original.messages.map(\.id))
+    XCTAssertEqual(savedOriginal.messages.map(\.content), original.messages.map(\.content))
+
+    await transport.finishRetry()
+    let completedReply = await retry.value
+    let replacement = try XCTUnwrap(completedReply)
+    XCTAssertEqual(replacement.content, "替代回复")
+    XCTAssertNil(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertNil(store.aiStore.generalChatRetryPreview)
+    await store.waitForPendingSave()
+    let afterReplacement = try persistence.loadPrimarySnapshot()
+    let savedReplacement = try XCTUnwrap(
+      afterReplacement.aiConversations.first { $0.id == original.id })
+    XCTAssertEqual(savedReplacement.messages.map(\.id), [original.messages[0].id, replacement.id])
+    XCTAssertEqual(savedReplacement.messages.map(\.content), ["保留真实的历史记录", "替代回复"])
+  }
+
+  func testGeneralManualRetryCancellationAfterPreviewPreservesHistoryAndRequiresConfirmation()
+    async throws
+  {
+    let transport = ControlledGeneralChatRetryTransport(firstStatusCode: 503)
+    let (store, persistenceURL) = makeGeneralRetryStore(transport: transport)
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    _ = await store.aiStore.sendGeneralAIChatMessage("再次尝试")
+    let original = try XCTUnwrap(store.aiStore.activeGeneralAIChatConversation)
+    let originalRetry = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertFalse(originalRetry.requiresDuplicateChargeConfirmation)
+    let previewPublished = expectation(description: "Retry body is visible")
+    let observation = store.aiStore.$generalChatRetryPreview
+      .compactMap { $0?.message.content }
+      .filter { $0 == "替代回复" }
+      .prefix(1)
+      .sink { _ in previewPublished.fulfill() }
+    defer { observation.cancel() }
+
+    let ownerToken = UUID()
+    let task = Task {
+      await store.aiStore.retryLastFailedGeneralAIChatReply(ownerToken: ownerToken)
+    }
+    defer { task.cancel() }
+    try await transport.gate.waitUntilEntered()
+    await transport.gate.release()
+    await fulfillment(of: [previewPublished], timeout: 3)
+    store.aiStore.cancelAIChatReply(expectedOwnerToken: ownerToken)
+    let cancelledReply = await task.value
+    await transport.finishRetry()
+
+    XCTAssertEqual(cancelledReply?.content, "替代回复")
+    XCTAssertEqual(store.aiStore.activeGeneralAIChatConversation?.messages, original.messages)
+    XCTAssertNil(store.aiStore.generalChatRetryPreview)
+    let nextRetry = try XCTUnwrap(store.aiStore.aiGeneralChatManualRetryState)
+    XCTAssertEqual(nextRetry.conversationID, original.id)
+    XCTAssertNotEqual(nextRetry.operationID, originalRetry.operationID)
+    XCTAssertTrue(nextRetry.requiresDuplicateChargeConfirmation)
+  }
+
+  private func makeGeneralManualRetryStore(
+    firstAttempt: ScriptedAIChatStreamAttempt = ScriptedAIChatStreamAttempt(
+      lines: [#"data: {"choices":[{"delta":{"content":"第一次部分"}}]}"#, ""],
+      terminalError: .connectionLost
+    ),
+    secondAttempt: ScriptedAIChatStreamAttempt
+  ) -> (WorkbenchStore, ScriptedAIChatStreamingTransport, URL) {
+    let transport = ScriptedAIChatStreamingTransport(attempts: [firstAttempt, secondAttempt])
+    let (store, persistenceURL) = makeGeneralRetryStore(transport: transport)
+    return (store, transport, persistenceURL)
+  }
+
+  private func makeGeneralRetryStore(
+    transport: any AIChatStreamingTransport
+  ) -> (WorkbenchStore, URL) {
     let client = AIChatCompletionClient(
       transport: transport,
       networkRecoveryPolicy: AIChatNetworkRecoveryPolicy(
@@ -1489,93 +1815,76 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
       AIProviderConfig(
         preset: .custom,
         baseURL: "https://api.openai.example/v1",
-        model: "general-partial-retry-model",
+        model: "general-manual-retry-model",
         requiresAPIKey: false
       ),
       capabilities: [.streamingResponse]
     )
     let consentStore = AIDataSharingConsentStore(defaults: testConsentDefaults)
     consentStore.grant(for: config)
-    defer { consentStore.revoke(for: config) }
     let persistenceURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("WorkbenchGeneralPartialRetry-\(UUID().uuidString).json")
-    defer { try? FileManager.default.removeItem(at: persistenceURL) }
-    let keychainTokenStore = KeychainTokenStore(
-      service: "PSPMGeneralPartialRetryTests.\(UUID().uuidString.prefix(8))",
-      accountPrefix: "ai-general-partial-\(UUID().uuidString.prefix(8))",
-      inMemory: true
-    )
+      .appendingPathComponent("WorkbenchGeneralManualRetry-\(UUID().uuidString).json")
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: keychainTokenStore,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(client: client),
       aiDataSharingConsentStore: consentStore
     )
     configureActiveAIConnection(in: store, config: config)
-
-    let firstReply = await store.aiStore.sendGeneralAIChatMessage("请保留部分回复")
-
-    XCTAssertEqual(firstReply?.content, "第一次部分")
-    let originalConversation = try XCTUnwrap(
-      store.aiStore.activeGeneralAIChatConversation
-    )
-    let originalRetryState = try XCTUnwrap(
-      store.aiStore.aiGeneralChatManualRetryState
-    )
-
-    let secondReply = await store.aiStore.retryLastFailedGeneralAIChatReply(
-      confirmingPossibleDuplicateCharge: true
-    )
-
-    XCTAssertEqual(secondReply?.content, "第二次部分")
-    XCTAssertEqual(
-      store.aiStore.activeGeneralAIChatConversation?.messages,
-      originalConversation.messages
-    )
-    XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, originalRetryState)
-    XCTAssertTrue(store.aiChatMessage?.contains("失败") == true)
+    return (store, persistenceURL)
   }
 
   private func functionResponse(
     name: String,
     arguments: [String: Any]
   ) -> Data {
-    let argumentsData = try! JSONSerialization.data(
-      withJSONObject: arguments,
-      options: [.sortedKeys]
-    )
-    let argumentsString = String(data: argumentsData, encoding: .utf8)!
-    return try! JSONSerialization.data(withJSONObject: [
-      "model": "general-agent-model",
-      "choices": [
-        [
-          "message": [
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-              [
-                "id": "call-\(name)",
-                "type": "function",
-                "function": ["name": name, "arguments": argumentsString],
-              ]
+    do {
+      let argumentsData = try JSONSerialization.data(
+        withJSONObject: arguments,
+        options: [.sortedKeys]
+      )
+      let argumentsString = String(decoding: argumentsData, as: UTF8.self)
+      return try JSONSerialization.data(withJSONObject: [
+        "model": "general-agent-model",
+        "choices": [
+          [
+            "message": [
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                [
+                  "id": "call-\(name)",
+                  "type": "function",
+                  "function": ["name": name, "arguments": argumentsString],
+                ]
+              ],
             ],
-          ],
-          "finish_reason": "tool_calls",
-        ]
-      ],
-    ])
+            "finish_reason": "tool_calls",
+          ]
+        ],
+      ])
+    } catch {
+      XCTFail("Failed to serialize general-agent function fixture: \(error)")
+      return Data()
+    }
   }
 
   private func textResponse(_ content: String) -> Data {
-    try! JSONSerialization.data(withJSONObject: [
-      "model": "general-agent-model",
-      "choices": [
-        [
-          "message": ["role": "assistant", "content": content],
-          "finish_reason": "stop",
-        ]
-      ],
-    ])
+    do {
+      return try JSONSerialization.data(withJSONObject: [
+        "model": "general-agent-model",
+        "choices": [
+          [
+            "message": ["role": "assistant", "content": content],
+            "finish_reason": "stop",
+          ]
+        ],
+      ])
+    } catch {
+      XCTFail("Failed to serialize general-agent text fixture: \(error)")
+      return Data()
+    }
   }
 
   private func commitKnowledgeTestDocument(
@@ -1631,7 +1940,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "PSPMGeneralPayload\(suffix)Tests.\(UUID().uuidString.prefix(8))",
         accountPrefix: "ai-test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1714,7 +2023,7 @@ final class WorkbenchGeneralAIChatTests: XCTestCase {
         service: "\(prefix).\(UUID().uuidString)",
         accountPrefix: prefix,
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1748,5 +2057,55 @@ private actor SequencedGeneralAIChatTransport: AIChatTransport {
 
   func capturedBodies() -> [Data] {
     requests.compactMap(\.httpBody)
+  }
+}
+
+private actor ControlledGeneralChatRetryTransport: AIChatStreamingTransport {
+  let gate = AIChatRequestBoundaryGate()
+  private(set) var retryRequest: URLRequest?
+  private var retryResponse: AsyncThrowingStream<String, Error>.Continuation?
+  private let firstStatusCode: Int
+  private var requestCount = 0
+
+  init(firstStatusCode: Int = 200) {
+    self.firstStatusCode = firstStatusCode
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    throw ControlledAIChatStreamingTransport.WaitError.dataRequestUnsupported
+  }
+
+  func lines(for request: URLRequest) async throws -> (
+    AsyncThrowingStream<String, Error>, URLResponse
+  ) {
+    requestCount += 1
+    let response = HTTPURLResponse(
+      url: try XCTUnwrap(request.url), statusCode: requestCount == 1 ? firstStatusCode : 200,
+      httpVersion: nil, headerFields: nil
+    )!
+    let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+    if requestCount == 1 {
+      if firstStatusCode == 200 {
+        continuation.yield(#"data: {"choices":[{"delta":{"content":"第一次部分"}}]}"#)
+        continuation.yield("")
+        continuation.finish(throwing: ScriptedAIChatTransportError.connectionLost)
+      } else {
+        continuation.finish()
+      }
+    } else {
+      retryRequest = request
+      try await gate.suspend()
+      retryResponse = continuation
+      continuation.yield(#"data: {"choices":[{"delta":{"content":"替代回复"}}]}"#)
+      continuation.yield("")
+    }
+    return (stream, response)
+  }
+
+  func finishRetry() {
+    retryResponse?.yield(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+    retryResponse?.yield("")
+    retryResponse?.finish()
+    retryResponse = nil
   }
 }

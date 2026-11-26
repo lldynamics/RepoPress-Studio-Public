@@ -53,7 +53,7 @@ struct KnowledgeRelatedChaptersSection: View {
             } label: {
               relatedChapterRow(recommendation)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
             .accessibilityHint("打开并跳转到这个相关章节")
           }
         }
@@ -117,7 +117,7 @@ struct KnowledgeRelatedChaptersSection: View {
             .foregroundStyle(.workbenchSecondary)
             .padding(.horizontal, WorkbenchSpacing.icon)
             .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.09), in: Capsule())
+            .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
         }
       }
     }

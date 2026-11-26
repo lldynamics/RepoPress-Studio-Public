@@ -1,3 +1,10 @@
+enum SettingsConfigurationHealthDestination: Hashable {
+  case repository
+  case repositoryToken
+  case aiKey
+  case defaultRules
+}
+
 /// Resolves transient Settings entry points without changing the persisted tab IDs.
 /// The view owns mutations and scrolling; this value keeps route decisions together.
 struct SettingsNavigationTarget {
@@ -6,13 +13,11 @@ struct SettingsNavigationTarget {
   let healthDestination: SettingsConfigurationHealthDestination?
 
   static func searchItem(_ item: SettingsSearchItem) -> Self {
-    let subsection = SettingsSubsection.section(forSearchItemID: item.id)
+    let subsection = item.subsection
     let destination = item.destination ?? .tab(item.tab)
     return Self(
       destination: destination,
-      route: subsection.map(SettingsRoute.subsection)
-        ?? item.destination.map(SettingsRoute.destination)
-        ?? .tab(item.tab),
+      route: .subsection(subsection),
       healthDestination: nil
     )
   }

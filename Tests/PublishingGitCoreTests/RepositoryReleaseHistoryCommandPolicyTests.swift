@@ -11,7 +11,8 @@ final class RepositoryReleaseHistoryCommandPolicyTests: XCTestCase {
 
     let sha1 = String(repeating: "A", count: 40)
     let sha256 = String(repeating: "b", count: 64)
-    XCTAssertEqual(policy.plan(for: .init(limit: 10, cursor: sha1)).request.cursor, sha1.lowercased())
+    XCTAssertEqual(
+      policy.plan(for: .init(limit: 10, cursor: sha1)).request.cursor, sha1.lowercased())
     XCTAssertEqual(policy.plan(for: .init(limit: 10, cursor: sha256)).request.cursor, sha256)
     XCTAssertNil(policy.plan(for: .init(limit: 10, cursor: "deadbeef")).request.cursor)
     XCTAssertNil(policy.plan(for: .init(limit: 10, cursor: "$(touch /tmp/nope)")).request.cursor)
@@ -27,9 +28,11 @@ final class RepositoryReleaseHistoryCommandPolicyTests: XCTestCase {
     XCTAssertEqual(plan.commitArguments[1...2], ["-n", "21"])
     XCTAssertTrue(plan.commitArguments.contains("--skip=1"))
     XCTAssertEqual(plan.commitArguments.suffix(2), ["--end-of-options", cursor])
-    XCTAssertEqual(plan.notesArguments, [
-      "notes", "--ref", "refs/notes/repopress/releases", "list",
-    ])
+    XCTAssertEqual(
+      plan.notesArguments,
+      [
+        "notes", "--ref", "refs/notes/repopress/releases", "list",
+      ])
     XCTAssertFalse(plan.argumentsInExecutionOrder.flatMap { $0 }.contains("$(touch /tmp/nope)"))
     XCTAssertNil(plan.noteShowArguments(for: "main; echo unsafe"))
     XCTAssertEqual(

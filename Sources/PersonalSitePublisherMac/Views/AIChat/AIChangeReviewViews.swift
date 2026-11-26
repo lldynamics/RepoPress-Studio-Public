@@ -27,7 +27,7 @@ struct AIChangeComparisonView: View {
         .foregroundStyle(.workbenchSecondary)
       Text(value.isEmpty ? (isAfter ? String(localized: "清空") : String(localized: "未设置")) : value)
         .font(.workbenchBody)
-        .foregroundStyle(isAfter ? WorkbenchTheme.info : .secondary)
+        .foregroundStyle(isAfter ? WorkbenchTheme.info : WorkbenchTheme.secondaryText)
         .strikethrough(!isAfter && !value.isEmpty)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)

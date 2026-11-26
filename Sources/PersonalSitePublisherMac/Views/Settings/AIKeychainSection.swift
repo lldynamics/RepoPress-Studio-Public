@@ -23,39 +23,28 @@ struct AIKeychainSection: View {
   @State private var saveFeedbackResetTask: Task<Void, Never>?
 
   var body: some View {
-    Section(String(localized: "API Key 凭据")) {
-      LabeledContent("保存位置", value: storageModeTitle(storageMode))
-      DisclosureGroup("更改保存位置") {
-        Picker("保存位置", selection: storageModeBinding) {
-          ForEach(AICredentialStorageMode.allCases) { mode in
-            Text(storageModeTitle(mode)).tag(mode)
-          }
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack {
+        Text("API Key").font(.workbenchBody.weight(.semibold))
+        Spacer()
+        if tokenAvailability.hasToken {
+          Label("已保存 API Key", systemImage: "checkmark.seal")
+            .font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.success)
         }
-        .accessibilityLabel("AI API Key 保存位置")
-        .accessibilityHint("只更改当前连接的保存位置，不迁移已有密钥")
-        .accessibilityIdentifier("settings-ai-key-storage-mode")
       }
-
-      Text(
-        String(
-          localized:
-            "保存位置仅适用于当前连接，其他连接不受影响。切换位置不会读取、复制、迁移或删除旧位置的密钥；请在目标位置重新保存。"
-        )
-      )
-      .font(.workbenchBody)
-      .foregroundStyle(.workbenchSecondary)
-
-      HStack(spacing: 8) {
+      HStack(spacing: WorkbenchSpacing.control) {
         if isKeyRevealed {
-          TextField("API Key", text: aiAPIKeyInput)
+          TextField("API Key", text: aiAPIKeyInput, prompt: Text(keyInputPlaceholder))
             .focused($isAPIKeyFocused)
             .font(.workbenchBody.monospaced())
             .accessibilityLabel("AI API Key")
+            .accessibilityHint("输入后保存到\(storageModeTitle(storageMode))")
             .accessibilityIdentifier("settings-ai-key-input")
         } else {
-          SecureField("API Key", text: aiAPIKeyInput)
+          SecureField("API Key", text: aiAPIKeyInput, prompt: Text(keyInputPlaceholder))
             .focused($isAPIKeyFocused)
             .accessibilityLabel("AI API Key")
+            .accessibilityHint("输入后保存到\(storageModeTitle(storageMode))")
             .accessibilityIdentifier("settings-ai-key-input")
         }
 
@@ -65,35 +54,29 @@ struct AIKeychainSection: View {
           Image(systemName: isKeyRevealed ? "eye.slash" : "eye")
             .foregroundStyle(.workbenchSecondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .accessibilityIdentifier("settings-ai-key-visibility")
         .help(
           isKeyRevealed
-            ? String(localized: "隐藏 API Key")
-            : String(localized: "显示 API Key 明文")
+            ? String(localized: "隐藏正在输入的 API Key")
+            : String(localized: "显示正在输入的 API Key")
         )
         .accessibilityLabel(
           isKeyRevealed
-            ? String(localized: "隐藏 API Key")
-            : String(localized: "显示 API Key 明文")
+            ? String(localized: "隐藏正在输入的 API Key")
+            : String(localized: "显示正在输入的 API Key")
         )
       }
-      .accessibilityLabel("AI API Key")
-      .accessibilityHint("输入后保存到\(storageModeTitle(storageMode))")
+      .modifier(AISettingsInputSurface(isFocused: isAPIKeyFocused))
 
-      HStack(alignment: .center, spacing: 10) {
-        Button("保存并继续") {
+      HStack(alignment: .center, spacing: WorkbenchSpacing.control) {
+        Button("保存 API Key") {
           saveAPIKey(continuingSetup: true)
         }
         .workbenchProminentActionStyle()
         .disabled(aiAPIKeyInput.wrappedValue.trimmedForPublishing.isEmpty)
         .accessibilityLabel("保存 AI API Key")
         .accessibilityIdentifier("settings-ai-key-save-continue")
-
-        Button(saveButtonTitle) {
-          saveAPIKey(continuingSetup: false)
-        }
-        .disabled(aiAPIKeyInput.wrappedValue.trimmedForPublishing.isEmpty)
-        .accessibilityIdentifier("settings-ai-key-save")
 
         if isJustSaved {
           AccessibleStatusMessage(
@@ -104,6 +87,10 @@ struct AIKeychainSection: View {
           Text("待保存修改")
             .font(.workbenchMetadata.weight(.medium))
             .foregroundStyle(WorkbenchTheme.warning)
+        } else if !tokenAvailability.hasToken {
+          Label(tokenStatusTitle, systemImage: tokenStatusSystemImage)
+            .font(.workbenchMetadata)
+            .foregroundStyle(tokenStatusColor)
         }
       }
       .onChange(of: aiAPIKeyInput.wrappedValue) { _, newValue in
@@ -113,39 +100,6 @@ struct AIKeychainSection: View {
           isJustSaved = false
           saveFailureMessage = nil
         }
-      }
-
-      HStack {
-        Label(
-          tokenStatusTitle,
-          systemImage: tokenStatusSystemImage
-        )
-        .foregroundStyle(tokenStatusColor)
-
-        Spacer()
-
-        Button(tokenAvailability.accessState == .accessFailed ? "重试" : "刷新状态") {
-          onRefreshState()
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(
-          tokenAvailability.accessState == .accessFailed ? "重试读取 AI Key 状态" : "刷新 AI Key 状态"
-        )
-
-        if tokenAvailability.accessState == .accessFailed {
-          Button("重新授权") {
-            isAPIKeyFocused = true
-          }
-          .buttonStyle(.borderless)
-          .help("重新输入并保存 API Key，以重新触发系统授权提示。")
-        }
-
-        Button("删除", role: .destructive) {
-          isDeleteConfirmationPresented = true
-        }
-        .buttonStyle(.borderless)
-        .disabled(!tokenAvailability.hasToken)
-        .accessibilityLabel("删除 AI API Key")
       }
 
       if let accessFailureMessage = tokenAvailability.accessFailureMessage {
@@ -167,19 +121,73 @@ struct AIKeychainSection: View {
           .textSelection(.enabled)
       }
 
-      HStack(spacing: 6) {
-        Image(systemName: storageModeSystemImage)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        Text(storageModeExplanation)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
+      DisclosureGroup("密钥保存与管理") {
+        Picker("保存位置", selection: storageModeBinding) {
+          ForEach(AICredentialStorageMode.allCases) { mode in
+            Text(storageModeTitle(mode)).tag(mode)
+          }
+        }
+        .accessibilityLabel("AI API Key 保存位置")
+        .accessibilityHint("只更改当前连接的保存位置，不迁移已有密钥")
+        .accessibilityIdentifier("settings-ai-key-storage-mode")
+
+        HStack {
+          Label(
+            tokenStatusTitle,
+            systemImage: tokenStatusSystemImage
+          )
+          .foregroundStyle(tokenStatusColor)
+
+          Spacer()
+
+          Button(tokenAvailability.accessState == .accessFailed ? "重试" : "刷新状态") {
+            onRefreshState()
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel(
+            tokenAvailability.accessState == .accessFailed ? "重试读取 AI Key 状态" : "刷新 AI Key 状态"
+          )
+
+          if tokenAvailability.accessState == .accessFailed {
+            Button("重新授权") {
+              isAPIKeyFocused = true
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("settings-ai-key-reauthorize")
+            .help("重新输入并保存 API Key，以重新触发系统授权提示。")
+          }
+
+          Button("删除", role: .destructive) {
+            isDeleteConfirmationPresented = true
+          }
+          .buttonStyle(.borderless)
+          .disabled(!tokenAvailability.hasToken)
+          .accessibilityLabel("删除 AI API Key")
+        }
+
+        HStack(spacing: 6) {
+          Image(systemName: storageModeSystemImage)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+          Text(storageModeExplanation)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
+        .padding(.top, WorkbenchSpacing.tight)
       }
-      .padding(.top, WorkbenchSpacing.tight)
     }
+    .disclosureGroupStyle(
+      WorkbenchDisclosureGroupStyle(toggleIdentifier: "settings-ai-key-management")
+    )
     .task(id: navigationRequestID) {
       guard shouldFocusInput else { return }
       isAPIKeyFocused = true
+    }
+    .onChange(of: config.dataSharingConsentIdentifier) { _, _ in
+      isKeyRevealed = false
+      aiAPIKeyInput.wrappedValue = ""
+      isJustSaved = false
+      saveFailureMessage = nil
     }
     .onDisappear {
       saveFeedbackResetTask?.cancel()
@@ -233,10 +241,6 @@ struct AIKeychainSection: View {
     )
   }
 
-  private var saveButtonTitle: String {
-    String(localized: "保存到\(storageModeTitle(storageMode))")
-  }
-
   private func storageModeTitle(_ mode: AICredentialStorageMode) -> String {
     switch mode {
     case .localFile:
@@ -263,12 +267,18 @@ struct AIKeychainSection: View {
     switch storageMode {
     case .localFile:
       return String(
-        localized: "保存在此 Mac 的应用支持目录，文件权限限制为仅当前用户可读写（0600）。内容以明文保存，请勿共享或上传该配置文件。应用不会访问 AI 钥匙串项目。")
+        localized: "以明文保存在本机应用支持目录（权限 0600），请勿共享该配置文件；应用不会访问钥匙串。")
     case .keychain:
-      return String(localized: "推荐保存到 macOS 系统钥匙串。只有选择此项后，应用才会读取或修改 AI API Key 的钥匙串项目。")
+      return String(localized: "推荐保存到 macOS 系统钥匙串，仅在启用此项时读写对应钥匙串项目。")
     case .session:
-      return String(localized: "只保存在应用内存中，退出 RepoPress Studio 后自动清除，不写配置文件或钥匙串。")
+      return String(localized: "仅保存在应用内存中，退出后自动清除，不写入磁盘或钥匙串。")
     }
+  }
+
+  private var keyInputPlaceholder: String {
+    tokenAvailability.hasToken
+      ? String(localized: "已保存；填写新 Key 可替换")
+      : String(localized: "在此粘贴 API Key")
   }
 
   private var tokenStatusTitle: LocalizedStringKey {
@@ -298,7 +308,7 @@ struct AIKeychainSection: View {
     case .available:
       return WorkbenchTheme.success
     case .missing:
-      return .secondary
+      return WorkbenchTheme.secondaryText
     case .accessFailed:
       return WorkbenchTheme.warning
     }
@@ -316,8 +326,8 @@ struct AIKeychainSection: View {
 }
 
 enum AIAPIKeySaveAction {
-  /// Only successful storage consumes the input or advances the form. The
-  /// continuation navigates locally; it must not grant consent or send requests.
+  /// Only successful storage consumes the input and continues explicit setup.
+  /// Any remote model discovery still requires an already-authorized destination.
   @MainActor static func perform(
     input: Binding<String>, save: () -> Bool, continueSetup: (() -> Void)?
   ) -> Bool {

@@ -57,16 +57,18 @@ extension WorkbenchDataRootMigrator {
       )
     )
     guard isDirectory(at: payloadURL) else { return }
-    guard let enumerator = fileManager.enumerator(
-      at: payloadURL,
+    guard
+      let enumerator = fileManager.enumerator(
+        at: payloadURL,
         includingPropertiesForKeys: [
           .isDirectoryKey,
           .isRegularFileKey,
           .isSymbolicLinkKey,
-          .fileSizeKey
+          .fileSizeKey,
         ],
         options: []
-    ) else {
+      )
+    else {
       throw WorkbenchDataRootMigrationError.unsupportedFilesystemItem(
         relativePath(of: payloadURL, within: rootURL)
       )
@@ -125,8 +127,10 @@ extension WorkbenchDataRootMigrator {
         expectedKind: .regularFile
       ),
       MigrationPayloadItem(url: persistence.recoveryArchiveDirectoryURL, expectedKind: .directory),
-      MigrationPayloadItem(url: persistence.retiredFeatureArchiveDirectoryURL, expectedKind: .directory),
-      MigrationPayloadItem(url: persistence.imageOptimizationDirectoryURL, expectedKind: .directory),
+      MigrationPayloadItem(
+        url: persistence.retiredFeatureArchiveDirectoryURL, expectedKind: .directory),
+      MigrationPayloadItem(
+        url: persistence.imageOptimizationDirectoryURL, expectedKind: .directory),
       MigrationPayloadItem(
         url: layout.rootURL.appendingPathComponent(
           WorkspaceBackupService.automaticBackupDirectoryName,
@@ -187,7 +191,8 @@ extension WorkbenchDataRootMigrator {
       forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
     )
     guard values.isSymbolicLink != true,
-          !isSymbolicLink(at: url, fileManager: fileManager) else {
+      !isSymbolicLink(at: url, fileManager: fileManager)
+    else {
       throw WorkbenchDataRootMigrationError.unsupportedFilesystemItem(relativePath)
     }
     if values.isDirectory == true {

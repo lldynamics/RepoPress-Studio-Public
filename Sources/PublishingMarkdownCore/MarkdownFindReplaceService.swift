@@ -144,7 +144,8 @@ public struct MarkdownFindReplaceService: Sendable {
       if let currentIndex {
         let previousIndex = currentIndex == 0 ? ranges.count - 1 : currentIndex - 1
         target = (previousIndex, previousIndex >= currentIndex)
-      } else if let previousIndex = ranges.lastIndex(where: { NSMaxRange($0) <= selection.location }) {
+      } else if let previousIndex = ranges.lastIndex(where: { NSMaxRange($0) <= selection.location }
+      ) {
         target = (previousIndex, false)
       } else {
         target = (ranges.count - 1, true)
@@ -192,7 +193,9 @@ public struct MarkdownFindReplaceService: Sendable {
     let targetIndex: Int
     if let selectedMatchIndex {
       targetIndex = selectedMatchIndex
-    } else if let next = context.matches.firstIndex(where: { $0.range.location >= NSMaxRange(selection) }) {
+    } else if let next = context.matches.firstIndex(where: {
+      $0.range.location >= NSMaxRange(selection)
+    }) {
       targetIndex = next
     } else {
       targetIndex = 0
@@ -237,23 +240,105 @@ public struct MarkdownFindReplaceService: Sendable {
       replacement: replacement,
       selectedRange: selectedRange,
       options: MarkdownFindOptions(caseSensitive: caseSensitive)
-    )) ?? unchangedMutation(text: text, selectedRange: clamped(selectedRange, length: (text as NSString).length))
+    ))
+      ?? unchangedMutation(
+        text: text, selectedRange: clamped(selectedRange, length: (text as NSString).length))
   }
 
   public func replaceAll(
     in text: String,
     query: String,
     replacement: String,
-    options: MarkdownFindOptions
+    options: MarkdownFindOptions,
+    preservingSelection: NSRange? = nil
   ) throws -> MarkdownFindReplaceMutation {
     let source = text as NSString
     let context = try matchContext(in: text, query: query, options: options)
     guard !context.matches.isEmpty else {
-      return unchangedMutation(text: text, selectedRange: NSRange(location: 0, length: 0))
+      let fallbackSelection =
+        preservingSelection.map { clamped($0, length: source.length) }
+        ?? NSRange(location: 0, length: 0)
+      return unchangedMutation(text: text, selectedRange: fallbackSelection)
+    }
+
+    if let preservingSelection {
+      let clampedSelection = clamped(preservingSelection, length: source.length)
+      var updated = ""
+      var lastSourceLocation = 0
+      var mappedLocation = clampedSelection.location
+      var mappedLength = clampedSelection.length
+      var selectionWasOverlapped = false
+
+      for match in context.matches {
+        if match.range.location > lastSourceLocation {
+          updated += source.substring(
+            with: NSRange(
+              location: lastSourceLocation,
+              length: match.range.location - lastSourceLocation
+            )
+          )
+        }
+        let replacementValue = replacementString(
+          for: match,
+          in: text,
+          template: replacement,
+          options: options,
+          regularExpression: context.regularExpression
+        )
+        let replacementLength = (replacementValue as NSString).length
+        let delta = replacementLength - match.range.length
+        let currentUpdatedOffset = (updated as NSString).length
+
+        if !selectionWasOverlapped {
+          if NSMaxRange(match.range) <= clampedSelection.location {
+            mappedLocation += delta
+          } else if match.range.location >= NSMaxRange(clampedSelection) {
+            // Match occurs after selection; mappedLocation and mappedLength stay unchanged.
+          } else if match.range.location >= clampedSelection.location
+            && NSMaxRange(match.range) <= NSMaxRange(clampedSelection)
+          {
+            // Match is strictly inside a multi-character selection; adjust selection length.
+            mappedLength = max(0, mappedLength + delta)
+          } else {
+            // Selection partially overlaps a replaced match; place caret right after replacement.
+            mappedLocation = currentUpdatedOffset + replacementLength
+            mappedLength = 0
+            selectionWasOverlapped = true
+          }
+        }
+
+        updated += replacementValue
+        lastSourceLocation = NSMaxRange(match.range)
+      }
+
+      if lastSourceLocation < source.length {
+        updated += source.substring(from: lastSourceLocation)
+      }
+
+      let updatedNS = updated as NSString
+      let safeSelection = clamped(
+        NSRange(location: mappedLocation, length: mappedLength),
+        length: updatedNS.length
+      )
+      let diff = ChineseTypographyFormattingService.minimalReplacement(
+        from: source,
+        to: updatedNS
+      )
+      return MarkdownFindReplaceMutation(
+        text: updated,
+        selectedRange: safeSelection,
+        replacementCount: context.matches.count,
+        edit: MarkdownSmartEdit(
+          replacedRange: diff.replacedRange,
+          replacement: diff.replacement,
+          selectedRange: safeSelection
+        )
+      )
     }
 
     let mutableText = NSMutableString(string: text)
-    let replacementTemplate = options.usesRegularExpression
+    let replacementTemplate =
+      options.usesRegularExpression
       ? replacement
       : NSRegularExpression.escapedTemplate(for: replacement)
     let replacementCount = context.regularExpression.replaceMatches(
@@ -301,10 +386,12 @@ public struct MarkdownFindReplaceService: Sendable {
       return MatchContext(regularExpression: try emptyRegularExpression(), matches: [])
     }
 
-    let escapedQuery = options.usesRegularExpression
+    let escapedQuery =
+      options.usesRegularExpression
       ? query
       : NSRegularExpression.escapedPattern(for: query)
-    let pattern = options.wholeWord
+    let pattern =
+      options.wholeWord
       ? #"(?<![\p{L}\p{N}_])(?:\#(escapedQuery))(?![\p{L}\p{N}_])"#
       : escapedQuery
     let regexOptions: NSRegularExpression.Options = options.caseSensitive ? [] : [.caseInsensitive]
@@ -353,7 +440,9 @@ public struct MarkdownFindReplaceService: Sendable {
     )
   }
 
-  private func unchangedMutation(text: String, selectedRange: NSRange) -> MarkdownFindReplaceMutation {
+  private func unchangedMutation(text: String, selectedRange: NSRange)
+    -> MarkdownFindReplaceMutation
+  {
     MarkdownFindReplaceMutation(
       text: text,
       selectedRange: selectedRange,

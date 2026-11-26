@@ -339,7 +339,7 @@ public struct RepositorySafeSyncService: Sendable {
   private func limitedFetch(branch: String, root: URL) throws {
     _ = try output(
       [
-        "fetch", "--no-tags", "origin",
+        "fetch", "--no-tags", "--recurse-submodules=no", "origin",
         "refs/heads/\(branch):refs/remotes/origin/\(branch)",
       ],
       root: root
@@ -666,15 +666,9 @@ public struct RepositorySafeSyncService: Sendable {
     }
   }
 
-  private func hashCopiedFileNoFilters(_ file: URL, root: URL) throws
-    -> String
-  {
-    let name = ".repopress-safe-sync-verify-\(UUID().uuidString)"
-    let temporary = root.appendingPathComponent(name)
-    defer { try? FileManager.default.removeItem(at: temporary) }
-    try FileManager.default.copyItem(at: file, to: temporary)
-    return try output(
-      ["hash-object", "--no-filters", "--", name], root: root
+  private func hashCopiedFileNoFilters(_ file: URL, root: URL) throws -> String {
+    try output(
+      ["hash-object", "--no-filters", "--", file.standardizedFileURL.path], root: root
     ).trimmedForPublishing
   }
 

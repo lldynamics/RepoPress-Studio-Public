@@ -47,11 +47,19 @@ public struct MarkdownFrontMatterEditingService: Sendable {
     if draft.importedFrontMatter != nil {
       return FrontMatterRenderer().render(draft: draft, profile: profile)
     }
+    let block: String
     switch profile.frontMatterStyle {
     case .yaml:
-      return renderYAML(draft: draft, profile: profile)
+      block = renderYAML(draft: draft, profile: profile)
     case .toml:
-      return renderTOML(draft: draft, profile: profile)
+      block = renderTOML(draft: draft, profile: profile)
+    }
+    do {
+      return try NewArticleFrontMatterPreset.addingCustomFields(
+        from: draft, to: block, profile: profile)
+    } catch {
+      // Preflight blocks writes when a decoded preset cannot be applied safely.
+      return block
     }
   }
 
@@ -114,6 +122,13 @@ public struct MarkdownFrontMatterEditingService: Sendable {
         return MarkdownFrontMatterEditingResult(draft: draft, issue: issue)
       }
       return MarkdownFrontMatterEditingResult(draft: draft, issue: .malformedLine(2))
+    }
+    // Switching articles installs a generated editor envelope before SwiftUI
+    // delivers its document-change callback. That envelope is not a source
+    // edit: capturing it would persist editor-only fields such as visibility
+    // and make an untouched, synced article appear locally modified.
+    if draft.importedFrontMatter == nil, source == render(draft: draft, profile: profile) {
+      return MarkdownFrontMatterEditingResult(draft: draft)
     }
     var values = ArticleFrontMatterPreservation.values(from: envelope, profile: profile)
     if values["draft"] == nil, profile.siteKind == .quartz,
@@ -193,6 +208,8 @@ public struct MarkdownFrontMatterEditingService: Sendable {
     if !ArticleFrontMatterPreservation.requiresLegacyRecovery(draft: draft) {
       updated.importedFrontMatter = ArticleFrontMatterPreservation.capturing(
         envelope, draft: updated, profile: profile)
+      // The edited source, including deliberate deletions, is authoritative.
+      updated.customFrontMatterPresetFields = nil
     }
     // Editing a regenerated legacy preview cannot establish the missing
     // original-file baseline. Only reimport/conflict recovery can do that.
@@ -295,7 +312,7 @@ public struct MarkdownFrontMatterEditingService: Sendable {
     if profile.siteKind == .hugo, let key = draft.translationKey?.trimmedForPublishing.nilIfEmpty {
       lines.append("translationKey: \(quotedString(key))")
     }
-    if profile.siteKind == .zola {
+    if profile.siteKind.usesZolaFrontMatter {
       lines.append(contentsOf: [
         "taxonomies:", "  tags: \(array(draft.tags))", "  categories: \(array(draft.categories))",
       ])
@@ -313,10 +330,16 @@ public struct MarkdownFrontMatterEditingService: Sendable {
   }
 
   private func renderTOML(draft: ArticleDraft, profile: SiteProfile) -> String {
+    let renderedDate = formattedDate(draft.date, profile: profile)
+    let tomlDateLiteral =
+      profile.siteKind == .jinfang
+        && renderedDate.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+      ? renderedDate
+      : quotedString(renderedDate)
     var lines = [
       "+++",
       "title = \(quotedString(draft.title))",
-      "date = \(quotedString(formattedDate(draft.date, profile: profile)))",
+      "date = \(tomlDateLiteral)",
       "slug = \(quotedString(draft.slug))",
       "description = \(quotedString(draft.summary))",
       "authors = \(array(draft.authors))",
@@ -330,7 +353,7 @@ public struct MarkdownFrontMatterEditingService: Sendable {
     if profile.siteKind == .hugo, let key = draft.translationKey?.trimmedForPublishing.nilIfEmpty {
       lines.append("translationKey = \(quotedString(key))")
     }
-    if profile.siteKind == .zola {
+    if profile.siteKind.usesZolaFrontMatter {
       lines.append(
         "taxonomies = { tags = \(array(draft.tags)), categories = \(array(draft.categories)) }")
     } else {

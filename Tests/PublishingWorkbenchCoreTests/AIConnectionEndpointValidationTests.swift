@@ -53,10 +53,10 @@ final class AIConnectionEndpointValidationTests: XCTestCase {
     )
   }
 
-  func testKeepsCodexAppServerOutsideOrdinaryEndpointValidation() {
+  func testRetiredAccountConnectionIsDisabled() {
     XCTAssertEqual(
       AIConnectionEndpointValidation.validate(config: AIProviderConfig(preset: .codexAppServer)),
-      .ready
+      .retiredAccountConnection
     )
   }
 }

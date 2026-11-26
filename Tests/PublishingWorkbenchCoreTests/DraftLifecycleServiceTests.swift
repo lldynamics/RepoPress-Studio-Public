@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -83,7 +84,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
 
   func testEditingAndRestoringVersionPersistsAcrossReload() async throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "DraftVersionPersistence")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let original = try XCTUnwrap(store.selectedDraft)
     var changed = original
     changed.title = "Changed title"
@@ -100,7 +103,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     XCTAssertTrue(store.versions(for: original.id).contains { $0.reason == .beforeRestore })
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.selectedDraft?.title, original.title)
     XCTAssertFalse(reloaded.versions(for: original.id).isEmpty)
   }
@@ -139,9 +144,64 @@ final class DraftLifecycleServiceTests: XCTestCase {
     XCTAssertTrue(store.versions(for: original.id).contains { $0.reason == .beforeRestore })
   }
 
+  func testRestoringNativeVersionKeepsPrivacyClassificationAfterPrivateEdit() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftVersionPrivateHistory")
+    let original = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general,
+      title: "Original", slug: "original", bodyMarkdown: "Original body")
+    store.setDrafts([original])
+    store.setDraftListContentScope(.general)
+    store.setSelectedDraftID(original.id)
+    XCTAssertTrue(store.createManualVersion(for: original.id))
+    let version = try XCTUnwrap(store.versions(for: original.id).first)
+    XCTAssertNil(version.draft.workspaceExchangeMetadata)
+
+    var privateEdit = original
+    privateEdit.bodyMarkdown = "Private working draft"
+    privateEdit.visibility = .private
+    store.updateDraft(privateEdit)
+    XCTAssertEqual(
+      store.selectedDraft?.workspaceExchangeMetadata?.editingActivity?.privateHistory, true)
+
+    XCTAssertTrue(store.restoreDraftVersion(version.id))
+    let restored = try XCTUnwrap(store.selectedDraft)
+    XCTAssertEqual(restored.bodyMarkdown, original.bodyMarkdown)
+    XCTAssertEqual(restored.visibility, .public)
+    XCTAssertEqual(restored.workspaceExchangeMetadata?.editingActivity?.privateHistory, true)
+    XCTAssertNil(try DraftEditingActivityTransport.exported(restored))
+  }
+
+  func testExchangedVersionRestoreRejectsLegacyAndPrivacyOnlySnapshots() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "DraftVersionExchangeMetadata")
+    let legacy = ArticleDraft(
+      siteProfileID: store.activeProfileID, scope: .general, title: "Original",
+      slug: "original", bodyMarkdown: "Older body")
+    var current = legacy
+    current.bodyMarkdown = "Current body"
+    current.customFrontMatterPresetFields = ["toc": "true"]
+    current.workspaceExchangeMetadata = .init(
+      origin: .init(platform: "ios", draftID: UUID()),
+      customFrontMatterPresetFields: current.customFrontMatterPresetFields)
+    store.setDrafts([current])
+    store.setDraftListContentScope(.general)
+    store.setSelectedDraftID(current.id)
+    var privacyOnly = legacy
+    privacyOnly.workspaceExchangeMetadata = .init(editingActivity: .init(privateHistory: true))
+    let versions = [legacy, privacyOnly].map { DraftVersionSnapshot(draft: $0, reason: .manual) }
+    store.publishingStore.draftVersions = versions
+
+    for version in versions {
+      XCTAssertFalse(store.restoreDraftVersion(version.id))
+      XCTAssertEqual(store.selectedDraft, current)
+      XCTAssertEqual(store.draftVersions, versions)
+    }
+  }
+
   func testDeletingDraftMovesItToRecycleBinAndRestoreCancelsPendingCleanup() async throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "DraftRecyclePersistence")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let profile = store.activeProfile
     let draft = ArticleDraft(
       siteProfileID: profile.id,
@@ -158,7 +218,8 @@ final class DraftLifecycleServiceTests: XCTestCase {
 
     XCTAssertFalse(store.drafts.contains { $0.id == draft.id })
     XCTAssertEqual(store.recycledDrafts.map(\.id), [draft.id])
-    XCTAssertEqual(store.pendingRepositoryCleanupRequests.map(\.repositoryPath), ["content/posts/published.md"])
+    XCTAssertEqual(
+      store.pendingRepositoryCleanupRequests.map(\.repositoryPath), ["content/posts/published.md"])
     XCTAssertEqual(store.pendingRepositoryCleanupRequests.first?.expectedRemoteSHA, "abc123")
     XCTAssertTrue(store.pendingRemoteRepositoryCleanupRequests.isEmpty)
     XCTAssertFalse(store.pendingRepositoryCleanupRequests.first?.hasRemoteCleanupIntent == true)
@@ -170,7 +231,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     XCTAssertTrue(store.pendingRepositoryCleanupRequests.isEmpty)
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(reloaded.drafts.contains { $0.id == draft.id })
     XCTAssertTrue(reloaded.recycledDrafts.isEmpty)
   }
@@ -179,7 +242,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     let persistenceURL = try temporaryPersistenceURL(prefix: "DraftRecycleAIConversations")
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "AI conversation article",
@@ -219,7 +284,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     store.deleteDraft(id: draft.id)
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: persistence)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.recycledDrafts.map(\.id), [draft.id])
     XCTAssertEqual(
       Set(reloaded.aiStore.aiChatConversations(for: draft.id).map(\.id)),
@@ -276,7 +343,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     )
     try "published".write(to: articleURL, atomically: true, encoding: .utf8)
     let persistenceURL = rootURL.appendingPathComponent("workbench.json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
     }
@@ -291,7 +360,8 @@ final class DraftLifecycleServiceTests: XCTestCase {
     store.deleteDraft(id: draft.id)
     let request = try XCTUnwrap(store.pendingRepositoryCleanupRequests.first)
 
-    XCTAssertEqual(store.repositoryCleanupPreview(for: request.id)?.fileDiffs.first?.status, .deleted)
+    XCTAssertEqual(
+      store.repositoryCleanupPreview(for: request.id)?.fileDiffs.first?.status, .deleted)
     XCTAssertNotNil(request.expectedContentSHA256)
     XCTAssertNotNil(request.expectedGitBlobSHA)
     XCTAssertTrue(store.performLocalRepositoryCleanup(request.id))
@@ -307,7 +377,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     )
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(
       reloaded.draftRepositoryCleanupRequests.first?.status,
       DraftRepositoryCleanupStatus.completed
@@ -439,15 +511,18 @@ final class DraftLifecycleServiceTests: XCTestCase {
 
     XCTAssertEqual(updatedCount, 2)
     XCTAssertEqual(
-      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == firstPath })?.remoteStatus,
+      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == firstPath })?
+        .remoteStatus,
       .reviewRequested
     )
     XCTAssertEqual(
-      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == secondPath })?.remoteStatus,
+      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == secondPath })?
+        .remoteStatus,
       .completed
     )
     XCTAssertNil(
-      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == secondPath })?.remoteReviewURL
+      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == secondPath })?
+        .remoteReviewURL
     )
   }
 
@@ -489,11 +564,13 @@ final class DraftLifecycleServiceTests: XCTestCase {
     )
 
     XCTAssertEqual(
-      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == changedPath })?.remoteStatus,
+      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == changedPath })?
+        .remoteStatus,
       .reviewRequested
     )
     XCTAssertEqual(
-      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == unchangedPath })?.remoteStatus,
+      store.draftRepositoryCleanupRequests.first(where: { $0.repositoryPath == unchangedPath })?
+        .remoteStatus,
       .completed
     )
   }
@@ -745,7 +822,9 @@ final class DraftLifecycleServiceTests: XCTestCase {
     )
     try "published".write(to: articleURL, atomically: true, encoding: .utf8)
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path

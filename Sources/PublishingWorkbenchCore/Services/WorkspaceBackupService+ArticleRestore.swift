@@ -1,6 +1,6 @@
 import CryptoKit
-import PublishingBackupCore
 import Foundation
+import PublishingBackupCore
 import PublishingCoreSupport
 import PublishingDomainContracts
 
@@ -119,25 +119,29 @@ extension WorkspaceBackupService {
         }
         // Preserve content and its link paths, but never import publishing identity,
         // repository revisions, route aliases, built-in-guide identity, or history.
-        restoredDrafts.append(
-          ArticleDraft(
-            siteProfileID: editingProfileID,
-            scope: .general,
-            generalDraftFolderName: draft.generalDraftFolderName,
-            title: draft.title,
-            date: draft.date,
-            slug: draft.slug,
-            tags: draft.tags,
-            categories: draft.categories,
-            authors: draft.authors,
-            visibility: draft.visibility,
-            summary: draft.summary,
-            coverAttachmentID: coverID,
-            bodyMarkdown: draft.bodyMarkdown,
-            targetWordCount: draft.targetWordCount,
-            attachments: attachments
-          )
+        var restoredDraft = ArticleDraft(
+          siteProfileID: editingProfileID,
+          scope: .general,
+          generalDraftFolderName: draft.generalDraftFolderName,
+          title: draft.title,
+          date: draft.date,
+          articleDateIsTrusted: draft.articleDateIsTrusted,
+          slug: draft.slug,
+          tags: draft.tags,
+          categories: draft.categories,
+          authors: draft.authors,
+          visibility: draft.visibility,
+          summary: draft.summary,
+          coverAttachmentID: coverID,
+          bodyMarkdown: draft.bodyMarkdown,
+          targetWordCount: draft.targetWordCount,
+          attachments: attachments
         )
+        if let activity = try DraftEditingActivityTransport.exported(draft) {
+          restoredDraft.workspaceExchangeMetadata = WorkspaceExchangeMetadata(
+            origin: draft.workspaceExchangeMetadata?.origin, editingActivity: activity)
+        }
+        restoredDrafts.append(restoredDraft)
       }
       try Task.checkCancellation()
       return PreparedWorkspaceArticleRestore(

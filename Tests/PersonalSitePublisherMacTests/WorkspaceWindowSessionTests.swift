@@ -7,6 +7,77 @@ import XCTest
 
 @MainActor
 final class WorkspaceWindowSessionTests: XCTestCase {
+  func testRestoredComparisonTabAndWindowSelectionStayAligned() {
+    let primary = UUID()
+    let comparison = UUID()
+    let saved = WorkspaceWritingTabsState(initialDraftID: primary)
+    saved.openInSecondaryPane(comparison, pinPrimary: true)
+    let session = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: primary)
+    session.restoreWritingTabs(from: saved.encodedStorageString)
+    XCTAssertEqual(session.writingTabsState.primaryDraftID, primary)
+    XCTAssertEqual(session.writingTabsState.secondaryDraftID, comparison)
+    XCTAssertEqual(session.writingTabsState.activePane, .comparison)
+    XCTAssertEqual(session.selectedDraftID, comparison)
+  }
+
+  func testWindowAndTabsRestoreInEitherOrderWithoutChangingActivePane() {
+    let primary = UUID()
+    let comparison = UUID()
+    let saved = WorkspaceWritingTabsState(initialDraftID: primary)
+    saved.openInSecondaryPane(comparison, pinPrimary: true)
+    for tabsFirst in [false, true] {
+      let session = WorkspaceWindowSession(selectedSection: .writing)
+      if tabsFirst { session.restoreWritingTabs(from: saved.encodedStorageString) }
+      session.restoreStorageIfNeeded(
+        windowIDRawValue: UUID().uuidString, selectedSectionRawValue: "writing",
+        fallbackSection: .writing, selectedDraftIDRawValue: primary.uuidString)
+      if !tabsFirst { session.restoreWritingTabs(from: saved.encodedStorageString) }
+      XCTAssertEqual(session.selectedDraftID, comparison)
+      XCTAssertEqual(session.writingTabsState.activeDraftID, comparison)
+    }
+    let empty = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: UUID())
+    empty.restoreWritingTabs(from: "")
+    empty.restoreStorageIfNeeded(
+      windowIDRawValue: UUID().uuidString, selectedSectionRawValue: "writing",
+      fallbackSection: .writing, selectedDraftIDRawValue: primary.uuidString)
+    XCTAssertEqual(empty.selectedDraftID, primary)
+    XCTAssertEqual(empty.writingTabsState.activeDraftID, primary)
+  }
+
+  func testEmptyAndMalformedTabSnapshotsRespectRestoreOrder() {
+    let primary = UUID()
+    let empty = WorkspaceWritingTabsState().encodedStorageString
+    for encoded in [empty, "not-json"] {
+      for tabsFirst in [false, true] {
+        let session = WorkspaceWindowSession(selectedSection: .writing)
+        if tabsFirst { session.restoreWritingTabs(from: encoded) }
+        session.restoreStorageIfNeeded(
+          windowIDRawValue: UUID().uuidString, selectedSectionRawValue: "writing",
+          fallbackSection: .writing, selectedDraftIDRawValue: primary.uuidString)
+        if !tabsFirst { session.restoreWritingTabs(from: encoded) }
+        let expected: UUID? = encoded == empty ? nil : primary
+        XCTAssertEqual(session.selectedDraftID, expected)
+        XCTAssertEqual(session.writingTabsState.activeDraftID, expected)
+      }
+    }
+  }
+
+  func testRecoveryWindowRemainsOwnedUntilEveryComposerDisappears() {
+    let registry = MarkdownFrontMatterRecoveryWindowRegistry()
+    let window = UUID()
+    let first = UUID()
+    let second = UUID()
+    registry.register(window, composerID: first)
+    registry.register(window, composerID: first)
+    registry.register(window, composerID: second)
+    registry.unregister(window, composerID: first)
+    XCTAssertEqual(registry.activeOwners, [window])
+    registry.unregister(window, composerID: first)
+    XCTAssertEqual(registry.activeOwners, [window])
+    registry.unregister(window, composerID: second)
+    XCTAssertTrue(registry.activeOwners.isEmpty)
+  }
+
   func testCompactInspectorRevealIsTransientPerWindow() {
     let first = WorkspaceWindowSession(selectedSection: .writing)
     let second = WorkspaceWindowSession(selectedSection: .writing)
@@ -49,7 +120,37 @@ final class WorkspaceWindowSessionTests: XCTestCase {
     active.revealInspectorForUserRequest()
     XCTAssertFalse(active.isInspectorCollapsedForEditing)
     active.collapseInspectorForBodyEditing(draftID: draftID)
-    XCTAssertTrue(active.isInspectorCollapsedForEditing)
+    XCTAssertFalse(active.isInspectorCollapsedForEditing)
+  }
+
+  func testExplicitInspectorRevealSurvivesEditingInEveryTabAndLayoutPerWindow() {
+    let draftID = UUID()
+    for isCompact in [false, true] {
+      for tab in WorkspaceInspectorTab.allCases {
+        let session = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: draftID)
+        let other = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: draftID)
+        session.setKeyWindow(true) { _, _ in }
+        session.inspectorTab = tab
+        session.revealsInspectorInCompactWorkspace = isCompact
+        session.revealInspectorForUserRequest()
+
+        session.collapseInspectorForBodyEditing(draftID: draftID)
+        XCTAssertFalse(session.isInspectorCollapsedForEditing)
+        XCTAssertEqual(session.inspectorTab, tab)
+        XCTAssertEqual(session.revealsInspectorInCompactWorkspace, isCompact)
+
+        session.selectSection(.sync) { _ in }
+        session.selectSection(.writing) { _ in }
+        session.collapseInspectorForBodyEditing(draftID: draftID)
+        XCTAssertFalse(session.isInspectorCollapsedForEditing)
+
+        session.setKeyWindow(false) { _, _ in }
+        other.setKeyWindow(true) { _, _ in }
+        other.collapseInspectorForBodyEditing(draftID: draftID)
+        XCTAssertTrue(other.isInspectorCollapsedForEditing)
+        XCTAssertFalse(session.isInspectorCollapsedForEditing)
+      }
+    }
   }
 
   func testNonWritingEditorCannotCollapseWorkspaceInspector() {
@@ -117,7 +218,8 @@ final class WorkspaceWindowSessionTests: XCTestCase {
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("draft-history-scope-\(UUID().uuidString).json")
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 
@@ -528,7 +630,8 @@ final class WorkspaceWindowSessionTests: XCTestCase {
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("window-inspector-\(UUID().uuidString).json")
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let first = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -589,7 +692,8 @@ final class WorkspaceWindowSessionTests: XCTestCase {
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent("general-inspector-state-\(UUID().uuidString).json")
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.setDrafts([])
     store.setSelectedDraftID(nil)
@@ -705,6 +809,63 @@ final class WorkspaceModuleRoutingTests: XCTestCase {
     )
     XCTAssertEqual(disabled.resolvedSettingsRoute(.tab(.dataManagement)), .tab(.dataManagement))
     XCTAssertTrue(disabled.allowsSettingsTab(.appearance))
+  }
+
+  func testWindowSessionCoordinatesWritingTabsAndLinkedTranslationSplitComparison() async throws {
+    let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "WindowSessionTabs-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json")),
+      safeMode: true,
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
+    )
+    var sourceDraft = try XCTUnwrap(store.selectedDraft)
+    sourceDraft.title = "中文原稿"
+    sourceDraft.bodyMarkdown = "第一段正文。"
+    sourceDraft.translationKey = "series-post-01"
+    XCTAssertTrue(store.updateDraftFromEditor(sourceDraft))
+
+    let secondDraftID = store.createDraftWithoutChangingSelection()
+    var translatedDraft = try XCTUnwrap(store.draft(for: secondDraftID))
+    translatedDraft.title = "English Edition"
+    translatedDraft.bodyMarkdown = "Paragraph one."
+    translatedDraft.translationKey = "series-post-01"
+    XCTAssertTrue(store.updateDraftFromEditor(translatedDraft))
+
+    let session = WorkspaceWindowSession(selectedSection: .writing, selectedDraftID: sourceDraft.id)
+    session.setKeyWindow(true) { _, _ in }
+
+    var activatedIDs: [UUID?] = []
+    session.openDraftInTab(sourceDraft.id, pinned: true) { _, activeID in
+      activatedIDs.append(activeID)
+    }
+    XCTAssertTrue(session.writingTabsState.isPinned(sourceDraft.id))
+    XCTAssertEqual(activatedIDs.last, sourceDraft.id)
+
+    let sectionView = TranslationCreationSection(draft: sourceDraft, store: store)
+      .environment(\.workspaceWindowSession, session)
+    let fixture = EditorAccessibilityFixture(sectionView, width: 360, height: 220)
+    defer { fixture.tearDown() }
+
+    let splitButtonID = "translation-open-split-\(translatedDraft.id.uuidString)"
+    try await fixture.wait {
+      fixture.element(identifier: splitButtonID) != nil
+    }
+    try fixture.press(identifier: splitButtonID)
+
+    XCTAssertTrue(session.writingTabsState.isSplitActive)
+    XCTAssertEqual(session.writingTabsState.primaryDraftID, sourceDraft.id)
+    XCTAssertEqual(session.writingTabsState.secondaryDraftID, translatedDraft.id)
+    XCTAssertEqual(session.selectedDraftID, translatedDraft.id)
+
+    session.writingTabsState.setActivePane(.primary)
+    session.synchronizeActiveTabSelection { activatedIDs.append($0) }
+    XCTAssertEqual(session.selectedDraftID, sourceDraft.id)
   }
 
 }

@@ -88,14 +88,193 @@ final class LocalSitePreviewServiceTests: XCTestCase {
 
     let plan = try XCTUnwrap(serviceWithAvailableDefaultPorts.plan(profile: profile))
 
-    XCTAssertEqual(URL(fileURLWithPath: plan.executablePath).lastPathComponent, "python3")
-    XCTAssertEqual(Array(plan.arguments.prefix(2)), ["-I", "-c"])
-    XCTAssertEqual(plan.arguments[3], "/tmp/quartz-site")
-    XCTAssertEqual(plan.arguments[5], "8080")
+    XCTAssertEqual(URL(fileURLWithPath: plan.executablePath).lastPathComponent, "node")
+    XCTAssertEqual(plan.arguments, QuartzStaticPreviewRunner.buildArguments)
     XCTAssertFalse(plan.arguments.contains("--serve"))
     XCTAssertTrue(plan.command.contains("quartz/bootstrap-cli.mjs build"))
+    XCTAssertTrue(plan.command.contains("<native-loopback-static-preview> 8080"))
+    XCTAssertFalse(plan.command.contains("python3"))
     XCTAssertEqual(plan.previewURL.absoluteString, "http://127.0.0.1:8080")
     XCTAssertFalse(plan.diagnostics.isReadyToStart)
+  }
+
+  func testQuartzPreviewPlanDoesNotRequirePythonInterpreter() throws {
+    let root = try temporaryDirectory(named: "quartz-no-python-plan")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(
+      at: root.appendingPathComponent("quartz", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try FileManager.default.createDirectory(
+      at: root.appendingPathComponent("node_modules", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try Data("{}".utf8).write(to: root.appendingPathComponent("package.json"))
+    try Data("export default {}".utf8).write(to: root.appendingPathComponent("quartz.config.ts"))
+    try Data("exit 0\n".utf8).write(to: root.appendingPathComponent("quartz/bootstrap-cli.mjs"))
+    var profile = SiteProfile(name: "Quartz fixture", siteKind: .quartz)
+    profile.localRepositoryRootPath = root.path
+    let planner = LocalSitePreviewService(
+      executableResolver: { name in
+        XCTAssertNotEqual(name, "python3")
+        return name == "node" ? "/bin/sh" : nil
+      },
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { _ in true }, dynamicPort: { nil }
+      )
+    )
+
+    let plan = try XCTUnwrap(planner.plan(profile: profile))
+    XCTAssertTrue(plan.diagnostics.isReadyToStart)
+    XCTAssertTrue(QuartzStaticPreviewRunner.isValid(plan: plan))
+    XCTAssertEqual(plan.executablePath, "/bin/sh")
+    XCTAssertFalse(plan.diagnostics.dependencies.contains { $0.name == "python3" })
+  }
+
+  func testQuartzRunnerValidationRejectsServeFlagAndTamperedArguments() throws {
+    let root = try temporaryDirectory(named: "quartz-validation")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let validURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8080"))
+    let basePlan = LocalSitePreviewPlan(
+      siteKind: .quartz,
+      rootPath: root.path,
+      executablePath: "/bin/sh",
+      arguments: QuartzStaticPreviewRunner.buildArguments,
+      command: "quartz build",
+      previewURL: validURL,
+      notes: []
+    )
+    XCTAssertTrue(QuartzStaticPreviewRunner.isValid(plan: basePlan))
+
+    let servePlan = LocalSitePreviewPlan(
+      siteKind: .quartz,
+      rootPath: root.path,
+      executablePath: "/bin/sh",
+      arguments: QuartzStaticPreviewRunner.buildArguments + ["--serve"],
+      command: "quartz build",
+      previewURL: validURL,
+      notes: []
+    )
+    XCTAssertFalse(QuartzStaticPreviewRunner.isValid(plan: servePlan))
+
+    let missingPortPlan = LocalSitePreviewPlan(
+      siteKind: .quartz,
+      rootPath: root.path,
+      executablePath: "/bin/sh",
+      arguments: QuartzStaticPreviewRunner.buildArguments,
+      command: "quartz build",
+      previewURL: try XCTUnwrap(URL(string: "http://127.0.0.1")),
+      notes: []
+    )
+    XCTAssertFalse(QuartzStaticPreviewRunner.isValid(plan: missingPortPlan))
+
+    let wrongKindPlan = LocalSitePreviewPlan(
+      siteKind: .hugo,
+      rootPath: root.path,
+      executablePath: "/bin/sh",
+      arguments: QuartzStaticPreviewRunner.buildArguments,
+      command: "quartz build",
+      previewURL: validURL,
+      notes: []
+    )
+    XCTAssertFalse(QuartzStaticPreviewRunner.isValid(plan: wrongKindPlan))
+  }
+
+  func testQuartzUntrustedNodeCandidateIsNotReportedAvailable() throws {
+    var profile = SiteProfile(name: "Quartz fixture", siteKind: .quartz)
+    profile.localRepositoryRootPath = "/nonexistent-quartz-fixture"
+    let planner = LocalSitePreviewService(
+      executableResolver: { _ in "/nonexistent-quartz-fixture/node" },
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { _ in true }, dynamicPort: { nil }
+      )
+    )
+    let plan = try XCTUnwrap(planner.plan(profile: profile))
+    let node = try XCTUnwrap(plan.diagnostics.dependencies.first { $0.id == "executable" })
+    XCTAssertEqual(node.name, "node")
+    XCTAssertEqual(node.status, .missing)
+    XCTAssertNil(node.resolvedPath)
+    XCTAssertFalse(plan.diagnostics.isReadyToStart)
+    XCTAssertFalse(QuartzStaticPreviewRunner.isValid(plan: plan))
+  }
+
+  func testQuartzLoopbackHTTPServerRejectsUnsupportedMethodsAndMalformedRequests() throws {
+    let root = try temporaryDirectory(named: "quartz-http-unit")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("<h1>Home</h1>".utf8).write(to: root.appendingPathComponent("index.html"))
+
+    let postResponse = String(
+      decoding: QuartzLoopbackStaticHTTPServer.buildResponse(
+        headerData: Data("POST / HTTP/1.1\r\nHost: 127.0.0.1".utf8),
+        publicRoot: root,
+        probeToken: "tok-123"
+      ),
+      as: UTF8.self
+    )
+    XCTAssertTrue(postResponse.hasPrefix("HTTP/1.1 405 Method Not Allowed\r\n"))
+    XCTAssertTrue(postResponse.contains("Allow: GET, HEAD\r\n"))
+
+    let malformedResponse = String(
+      decoding: QuartzLoopbackStaticHTTPServer.buildResponse(
+        headerData: Data("BROKEN\r\nHost: 127.0.0.1".utf8),
+        publicRoot: root,
+        probeToken: "tok-123"
+      ),
+      as: UTF8.self
+    )
+    XCTAssertTrue(malformedResponse.hasPrefix("HTTP/1.1 400 Bad Request\r\n"))
+
+    let traversalResponse = String(
+      decoding: QuartzLoopbackStaticHTTPServer.buildResponse(
+        headerData: Data("GET /../secret HTTP/1.1\r\nHost: 127.0.0.1".utf8),
+        publicRoot: root,
+        probeToken: "tok-123"
+      ),
+      as: UTF8.self
+    )
+    XCTAssertTrue(traversalResponse.hasPrefix("HTTP/1.1 400 Bad Request\r\n"))
+
+    let probeResponse = String(
+      decoding: QuartzLoopbackStaticHTTPServer.buildResponse(
+        headerData: Data("GET /.__repopress_quartz_probe HTTP/1.1\r\nHost: 127.0.0.1".utf8),
+        publicRoot: root,
+        probeToken: "tok-123"
+      ),
+      as: UTF8.self
+    )
+    XCTAssertTrue(probeResponse.hasPrefix("HTTP/1.1 200 OK\r\n"))
+    XCTAssertTrue(probeResponse.contains("X-RepoPress-Quartz-Preview: tok-123\r\n"))
+  }
+
+  func testQuartzPreviewPlanUsesNativeLoopbackCommandWithDynamicPort() throws {
+    let root = try temporaryDirectory(named: "quartz-dynamic-port")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profile = SiteProfile(name: "Quartz", siteKind: .quartz)
+    profile.localRepositoryRootPath = root.path
+    let firstService = LocalSitePreviewService(
+      executableResolver: { name in name == "node" ? "/bin/sh" : nil },
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { $0 == 24_680 }, dynamicPort: { 24_680 }
+      )
+    )
+    let secondService = LocalSitePreviewService(
+      executableResolver: { name in name == "node" ? "/bin/sh" : nil },
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { $0 == 24_681 }, dynamicPort: { 24_681 }
+      )
+    )
+
+    let firstPlan = try XCTUnwrap(firstService.plan(profile: profile))
+    let secondPlan = try XCTUnwrap(secondService.plan(profile: profile))
+
+    XCTAssertTrue(firstPlan.usesDynamicPort)
+    XCTAssertEqual(firstPlan.port, 24_680)
+    XCTAssertEqual(firstPlan.arguments, QuartzStaticPreviewRunner.buildArguments)
+    XCTAssertTrue(firstPlan.command.contains("<native-loopback-static-preview> 24680"))
+    XCTAssertNotEqual(
+      firstPlan.executionIdentity?.fingerprint,
+      secondPlan.executionIdentity?.fingerprint
+    )
   }
 
   func testQuartzExecutionFingerprintChangesWithConfigAndBootstrap() throws {
@@ -129,9 +308,6 @@ final class LocalSitePreviewServiceTests: XCTestCase {
   }
 
   func testQuartzPreviewPlanIsReadyForInstalledProjectWithTrustedTools() throws {
-    guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"),
-      let node = RepositoryPublishPreflightService.resolveTrustedExecutable(named: "node")
-    else { throw XCTSkip("Trusted Python or Node is unavailable") }
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "quartz-ready-preview-\(UUID().uuidString)", isDirectory: true
     )
@@ -151,7 +327,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     profile.localRepositoryRootPath = root.path
     let service = LocalSitePreviewService(
       executableResolver: { name in
-        name == "python3" ? "/usr/bin/python3" : name == "node" ? node : nil
+        name == "node" ? "/bin/sh" : nil
       },
       portAllocator: LocalSitePreviewPortAllocator(
         isPortAvailable: { _ in true }, dynamicPort: { nil }
@@ -200,11 +376,13 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     try Data("export default {}".utf8).write(to: root.appendingPathComponent("quartz.config.ts"))
     try Data(
       """
-      from pathlib import Path
-      import sys
-      output = Path(sys.argv[sys.argv.index('--output') + 1])
-      output.mkdir(parents=True)
-      (output / 'index.html').write_text('<h1>Quartz fixture</h1>')
+      set -eu
+      out="$3"
+      mkdir -p "$out/nested"
+      printf '%s' '<h1>Quartz fixture</h1>' > "$out/index.html"
+      printf '%s' '<h1>Quartz note</h1><link href="./site.css">' > "$out/note.html"
+      printf '%s' 'body { color: green; }' > "$out/site.css"
+      printf '%s' '<h1>Nested note</h1><link href="../site.css">' > "$out/nested/article.html"
       """.utf8
     ).write(to: root.appendingPathComponent("quartz/bootstrap-cli.mjs"))
     var profile = SiteProfile(name: "Quartz", siteKind: .quartz)
@@ -212,7 +390,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     let port = try XCTUnwrap(LocalSitePreviewPortAllocator.allocateDynamicPort())
     let planner = LocalSitePreviewService(
       executableResolver: { name in
-        name == "python3" || name == "node" ? "/usr/bin/python3" : nil
+        name == "node" ? "/bin/sh" : nil
       },
       portAllocator: LocalSitePreviewPortAllocator(
         isPortAvailable: { _ in true }, dynamicPort: { nil }
@@ -256,6 +434,47 @@ final class LocalSitePreviewServiceTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(50))
     }
     XCTAssertTrue(acceptedOwnProbe)
+    let configuration = URLSessionConfiguration.ephemeral
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    for (markdownPath, expectedBody, relativeResource) in [
+      ("content/note.md", "<h1>Quartz note</h1><link href=\"./site.css\">", "./site.css"),
+      (
+        "content/nested/article.md",
+        "<h1>Nested note</h1><link href=\"../site.css\">", "../site.css"
+      ),
+    ] {
+      let articleURL = try XCTUnwrap(
+        SiteArticleURLResolver().url(
+          baseURL: plan.previewURL, markdownPath: markdownPath, profile: profile)
+      )
+      let slashURL = try XCTUnwrap(URL(string: articleURL.absoluteString + "/"))
+      for requestedURL in [articleURL, slashURL] {
+        var request = URLRequest(url: requestedURL)
+        request.timeoutInterval = 2
+        let (body, response) = try await session.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, markdownPath)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), expectedBody, markdownPath)
+        let finalURL = try XCTUnwrap(response.url)
+        XCTAssertEqual(finalURL.path, articleURL.path, markdownPath)
+        XCTAssertFalse(finalURL.absoluteString.hasSuffix("/"), markdownPath)
+        let resourceURL = try XCTUnwrap(URL(string: relativeResource, relativeTo: finalURL))
+        var resourceRequest = URLRequest(url: resourceURL)
+        resourceRequest.timeoutInterval = 2
+        let (resourceBody, resourceResponse) = try await session.data(for: resourceRequest)
+        XCTAssertEqual((resourceResponse as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(String(decoding: resourceBody, as: UTF8.self), "body { color: green; }")
+      }
+    }
+    let identifier = try XCTUnwrap(started.processIdentifier)
+    await processService.stopAsync()
+    XCTAssertFalse(processService.status.isRunning)
+    let temporaryRoot = FileManager.default.temporaryDirectory
+    let retained = try FileManager.default.contentsOfDirectory(atPath: temporaryRoot.path).filter {
+      $0.hasPrefix("RepoPress-Quartz-Preview-\(identifier)-")
+    }
+    XCTAssertTrue(retained.isEmpty, "Stopped Quartz preview retained its disposable build")
+    XCTAssertNotNil(try processService.authorizationRequest(for: plan))
   }
 
   func testFoamWorkspaceDoesNotInventAStaticSitePreviewCommand() {
@@ -364,7 +583,7 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     let draft = ArticleDraft(siteProfileID: profile.id, title: "预览文章", slug: "preview-post")
 
     let previewURL = try XCTUnwrap(
-      LocalSitePreviewService().previewURL(for: draft, profile: profile))
+      serviceWithAvailableDefaultPorts.previewURL(for: draft, profile: profile))
 
     XCTAssertEqual(previewURL.absoluteString, "http://127.0.0.1:4321/preview-post")
   }
@@ -510,6 +729,56 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     #if canImport(Darwin)
       XCTAssertEqual(Darwin.kill(try XCTUnwrap(started.processIdentifier), 0), -1)
       XCTAssertEqual(errno, ESRCH)
+    #endif
+  }
+
+  func testPreviewProcessServiceStopsGrandchildProcessInIsolatedGroup() async throws {
+    let rootURL = try temporaryDirectory(named: "local-preview-grandchild-group")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let childPIDFile = rootURL.appendingPathComponent("child.pid")
+    let service = LocalSitePreviewProcessService(
+      trustStore: LocalSitePreviewTrustStore(
+        fileURL: rootURL.appendingPathComponent("trust.json")
+      )
+    )
+    let script = "/bin/sleep 30 & printf '%s' \"$!\" > \"\(childPIDFile.path)\"; wait"
+    let plan = try makeSleepPreviewPlan(
+      rootPath: rootURL.path,
+      arguments: ["-c", script],
+      siteKind: .zola,
+      executablePath: "/bin/sh"
+    )
+    let request = try XCTUnwrap(service.authorizationRequest(for: plan))
+    try service.authorize(plan: plan, matching: request)
+
+    let started = try service.start(plan: plan)
+    defer { service.stop() }
+    XCTAssertTrue(started.isRunning)
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: childPIDFile.path) {
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    let childPID = try XCTUnwrap(
+      Int32(
+        String(contentsOf: childPIDFile, encoding: .utf8)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+      )
+    )
+
+    await service.stopAsync()
+    XCTAssertFalse(service.status.isRunning)
+    #if canImport(Darwin)
+      var grandchildAlive = true
+      for _ in 0..<60 {
+        if Darwin.kill(childPID, 0) == -1, errno == ESRCH {
+          grandchildAlive = false
+          break
+        }
+        try await Task.sleep(for: .milliseconds(30))
+      }
+      if grandchildAlive {
+        _ = Darwin.kill(childPID, SIGKILL)
+      }
+      XCTAssertFalse(grandchildAlive, "Stopping preview left grandchild process alive")
     #endif
   }
 
@@ -872,6 +1141,56 @@ final class LocalSitePreviewServiceTests: XCTestCase {
 
     XCTAssertEqual(plan.executablePath, "/trusted/tools/zola")
     XCTAssertEqual(plan.arguments, ["serve", "--drafts", "--interface", "127.0.0.1"])
+  }
+
+  func testPreviewPlanSkipsUntrustedSymlinkAndEnforcesTrustForNonQuartzSites() throws {
+    let homeURL = try temporaryDirectory(named: "local-preview-resolver-home")
+    defer { try? FileManager.default.removeItem(at: homeURL) }
+    let localBin = homeURL.appendingPathComponent(".local/bin", isDirectory: true)
+    let cargoBin = homeURL.appendingPathComponent(".cargo/bin", isDirectory: true)
+    let outside = homeURL.appendingPathComponent("Downloads", isDirectory: true)
+    try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: cargoBin, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+    let untrustedTarget = outside.appendingPathComponent("hugo")
+    try Data("#!/bin/sh\n".utf8).write(to: untrustedTarget)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: untrustedTarget.path)
+    try FileManager.default.createSymbolicLink(
+      at: localBin.appendingPathComponent("hugo"),
+      withDestinationURL: untrustedTarget
+    )
+
+    let trustedTool = cargoBin.appendingPathComponent("hugo")
+    try Data("#!/bin/sh\n".utf8).write(to: trustedTool)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: trustedTool.path)
+
+    // `.local/bin` precedes `.cargo/bin` in inheritedPATH, yet untrusted symlink is skipped.
+    let resolved = LocalSitePreviewService.resolveTrustedExecutable(
+      named: "hugo",
+      homeDirectoryPath: homeURL.path,
+      inheritedPATH: "\(localBin.path):\(cargoBin.path)"
+    )
+    XCTAssertEqual(resolved, trustedTool.standardizedFileURL.path)
+
+    let siteURL = try temporaryDirectory(named: "local-preview-enforced-trust-site")
+    defer { try? FileManager.default.removeItem(at: siteURL) }
+    var profile = SiteProfile.defaultProfile
+    profile.siteKind = .hugo
+    profile.localRepositoryRootPath = siteURL.path
+    let enforcedService = LocalSitePreviewService(
+      executableResolver: { _ in localBin.appendingPathComponent("hugo").path },
+      enforcesTrustedExecutableInPlan: true,
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { _ in true }, dynamicPort: { nil }
+      )
+    )
+    let plan = try XCTUnwrap(enforcedService.plan(profile: profile))
+    let dep = try XCTUnwrap(plan.diagnostics.dependencies.first { $0.id == "executable" })
+    XCTAssertEqual(dep.status, .missing)
+    XCTAssertFalse(plan.diagnostics.isReadyToStart)
   }
 
   func testPortAllocatorUsesDynamicPortWhenPreferredPortIsUnavailable() {
@@ -1387,46 +1706,265 @@ final class LocalSitePreviewServiceTests: XCTestCase {
     XCTAssertEqual(state.changeCount, 1)
     watcher.stop()
   }
+
+  func testPreviewFileWatcherUsesCloseOnExecAndCleansUpOnDeinit() async throws {
+    let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "local-preview-watcher-cloexec-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+
+    let state = LockedWatcherTestState()
+    weak var weakWatcher: LocalSitePreviewFileWatcher?
+    var openedDescriptor: Int32?
+
+    do {
+      let watcher = LocalSitePreviewFileWatcher(rootPath: rootURL.path) {
+        _ = state.recordChange()
+      }
+      weakWatcher = watcher
+      watcher.start()
+      for _ in 0..<20 where watcher.watchedDirectoryCount == 0 {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      XCTAssertEqual(watcher.watchedDirectoryCount, 1)
+
+      let expectedSuffix = "/" + rootURL.lastPathComponent
+      for fd: Int32 in 3..<2048 {
+        var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        if Darwin.fcntl(fd, F_GETPATH, &pathBuffer) != -1 {
+          let endIndex = pathBuffer.firstIndex(of: 0) ?? pathBuffer.count
+          let bytes = pathBuffer[..<endIndex].map { UInt8(bitPattern: $0) }
+          let path = String(decoding: bytes, as: UTF8.self)
+          if path.hasSuffix(expectedSuffix) {
+            openedDescriptor = fd
+            let flags = Darwin.fcntl(fd, F_GETFD)
+            XCTAssertNotEqual(flags & FD_CLOEXEC, 0, "Directory watcher fd must enable FD_CLOEXEC")
+            break
+          }
+        }
+      }
+      XCTAssertNotNil(
+        openedDescriptor, "Expected open watcher descriptor ending in \(expectedSuffix)")
+    }
+
+    // Do not call watcher.stop(); deinit must cancel sources and release FDs.
+    XCTAssertNil(weakWatcher)
+    try await Task.sleep(for: .milliseconds(250))
+
+    var descriptorClosedOrReusedElsewhere = true
+    if let fd = openedDescriptor {
+      var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+      if Darwin.fcntl(fd, F_GETPATH, &pathBuffer) != -1 {
+        let endIndex = pathBuffer.firstIndex(of: 0) ?? pathBuffer.count
+        let bytes = pathBuffer[..<endIndex].map { UInt8(bitPattern: $0) }
+        let path = String(decoding: bytes, as: UTF8.self)
+        descriptorClosedOrReusedElsewhere = !path.hasSuffix("/" + rootURL.lastPathComponent)
+      }
+    }
+    XCTAssertTrue(descriptorClosedOrReusedElsewhere)
+
+    try Data("after-deinit".utf8).write(to: rootURL.appendingPathComponent("after.md"))
+    try await Task.sleep(for: .milliseconds(350))
+    XCTAssertEqual(state.changeCount, 0)
+  }
+
+  func testRuntimeStatusCodableAndLogCollectorEdgeCases() throws {
+    let original = LocalSitePreviewRuntimeStatus(
+      isRunning: true,
+      isReachable: true,
+      processIdentifier: 4_242,
+      previewURL: try XCTUnwrap(URL(string: "http://127.0.0.1:1111")),
+      message: "运行中",
+      startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+      recentLogLines: ["line-1", "line-2"],
+      diagnostics: []
+    )
+    let encoded = try JSONEncoder().encode(original)
+    let decoded = try JSONDecoder().decode(LocalSitePreviewRuntimeStatus.self, from: encoded)
+    XCTAssertEqual(decoded, original)
+
+    let minimal = try JSONDecoder().decode(
+      LocalSitePreviewRuntimeStatus.self,
+      from: Data("{\"isRunning\":false,\"message\":\"stopped\"}".utf8)
+    )
+    XCTAssertFalse(minimal.isRunning)
+    XCTAssertFalse(minimal.isReachable)
+    XCTAssertTrue(minimal.recentLogLines.isEmpty)
+    XCTAssertTrue(minimal.diagnostics.isEmpty)
+
+    let collector = LocalSitePreviewLogCollector(maximumLineCount: 2)
+    collector.append(Data("first\r\nsecond\r\nthird\r\n".utf8), stream: .standardOutput)
+    XCTAssertEqual(collector.lines(), ["second", "third"])
+
+    collector.append(Data(repeating: UInt8(ascii: "a"), count: 5_000), stream: .standardOutput)
+    XCTAssertEqual(collector.lines(includePendingLine: true), ["second", "third"])
+
+    collector.append(Data("pending-err".utf8), stream: .standardError)
+    XCTAssertEqual(collector.lines(includePendingLine: true), ["second", "third", "pending-err"])
+  }
+
+  func testProcessServiceStartAndAuthorizationEdgeBranches() async throws {
+    let rootURL = try temporaryDirectory(named: "local-preview-process-edges")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let trustURL = rootURL.appendingPathComponent("trust.json")
+
+    // Default home fallback and non-existent trusted executable lstat rejection.
+    XCTAssertFalse(
+      LocalSitePreviewProcessService.defaultHomeDirectoryPath(environment: [:]).isEmpty)
+    XCTAssertFalse(
+      LocalSitePreviewProcessService.isTrustedExecutable(
+        atPath: "/usr/bin/repopress-nonexistent-binary-check"))
+
+    // 1. Failing diagnostics throws dependencyDiagnostics.
+    var missingProfile = SiteProfile(name: "Missing Tool", siteKind: .zola)
+    missingProfile.localRepositoryRootPath = rootURL.path
+    let missingPlan = try XCTUnwrap(
+      LocalSitePreviewService(executableResolver: { _ in nil }).plan(profile: missingProfile))
+    let defaultService = LocalSitePreviewProcessService(
+      trustStore: LocalSitePreviewTrustStore(fileURL: trustURL))
+    XCTAssertThrowsError(try defaultService.start(plan: missingPlan)) { error in
+      guard case LocalSitePreviewError.dependencyDiagnostics = error else {
+        return XCTFail("Expected dependencyDiagnostics, got \(error)")
+      }
+    }
+
+    // 2. Plan without executionIdentity throws authorizationRequired.
+    let identitylessPlan = LocalSitePreviewPlan(
+      siteKind: .zola,
+      rootPath: rootURL.path,
+      executablePath: "/usr/bin/true",
+      arguments: [],
+      command: "true",
+      previewURL: try XCTUnwrap(URL(string: "http://127.0.0.1")),
+      notes: [],
+      executionIdentity: nil
+    )
+    XCTAssertThrowsError(try defaultService.start(plan: identitylessPlan)) { error in
+      guard case LocalSitePreviewError.authorizationRequired = error else {
+        return XCTFail("Expected authorizationRequired, got \(error)")
+      }
+    }
+
+    // 3. Plan with mutated arguments mismatching identity throws executionPlanChanged.
+    let validPlan = try makeSleepPreviewPlan(
+      profileID: UUID(), rootPath: rootURL.path, arguments: [], executablePath: "/usr/bin/true")
+    var tamperedPlan = validPlan
+    tamperedPlan.arguments = ["--tampered"]
+    XCTAssertThrowsError(try defaultService.start(plan: tamperedPlan)) { error in
+      guard case LocalSitePreviewError.executionPlanChanged = error else {
+        return XCTFail("Expected executionPlanChanged, got \(error)")
+      }
+    }
+
+    // 4. Current identity read error (unreadable config file) throws executionPlanChanged.
+    let astroDir = rootURL.appendingPathComponent("astro-site", isDirectory: true)
+    try FileManager.default.createDirectory(at: astroDir, withIntermediateDirectories: true)
+    let packageJSON = astroDir.appendingPathComponent("package.json")
+    try Data("{}".utf8).write(to: packageJSON)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o644], ofItemAtPath: packageJSON.path)
+    }
+    let astroPlan = try makeSleepPreviewPlan(
+      profileID: UUID(), rootPath: astroDir.path, arguments: [], siteKind: .astro,
+      executablePath: "/usr/bin/true")
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o000], ofItemAtPath: packageJSON.path)
+    XCTAssertThrowsError(try defaultService.start(plan: astroPlan)) { error in
+      guard case LocalSitePreviewError.executionPlanChanged = error else {
+        return XCTFail("Expected executionPlanChanged when fingerprint fails, got \(error)")
+      }
+    }
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o644], ofItemAtPath: packageJSON.path)
+
+    // 5. Authorization read-back failure throws authorizationStoreUnavailable.
+    let unverifiedService = LocalSitePreviewProcessService(
+      trustStore: LocalSitePreviewTrustStore(fileURL: rootURL.appendingPathComponent("t2.json")),
+      verifyAuthorized: { _ in false }
+    )
+    let request = try XCTUnwrap(unverifiedService.authorizationRequest(for: validPlan))
+    XCTAssertThrowsError(try unverifiedService.authorize(plan: validPlan, matching: request)) {
+      error in
+      guard case LocalSitePreviewError.authorizationStoreUnavailable = error else {
+        return XCTFail("Expected authorizationStoreUnavailable, got \(error)")
+      }
+    }
+
+    // 6. Launch failure wraps into LocalSitePreviewError.launchFailed.
+    let failingLaunchService = LocalSitePreviewProcessService(
+      trustStore: LocalSitePreviewTrustStore(fileURL: rootURL.appendingPathComponent("t3.json")),
+      processLauncher: { _, _, _, _, _, _ in
+        throw POSIXError(.ENOENT)
+      }
+    )
+    try failingLaunchService.authorize(
+      plan: validPlan,
+      matching: XCTUnwrap(failingLaunchService.authorizationRequest(for: validPlan)))
+    XCTAssertThrowsError(try failingLaunchService.start(plan: validPlan)) { error in
+      guard case LocalSitePreviewError.launchFailed = error else {
+        return XCTFail("Expected launchFailed, got \(error)")
+      }
+    }
+
+    // 7. Default isPortAvailable + starting again after a prior short-lived process exited clears state.
+    let freePort = try XCTUnwrap(LocalSitePreviewPortAllocator.allocateDynamicPort())
+    var portPlan = validPlan
+    portPlan.previewURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(freePort)"))
+    try defaultService.authorize(
+      plan: portPlan,
+      matching: XCTUnwrap(defaultService.authorizationRequest(for: portPlan)))
+    _ = try defaultService.start(plan: portPlan)
+    let exitDeadline = ContinuousClock.now + .seconds(3)
+    while defaultService.status.isRunning && ContinuousClock.now < exitDeadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertFalse(defaultService.status.isRunning)
+    _ = try defaultService.start(plan: portPlan)
+    defaultService.stop()
+  }
 }
 
-private final class LockedWatcherTestState: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
-  private var didFulfill = false
+private final class LockedWatcherTestState: Sendable {
+  private struct State: Sendable {
+    var count = 0
+    var didFulfill = false
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
 
   var changeCount: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    state.withLock { $0.count }
   }
 
   @discardableResult
   func recordChange() -> Bool {
-    lock.lock()
-    count += 1
-    let shouldFulfill = !didFulfill
-    didFulfill = true
-    lock.unlock()
-    return shouldFulfill
+    state.withLock { current in
+      current.count += 1
+      let shouldFulfill = !current.didFulfill
+      current.didFulfill = true
+      return shouldFulfill
+    }
   }
 }
 
-private final class LockedPreviewWatcherClassificationState: @unchecked Sendable {
+private final class LockedPreviewWatcherClassificationState: Sendable {
   enum RecordedChange {
     case none
     case content
     case configuration
   }
 
-  private let lock = NSLock()
-  private var contentDelivered = false
+  private let contentDelivered = OSAllocatedUnfairLock(initialState: false)
 
   func record(_ change: LocalSitePreviewFileChange) -> RecordedChange {
-    lock.lock()
-    defer { lock.unlock() }
-    if change.executionConfigurationChanged { return .configuration }
-    guard !contentDelivered else { return .none }
-    contentDelivered = true
-    return .content
+    contentDelivered.withLock { delivered in
+      if change.executionConfigurationChanged { return .configuration }
+      guard !delivered else { return .none }
+      delivered = true
+      return .content
+    }
   }
 }

@@ -165,7 +165,9 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -223,7 +225,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -273,7 +276,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -344,7 +348,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -422,7 +427,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -500,7 +506,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -643,7 +650,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -780,7 +788,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -874,7 +883,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -937,7 +947,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -993,7 +1004,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -1057,7 +1069,8 @@ final class WorkbenchStoreRemotePublishingBatchTests: WorkbenchStoreRemotePublis
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github

@@ -9,6 +9,7 @@ struct MarkdownTextViewSyntaxPalette {
   let baseFont: NSFont
   let defaultAttributes: [NSAttributedString.Key: Any]
   let styleAttributes: [MarkdownSyntaxHighlightStyle: [NSAttributedString.Key: Any]]
+  let codeTokenAttributes: [MarkdownCodeTokenKind: [NSAttributedString.Key: Any]]
   let inactiveMarkerAttributes: [NSAttributedString.Key: Any]
   let inactiveMarkerLayoutFont: NSFont
   let inactiveTaskMarkerLayoutFont: NSFont
@@ -100,7 +101,7 @@ struct MarkdownTextViewSyntaxPalette {
       .quote: [
         // The drawn leading bar identifies quotes; a text-background fill was
         // indistinguishable from the editor surface.
-        .foregroundColor: NSColor.secondaryLabelColor,
+        .foregroundColor: NSColor.secondaryLabelColor
       ],
       // Font traits are composed by MarkdownTextViewSemanticAttributeApplier
       // so nested emphasis preserves heading and code font sizes.
@@ -120,6 +121,37 @@ struct MarkdownTextViewSyntaxPalette {
         .foregroundColor: NSColor.systemPurple,
       ],
     ]
+    codeTokenAttributes = [
+      .keyword: [
+        .foregroundColor: Self.adaptiveColor(light: (0.65, 0.09, 0.56), dark: (0.96, 0.50, 0.80))
+      ],
+      .type: [
+        .foregroundColor: Self.adaptiveColor(light: (0.04, 0.41, 0.56), dark: (0.42, 0.80, 0.92))
+      ],
+      .string: [
+        .foregroundColor: Self.adaptiveColor(light: (0.74, 0.15, 0.12), dark: (0.98, 0.64, 0.50))
+      ],
+      .number: [
+        .foregroundColor: Self.adaptiveColor(light: (0.32, 0.20, 0.68), dark: (0.78, 0.68, 0.98))
+      ],
+      .comment: [
+        .foregroundColor: Self.adaptiveColor(light: (0.24, 0.48, 0.27), dark: (0.50, 0.70, 0.52))
+      ],
+      .attribute: [
+        .foregroundColor: Self.adaptiveColor(light: (0.52, 0.32, 0.04), dark: (0.94, 0.76, 0.42))
+      ],
+    ]
+  }
+
+  private static func adaptiveColor(
+    light: (CGFloat, CGFloat, CGFloat),
+    dark: (CGFloat, CGFloat, CGFloat)
+  ) -> NSColor {
+    NSColor(name: nil) { appearance in
+      let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      let rgb = isDark ? dark : light
+      return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1.0)
+    }
   }
 
   private static var codeBackgroundColor: NSColor {

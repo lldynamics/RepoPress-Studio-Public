@@ -236,7 +236,8 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
     let transport = SequencedRemoteRepositoryTransport(responses: [
       // First attempt: the branch commit succeeds, but PR creation fails.
       response(json: #"{"object":{"sha":"target-sha"}}"#),
-      response(json: #"{"ref":"refs/heads/publish/retry-after-pr-failure","object":{"sha":"target-sha"}}"#),
+      response(
+        json: #"{"ref":"refs/heads/publish/retry-after-pr-failure","object":{"sha":"target-sha"}}"#),
       response(statusCode: 404, json: #"{"message":"not found"}"#),
       response(json: #"{"content":{"sha":"written-file-sha"},"commit":{"sha":"written-commit"}}"#),
       response(statusCode: 500, json: #"{"message":"pull request failed"}"#),
@@ -305,6 +306,7 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
       siteName: "Personal Site",
       changedPaths: ["content/posts/one.md", "content/posts/two.md"],
       repositoryProvider: .github,
+      repositoryBaseURL: RepositoryProvider.github.defaultBaseURL,
       repoOwner: "owner",
       repoName: "site",
       branchName: "publish/batch-recovery",
@@ -332,6 +334,8 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
     XCTAssertEqual(draft.branchName, "publish/batch-recovery")
     XCTAssertEqual(draft.targetBranch, "main")
     XCTAssertEqual(draft.recordedCommitSHA, "recorded-sha")
+    XCTAssertEqual(draft.repositoryIdentity?.owner, "owner")
+    XCTAssertEqual(draft.repositoryIdentity?.repository, "site")
     XCTAssertEqual(draft.title, "Publish 2 articles")
     XCTAssertTrue(draft.body.contains("content/posts/one.md"))
     XCTAssertTrue(draft.body.contains("不重新上传文件"))
@@ -356,7 +360,8 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
       title: "Publish 2 articles",
       body: "Recovered review body",
       changedPaths: ["content/posts/one.md", "content/posts/two.md"],
-      recordedCommitSHA: "remote-branch-sha"
+      recordedCommitSHA: "remote-branch-sha",
+      repositoryIdentity: try RemoteRepositoryRollbackIdentity(profile: profile)
     )
 
     let result = try await service.resumeReview(
@@ -402,7 +407,8 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
       title: "Publish",
       body: "Body",
       changedPaths: ["content/posts/one.md"],
-      recordedCommitSHA: "remote-branch-sha"
+      recordedCommitSHA: "remote-branch-sha",
+      repositoryIdentity: try RemoteRepositoryRollbackIdentity(profile: profile)
     )
 
     do {
@@ -431,7 +437,8 @@ final class RemoteRepositoryPublishServiceGitHubReviewTests: RemoteRepositoryPub
     let draft = RemoteRepositoryReviewRecoveryDraft(
       recordID: UUID(), branchName: "publish/batch-recovery", targetBranch: "main",
       title: "Publish", body: "Body", changedPaths: ["content/posts/one.md"],
-      recordedCommitSHA: "recorded-branch-head")
+      recordedCommitSHA: "recorded-branch-head",
+      repositoryIdentity: try RemoteRepositoryRollbackIdentity(profile: profile))
 
     do {
       _ = try await service.resumeReview(draft: draft, profile: profile, token: "secret-token")

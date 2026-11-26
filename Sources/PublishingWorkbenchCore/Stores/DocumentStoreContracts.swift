@@ -27,6 +27,7 @@ public protocol DraftListAuxiliaryReadModel: AnyObject {
 
   var repositoryReportDidChange: AnyPublisher<RepositoryScanReport?, Never> { get }
   var masksPrivateContentDidChange: AnyPublisher<Bool, Never> { get }
+  var articleStatusDidChange: AnyPublisher<Void, Never> { get }
 }
 
 /// Publishing-owned navigation adapter used while window navigation remains in
@@ -68,6 +69,7 @@ public final class WorkbenchDraftListAuxiliaryReadModel: DraftListAuxiliaryReadM
 
   public init(workbench: WorkbenchStore) {
     self.workbench = workbench
+    workbench.configureDraftPreflightInputObservationIfNeeded()
   }
 
   public var repositoryReport: RepositoryScanReport? { workbench.repositoryReport }
@@ -75,6 +77,16 @@ public final class WorkbenchDraftListAuxiliaryReadModel: DraftListAuxiliaryReadM
     workbench.privacyProtectionStore.privacySettings.masksPrivateContent
   }
   public var imageInputRevision: UInt64 { workbench.imageWorkbenchInputRevision }
+
+  public var articleStatusDidChange: AnyPublisher<Void, Never> {
+    Publishers.Merge(
+      workbench.publishingStore.publishSession.draftPublishStatusDidChange,
+      workbench.$siteDraftFileSaveStates.dropFirst().map { _ in () }
+    )
+    // Published save-state values are committed before the list reads them.
+    .receive(on: RunLoop.main)
+    .eraseToAnyPublisher()
+  }
 
   public var repositoryReportDidChange: AnyPublisher<RepositoryScanReport?, Never> {
     workbench.repositoryStore.$repositoryReport.eraseToAnyPublisher()

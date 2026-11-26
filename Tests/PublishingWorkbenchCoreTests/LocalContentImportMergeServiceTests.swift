@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import PublishingWorkbenchCore
 
 struct LocalContentImportMergeServiceTests {
@@ -55,8 +56,8 @@ struct LocalContentImportMergeServiceTests {
   }
 }
 
-private extension ArticleDraft {
-  static func fixture(
+extension ArticleDraft {
+  fileprivate static func fixture(
     title: String,
     siteProfileID: UUID,
     repositoryPath: String

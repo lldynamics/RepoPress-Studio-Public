@@ -4,12 +4,14 @@ struct SettingsSearchHighlightOverlay: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let highlight: SettingsSearchHighlight?
   let anchorFrames: [SettingsSubsection: CGRect]
+  var controlFrames: [SettingsControl: CGRect] = [:]
   @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
   var body: some View {
     GeometryReader { geometry in
       if let frame = highlight?.visibleFrame(
         anchorFrames: anchorFrames,
+        controlFrames: controlFrames,
         viewport: CGRect(origin: .zero, size: geometry.size)
       ) {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)

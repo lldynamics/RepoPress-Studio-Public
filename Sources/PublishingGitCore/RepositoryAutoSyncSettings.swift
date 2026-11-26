@@ -62,6 +62,7 @@ public struct RepositoryAutoSyncSettings: Codable, Hashable, Sendable {
       try container.decodeIfPresent(Int.self, forKey: .intervalMinutes) ?? 15
     )
     fetchBeforeScan = try container.decodeIfPresent(Bool.self, forKey: .fetchBeforeScan) ?? true
-    autoImportRemoteArticles = try container.decodeIfPresent(Bool.self, forKey: .autoImportRemoteArticles) ?? false
+    autoImportRemoteArticles =
+      try container.decodeIfPresent(Bool.self, forKey: .autoImportRemoteArticles) ?? false
   }
 }

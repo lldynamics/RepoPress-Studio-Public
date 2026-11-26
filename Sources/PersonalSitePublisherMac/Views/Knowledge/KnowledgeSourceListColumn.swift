@@ -11,8 +11,6 @@ struct KnowledgeSourceListColumn: View {
   @Environment(\.openSettings) var openSettings
   @Environment(\.openWindow) var openWindow
   @Environment(\.settingsWorkspaceCommandAction) var settingsWorkspaceCommandAction
-  @AppStorage("dataManagementRequestedSection") var dataManagementRequestedSection =
-    DataManagementSection.backup.rawValue
   @State var searchText = ""
   @State var isImportPresented = false
   @State var isNoteTransferPresented = false
@@ -29,6 +27,7 @@ struct KnowledgeSourceListColumn: View {
   @State var isRecycleBinPresented = false
   @State var isHealthPresented = false
   @State var isBatchRecycleConfirmationPresented = false
+  @State var isInboxCleanupConfirmationPresented = false
   @State var isBatchTagEditorPresented = false
   @State var isImageBatchExportPresented = false
   @State var batchTags = ""
@@ -51,14 +50,23 @@ struct KnowledgeSourceListColumn: View {
         .padding(.vertical, WorkspaceSidebarMetrics.headerVerticalPadding)
 
       if let inboxError = externalImport.inboxError {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
           Text(inboxError)
             .font(.workbenchMetadata)
-            .foregroundStyle(.orange)
-          Button("重试系统共享导入") {
-            externalImport.scheduleInboxDrain()
+            .foregroundStyle(WorkbenchTheme.warning)
+          HStack(spacing: WorkbenchSpacing.control) {
+            Button("重试系统共享导入") {
+              externalImport.scheduleInboxDrain()
+            }
+            .font(.workbenchMetadata)
+            if !externalImport.failedInboxEntryNames.isEmpty {
+              Button("移除异常项", role: .destructive) {
+                isInboxCleanupConfirmationPresented = true
+              }
+              .font(.workbenchMetadata)
+              .accessibilityIdentifier("knowledge-inbox-discard-failed")
+            }
           }
-          .font(.workbenchMetadata)
         }
         .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
         .padding(.bottom, WorkbenchSpacing.control)
@@ -178,6 +186,18 @@ struct KnowledgeSourceListColumn: View {
       Button("取消", role: .cancel) { batchTags = "" }
     } message: {
       Text("新标签会追加到所选资料，已有标签不会被删除。")
+    }
+    .confirmationDialog(
+      "移除无法导入的系统共享项？",
+      isPresented: $isInboxCleanupConfirmationPresented,
+      titleVisibility: .visible
+    ) {
+      Button("移除异常项", role: .destructive) {
+        externalImport.discardFailedInboxEntries()
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("这些暂存项在导入资料库时失败，移除后将不再重试。")
     }
     .confirmationDialog(
       "将所选资料移到回收站？",

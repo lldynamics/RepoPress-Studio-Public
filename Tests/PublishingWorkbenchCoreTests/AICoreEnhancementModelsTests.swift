@@ -168,7 +168,9 @@ final class ArticleTranslationIntegrationTests: XCTestCase {
     let persistence = WorkbenchPersistence(
       fileURL: directory.appendingPathComponent("workbench.json")
     )
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let profile = store.activeProfile
     let source = ArticleDraft(
       siteProfileID: profile.id,
@@ -191,7 +193,9 @@ final class ArticleTranslationIntegrationTests: XCTestCase {
     XCTAssertEqual(created.translationLink, plan.link)
     XCTAssertTrue(store.flushPendingChanges())
 
-    let reopened = WorkbenchStore(persistence: persistence)
+    let reopened = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let saved = try XCTUnwrap(reopened.drafts.first(where: { $0.id == created.id }))
     let savedLink = try XCTUnwrap(saved.translationLink)
     XCTAssertEqual(savedLink.sourceDraftID, plan.link.sourceDraftID)
@@ -695,7 +699,9 @@ final class TranslationDraftCreationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
-        fileURL: directory.appendingPathComponent("workspace.json")), safeMode: true)
+        fileURL: directory.appendingPathComponent("workspace.json")), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.applyPublishingDefaults(for: .hugo)
     store.updateActiveProfile(profile)
@@ -719,7 +725,9 @@ final class TranslationDraftCreationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let persistence = WorkbenchPersistence(
       fileURL: directory.appendingPathComponent("workspace.json"))
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.applyPublishingDefaults(for: .hugo)
     store.updateActiveProfile(profile)
@@ -750,7 +758,10 @@ final class TranslationDraftCreationTests: XCTestCase {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let fileURL = directory.appendingPathComponent("workspace.json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL), safeMode: true)
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.applyPublishingDefaults(for: .hugo)
     store.updateActiveProfile(profile)
@@ -777,7 +788,9 @@ final class TranslationDraftCreationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
-        fileURL: directory.appendingPathComponent("workspace.json")), safeMode: true)
+        fileURL: directory.appendingPathComponent("workspace.json")), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.applyPublishingDefaults(for: .hugo)
     store.updateActiveProfile(profile)

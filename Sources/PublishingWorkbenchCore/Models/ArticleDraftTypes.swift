@@ -130,6 +130,7 @@ public struct GeneralDraftReuseSourceSnapshot: Codable, Hashable, Sendable {
 /// autosave cannot invalidate those projections.
 public struct ArticleDraftMetadataProjection: Equatable, Hashable, Sendable {
   public let importedFrontMatterDigest: String?
+  public let customFrontMatterPresetFields: [String: String]?
   public let id: UUID
   public let siteProfileID: UUID
   public let scope: ArticleDraftScope
@@ -158,6 +159,7 @@ public struct ArticleDraftMetadataProjection: Equatable, Hashable, Sendable {
   public let softwareGuideTemplateVersion: Int?
 
   init(draft: ArticleDraft) {
+    customFrontMatterPresetFields = draft.customFrontMatterPresetFields
     importedFrontMatterDigest = draft.importedFrontMatter.map {
       ArticleDraft.repositoryDocumentDigest($0.rawBlock)
     }
@@ -221,6 +223,7 @@ public struct ArticleDraftListMetadataProjection: Equatable, Hashable, Sendable 
   public let generalDraftFolderName: String?
   public let title: String
   public let date: Date
+  public let articleDateIsTrusted: Bool?
   public let slug: String
   public let tags: [String]
   public let categories: [String]
@@ -237,6 +240,7 @@ public struct ArticleDraftListMetadataProjection: Equatable, Hashable, Sendable 
     generalDraftFolderName = draft.generalDraftFolderName
     title = draft.title
     date = draft.date
+    articleDateIsTrusted = draft.articleDateIsTrusted
     slug = draft.slug
     tags = draft.tags
     categories = draft.categories
@@ -267,6 +271,7 @@ struct RepositoryContentFingerprintSnapshot: Encodable {
   var tags: [String]
   var categories: [String]
   var importedFrontMatter: ImportedFrontMatter?
+  var customFrontMatterPresetFields: [String: String]?
   var authors: [String]
   var aliases: [String]
   var permalink: String?

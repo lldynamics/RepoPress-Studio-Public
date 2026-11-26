@@ -1,20 +1,21 @@
 import Foundation
+import PublishingGitCore
 import PublishingSyncCore
 import XCTest
-
-@testable import PublishingWorkbenchCore
+import os
 
 final class RepositoryRebaseSyncServiceTests: XCTestCase {
-  private final class RecoveryPhaseRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedPhases: [RepositoryRebaseRecoveryContext.Phase] = []
+  private final class RecoveryPhaseRecorder: Sendable {
+    private let storedPhases = OSAllocatedUnfairLock<[RepositoryRebaseRecoveryContext.Phase]>(
+      initialState: []
+    )
 
     func record(_ context: RepositoryRebaseRecoveryContext) {
-      lock.withLock { storedPhases.append(context.phase) }
+      storedPhases.withLock { $0.append(context.phase) }
     }
 
     var phases: [RepositoryRebaseRecoveryContext.Phase] {
-      lock.withLock { storedPhases }
+      storedPhases.withLock { $0 }
     }
   }
 
@@ -23,7 +24,7 @@ final class RepositoryRebaseSyncServiceTests: XCTestCase {
     let local: URL
     let peer: URL
     let remote: URL
-    let profile: SiteProfile
+    let profile: RepositorySyncTestProfile
   }
 
   func testRebasesAndRestoresStagedUnstagedAndUntrackedChanges() throws {
@@ -373,9 +374,8 @@ final class RepositoryRebaseSyncServiceTests: XCTestCase {
       local: local,
       peer: peer,
       remote: remote,
-      profile: SiteProfile(
-        name: "Test",
-        localRepositoryRootPath: local.path,
+      profile: RepositorySyncTestProfile(
+        localRepositoryRootURL: local,
         repoOwner: "owner",
         repoName: "site",
         branch: "main"

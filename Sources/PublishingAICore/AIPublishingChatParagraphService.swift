@@ -72,7 +72,8 @@ public enum AIPublishingChatDraftParagraphParser {
 
   private static func title(for text: String, index: Int) -> String {
     let firstLine = text.components(separatedBy: .newlines).first ?? text
-    let cleaned = firstLine
+    let cleaned =
+      firstLine
       .replacingOccurrences(
         of: #"^\s*(?:#{1,6}\s*|[-*+]\s+|>\s*|\d+[\).）、]\s*)"#,
         with: "",

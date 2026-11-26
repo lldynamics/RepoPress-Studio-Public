@@ -232,7 +232,13 @@ final class RPNotesPackageCodecTests: XCTestCase {
 
   private func wrapper(manifest: [String: Any], body: Data, attachment: Data? = nil) -> FileWrapper
   {
-    let data = try! JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+    let data: Data
+    do {
+      data = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+    } catch {
+      XCTFail("Failed to serialize manifest fixture: \(error)")
+      data = Data()
+    }
     var attachments: [String: FileWrapper] = [:]
     if let attachment {
       attachments["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"] = FileWrapper(directoryWithFileWrappers: [

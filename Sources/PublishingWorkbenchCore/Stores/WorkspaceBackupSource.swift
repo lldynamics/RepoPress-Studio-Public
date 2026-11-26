@@ -10,8 +10,8 @@ protocol WorkspaceBackupSource: AnyObject {
   var lastSaveStatus: String { get }
 
   func estimatedBackupBytes(
-    categories: Set<WorkspaceBackupCategory>, fileManager: FileManager
-  ) throws -> Int64
+    categories: Set<WorkspaceBackupCategory>
+  ) async throws -> Int64
 
   func createBackup(
     at destinationURL: URL,
@@ -53,16 +53,43 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
   }
 
   func estimatedBackupBytes(
-    categories: Set<WorkspaceBackupCategory>, fileManager: FileManager
-  ) throws -> Int64 {
+    categories: Set<WorkspaceBackupCategory>
+  ) async throws -> Int64 {
     guard let store else {
       throw WorkspaceBackupError.sourceUnavailable(
         CoreL10n.text("自动备份暂不可用：工作区尚未准备完成")
       )
     }
+    // Freeze value snapshots and paths on the main actor. Encoding and disk traversal
+    // must not hold the UI actor, especially for large libraries on external disks.
+    let snapshot =
+      categories.contains(.workbench)
+      ? store.persistenceStore.persistence.snapshot(from: store) : nil
+    let retiredURL = store.persistenceStore.persistence.retiredFeatureArchiveDirectoryURL
+    let knowledgeURL = categories.contains(.knowledgeLibrary) ? store.knowledge.rootURL : nil
+    let rssURL = categories.contains(.rssReader) ? store.rssReaderFileURL : nil
+    let history = categories.contains(.operationHistory) ? store.operationHistory.document : nil
+    let worker = Task.detached(priority: .utility) {
+      try Self.estimate(
+        snapshot: snapshot, retiredURL: retiredURL, knowledgeURL: knowledgeURL,
+        rssURL: rssURL, history: history, fileManager: FileManager())
+    }
+    return try await withTaskCancellationHandler {
+      let result = try await worker.value
+      try Task.checkCancellation()
+      return result
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+
+  nonisolated static func estimate(
+    snapshot: WorkbenchSnapshot?, retiredURL: URL, knowledgeURL: URL?, rssURL: URL?,
+    history: WorkbenchOperationLedgerDocument?, fileManager: FileManager
+  ) throws -> Int64 {
+    try Task.checkCancellation()
     var total: Int64 = 0
-    if categories.contains(.workbench) {
-      let snapshot = store.persistenceStore.persistence.snapshot(from: store)
+    if let snapshot {
       total = Int64(try JSONEncoder().encode(snapshot).count)
       var countedAttachmentPaths = Set<String>()
       let attachments =
@@ -70,6 +97,7 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
         + snapshot.recycledDrafts.flatMap { $0.draft.attachments }
         + snapshot.draftVersions.flatMap { $0.draft.attachments }
       for attachment in attachments {
+        try Task.checkCancellation()
         guard let sourcePath = attachment.sourceFilePath else { continue }
         let sourceURL = URL(fileURLWithPath: sourcePath)
         guard countedAttachmentPaths.insert(sourceURL.standardizedFileURL.path).inserted else {
@@ -80,16 +108,16 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
       total = try addingEstimate(
         total,
         estimatedSize(
-          at: store.persistenceStore.persistence.retiredFeatureArchiveDirectoryURL,
+          at: retiredURL,
           fileManager: fileManager
         )
       )
     }
-    if categories.contains(.knowledgeLibrary) {
-      let size = try estimatedSize(at: store.knowledge.rootURL, fileManager: fileManager)
+    if let knowledgeURL {
+      let size = try estimatedSize(at: knowledgeURL, fileManager: fileManager)
       total = try addingEstimate(total, size)
     }
-    if categories.contains(.rssReader), let rssURL = store.rssReaderFileURL {
+    if let rssURL {
       var databaseSize = try estimatedSize(at: rssURL, fileManager: fileManager)
       databaseSize = try addingEstimate(
         databaseSize,
@@ -106,15 +134,16 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
           at: RSSReaderStore.mediaCacheDirectoryURL(for: rssURL), fileManager: fileManager)
       )
     }
-    if categories.contains(.operationHistory) {
-      let history = try WorkbenchOperationLedgerPersistence.encodedDocument(
-        store.operationHistory.document)
+    if let history {
+      let history = try WorkbenchOperationLedgerPersistence.encodedDocument(history)
       total = try addingEstimate(total, Int64(history.count))
     }
     return total
   }
 
-  private func estimatedSize(at root: URL, fileManager: FileManager) throws -> Int64 {
+  nonisolated private static func estimatedSize(at root: URL, fileManager: FileManager) throws
+    -> Int64
+  {
     guard fileManager.fileExists(atPath: root.path) else { return 0 }
     let values = try root.resourceValues(forKeys: [
       .isDirectoryKey, .isRegularFileKey, .fileSizeKey,
@@ -128,6 +157,7 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
     else { return 0 }
     var size: Int64 = 0
     for case let fileURL as URL in enumerator {
+      try Task.checkCancellation()
       let fileValues = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
       if fileValues.isRegularFile == true {
         size = try addingEstimate(size, Int64(fileValues.fileSize ?? 0))
@@ -136,7 +166,7 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
     return size
   }
 
-  private func addingEstimate(_ lhs: Int64, _ rhs: Int64) throws -> Int64 {
+  nonisolated private static func addingEstimate(_ lhs: Int64, _ rhs: Int64) throws -> Int64 {
     let addition = lhs.addingReportingOverflow(rhs)
     guard !addition.overflow else {
       throw WorkspaceBackupError.backupTooLarge(

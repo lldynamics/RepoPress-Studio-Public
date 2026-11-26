@@ -6,8 +6,6 @@ struct SettingsTabContentFactory {
   @ViewBuilder
   static func makeContent(for tab: SettingsTab, context: SettingsContext) -> some View {
     switch tab {
-    case .configurationStatus:
-      SettingsConfigurationStatusView(context: context)
     case .defaultRules:
       DefaultRuleSettingsView(
         store: context.store,
@@ -25,7 +23,15 @@ struct SettingsTabContentFactory {
     case .appearance:
       AppearanceSettingsView(
         autoRunPreflightBinding: context.autoRunPreflightBinding,
-        scanRepositoryOnLaunch: context.scanRepositoryOnLaunch
+        scanRepositoryOnLaunch: context.scanRepositoryOnLaunch,
+        masksPrivateContent: Binding(
+          get: { context.store.privacySettings.masksPrivateContent },
+          set: { value in
+            var settings = context.store.privacySettings
+            settings.masksPrivateContent = value
+            context.actions.updatePrivacySettings(settings)
+          }
+        )
       )
     case .editor:
       EditorSettingsView()
@@ -47,8 +53,6 @@ struct SettingsTabContentFactory {
           detail: "请先在主窗口完成数据文件夹设置。"
         )
       }
-    case .privacy:
-      SettingsPrivacyTabFactory.make(context: context)
     case .dataManagement:
       DataManagementView(
         store: context.store,

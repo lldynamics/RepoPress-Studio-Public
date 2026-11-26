@@ -5,16 +5,23 @@ struct AIChatMissingKeyEmptyState: View {
   let configureAIConnection: () -> Void
 
   var body: some View {
-    ContentUnavailableView {
+    VStack(spacing: WorkbenchSpacing.control) {
       Label(String(localized: "未配置 API Key"), systemImage: "key.horizontal")
-    } description: {
-      EmptyView()
-    } actions: {
+        .font(.workbenchHeadline)
+      Text("先配置 AI 连接，再返回此处继续对话；当前输入会保留。")
+        .font(.workbenchBody)
+        .foregroundStyle(.workbenchSecondary)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
       Button(String(localized: "配置 AI 连接")) {
         configureAIConnection()
       }
+      .workbenchProminentActionStyle()
       .accessibilityIdentifier("ai-assistant-configure-connection")
     }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, WorkbenchSpacing.card)
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("ai-assistant-missing-key-empty-state")
   }
 }
@@ -37,8 +44,8 @@ struct AIChatConversationInspectorSection: View {
             systemImage: "bubble.left.and.text.bubble.right",
             description: Text(
               context.draft == nil
-                ? String(localized: "在下方输入问题，AI 不会自动读取当前文章。")
-                : String(localized: "在下方输入问题，AI 会结合当前文章回答。")
+                ? String(localized: "在下方输入问题，AI 不会自动读取写作草稿。")
+                : String(localized: "在下方输入问题，AI 会结合上方所示的写作草稿回答。")
             )
           )
           .accessibilityIdentifier("ai-assistant-empty-state")
@@ -58,7 +65,7 @@ struct AIChatConversationInspectorSection: View {
               systemImage: "clock.arrow.circlepath"
             )
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
         }
@@ -75,7 +82,9 @@ struct AIChatConversationInspectorSection: View {
                   } label: {
                     Image(systemName: "doc.on.doc")
                   }
-                  .buttonStyle(.plain)
+                  .buttonStyle(
+                    WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                  )
                   .foregroundStyle(.workbenchSecondary)
                   .help(String(localized: "复制"))
                   .accessibilityLabel(String(localized: "复制"))
@@ -97,6 +106,13 @@ struct AIChatConversationInspectorSection: View {
                 draft: context.draft
               )
               .equatable()
+              if message.isTruncated {
+                Label(AIPublishingTruncationNotice.marker, systemImage: "exclamationmark.triangle")
+                  .font(.workbenchMetadata.weight(.medium))
+                  .foregroundStyle(WorkbenchTheme.warning)
+                  .fixedSize(horizontal: false, vertical: true)
+                  .accessibilityIdentifier("ai-chat-truncated-marker")
+              }
             } else {
               Text(verbatim: AIPublishingChatMessageCompositionService.displayContent(for: message))
                 .font(.workbenchBody)
@@ -126,7 +142,7 @@ struct AIChatConversationInspectorSection: View {
               AIChatToolRunCard(runs: message.toolRuns)
             }
 
-            if let payload = message.structuredEditPayload,
+            if !message.isTruncated, let payload = message.structuredEditPayload,
               let draft = context.draft
             {
               AIChatStructuredEditReviewCard(
@@ -143,13 +159,13 @@ struct AIChatConversationInspectorSection: View {
               )
             }
 
-            if let plan = message.translationDraftPlan {
+            if !message.isTruncated, let plan = message.translationDraftPlan {
               AIChatTranslationDraftCard(plan: plan) {
                 actions.createTranslationDraft(plan)
               }
             }
 
-            if let plan = message.automationPlan,
+            if !message.isTruncated, let plan = message.automationPlan,
               let draft = context.draft
             {
               AIChatAutomationPlanCard(
@@ -184,6 +200,8 @@ struct AIChatConversationInspectorSection: View {
                 if message.id == latestAssistantMessageID,
                   message.automationPlan == nil,
                   message.allowsDraftAppend,
+                  !message.isTruncated,
+                  !context.isChatRunning,
                   let draft = context.draft
                 {
                   Button {
@@ -247,7 +265,7 @@ struct AIChatConversationInspectorSection: View {
             } label: {
               Label(String(localized: "打开原文"), systemImage: "arrow.up.forward.square")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
             .font(.workbenchButtonLabel)
             .foregroundStyle(.workbenchSecondary)
           }

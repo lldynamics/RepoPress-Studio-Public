@@ -751,7 +751,7 @@ public struct SiteLinkAuditService: Sendable {
         .trimmingCharacters(in: .whitespacesAndNewlines)
       if let first = line.utf16.first {
         let count = line.utf16.prefix { $0 == first }.count
-        if (first == 0x60 || first == 0x7e), count >= 3 {
+        if first == 0x60 || first == 0x7e, count >= 3 {
           if let currentFence = openFence,
             currentFence.character == first,
             count >= currentFence.count
@@ -793,10 +793,10 @@ public struct SiteLinkAuditService: Sendable {
     )
   }
 
-  private func normalizedRoute(_ value: String) -> String {
+  private func normalizedRoute(_ value: String, baseComponents: [String] = []) -> String {
     let withoutQuery = pathWithoutQueryOrFragment(value)
     let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
-    var components: [String] = []
+    var components = baseComponents
     for component in decoded.split(separator: "/").map(String.init) {
       switch component {
       case "", ".": continue
@@ -813,9 +813,9 @@ public struct SiteLinkAuditService: Sendable {
   }
 
   private func resolvedWebRoute(_ target: String, relativeTo sourceRoute: String) -> String {
-    let base = URL(string: "https://repopress.invalid\(normalizedRoute(sourceRoute))")!
-    let resolved = URL(string: target, relativeTo: base)?.absoluteURL.path ?? target
-    return normalizedRoute(resolved)
+    if target.hasPrefix("/") { return normalizedRoute(target) }
+    let baseComponents = normalizedRoute(sourceRoute).split(separator: "/").map(String.init)
+    return normalizedRoute(target, baseComponents: baseComponents)
   }
 
   private func resolvedRepositoryPath(_ target: String, relativeTo sourcePath: String) -> String? {

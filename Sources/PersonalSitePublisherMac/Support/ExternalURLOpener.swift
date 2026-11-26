@@ -1,12 +1,12 @@
 import AppKit
 import Foundation
-import PublishingWorkbenchCore
+import PublishingCoreSupport
 
 enum ExternalURLOpener {
   @discardableResult
   static func open(
     _ url: URL,
-    failureMessage: String = "无法打开链接。",
+    failureMessage: String = String(localized: "无法打开链接。"),
     report: ((String) -> Void)? = nil
   ) -> Bool {
     guard let validatedURL = ExternalWebURLPolicy.validatedURL(url) else {

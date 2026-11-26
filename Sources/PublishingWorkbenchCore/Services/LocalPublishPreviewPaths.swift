@@ -2,8 +2,8 @@ import Foundation
 
 extension LocalPublishPreviewService {
   func destinationURL(rootURL: URL, repositoryPath: String) -> URL? {
-    let relativePath = repositoryPath.normalizedRelativePath()
-    guard !relativePath.isEmpty, !relativePath.contains(".."), !repositoryPath.hasPrefix("/") else {
+    let components = repositoryPath.normalizedRelativePath().split(separator: "/")
+    guard !components.isEmpty, !components.contains(".."), !repositoryPath.hasPrefix("/") else {
       return nil
     }
 
@@ -13,7 +13,7 @@ extension LocalPublishPreviewService {
     }
 
     var destinationURL = canonicalRootURL
-    for component in relativePath.split(separator: "/") {
+    for component in components {
       destinationURL.appendPathComponent(String(component), isDirectory: false)
       // Do not resolve symlinks and compare strings: a repository-owned link
       // could otherwise redirect a write or deletion outside its root.
@@ -30,12 +30,14 @@ extension LocalPublishPreviewService {
   }
 
   func safeDestinationURLForWrite(rootURL: URL, repositoryPath: String) throws -> URL {
-    guard let destinationURL = destinationURL(rootURL: rootURL, repositoryPath: repositoryPath) else {
+    guard let destinationURL = destinationURL(rootURL: rootURL, repositoryPath: repositoryPath)
+    else {
       throw LocalPublishPreviewError.unsafePath(repositoryPath)
     }
 
     let rootURL = rootURL.standardizedFileURL
-    let relativeComponents = repositoryPath.normalizedRelativePath().split(separator: "/").map(String.init)
+    let relativeComponents = repositoryPath.normalizedRelativePath().split(separator: "/").map(
+      String.init)
     guard relativeComponents.count >= 2 else {
       return destinationURL
     }
@@ -64,12 +66,14 @@ extension LocalPublishPreviewService {
   }
 
   func validatedDestinationURLForWrite(rootURL: URL, repositoryPath: String) throws -> URL {
-    guard let destinationURL = destinationURL(rootURL: rootURL, repositoryPath: repositoryPath) else {
+    guard let destinationURL = destinationURL(rootURL: rootURL, repositoryPath: repositoryPath)
+    else {
       throw LocalPublishPreviewError.unsafePath(repositoryPath)
     }
 
     let rootURL = rootURL.standardizedFileURL
-    let relativeComponents = repositoryPath.normalizedRelativePath().split(separator: "/").map(String.init)
+    let relativeComponents = repositoryPath.normalizedRelativePath().split(separator: "/").map(
+      String.init)
     var parentURL = rootURL
     for component in relativeComponents.dropLast() {
       parentURL.appendPathComponent(component, isDirectory: true)
@@ -77,14 +81,17 @@ extension LocalPublishPreviewService {
         throw LocalPublishPreviewError.unsafePath(repositoryPath)
       }
       var isDirectory: ObjCBool = false
-      if fileManager.fileExists(atPath: parentURL.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+      if fileManager.fileExists(atPath: parentURL.path, isDirectory: &isDirectory),
+        !isDirectory.boolValue
+      {
         throw LocalPublishPreviewError.unsafePath(repositoryPath)
       }
     }
 
     var destinationIsDirectory: ObjCBool = false
     if fileManager.fileExists(atPath: destinationURL.path, isDirectory: &destinationIsDirectory),
-       destinationIsDirectory.boolValue {
+      destinationIsDirectory.boolValue
+    {
       throw LocalPublishPreviewError.unsafePath(repositoryPath)
     }
     return destinationURL

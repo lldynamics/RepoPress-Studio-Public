@@ -1,0 +1,134 @@
+{
+  "%lld → %lld 字": {
+    "en": "%1$lld → %2$lld chars",
+    "zh-Hans": "%lld → %lld 字"
+  },
+  "%lld 字 · ~%@": {
+    "en": "%1$lld chars · ~%2$@",
+    "zh-Hans": "%lld 字 · ~%@"
+  },
+  "AI 上下文体积与裁剪状态": {
+    "en": "AI Context Volume and Clipping Status",
+    "zh-Hans": "AI 上下文体积与裁剪状态"
+  },
+  "上下文 ~%@": {
+    "en": "Context ~%@",
+    "zh-Hans": "上下文 ~%@"
+  },
+  "切换为单栏词级增删高亮差异": {
+    "en": "Switch to inline word-level diff",
+    "zh-Hans": "切换为单栏词级增删高亮差异"
+  },
+  "切换为原文与 AI 建议左右并排": {
+    "en": "Switch to side-by-side original and AI suggestion",
+    "zh-Hans": "切换为原文与 AI 建议左右并排"
+  },
+  "发送微调指令": {
+    "en": "Send refinement instruction",
+    "zh-Hans": "发送微调指令"
+  },
+  "复制片段": {
+    "en": "Copy Excerpt",
+    "zh-Hans": "复制片段"
+  },
+  "已复制片段": {
+    "en": "Excerpt copied",
+    "zh-Hans": "已复制片段"
+  },
+  "已截断": {
+    "en": "Clipped",
+    "zh-Hans": "已截断"
+  },
+  "已裁剪": {
+    "en": "Trimmed",
+    "zh-Hans": "已裁剪"
+  },
+  "当前仅发送基础系统指令；可通过 @ 引用文章、资料库或切换到站点上下文。": {
+    "en": "Only base system instructions will be sent. Use @ to reference articles or library items, or switch to site context.",
+    "zh-Hans": "当前仅发送基础系统指令；可通过 @ 引用文章、资料库或切换到站点上下文。"
+  },
+  "当前所有已选上下文均完整装入预算窗口（发送前自动执行隐私脱敏）。": {
+    "en": "All selected context fits within the budget window (privacy sanitization runs automatically before sending).",
+    "zh-Hans": "当前所有已选上下文均完整装入预算窗口（发送前自动执行隐私脱敏）。"
+  },
+  "待插入内容": {
+    "en": "Content to Insert",
+    "zh-Hans": "待插入内容"
+  },
+  "微调改写": {
+    "en": "Refine Rewrite",
+    "zh-Hans": "微调改写"
+  },
+  "快捷追问微调指令": {
+    "en": "Quick follow-up refinement instruction",
+    "zh-Hans": "快捷追问微调指令"
+  },
+  "快捷追问微调（如：保留代码块、语气再克制一点）…": {
+    "en": "Quick follow-up refinement (e.g., keep code blocks, make tone more restrained)…",
+    "zh-Hans": "快捷追问微调（如：保留代码块、语气再克制一点）…"
+  },
+  "按当前微调指令重新生成建议": {
+    "en": "Regenerate suggestion with this refinement instruction",
+    "zh-Hans": "按当前微调指令重新生成建议"
+  },
+  "暂无额外上下文片段": {
+    "en": "No Extra Context Attached",
+    "zh-Hans": "暂无额外上下文片段"
+  },
+  "更口语化": {
+    "en": "More Conversational",
+    "zh-Hans": "更口语化"
+  },
+  "本次实际注入上下文预览": {
+    "en": "Injected AI Context Preview",
+    "zh-Hans": "本次实际注入上下文预览"
+  },
+  "本次实际注入片段": {
+    "en": "Actual Injected Context",
+    "zh-Hans": "本次实际注入片段"
+  },
+  "查看注入片段": {
+    "en": "Inspect Injected Context",
+    "zh-Hans": "查看注入片段"
+  },
+  "查看本次实际发送给 AI 的上下文片段与裁剪状态": {
+    "en": "Inspect the actual context segments and clipping status for this AI request",
+    "zh-Hans": "查看本次实际发送给 AI 的上下文片段与裁剪状态"
+  },
+  "正在微调…": {
+    "en": "Refining…",
+    "zh-Hans": "正在微调…"
+  },
+  "正在解析实际注入片段…": {
+    "en": "Resolving injected context…",
+    "zh-Hans": "正在解析实际注入片段…"
+  },
+  "缩短一点": {
+    "en": "Shorter",
+    "zh-Hans": "缩短一点"
+  },
+  "继续微调": {
+    "en": "Refine",
+    "zh-Hans": "继续微调"
+  },
+  "词级修改高亮": {
+    "en": "Word-Level Diff",
+    "zh-Hans": "词级修改高亮"
+  },
+  "词级差异": {
+    "en": "Word Diff",
+    "zh-Hans": "词级差异"
+  },
+  "部分长上下文已按预算自动节选或截断，点击右侧可查看实际发送片段": {
+    "en": "Long context was excerpted or clipped to fit the budget; click on the right to inspect the actual injected text",
+    "zh-Hans": "部分长上下文已按预算自动节选或截断，点击右侧可查看实际发送片段"
+  },
+  "长文或资料引用已按预算自动裁剪，仅向模型发送下方展示的脱敏片段，本地原稿不受影响。": {
+    "en": "Long articles or references were clipped to fit the budget. Only the sanitized excerpts below are sent to the model; local drafts remain unchanged.",
+    "zh-Hans": "长文或资料引用已按预算自动裁剪，仅向模型发送下方展示的脱敏片段，本地原稿不受影响。"
+  },
+  "预计输入 ~%@ tokens · 模型窗口 %@ · 预留输出 %@": {
+    "en": "Est. input ~%@ tokens · Window %@ · Output reserve %@",
+    "zh-Hans": "预计输入 ~%@ tokens · 模型窗口 %@ · 预留输出 %@"
+  }
+}

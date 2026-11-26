@@ -5,10 +5,39 @@ import XCTest
 
 @MainActor
 final class WorkbenchAIChatFeatureFacadeTests: XCTestCase {
-  private func makeStore() -> WorkbenchStore {
+  func testSurfaceTokenCannotCancelForeignOperationButOwnedOperationCanStop() {
+    let coordinator = AIChatOperationCoordinator()
+    let foreignOwnerToken = UUID()
+    let surfaceOwnerToken = UUID()
+
+    let operationID = coordinator.begin(ownerToken: foreignOwnerToken)
+    XCTAssertNotNil(operationID)
+    XCTAssertFalse(
+      coordinator.requestCancellation(
+        whileRunning: true,
+        expectedOwnerToken: surfaceOwnerToken
+      )
+    )
+    XCTAssertFalse(coordinator.isCancellationRequested)
+    XCTAssertTrue(
+      coordinator.requestCancellation(
+        whileRunning: true,
+        expectedOwnerToken: foreignOwnerToken
+      )
+    )
+    XCTAssertTrue(coordinator.isCancellationRequested)
+    guard let operationID else {
+      return XCTFail("expected the foreign operation to be admitted")
+    }
+    XCTAssertTrue(coordinator.finish(operationID))
+  }
+
+  private func makeStore(keychainTokenStore: KeychainTokenStore = .inMemoryAI()) -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("ai-chat-facade-\(UUID().uuidString).json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: keychainTokenStore,
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 
   func testPublishesChatStateButIgnoresUnrelatedStoreState() {
@@ -161,6 +190,79 @@ final class WorkbenchAIChatFeatureFacadeTests: XCTestCase {
     )
     XCTAssertGreaterThan(changes, beforeConnectionChange)
 
+    store.ai.setChatModelGrade(.custom, for: draft)
+    XCTAssertEqual(store.ai.chatModelGrade(for: draft), .custom)
+
     withExtendedLifetime(cancellable) {}
+  }
+
+  func testInactiveConnectionKeyChangesPublishWithoutChangingActiveSiteState() throws {
+    let keychain = KeychainTokenStore.inMemoryAI()
+    let store = makeStore(keychainTokenStore: keychain)
+    let primary = try XCTUnwrap(
+      store.createAIConnectionProfile(named: "Site connection", preset: .openAICompatible))
+    XCTAssertTrue(store.selectAIConnectionProfile(primary.id))
+    XCTAssertTrue(store.ai.saveAPIKey("fixture-primary", connectionProfileID: primary.id))
+    var secondary = try XCTUnwrap(
+      store.createAIConnectionProfile(named: "Conversation connection", preset: .deepSeek))
+    let facade = WorkbenchAIChatFeatureFacade(store: store)
+    let initialPrimary = facade.tokenAvailability
+    let initialChatMessage = store.aiChatMessage
+    XCTAssertTrue(initialPrimary.hasToken)
+    XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+
+    var changes = 0
+    let observation = facade.objectWillChange.sink { changes += 1 }
+    defer { observation.cancel() }
+
+    XCTAssertTrue(store.ai.saveAPIKey("fixture-secondary", connectionProfileID: secondary.id))
+    XCTAssertGreaterThan(changes, 0)
+    XCTAssertTrue(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+
+    let beforeSwitch = changes
+    store.ai.setCredentialStorageMode(.session, connectionProfileID: secondary.id)
+    XCTAssertGreaterThan(changes, beforeSwitch)
+    XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+    store.ai.setCredentialStorageMode(.keychain, connectionProfileID: secondary.id)
+    XCTAssertTrue(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+
+    let beforeDelete = changes
+    store.ai.deleteAPIKey(connectionProfileID: secondary.id)
+    XCTAssertGreaterThan(changes, beforeDelete)
+    XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+
+    try keychain.saveAIToken("fixture-external", forConnectionProfileID: secondary.id)
+    let beforeRefresh = changes
+    store.ai.refreshKeyAvailability(forConnectionProfileID: secondary.id)
+    XCTAssertGreaterThan(changes, beforeRefresh)
+    XCTAssertTrue(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+
+    secondary.config.baseURL = "https://replacement.example.invalid/v1"
+    XCTAssertTrue(store.updateAIConnectionProfile(secondary))
+    XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: secondary.id).hasToken)
+    XCTAssertEqual(facade.tokenAvailability, initialPrimary)
+    XCTAssertEqual(store.aiChatMessage, initialChatMessage)
+    XCTAssertEqual(store.activeAIConnectionProfile.id, primary.id)
+  }
+
+  func testOnlyTheOwningArticleCanUseALegacySiteKey() throws {
+    let keychain = KeychainTokenStore.inMemoryAI()
+    let store = makeStore(keychainTokenStore: keychain)
+    let connection = try XCTUnwrap(
+      store.createAIConnectionProfile(named: "Legacy", preset: .openAICompatible))
+    XCTAssertTrue(store.selectAIConnectionProfile(connection.id))
+    let owner = store.activeProfile
+    var legacyOwner = owner
+    legacyOwner.aiConnectionProfileID = nil
+    try keychain.saveAIToken("fixture-legacy", for: legacyOwner)
+    let otherSite = store.createProfile(named: "Different site")
+    XCTAssertTrue(store.selectAIConnectionProfile(connection.id))
+    let facade = WorkbenchAIChatFeatureFacade(store: store)
+    let ownerDraft = ArticleDraft(siteProfileID: owner.id, title: "Owner", slug: "owner")
+    let otherDraft = ArticleDraft(siteProfileID: otherSite.id, title: "Other", slug: "other")
+
+    XCTAssertTrue(facade.keyAvailability(for: ownerDraft).hasToken)
+    XCTAssertFalse(facade.keyAvailability(for: otherDraft).hasToken)
+    XCTAssertFalse(facade.keyAvailability(forConnectionProfileID: connection.id).hasToken)
   }
 }

@@ -103,7 +103,7 @@ struct DraftUnpublishReviewView: View {
               .frame(maxWidth: .infinity, alignment: .leading)
               .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
             .disabled(isConfirming)
             .help("打开文章处理引用")
             .accessibilityIdentifier("unpublish-impact-source-\(source.id)")

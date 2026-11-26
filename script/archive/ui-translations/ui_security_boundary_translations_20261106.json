@@ -1,0 +1,70 @@
+{
+  "确认运行发布前构建": {
+    "zh-Hans": "确认运行发布前构建",
+    "en": "Confirm pre-publication build"
+  },
+  "允许这次构建": {
+    "zh-Hans": "允许这次构建",
+    "en": "Allow this build"
+  },
+  "发布前构建需要单独确认执行仓库代码。": {
+    "zh-Hans": "发布前构建需要单独确认执行仓库代码。",
+    "en": "A pre-publication build requires separate approval to run repository code."
+  },
+  "已取消发布前构建。": {
+    "zh-Hans": "已取消发布前构建。",
+    "en": "Pre-publication build canceled."
+  },
+  "无法安全冻结发布前构建输入，已阻止执行。": {
+    "zh-Hans": "无法安全冻结发布前构建输入，已阻止执行。",
+    "en": "The build inputs could not be safely frozen. Execution was blocked."
+  },
+  "正在准备发布…": {
+    "zh-Hans": "正在准备发布…",
+    "en": "Preparing to publish…"
+  },
+  "构建会以你的用户权限在这台 Mac 上执行仓库代码，包括项目配置和已安装依赖。只有信任此仓库及其依赖时才继续。本次确认只允许这一次构建；发布确认后的复检需要再次授权。": {
+    "zh-Hans": "构建会以你的用户权限在这台 Mac 上执行仓库代码，包括项目配置和已安装依赖。只有信任此仓库及其依赖时才继续。本次确认只允许这一次构建；发布确认后的复检需要再次授权。",
+    "en": "This build runs repository code on this Mac with your user permissions, including project configuration and installed dependencies. Continue only if you trust the repository and its dependencies. Approval allows this build once; the recheck after publication confirmation requires separate approval."
+  },
+  "远端来源未通过站点校验或已变化，已停止读取。": {
+    "zh-Hans": "远端来源未通过站点校验或已变化，已停止读取。",
+    "en": "The remote source does not match this site or has changed. Reading was stopped."
+  },
+  "当前分支未设置 upstream，跳过远端 fetch。": {
+    "zh-Hans": "当前分支未设置 upstream，跳过远端 fetch。",
+    "en": "The current branch has no upstream. Remote fetch was skipped."
+  },
+  "fetch %@ 失败，已保留上次检查结果。": {
+    "zh-Hans": "fetch %@ 失败，已保留上次检查结果。",
+    "en": "Fetching %@ failed. The previous check result was retained."
+  },
+  "已 fetch %@，upstream %@ 已刷新。": {
+    "zh-Hans": "已 fetch %@，upstream %@ 已刷新。",
+    "en": "Fetched %@ and refreshed upstream %@."
+  },
+  "已校验 upstream %@，未执行 fetch。": {
+    "zh-Hans": "已校验 upstream %@，未执行 fetch。",
+    "en": "Upstream %@ was verified. No fetch was performed."
+  },
+  "未选择本地仓库，跳过远端 fetch。": {
+    "zh-Hans": "未选择本地仓库，跳过远端 fetch。",
+    "en": "No local repository is selected. Remote fetch was skipped."
+  },
+  "Git 无法安全隔离包含冒号的仓库路径，请使用不含冒号的路径。": {
+    "zh-Hans": "Git 无法安全隔离包含冒号的仓库路径，请使用不含冒号的路径。",
+    "en": "Git cannot safely isolate a repository path containing a colon. Choose a path without colons."
+  },
+  "所选目录不是 Git 工作树根目录，请选择仓库根目录": {
+    "zh-Hans": "所选目录不是 Git 工作树根目录，请选择仓库根目录",
+    "en": "The selected folder is not the Git worktree root. Select the repository root."
+  },
+  "远端来源已变化，已停止自动导入。": {
+    "zh-Hans": "远端来源已变化，已停止自动导入。",
+    "en": "The remote source changed. Automatic import was stopped."
+  },
+  "发布分支无效，或预览/审查分支与目标分支相同。请使用独立的有效分支。": {
+    "zh-Hans": "发布分支无效，或预览/审查分支与目标分支相同。请使用独立的有效分支。",
+    "en": "The publication branch is invalid, or the preview/review branch matches the target branch. Use a valid, separate branch."
+  }
+}

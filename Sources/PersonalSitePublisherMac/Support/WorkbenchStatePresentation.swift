@@ -33,6 +33,25 @@ enum WorkbenchStateKind: Equatable, Sendable {
     }
   }
 
+  var title: LocalizedStringKey {
+    switch self {
+    case .loading:
+      return "正在加载"
+    case .empty:
+      return "暂无内容"
+    case .success:
+      return "已完成"
+    case .failure:
+      return "失败"
+    case .partialSuccess:
+      return "部分完成"
+    case .awaitingConfirmation:
+      return "等待确认"
+    case .unavailable:
+      return "当前操作暂不可用"
+    }
+  }
+
   var defaultSystemImage: String {
     switch self {
     case .loading:
@@ -145,7 +164,7 @@ struct WorkbenchStatePresentation: Equatable, Sendable {
   }
 
   var title: LocalizedStringKey {
-    LocalizedStringKey(titleKey)
+    kind.title
   }
 
   var localizedTitle: String {

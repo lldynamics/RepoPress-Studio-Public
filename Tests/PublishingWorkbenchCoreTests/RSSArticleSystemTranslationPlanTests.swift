@@ -6,15 +6,15 @@ import XCTest
 final class RSSArticleSystemTranslationPlanTests: XCTestCase {
   func testPlanDecodesEntitiesAndSkipsNonVisibleElements() throws {
     let body = """
-    <!DOCTYPE html><?xml version="1.0"?>
-    <article data-id="keep" onclick="return false">
-      <p>Hello &amp; welcome <a href="https://example.com/?a=1&amp;b=2">world &#x27;friend&#x27;</a>.</p>
-      <pre><code>if a &lt; b &amp;&amp; b &gt; c</code></pre>
-      <script>doNotTranslate(&amp;);</script>
-      <style>.hidden { color: red; }</style>
-      <p>Tail&nbsp;text</p>
-    </article>
-    """
+      <!DOCTYPE html><?xml version="1.0"?>
+      <article data-id="keep" onclick="return false">
+        <p>Hello &amp; welcome <a href="https://example.com/?a=1&amp;b=2">world &#x27;friend&#x27;</a>.</p>
+        <pre><code>if a &lt; b &amp;&amp; b &gt; c</code></pre>
+        <script>doNotTranslate(&amp;);</script>
+        <style>.hidden { color: red; }</style>
+        <p>Tail&nbsp;text</p>
+      </article>
+      """
     let plan = try makePlan(title: "A &amp; title", body: body)
 
     XCTAssertEqual(plan.requests.first?.id, "title")

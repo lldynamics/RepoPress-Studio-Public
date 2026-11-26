@@ -252,7 +252,7 @@ struct MarkdownFindReplacePreviewSheet: View {
     .accessibilityIdentifier("markdown-find-replace-preview")
   }
 
-  private func previewColumn(title: String, text: String) -> some View {
+  private func previewColumn(title: LocalizedStringKey, text: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(title)
         .font(.workbenchMetadata.weight(.semibold))

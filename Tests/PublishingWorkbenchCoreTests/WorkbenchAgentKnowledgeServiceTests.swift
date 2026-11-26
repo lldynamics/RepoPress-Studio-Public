@@ -87,7 +87,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
     let documentID = try await commit(
       title: "稳定资料",
-      text: String(repeating: "稳定正文 ", count: 6_000),
+      text: String(repeating: "稳定正文 ", count: 11_000),
       allowsRemoteAIUse: true,
       library: library
     )

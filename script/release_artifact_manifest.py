@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -97,7 +99,43 @@ def make(root: Path, bundle: Path, output: Path) -> None:
     print(f"release artifact manifest: wrote {output}")
 
 
-def validate(root: Path, manifest: Path) -> None:
+def validate_launch_identity(root: Path, bundle: Path, version_config: Path) -> None:
+    try:
+        with (bundle / "Contents/Info.plist").open("rb") as handle:
+            info = plistlib.load(handle)
+        if (
+            info.get("CFBundleIdentifier") != BUNDLE_ID
+            or info.get("CFBundleExecutable") != APP_NAME
+            or info.get("PersonalSitePublisherBuildConfiguration") != "Release"
+            or info.get("PersonalSitePublisherScreenshotCaptureBuild") is not False
+        ):
+            raise ValueError("expected a non-screenshot Release application")
+        versions = subprocess.check_output(
+            ["bash", str(root / "script/check_build_version.sh"), "--config",
+             str(version_config), "--print-values"],
+            text=True,
+        ).strip().split("\t")
+        if versions != [info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")]:
+            raise ValueError("application version differs from the build configuration")
+        codesign = os.environ.get("CODESIGN_TOOL", "/usr/bin/codesign")
+        subprocess.run([codesign, "--verify", "--deep", "--strict", str(bundle)],
+                       check=True, capture_output=True)
+        entitlements = subprocess.check_output(
+            [codesign, "-d", "--entitlements", ":-", str(bundle)], stderr=subprocess.PIPE
+        )
+        if entitlements and plistlib.loads(entitlements).get("com.apple.security.app-sandbox"):
+            raise ValueError("launch baseline requires the non-sandboxed Release artifact")
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"release artifact manifest: launch identity validation failed: {error}")
+
+
+def validate(
+    root: Path,
+    manifest: Path,
+    *,
+    for_launch: bool = False,
+    version_config: Path | None = None,
+) -> None:
     try:
         data = json.loads(manifest.read_text())
     except (OSError, json.JSONDecodeError) as error:
@@ -132,15 +170,162 @@ def validate(root: Path, manifest: Path) -> None:
     actual = digest_tree(bundle)
     if data["contentSHA256"] != actual:
         raise SystemExit("release artifact manifest: artifact content digest changed")
+    if for_launch:
+        validate_launch_identity(
+            root,
+            bundle,
+            version_config or root / "Packaging/BuildVersion.xcconfig",
+        )
     print(f"release artifact manifest: validated {manifest}")
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("command", choices=("create", "validate"))
-parser.add_argument("--root", type=Path, required=True)
-parser.add_argument("--manifest", type=Path, required=True)
-args = parser.parse_args()
-if args.command == "create":
-    make(args.root, args.root / "dist" / BUNDLE_NAME, args.manifest)
-else:
-    validate(args.root, args.manifest)
+def candidate_dependency_gaps(root: Path) -> list[str]:
+    """Read local lock metadata only. No resolving, fetching or executing."""
+    try:
+        pins = json.loads((root / "Package.resolved").read_text())["pins"]
+        state = json.loads((root / ".build/workspace-state.json").read_text())["object"]
+        entries, artifacts = state["dependencies"], state["artifacts"]
+        if not isinstance(pins, list) or not pins or not isinstance(entries, list) or not isinstance(artifacts, list):
+            raise ValueError("invalid collections")
+        dependencies = {item["packageRef"]["identity"]: item for item in entries}
+        if len(dependencies) != len(entries):
+            raise ValueError("duplicate dependency")
+        gaps = []
+        def contained_directory(path, base):
+            return path.is_absolute() and path != base and path.is_relative_to(base) and path.resolve() == path and path.is_dir()
+        for pin in pins:
+            identity = pin["identity"]
+            if not isinstance(identity, str) or not isinstance(pin["state"], dict):
+                raise ValueError("invalid pin")
+            item = dependencies.get(identity, {})
+            subpath = item.get("subpath")
+            if not isinstance(subpath, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", subpath):
+                gaps.append("missing original locked checkout: " + identity)
+                continue
+            checkout = root / ".build/checkouts" / subpath
+            if item.get("state", {}).get("name") != "sourceControlCheckout" or item.get("state", {}).get("checkoutState") != pin["state"] or not contained_directory(checkout, root / ".build/checkouts"):
+                gaps.append("missing original locked checkout: " + identity)
+        for item in entries:
+            if item["state"]["name"] == "fileSystem":
+                if not contained_directory(Path(item["state"]["path"]), root):
+                    gaps.append("local dependency is outside the original workspace")
+        for artifact in artifacts:
+            if not contained_directory(Path(artifact["path"]), root / ".build/artifacts"):
+                gaps.append("missing original binary artifact: " + artifact["targetName"])
+        if any(pin["identity"] == "sparkle" for pin in pins) and not any(item["packageRef"]["identity"] == "sparkle" for item in artifacts):
+            gaps.append("missing locked Sparkle binary artifact")
+        return gaps
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ["original workspace has no complete locked dependency state"]
+
+
+def candidate_input_digest(root: Path, include_tests: bool) -> str:
+    parts = [build_input_digest(root), hashlib.sha256((root / "script/release_artifact_manifest.py").read_bytes()).hexdigest()]
+    if include_tests:
+        tests = root / "Tests"
+        if not tests.is_dir() or tests.is_symlink():
+            raise ValueError("candidate test inputs are missing or linked")
+        paths = files_under(tests)
+        shared = root / "Shared/RepoPressCoreContracts/swift/Tests"
+        if shared.exists():
+            if shared.is_symlink():
+                raise ValueError("candidate shared test inputs are linked")
+            paths += files_under(shared)
+        parts.append(digest_paths(root, paths))
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def candidate_plan(root: Path, config: dict) -> dict:
+    """A read-only compilation recipe, not a signing, packaging or launch grant."""
+    required = {"schemaVersion", "bundleIdentifier", "runDirectory"}
+    if not isinstance(config, dict) or not required.issubset(config) or not set(config).issubset(required | {"compileTarget", "compileTestRunner"}) or type(config["schemaVersion"]) is not int or config["schemaVersion"] != 1:
+        raise ValueError("invalid candidate configuration fields")
+    runner = config.get("compileTestRunner", False)
+    if type(runner) is not bool or ("compileTestRunner" in config and "compileTarget" in config):
+        raise ValueError("candidate runner compilation must be an unambiguous boolean mode")
+    target = config.get("compileTarget", APP_NAME)
+    if not isinstance(target, str) or target not in {APP_NAME, "PublishingAICoreTests", "PersonalSitePublisherMacTests"}:
+        raise ValueError("candidate compilation target is not allowlisted")
+    identifier = config["bundleIdentifier"]
+    if not isinstance(identifier, str) or not re.fullmatch(
+        r"com\.jinfang\.PersonalSitePublisherMac\.exitrescue\.[A-Za-z0-9.-]+", identifier
+    ):
+        raise ValueError("candidate identity must be independent and explicit")
+    relative = config["runDirectory"]
+    if not isinstance(relative, str) or not re.fullmatch(r"\.build/tmp/[A-Za-z0-9][A-Za-z0-9.-]*", relative):
+        raise ValueError("candidate run directory must be one owned .build/tmp child")
+    if root.resolve() != root:
+        raise ValueError("original workspace path must not resolve through symbolic links")
+    run = root / relative
+    if run.resolve() != run or any(p.is_symlink() for p in [run, *run.parents]):
+        raise ValueError("candidate path must not resolve through symbolic links")
+    cache = run / "cache"
+    argv = ["swift", "build", "--build-system", "native", "--disable-automatic-resolution",
+            "--skip-update", "--disable-keychain", "--disable-netrc", "--scratch-path", str(root / ".build"),
+            "--cache-path", str(cache / "swiftpm"), "--config-path", str(run / "swiftpm-config"),
+            "--security-path", str(run / "swiftpm-security"), "--jobs", "1", "--configuration", "debug"]
+    argv += ["--build-tests"] if runner else ["--target", target]
+    return {
+        "schemaVersion": 1,
+        "executionPermitted": False,
+        "cacheScope": "original workspace .build; not an isolated build cache",
+        "dependencyCheck": "local presence and lock metadata only; not an offline network guarantee",
+        "purpose": "candidate-test-runner-compilation-only" if runner else "candidate-compilation-only",
+        "workingDirectory": str(root), "runDirectory": str(run), "argv": argv,
+        "sourceSHA256": candidate_input_digest(root, runner or target.endswith("Tests")),
+        "environment": {"CLANG_MODULE_CACHE_PATH": str(cache / "clang"),
+                        "SWIFTPM_MODULECACHE_OVERRIDE": str(cache / "swift")},
+        "dependencyGaps": candidate_dependency_gaps(root),
+        "bundleMetadata": {"CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL",
+                           "CFBundleExecutable": APP_NAME,
+                           "RepoPressSyntheticWorkspaceRoot": str(run / "synthetic-workspace")},
+        "entitlements": {}, "embeddedExtensions": [],
+        "syntheticWorkspaceCreated": False, "bundleCreated": False,
+        "testRunnerBuildRequested": runner,
+        "signing": "toolchain ad-hoc for temporary test build products only" if runner else "not performed",
+        "testExecution": "not permitted by this entrypoint",
+        "launch": "not permitted by this entrypoint",
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("create", "validate", "candidate-plan"))
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--candidate-config", type=Path)
+    parser.add_argument("--for-launch", action="store_true",
+                        help="also verify Release plist identity, version, signature and launch entitlements")
+    parser.add_argument("--version-config", type=Path,
+                        help="version xcconfig used by launch validation (defaults to the repository config)")
+    args = parser.parse_args()
+    if args.for_launch and args.command != "validate":
+        parser.error("--for-launch requires validate")
+    if args.version_config is not None and (args.command != "validate" or not args.for_launch):
+        parser.error("--version-config requires validate --for-launch")
+    if args.command == "candidate-plan":
+        if args.manifest is not None or args.candidate_config is None or not args.candidate_config.is_file() or args.candidate_config.is_symlink():
+            parser.error("candidate-plan requires a regular config and no manifest")
+        try:
+            plan = candidate_plan(args.root.absolute(), json.loads(args.candidate_config.read_text()))
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            parser.error(str(error))
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return
+    if args.candidate_config is not None:
+        parser.error("--candidate-config requires candidate-plan")
+    if args.manifest is None:
+        parser.error("--manifest is required for create/validate")
+    if args.command == "create":
+        make(args.root, args.root / "dist" / BUNDLE_NAME, args.manifest)
+    else:
+        validate(
+            args.root,
+            args.manifest,
+            for_launch=args.for_launch,
+            version_config=args.version_config,
+        )
+
+
+if __name__ == "__main__":
+    main()

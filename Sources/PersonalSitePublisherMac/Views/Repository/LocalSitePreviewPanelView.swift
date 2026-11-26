@@ -47,15 +47,53 @@ struct LocalSitePreviewPanelView: View {
     .externalBrowserPreviewPresentation(coordinator: externalBrowserPreviewCoordinator)
   }
 
+  static func endpointSummary(
+    plan: LocalSitePreviewPlan,
+    runtimePreviewURL: URL?
+  ) -> String {
+    let siteName = plan.siteKind.localizedDisplayName
+    if let runtimePreviewURL, let endpoint = formattedEndpoint(from: runtimePreviewURL) {
+      return "\(siteName) · \(endpoint)"
+    }
+    if let planEndpoint = formattedEndpoint(from: plan.previewURL) {
+      return "\(siteName) · \(planEndpoint)"
+    }
+    if let port = plan.port, port > 0 {
+      return "\(siteName) · 127.0.0.1:\(port)"
+    }
+    return "\(siteName) · \(String(localized: "启动时分配本地端口"))"
+  }
+
+  static func canOpenInBrowser(
+    isRunning: Bool,
+    previewURL: URL?,
+    isCoordinatorBusy: Bool
+  ) -> Bool {
+    isRunning && previewURL != nil && !isCoordinatorBusy
+  }
+
+  private static func formattedEndpoint(from url: URL) -> String? {
+    guard let host = url.host, !host.isEmpty else { return nil }
+    if let port = url.port, port > 0 {
+      return "\(host):\(port)"
+    }
+    return nil
+  }
+
   private var header: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: WorkbenchSpacing.card) {
       VStack(alignment: .leading, spacing: 3) {
         Text("本地站点预览")
           .font(.workbenchTitle2.weight(.semibold))
         if let plan = state.plan {
-          Text("\(plan.siteKind.localizedDisplayName) · 127.0.0.1:\(plan.port ?? 0)")
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
+          Text(
+            Self.endpointSummary(
+              plan: plan,
+              runtimePreviewURL: state.runtimeStatus.previewURL
+            )
+          )
+          .font(.workbenchMetadata.monospaced())
+          .foregroundStyle(.workbenchSecondary)
         } else {
           Text("尚未识别可启动的本地站点")
             .font(.workbenchMetadata)
@@ -64,6 +102,30 @@ struct LocalSitePreviewPanelView: View {
       }
 
       Spacer()
+
+      if let plan = state.plan, plan.siteKind == .jinfang {
+        Picker(
+          "预览范围",
+          selection: Binding(
+            get: { state.plan?.includesDrafts ?? false },
+            set: { includesDrafts in
+              externalBrowserPreviewCoordinator.cancelPendingOpen()
+              pendingAuthorizationRequest = nil
+              if let disposition = state.setJinfangPreviewIncludesDrafts(includesDrafts) {
+                pendingAuthorizationRequest = LocalSitePreviewTrustConfirmationPolicy.request(
+                  from: disposition, entryPoint: .panel
+                )
+              }
+            }
+          )
+        ) {
+          Text("公开内容").tag(false)
+          Text("包含草稿").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 190)
+        .accessibilityIdentifier("local-site-preview-visibility")
+      }
 
       if previewURL != nil {
         Button {
@@ -80,14 +142,17 @@ struct LocalSitePreviewPanelView: View {
         .disabled(!state.runtimeStatus.isRunning)
 
         Button {
-          guard let draftID = state.selectedDraftID else { return }
-          externalBrowserPreviewCoordinator.openSiteHome(for: draftID)
+          openPreviewInBrowser()
         } label: {
           Label("浏览器打开", systemImage: "safari")
         }
         .buttonStyle(.bordered)
         .disabled(
-          state.selectedDraftID == nil || externalBrowserPreviewCoordinator.isBusy
+          !Self.canOpenInBrowser(
+            isRunning: state.runtimeStatus.isRunning,
+            previewURL: previewURL,
+            isCoordinatorBusy: externalBrowserPreviewCoordinator.isBusy
+          )
         )
       }
 
@@ -244,7 +309,9 @@ struct LocalSitePreviewPanelView: View {
               systemImage: issue.severity.isBlocking ? "xmark.octagon" : "info.circle"
             )
             .font(.workbenchMetadata)
-            .foregroundStyle(issue.severity.isBlocking ? WorkbenchTheme.risk : .secondary)
+            .foregroundStyle(
+              issue.severity.isBlocking ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+            )
           }
         }
       }
@@ -303,6 +370,19 @@ struct LocalSitePreviewPanelView: View {
 
   private var previewURL: URL? {
     state.runtimeStatus.previewURL ?? state.plan?.previewURL
+  }
+
+  private func openPreviewInBrowser() {
+    if let draftID = state.selectedDraftID,
+      let draft = store.draft(for: draftID),
+      !draft.isGeneralDraft,
+      draft.belongs(toSiteProfileID: state.activeProfileID),
+      draft.repositoryPath?.normalizedRelativePath().nilIfEmpty != nil
+    {
+      externalBrowserPreviewCoordinator.openSiteHome(for: draftID)
+    } else {
+      externalBrowserPreviewCoordinator.openRunningSiteHome()
+    }
   }
 
   private func requestStart() {

@@ -23,8 +23,6 @@ enum WorkspacePublishToolbarBadge: Equatable {
 }
 
 private enum WorkspacePublishToolbarBadgeStyle {
-  /// A fine white outline separates the risk fill from the green action fill.
-  static let outlineWidth: CGFloat = 1
   /// A white-backed warning tint stays visible on the dark green action fill.
   static let warningTintOpacity = 0.35
 }
@@ -35,15 +33,17 @@ struct WorkspacePreparePublishToolbarButton: View {
   let store: WorkbenchStore
   @ObservedObject private var statusState: WorkbenchPublishStatusFeatureFacade
   @AppStorage("autoRunPreflight") private var autoRunPreflight = true
-  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.workbenchProminentActionFill) private var workbenchProminentActionFill
   let selectedDraftID: UUID?
   let commandAction: PublishCommandAction?
   let showChecksAction: (() -> Void)?
   let action: () -> Void
+  let showsArticleAction: Bool
 
   init(
     store: WorkbenchStore, selectedDraftID: UUID?, commandAction: PublishCommandAction? = nil,
-    showChecksAction: (() -> Void)? = nil, action: @escaping () -> Void
+    showChecksAction: (() -> Void)? = nil, showsArticleAction: Bool = true,
+    action: @escaping () -> Void
   ) {
     self.store = store
     _statusState = ObservedObject(wrappedValue: store.publishStatus)
@@ -51,6 +51,7 @@ struct WorkspacePreparePublishToolbarButton: View {
     self.commandAction = commandAction
     self.showChecksAction = showChecksAction
     self.action = action
+    self.showsArticleAction = showsArticleAction
   }
 
   init(
@@ -60,13 +61,32 @@ struct WorkspacePreparePublishToolbarButton: View {
   ) {
     self.init(
       store: store, selectedDraftID: windowSession.selectedDraftID,
-      commandAction: commandAction, showChecksAction: showChecksAction, action: action)
+      commandAction: commandAction, showChecksAction: showChecksAction,
+      showsArticleAction: windowSession.selectedSection == .writing, action: action)
   }
 
   var body: some View {
-    HStack(spacing: WorkbenchSpacing.tight / 2) {
-      publishButton
+    let isPrimaryEnabled = Self.isPrimaryActionEnabled(commandAction)
+    let isMenuEnabled = commandAction?.isBusy != true
+    let splitContainerShape = RoundedRectangle(
+      cornerRadius: WorkbenchCornerRadius.control,
+      style: .continuous
+    )
+    HStack(spacing: 0) {
+      if showsArticleAction {
+        publishButton
+      }
       if let commandAction {
+        if showsArticleAction {
+          Rectangle()
+            .fill(
+              isPrimaryEnabled && isMenuEnabled
+                ? Color.white.opacity(0.24)
+                : Color(nsColor: .separatorColor).opacity(0.45)
+            )
+            .frame(width: 1, height: 16)
+            .accessibilityHidden(true)
+        }
         Menu {
           Button(String(localized: "发布这篇…")) { commandAction.publishCurrentArticle() }
             .disabled(!commandAction.canPublishCurrentArticle)
@@ -79,16 +99,53 @@ struct WorkspacePreparePublishToolbarButton: View {
         } label: {
           // An AppKit-backed menu button takes its name from the label, not
           // from an accessibility modifier, so the icon must carry the title.
-          Label(String(localized: "发布方式"), systemImage: "chevron.down")
-            .labelStyle(.iconOnly)
+          if showsArticleAction {
+            Label(String(localized: "发布方式"), systemImage: "chevron.down")
+              .labelStyle(.iconOnly)
+              .font(.workbenchMetadata.weight(.bold))
+              .foregroundStyle(
+                isMenuEnabled
+                  ? WorkbenchTheme.primaryActionForeground
+                  : Color(nsColor: .tertiaryLabelColor)
+              )
+              .frame(width: 24, height: 28)
+              .background(
+                isMenuEnabled ? workbenchProminentActionFill : Color.primary.opacity(0.08)
+              )
+              .contentShape(Rectangle())
+          } else {
+            Label(String(localized: "发布方式"), systemImage: "chevron.down")
+              .labelStyle(.titleAndIcon)
+              .font(.workbenchButtonLabel)
+              .foregroundStyle(
+                isMenuEnabled
+                  ? WorkbenchTheme.primaryActionForeground
+                  : Color(nsColor: .tertiaryLabelColor)
+              )
+              .padding(.horizontal, WorkbenchSpacing.control)
+              .frame(minHeight: 28)
+              .background(
+                isMenuEnabled ? workbenchProminentActionFill : Color.primary.opacity(0.08),
+                in: splitContainerShape
+              )
+          }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .disabled(!isMenuEnabled)
         .help(String(localized: "选择发布这篇文章或发布全部变更"))
         .accessibilityIdentifier("workspace-publish-menu")
       }
     }
+    .background {
+      if showsArticleAction, commandAction != nil {
+        splitContainerShape.fill(
+          isPrimaryEnabled ? workbenchProminentActionFill : Color.primary.opacity(0.08)
+        )
+      }
+    }
+    .clipShape(splitContainerShape)
   }
 
   private var publishButton: some View {
@@ -104,17 +161,10 @@ struct WorkspacePreparePublishToolbarButton: View {
         case .blockingCount(let count):
           Text(count, format: .number)
             .font(.workbenchMetadata.weight(.bold).monospacedDigit())
-            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+            .foregroundStyle(WorkbenchTheme.riskOnLightBadge)
             .padding(.horizontal, WorkbenchSpacing.tight)
             .padding(.vertical, WorkbenchSpacing.tight / 4)
-            .background(WorkbenchTheme.risk, in: Capsule())
-            .overlay {
-              Capsule()
-                .strokeBorder(
-                  Color.white,
-                  lineWidth: WorkspacePublishToolbarBadgeStyle.outlineWidth
-                )
-            }
+            .background(Color.white.opacity(0.92), in: Capsule())
             .accessibilityHidden(true)
         case .warningDot:
           Circle()
@@ -137,7 +187,7 @@ struct WorkspacePreparePublishToolbarButton: View {
       )
     )
     .disabled(!Self.isPrimaryActionEnabled(commandAction))
-    .help(publishHelp(for: status))
+    .help(Self.publishHelp(for: status, hasCurrentArticle: commandAction?.currentArticleID != nil))
     .accessibilityLabel(actionTitle)
     .accessibilityValue("\(status.value)，\(status.detail)")
     .accessibilityHint(String(localized: "确认后只提交并推送这篇文章"))
@@ -167,7 +217,7 @@ struct WorkspacePreparePublishToolbarButton: View {
         value: String(localized: "未选择文章"),
         detail: String(localized: "选择文章后可查看其发布检查状态。"),
         statusImage: "doc.badge.questionmark",
-        color: .secondary,
+        color: WorkbenchTheme.neutral,
         severity: .pending
       )
     }
@@ -178,7 +228,7 @@ struct WorkspacePreparePublishToolbarButton: View {
         value: String(localized: "仅本地草稿，未绑定站点"),
         detail: String(localized: "可继续编辑；绑定站点后才会检查发布条件。"),
         statusImage: "doc.text",
-        color: .secondary,
+        color: WorkbenchTheme.neutral,
         severity: .information
       )
     }
@@ -275,13 +325,15 @@ struct WorkspacePreparePublishToolbarButton: View {
       value: String(localized: "待运行检查"),
       detail: draftTitle.nilIfEmpty ?? String(localized: "请运行发布前检查。"),
       statusImage: "checklist",
-      color: .secondary,
+      color: WorkbenchTheme.neutral,
       severity: .pending
     )
   }
 
-  private func publishHelp(for status: PublishingStatusPopoverItem) -> String {
-    guard commandAction?.currentArticleID != nil else { return String(localized: "选择文章后可发布这篇文章。") }
+  static func publishHelp(
+    for status: PublishingStatusPopoverItem, hasCurrentArticle: Bool
+  ) -> String {
+    guard hasCurrentArticle else { return String(localized: "选择文章后可发布这篇文章。") }
     if let count = status.count, count > 0 {
       return String(localized: "发布前需处理：\(status.detail)。点击发布这篇文章。")
     }

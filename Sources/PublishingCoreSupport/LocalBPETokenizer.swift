@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The two OpenAI mergeable BPE vocabularies used by the local prompt-size
 /// calculator.  The vocabulary files are intentionally kept as resources so
@@ -35,7 +36,7 @@ public struct LocalBPETokenizer: Sendable {
     if value == Encoding.cl100kBase.rawValue { return .cl100kBase }
 
     let o200kMarkers = [
-      "gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4"
+      "gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4",
     ]
     if o200kMarkers.contains(where: {
       value == $0 || value.hasPrefix($0 + "-") || value.hasPrefix($0 + ".")
@@ -377,16 +378,15 @@ private final class Vocabulary: @unchecked Sendable {
   }
 }
 
-private final class VocabularyCache: @unchecked Sendable {
-  private enum Entry {
+private final class VocabularyCache: Sendable {
+  private enum Entry: Sendable {
     case loaded(Vocabulary)
     case missing
   }
 
   static let shared = VocabularyCache()
 
-  private let lock = NSLock()
-  private var values: [String: Entry] = [:]
+  private let values = OSAllocatedUnfairLock<[String: Entry]>(initialState: [:])
 
   func vocabulary(
     for encoding: LocalBPETokenizer.Encoding,
@@ -397,20 +397,17 @@ private final class VocabularyCache: @unchecked Sendable {
     }
 
     let key = encoding.rawValue
-    lock.lock()
-    if let cached = values[key] {
-      lock.unlock()
+    if let cached = values.withLock({ $0[key] }) {
       if case .loaded(let vocabulary) = cached { return vocabulary }
       return nil
     }
-    lock.unlock()
 
     // SwiftPM's `.process("Resources")` currently flattens this directory in
     // the built bundle, while source/resource inspection tools may preserve
     // `Tokenizers/`. Accept both layouts so the app and focused tests use the
     // same exact vocabulary.
-    let loaded = (
-      Bundle.module.url(
+    let loaded =
+      (Bundle.module.url(
         forResource: encoding.rawValue,
         withExtension: "tiktoken",
         subdirectory: "Tokenizers"
@@ -418,13 +415,10 @@ private final class VocabularyCache: @unchecked Sendable {
       ?? Bundle.module.url(
         forResource: encoding.rawValue,
         withExtension: "tiktoken"
-      )
-    )
+      ))
       .flatMap { load(encoding: encoding, resourceURL: $0) }
 
-    lock.lock()
-    values[key] = loaded.map(Entry.loaded) ?? .missing
-    lock.unlock()
+    values.withLock { $0[key] = loaded.map(Entry.loaded) ?? .missing }
     return loaded
   }
 

@@ -44,13 +44,17 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
       ["rev-parse", "\(remoteCommit):content/posts/remote-draft.md"], rootURL: rootURL)
 
     try git(["switch", "main"], rootURL: rootURL)
-    try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
     try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
     try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
     let store = try TestWorkbenchFactory.makeStore()
     var profile = store.activeProfile
+    profile.repositoryProvider = .github
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
     profile.repositoryProvider = .github
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
@@ -122,13 +126,17 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
     let remoteCommit = try git(["rev-parse", "HEAD"], rootURL: rootURL)
 
     try git(["switch", "main"], rootURL: rootURL)
-    try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
     try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
     try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
     let store = try TestWorkbenchFactory.makeStore()
     var profile = store.activeProfile
+    profile.repositoryProvider = .github
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
     profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -172,6 +180,10 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
       )
       let store = try TestWorkbenchFactory.makeStore()
       var profile = store.activeProfile
+      profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.rememberLocalRepositoryRoot(rootURL)
       profile.contentRoot = "content"
       profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -219,13 +231,17 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
       try git(["commit", "-m", "Remote draft"], rootURL: rootURL)
       let remoteCommit = try git(["rev-parse", "HEAD"], rootURL: rootURL)
       try git(["switch", "main"], rootURL: rootURL)
-      try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+      try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
       try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
       try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
       try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
       let store = try TestWorkbenchFactory.makeStore()
       var profile = store.activeProfile
+      profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.rememberLocalRepositoryRoot(rootURL)
       profile.contentRoot = "content"
       store.updateActiveProfile(profile)

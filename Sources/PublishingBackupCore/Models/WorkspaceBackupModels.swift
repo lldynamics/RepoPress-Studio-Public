@@ -123,7 +123,8 @@ public struct WorkspaceBackupManifest: Codable, Hashable, Sendable {
   /// v4 introduced explicit category selections. v5 adds the optional
   /// RetiredFeatureArchives payload under the workbench category.
   public static let categorySelectionFormatVersion = 4
-  public static let currentFormatVersion = 5
+  public static let retiredArchivesFormatVersion = 5
+  public static let currentFormatVersion = 6
   public static let minimumSupportedFormatVersion = 1
   public static let attachmentMarkerPrefix = "workspace-backup-attachment://"
 
@@ -201,6 +202,8 @@ public struct WorkspaceBackupCategorySummary: Codable, Hashable, Sendable {
 }
 
 public struct WorkspaceBackupSelectiveRestorePreview: Sendable {
+  /// The reviewed manifest binds both payload hashes and compatibility metadata.
+  public let manifest: WorkspaceBackupManifest
   public var backupPreview: WorkspaceBackupPreview
   public var availableCategories: [WorkspaceBackupCategory]
   public var selectedCategories: Set<WorkspaceBackupCategory>
@@ -209,12 +212,14 @@ public struct WorkspaceBackupSelectiveRestorePreview: Sendable {
   public var categorySummaries: [WorkspaceBackupCategorySummary]
 
   public init(
+    manifest: WorkspaceBackupManifest,
     backupPreview: WorkspaceBackupPreview,
     availableCategories: [WorkspaceBackupCategory],
     selectedCategories: Set<WorkspaceBackupCategory>,
     replacementCategories: Set<WorkspaceBackupCategory>,
     categorySummaries: [WorkspaceBackupCategorySummary]
   ) {
+    self.manifest = manifest
     self.backupPreview = backupPreview
     self.availableCategories = availableCategories
     self.selectedCategories = selectedCategories
@@ -341,6 +346,7 @@ public enum WorkspaceBackupError: LocalizedError, Hashable, Sendable {
   case selectedBackupVolumeChanged(String)
   case fileSizeMismatch(String)
   case checksumMismatch(String)
+  case previewChanged
   case invalidWorkbenchSnapshot(String)
   case invalidAttachmentReference(String)
   case attachmentSourceUnavailable(String)
@@ -394,6 +400,8 @@ public enum WorkspaceBackupError: LocalizedError, Hashable, Sendable {
       return CoreL10n.format("备份文件大小与清单不一致：%@", path)
     case .checksumMismatch(let path):
       return CoreL10n.format("备份文件校验失败，内容可能已损坏或被修改：%@", path)
+    case .previewChanged:
+      return CoreL10n.text("备份内容已变化，请重新预览后恢复。")
     case .invalidWorkbenchSnapshot(let detail):
       return CoreL10n.format("工作台快照无效：%@", detail)
     case .invalidAttachmentReference(let detail):

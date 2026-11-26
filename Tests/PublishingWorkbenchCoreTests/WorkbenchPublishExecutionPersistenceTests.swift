@@ -48,7 +48,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: directoryURL),
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport))
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let profile = store.activeProfile
 
     XCTAssertThrowsError(
@@ -65,7 +67,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     let persistence = WorkbenchPersistence(fileURL: url)
     let store = WorkbenchStore(
       persistence: persistence,
-      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)))
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let plan = try makePlan(package: package(), profile: store.activeProfile)
     store.publishingStore.publishSession.executionRecords = [
       PublishExecutionRecord(
@@ -75,7 +79,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     let transport = SequencedRemoteRepositoryTransport(responses: [])
     let reloaded = WorkbenchStore(
       persistence: persistence,
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport))
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.publishExecutionRecords.first?.state, .needsVerification)
     XCTAssertThrowsError(
       try reloaded.publishingStore.beginPublishExecution(
@@ -93,7 +99,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: persistence,
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport))
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(store.saveCurrentStateSynchronously())
     await store.waitForPendingSave()
     XCTAssertFalse(store.hasUnsavedChanges)
@@ -133,7 +141,8 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
       persistence: persistence,
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore)
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.repositoryProvider = .github
     profile.repositoryBaseURL = "https://api.github.com"
@@ -170,7 +179,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     XCTAssertTrue(store.flushPendingChanges())
     await store.waitForPendingSave()
     XCTAssertFalse(store.hasUnsavedChanges)
-    let reloaded = WorkbenchStore(persistence: persistence)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let record = try XCTUnwrap(reloaded.publishExecutionRecords.first)
     XCTAssertEqual(record.id, id)
     XCTAssertEqual(record.state, expectedState)
@@ -185,7 +196,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     let persistence = WorkbenchPersistence(fileURL: url)
     let store = WorkbenchStore(
       persistence: persistence,
-      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)))
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let package = package(content: "# Exact evidence")
     let plan = try makePlan(package: package, profile: store.activeProfile)
     let original = PublishExecutionRecord(
@@ -194,7 +207,9 @@ final class WorkbenchPublishExecutionPersistenceTests: XCTestCase {
     XCTAssertTrue(store.flushPendingChanges())
     let restored = try XCTUnwrap(persistence.loadPrimarySnapshot().publishExecutionRecords.first)
     XCTAssertEqual(restored, original)
-    let reloaded = WorkbenchStore(persistence: persistence)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.publishExecutionRecords.first?.state, .needsVerification)
   }
 }
@@ -243,7 +258,8 @@ final class WorkbenchPublishCompletionRecoveryTests: WorkbenchStoreRemotePublish
     let store = WorkbenchStore(
       persistence: persistence,
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore)
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.repositoryProvider = .github
     profile.repositoryBaseURL = RepositoryProvider.github.defaultBaseURL
@@ -304,7 +320,9 @@ final class WorkbenchPublishCompletionRecoveryTests: WorkbenchStoreRemotePublish
       saved.drafts.first(where: { $0.id == edited.id })?.bodyMarkdown, edited.bodyMarkdown)
     XCTAssertEqual(saved.publishExecutionRecords.first?.state, .needsVerification)
     XCTAssertEqual(saved.releaseRecords.first?.id, result?.releaseRecordID)
-    let reloaded = WorkbenchStore(persistence: persistence)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.draft(for: edited.id)?.bodyMarkdown, edited.bodyMarkdown)
     XCTAssertEqual(reloaded.publishExecutionRecords.first?.state, .needsVerification)
     let requestsAfterRetry = await transport.capturedRequests()

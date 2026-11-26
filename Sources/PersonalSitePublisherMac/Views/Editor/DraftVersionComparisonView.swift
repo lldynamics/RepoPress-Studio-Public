@@ -472,7 +472,7 @@ struct DraftVersionComparisonView: View {
     let isEmpty = trimmed.isEmpty
     return Text(isEmpty ? String(localized: "（空）") : value)
       .font(.workbenchBody)
-      .foregroundStyle(isEmpty ? Color.secondary.opacity(0.6) : color)
+      .foregroundStyle(isEmpty ? WorkbenchTheme.secondaryText : color)
       .italic(isEmpty)
       .textSelection(.enabled)
       .padding(.horizontal, WorkbenchSpacing.icon)
@@ -507,6 +507,7 @@ extension DraftVersionEditableField {
     case .summary: String(localized: "摘要")
     case .cover: String(localized: "封面")
     case .attachments: String(localized: "附件")
+    case .customFrontMatter: String(localized: "Front Matter")
     }
   }
 }

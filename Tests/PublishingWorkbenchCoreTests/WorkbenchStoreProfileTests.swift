@@ -25,7 +25,7 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       store.profiles.first(where: { $0.id == otherSite.id })?.warnsWhenBodyH1DuplicatesTitle)
   }
 
-  func testStartupMigratesLegacyCodexSentinelAndPreservesConfigFields() throws {
+  func testStartupPreservesLegacyAccountSentinelWithoutConversion() throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "CodexSentinelMigration")
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
 
@@ -87,11 +87,13 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: snapshot)
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     let migratedConnection = try XCTUnwrap(store.aiConnectionProfiles.first)
-    XCTAssertEqual(migratedConnection.config.preset, .codexAppServer)
+    XCTAssertEqual(migratedConnection.config.preset, .custom)
+    XCTAssertEqual(migratedConnection.config, malformedConfig)
     XCTAssertEqual(migratedConnection.config.baseURL, malformedConfig.baseURL)
     XCTAssertEqual(migratedConnection.config.model, malformedConfig.model)
     XCTAssertEqual(migratedConnection.config.requiresAPIKey, false)
@@ -101,7 +103,7 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       malformedConfig.capabilityProbeEvidence
     )
     XCTAssertEqual(store.activeProfile.aiProviderConfig, migratedConnection.config)
-    XCTAssertTrue(store.hasUnsavedChanges)
+    XCTAssertFalse(store.hasUnsavedChanges)
     XCTAssertEqual(try Data(contentsOf: persistenceURL), originalPersistence)
 
     let normalizedSnapshot = persistence.snapshot(from: store)
@@ -110,7 +112,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: normalizedSnapshot)
       ),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertFalse(secondStore.hasUnsavedChanges)
   }
@@ -152,7 +155,13 @@ final class WorkbenchStoreProfileTests: XCTestCase {
   }
 
   func testEmptyProfileWithRepositoryStillCreatesLocalPreviewPlan() throws {
-    let store = try TestWorkbenchFactory.makeStore()
+    let planner = LocalSitePreviewService(
+      portAllocator: LocalSitePreviewPortAllocator(
+        isPortAvailable: { _ in true }, dynamicPort: { nil }))
+    let store = WorkbenchStore(
+      persistence: try TestWorkbenchFactory.persistence(), localSitePreviewService: planner,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let rootURL = try temporaryDirectoryURL()
     defer { try? FileManager.default.removeItem(at: rootURL) }
 
@@ -218,7 +227,9 @@ final class WorkbenchStoreProfileTests: XCTestCase {
 
   func testUpdateDraftMarksWorkbenchUnsavedUntilExplicitSave() async throws {
     let persistenceURL = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.ensureEditableDraftSelected())
     store.save()
     await store.waitForPendingSave()
@@ -231,13 +242,18 @@ final class WorkbenchStoreProfileTests: XCTestCase {
 
     store.save()
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
-    XCTAssertTrue(reloaded.drafts.first { $0.id == draft.id }?.bodyMarkdown.contains("abc123") == true)
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    XCTAssertTrue(
+      reloaded.drafts.first { $0.id == draft.id }?.bodyMarkdown.contains("abc123") == true)
   }
 
   func testDeleteDraftByIDRemovesTargetDraftAndPreservesValidSelection() async throws {
     let persistenceURL = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let profile = store.activeProfile
     let first = ArticleDraft(siteProfileID: profile.id, title: "First", slug: "first")
     let second = ArticleDraft(siteProfileID: profile.id, title: "Second", slug: "second")
@@ -256,7 +272,9 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     XCTAssertEqual(store.selectedDraftID, third.id)
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.drafts.map(\.id), [third.id])
   }
 
@@ -266,14 +284,15 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     let deletedProfile = store.createProfile(named: "待删除站点")
     store.createDraft()
     let draft = try XCTUnwrap(store.selectedDraft)
-    let snippet = try XCTUnwrap(MarkdownSnippetLibraryService.savingCustomSnippet(
-      title: "待恢复片段",
-      detail: "",
-      kind: .snippet,
-      markdown: "恢复内容",
-      siteProfileID: deletedProfile.id,
-      in: []
-    ).first)
+    let snippet = try XCTUnwrap(
+      MarkdownSnippetLibraryService.savingCustomSnippet(
+        title: "待恢复片段",
+        detail: "",
+        kind: .snippet,
+        markdown: "恢复内容",
+        siteProfileID: deletedProfile.id,
+        in: []
+      ).first)
     store.saveCustomMarkdownSnippet(snippet)
 
     XCTAssertEqual(store.activeProfileDraftCount, 1)
@@ -291,6 +310,107 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     XCTAssertEqual(store.activeProfileID, deletedProfile.id)
     XCTAssertTrue(store.drafts.contains { $0.id == draft.id })
     XCTAssertTrue(store.customMarkdownSnippets.contains { $0.id == snippet.id })
+    XCTAssertNil(store.recentlyDeletedProfile)
+  }
+
+  func testProfileDeletionImpactMatchesRecordsActuallyRemovedAndRestored() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "ProfileDeletionImpact")
+    let profile = store.createProfile(named: "待检查站点")
+    store.createDraft()
+    let retainedDraft = try XCTUnwrap(store.selectedDraft)
+    XCTAssertTrue(store.createManualVersion(for: retainedDraft.id))
+    let snippet = try XCTUnwrap(
+      MarkdownSnippetLibraryService.savingCustomSnippet(
+        title: "站点片段", detail: "", kind: .snippet, markdown: "内容",
+        siteProfileID: profile.id, in: []
+      ).first)
+    store.saveCustomMarkdownSnippet(snippet)
+
+    store.createDraft()
+    var recycledDraft = try XCTUnwrap(store.selectedDraft)
+    recycledDraft.repositoryPath = "content/posts/profile-preview.md"
+    store.updateDraft(recycledDraft)
+    store.deleteSelectedDraft()
+
+    let impact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    XCTAssertEqual(impact.profileID, profile.id)
+    XCTAssertEqual(impact.profileName, profile.name)
+    XCTAssertEqual(impact.draftCount, 1)
+    XCTAssertEqual(impact.recycledDraftCount, 1)
+    XCTAssertEqual(impact.snippetCount, 1)
+
+    let deletion = try XCTUnwrap(store.deleteActiveProfile(expectedImpact: impact))
+    XCTAssertEqual(impact.draftCount, deletion.drafts.count)
+    XCTAssertEqual(impact.recycledDraftCount, deletion.recycledDrafts.count)
+    XCTAssertEqual(impact.versionCount, deletion.draftVersions.count)
+    XCTAssertEqual(impact.snippetCount, deletion.customMarkdownSnippets.count)
+    XCTAssertEqual(impact.cleanupRequestCount, deletion.draftRepositoryCleanupRequests.count)
+    XCTAssertTrue(store.restoreRecentlyDeletedProfile())
+    XCTAssertTrue(store.drafts.contains { $0.id == retainedDraft.id })
+    XCTAssertTrue(store.recycledDrafts.contains { $0.id == recycledDraft.id })
+    XCTAssertTrue(store.customMarkdownSnippets.contains { $0.id == snippet.id })
+  }
+
+  func testProfileDeletionRejectsChangedContentsEvenWhenDraftCountMatches() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "ProfileDeletionChanged")
+    let profile = store.createProfile(named: "待检查站点")
+    store.createDraft()
+    let original = try XCTUnwrap(store.selectedDraft)
+    let impact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    let replacement = ArticleDraft(siteProfileID: profile.id, title: "替换草稿", slug: "replacement")
+    store.setDrafts([replacement])
+
+    XCTAssertEqual(store.activeProfileDeletionImpact?.draftCount, impact.draftCount)
+    XCTAssertNil(store.deleteActiveProfile(expectedImpact: impact))
+    XCTAssertTrue(store.profiles.contains { $0.id == profile.id })
+    XCTAssertTrue(store.drafts.contains { $0.id == replacement.id })
+    XCTAssertFalse(store.drafts.contains { $0.id == original.id })
+    XCTAssertNil(store.recentlyDeletedProfile)
+  }
+
+  func testProfileDeletionRejectsConfirmationAfterSiteSwitch() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "ProfileDeletionSiteSwitch")
+    let firstID = store.activeProfileID
+    let reviewed = store.createProfile(named: "已审查站点")
+    let impact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    store.selectProfile(firstID)
+
+    XCTAssertNil(store.deleteActiveProfile(expectedImpact: impact))
+    XCTAssertTrue(store.profiles.contains { $0.id == reviewed.id })
+    XCTAssertTrue(store.profiles.contains { $0.id == firstID })
+    XCTAssertNil(store.recentlyDeletedProfile)
+  }
+
+  func testProfileDeletionRejectsChangesToReviewedDraftOrSiteConfiguration() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "ProfileDeletionContentChange")
+    let profile = store.createProfile(named: "待检查站点")
+    store.createDraft()
+    var draft = try XCTUnwrap(store.selectedDraft)
+    let originalImpact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    draft.title = "确认期间修改的标题"
+    store.updateDraft(draft)
+
+    XCTAssertNil(store.deleteActiveProfile(expectedImpact: originalImpact))
+    XCTAssertTrue(store.profiles.contains { $0.id == profile.id })
+    XCTAssertEqual(store.drafts.first { $0.id == draft.id }?.title, draft.title)
+
+    let refreshedImpact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    store.updateActiveProfile { $0.defaultAuthor = "确认期间更新的作者" }
+    XCTAssertNil(store.deleteActiveProfile(expectedImpact: refreshedImpact))
+    XCTAssertTrue(store.profiles.contains { $0.id == profile.id })
+  }
+
+  func testProfileDeletionRechecksAfterFlushingDirtyEditorText() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "ProfileDeletionDirtyBuffer")
+    let profile = store.createProfile(named: "正在编辑的站点")
+    store.createDraft()
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let impact = try XCTUnwrap(store.activeProfileDeletionImpact)
+    _ = store.stageDraftBody("确认期间输入的正文", for: draft.id, baseRevision: 0)
+
+    XCTAssertNil(store.deleteActiveProfile(expectedImpact: impact))
+    XCTAssertTrue(store.profiles.contains { $0.id == profile.id })
+    XCTAssertEqual(store.drafts.first { $0.id == draft.id }?.bodyMarkdown, "确认期间输入的正文")
     XCTAssertNil(store.recentlyDeletedProfile)
   }
 
@@ -433,7 +553,9 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     XCTAssertEqual(firstLedger.summary.failedCount, 0)
     XCTAssertEqual(firstLedger.summary.localPendingCount, 1)
     XCTAssertEqual(firstLedger.deploymentOverview.failedDeploymentCount, 0)
-    XCTAssertEqual(store.activeProfileDeploymentStatusSnapshots.keys.sorted { $0.uuidString < $1.uuidString }, [activeRecord.id])
+    XCTAssertEqual(
+      store.activeProfileDeploymentStatusSnapshots.keys.sorted { $0.uuidString < $1.uuidString },
+      [activeRecord.id])
     XCTAssertEqual(store.deploymentPollingEligibleRecords.map(\.id), [activeRecord.id])
 
     store.selectProfile(secondProfile.id)
@@ -525,26 +647,28 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     store.updateActiveProfile(profile)
-    store.setRepositoryReport(RepositoryScanReport(
-      rootPath: rootURL.path,
-      detectedKind: .zola,
-      expectedKind: .zola,
-      hasGitDirectory: true,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 1,
-      imageFileCount: 0,
-      branchStatus: RepositoryBranchStatus(branchName: "production", upstreamName: "origin/production"),
-      originRemote: RepositoryRemote(
-        remoteURL: "https://gitlab.com/group/site.git",
-        provider: .gitlab,
-        repositoryBaseURL: "https://gitlab.com",
-        owner: "group",
-        name: "site"
-      ),
-      changedFiles: [],
-      preflightIssues: []
-    ))
+    store.setRepositoryReport(
+      RepositoryScanReport(
+        rootPath: rootURL.path,
+        detectedKind: .zola,
+        expectedKind: .zola,
+        hasGitDirectory: true,
+        contentRootExists: true,
+        assetRootExists: true,
+        markdownFileCount: 1,
+        imageFileCount: 0,
+        branchStatus: RepositoryBranchStatus(
+          branchName: "production", upstreamName: "origin/production"),
+        originRemote: RepositoryRemote(
+          remoteURL: "https://gitlab.com/group/site.git",
+          provider: .gitlab,
+          repositoryBaseURL: "https://gitlab.com",
+          owner: "group",
+          name: "site"
+        ),
+        changedFiles: [],
+        preflightIssues: []
+      ))
 
     store.applyDetectedRepositoryRemote()
 
@@ -568,26 +692,28 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     firstProfile.rememberLocalRepositoryRoot(firstRootURL)
     store.updateActiveProfile(firstProfile)
     await store.scanRepositoryAsync()
-    store.setRepositoryReport(RepositoryScanReport(
-      rootPath: firstRootURL.path,
-      detectedKind: .zola,
-      expectedKind: .zola,
-      hasGitDirectory: true,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 1,
-      imageFileCount: 0,
-      branchStatus: RepositoryBranchStatus(branchName: "production", upstreamName: "origin/production"),
-      originRemote: RepositoryRemote(
-        remoteURL: "https://gitlab.com/group/first.git",
-        provider: .gitlab,
-        repositoryBaseURL: "https://gitlab.com",
-        owner: "group",
-        name: "first"
-      ),
-      changedFiles: [],
-      preflightIssues: []
-    ))
+    store.setRepositoryReport(
+      RepositoryScanReport(
+        rootPath: firstRootURL.path,
+        detectedKind: .zola,
+        expectedKind: .zola,
+        hasGitDirectory: true,
+        contentRootExists: true,
+        assetRootExists: true,
+        markdownFileCount: 1,
+        imageFileCount: 0,
+        branchStatus: RepositoryBranchStatus(
+          branchName: "production", upstreamName: "origin/production"),
+        originRemote: RepositoryRemote(
+          remoteURL: "https://gitlab.com/group/first.git",
+          provider: .gitlab,
+          repositoryBaseURL: "https://gitlab.com",
+          owner: "group",
+          name: "first"
+        ),
+        changedFiles: [],
+        preflightIssues: []
+      ))
 
     var secondProfile = store.createProfile(named: "Second")
     secondProfile.rememberLocalRepositoryRoot(secondRootURL)
@@ -598,8 +724,10 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     XCTAssertTrue(store.localRepositoryBranches.isEmpty)
     XCTAssertTrue(store.localRepositoryRecentCommits.isEmpty)
     XCTAssertEqual(store.repositorySyncCommandPlan?.title, "先扫描仓库")
-    XCTAssertTrue(store.repositorySyncCommandPlan?.commands.first?.contains(secondRootURL.path) == true)
-    XCTAssertFalse(store.repositorySyncCommandPlan?.commands.joined().contains(firstRootURL.path) == true)
+    XCTAssertTrue(
+      store.repositorySyncCommandPlan?.commands.first?.contains(secondRootURL.path) == true)
+    XCTAssertFalse(
+      store.repositorySyncCommandPlan?.commands.joined().contains(firstRootURL.path) == true)
     store.applyDetectedRepositoryRemote()
     XCTAssertEqual(store.activeProfile.repositoryProvider, .github)
     XCTAssertTrue(store.activeProfile.repoOwner.isEmpty)
@@ -768,7 +896,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       date: fixedDate(),
       slug: "astro-write",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough for draft-scoped local repository writes."
+      bodyMarkdown:
+        "This body is intentionally long enough for draft-scoped local repository writes."
     )
     store.setDrafts(store.drafts + [draft])
     store.selectProfile(originalProfileID)
@@ -835,7 +964,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       date: fixedDate(),
       slug: "command-ready",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough for command readiness to be driven by the repository state."
+      bodyMarkdown:
+        "This body is intentionally long enough for command readiness to be driven by the repository state."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
@@ -892,7 +1022,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     XCTAssertFalse(store.isLocalRepositoryMutationRunning)
   }
 
-  func testRepositoryBackupPurposeDoesNotBlockCommitReadinessOnMissingStaticSiteRoots() async throws {
+  func testRepositoryBackupPurposeDoesNotBlockCommitReadinessOnMissingStaticSiteRoots() async throws
+  {
     let store = try TestWorkbenchFactory.makeStore()
     let rootURL = try temporaryDirectoryURL()
     defer {
@@ -901,7 +1032,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     try git(["init", "-b", "main"], rootURL: rootURL)
     try git(["config", "user.email", "tests@example.com"], rootURL: rootURL)
     try git(["config", "user.name", "Tests"], rootURL: rootURL)
-    try "initial\n".write(to: rootURL.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    try "initial\n".write(
+      to: rootURL.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
     try git(["add", "README.md"], rootURL: rootURL)
     try git(["commit", "-m", "Initial"], rootURL: rootURL)
 
@@ -917,21 +1049,24 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       date: Date(timeIntervalSince1970: 1_700_000_000),
       slug: "backup-commit",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough so readiness is driven by profile purpose and static site roots."
+      bodyMarkdown:
+        "This body is intentionally long enough so readiness is driven by profile purpose and static site roots."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
     await store.scanRepositoryAsync()
 
     XCTAssertEqual(store.localPublishReadiness?.commitReadiness, .blocked)
-    XCTAssertTrue(store.localPublishReadiness?.commitBlockingIssues.contains { $0.title == "内容目录不存在" } == true)
+    XCTAssertTrue(
+      store.localPublishReadiness?.commitBlockingIssues.contains { $0.title == "内容目录不存在" } == true)
 
     profile.purpose = .repositoryBackup
     store.updateActiveProfile(profile)
     await store.scanRepositoryAsync()
 
     XCTAssertEqual(store.localPublishReadiness?.commitReadiness, .ready)
-    XCTAssertFalse(store.localPublishReadiness?.commitBlockingIssues.contains { $0.title == "内容目录不存在" } == true)
+    XCTAssertFalse(
+      store.localPublishReadiness?.commitBlockingIssues.contains { $0.title == "内容目录不存在" } == true)
   }
 
   func testWritingPackageBlocksPreflightErrorsBeforeRepositoryWrite() async throws {
@@ -950,7 +1085,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     draft.title = "Optional title"
     draft.slug = ""
     draft.draft = false
-    draft.bodyMarkdown = "This body is intentionally long enough so the blocking write test is driven by the title error."
+    draft.bodyMarkdown =
+      "This body is intentionally long enough so the blocking write test is driven by the title error."
     store.updateDraft(draft)
     store.refreshPublishPreview(for: draft)
 
@@ -1014,10 +1150,10 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       slug: "missing-image-source",
       draft: false,
       bodyMarkdown: """
-      This body is intentionally long enough so the local publish write test is driven by the missing image source.
+        This body is intentionally long enough so the local publish write test is driven by the missing image source.
 
-      ![Missing cover](/images/2026/missing-cover.jpg)
-      """,
+        ![Missing cover](/images/2026/missing-cover.jpg)
+        """,
       attachments: [attachment]
     )
     store.setDrafts([draft])
@@ -1065,34 +1201,38 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       title: "Remote Same Path",
       slug: "remote-same-path",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough so remote same-path readiness is driven by upstream changes."
+      bodyMarkdown:
+        "This body is intentionally long enough so remote same-path readiness is driven by upstream changes."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
-    store.setRepositoryReport(RepositoryScanReport(
-      rootPath: rootURL.path,
-      detectedKind: profile.siteKind,
-      expectedKind: profile.siteKind,
-      hasGitDirectory: true,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      changedFiles: [],
-      remoteChangedFiles: [
-        RepositoryChangedFile(status: "M", path: "content/posts/remote-same-path.md", kind: .modified)
-      ],
-      preflightIssues: []
-    ))
+    store.setRepositoryReport(
+      RepositoryScanReport(
+        rootPath: rootURL.path,
+        detectedKind: profile.siteKind,
+        expectedKind: profile.siteKind,
+        hasGitDirectory: true,
+        contentRootExists: true,
+        assetRootExists: true,
+        markdownFileCount: 0,
+        imageFileCount: 0,
+        changedFiles: [],
+        remoteChangedFiles: [
+          RepositoryChangedFile(
+            status: "M", path: "content/posts/remote-same-path.md", kind: .modified)
+        ],
+        preflightIssues: []
+      ))
 
     store.refreshPublishPreview(for: draft)
 
     XCTAssertEqual(store.localPublishReadiness?.writeReadiness, .needsReview)
     XCTAssertEqual(store.localPublishReadiness?.commitReadiness, .needsReview)
-    XCTAssertTrue(store.localPublishReadiness?.warningIssues.contains { issue in
-      issue.title == "远端同路径变更"
-        && issue.message.contains("content/posts/remote-same-path.md")
-    } == true)
+    XCTAssertTrue(
+      store.localPublishReadiness?.warningIssues.contains { issue in
+        issue.title == "远端同路径变更"
+          && issue.message.contains("content/posts/remote-same-path.md")
+      } == true)
   }
 
   func testRemoteRepositoryAccessChecksAreIsolatedByProfileID() throws {
@@ -1222,7 +1362,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
         fileURL: stateRootURL.appendingPathComponent("workbench.json")
       ),
       localSitePreviewService: planner,
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.siteKind = .zola
@@ -1292,7 +1433,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
         fileURL: stateRootURL.appendingPathComponent("workbench.json")
       ),
       localSitePreviewService: planner,
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.siteKind = .zola
@@ -1345,7 +1487,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
         fileURL: stateRootURL.appendingPathComponent("workbench.json")
       ),
       localSitePreviewService: planner,
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.siteKind = .astro
@@ -1388,7 +1531,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: stateRootURL.appendingPathComponent("workbench.json")
       ),
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     defer { store.stopLocalSitePreviewImmediately() }
     store.updateActiveProfile { profile in
@@ -1451,7 +1595,8 @@ final class WorkbenchStoreProfileTests: XCTestCase {
     executablePath: String,
     arguments: [String]
   ) throws -> LocalSitePreviewPlan {
-    let command = "\(URL(fileURLWithPath: executablePath).lastPathComponent) "
+    let command =
+      "\(URL(fileURLWithPath: executablePath).lastPathComponent) "
       + arguments.joined(separator: " ")
     let identity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
       profileID: profileID,
@@ -1717,7 +1862,8 @@ final class SiteOperationConfirmationTests: WorkbenchStoreRemotePublishingTestCa
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile {
       $0.repositoryProvider = .github

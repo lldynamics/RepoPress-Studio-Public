@@ -114,7 +114,9 @@ public struct PublicRiskScanner: Sendable {
       ScannedField(key: "body", displayName: CoreL10n.text("正文"), value: draft.bodyMarkdown),
       ScannedField(
         key: "frontMatter", displayName: "Front Matter",
-        value: draft.importedFrontMatter?.rawBlock ?? ""),
+        value: draft.importedFrontMatter?.rawBlock
+          ?? (draft.customFrontMatterPresetFields ?? [:]).sorted { $0.key < $1.key }
+          .map { $0.key + ": " + $0.value }.joined(separator: "\n")),
       ScannedField(key: "attachments", displayName: CoreL10n.text("图片元数据"), value: attachmentText),
     ]
   }

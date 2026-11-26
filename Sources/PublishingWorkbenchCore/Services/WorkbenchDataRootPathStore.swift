@@ -116,9 +116,10 @@ public final class WorkbenchDataRootPathStore: @unchecked Sendable {
     self.defaults = defaults
     self.storageKey = storageKey
     self.legacyStorageKey = legacyStorageKey
-    self.probeRoot = probe ?? { rootURL in
-      WorkbenchDataRootInspector().probe(at: rootURL)
-    }
+    self.probeRoot =
+      probe ?? { rootURL in
+        WorkbenchDataRootInspector().probe(at: rootURL)
+      }
   }
 
   @discardableResult

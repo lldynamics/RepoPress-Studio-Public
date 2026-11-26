@@ -1,5 +1,5 @@
 import AppKit
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 
 enum ClipboardWriter {
   @discardableResult

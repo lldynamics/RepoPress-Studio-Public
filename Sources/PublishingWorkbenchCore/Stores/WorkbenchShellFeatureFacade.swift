@@ -47,8 +47,6 @@ public final class WorkbenchShellFeatureFacade: ObservableObject {
     store.isInspectorPresented
   }
 
-
-
   public var persistenceRecoveryMessage: String? {
     store.persistenceRecoveryMessage
   }

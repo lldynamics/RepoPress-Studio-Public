@@ -66,7 +66,10 @@ final class SettingsNavigationSessionTests: XCTestCase {
     _ = session.selectDestination(.token(.repository), healthDestination: nil)
     let navigationRequestID = session.navigationRequestID
     let healthNavigationRequestID = session.healthNavigationRequestID
-    let detailScrollRequestID = try XCTUnwrap(session.detailScrollRequest?.id)
+    let scrollRequest = try XCTUnwrap(session.detailScrollRequest)
+    let detailScrollRequestID = scrollRequest.id
+    XCTAssertTrue(session.beginDetailScroll(scrollRequest))
+    XCTAssertTrue(session.completeDetailScroll(scrollRequest))
 
     XCTAssertTrue(session.synchronizeManuallyScrolledSubsection(.tokenDeployment))
     XCTAssertEqual(session.selectedRoute, .subsection(.tokenDeployment))
@@ -83,5 +86,62 @@ final class SettingsNavigationSessionTests: XCTestCase {
     XCTAssertFalse(session.synchronizeManuallyScrolledSubsection(.aiAdvanced))
     XCTAssertEqual(session.selectedRoute, .tab(.token))
     XCTAssertEqual(session.detailScrollRequest?.subsection, .tokenRepository)
+  }
+
+  func testClickingTypographyKeepsItsSelectionThroughOldBottomAndAnimationObservations() throws {
+    var session = SettingsNavigationSession(selectedRoute: .subsection(.appearanceDefaults))
+    let previousRequest = try XCTUnwrap(session.detailScrollRequest)
+    XCTAssertTrue(session.beginDetailScroll(previousRequest))
+    XCTAssertTrue(session.completeDetailScroll(previousRequest))
+
+    _ = session.selectSidebarRoute(.subsection(.editorTypography))
+    let typographyRequest = try XCTUnwrap(session.detailScrollRequest)
+    XCTAssertFalse(session.synchronizeManuallyScrolledSubsection(.appearanceDefaults))
+    XCTAssertTrue(session.beginDetailScroll(typographyRequest))
+    XCTAssertFalse(session.needsDetailScroll)
+    XCTAssertFalse(session.beginDetailScroll(typographyRequest))
+    XCTAssertFalse(session.synchronizeManuallyScrolledSubsection(.editorPreview))
+    XCTAssertEqual(session.selectedRoute, .subsection(.editorTypography))
+
+    XCTAssertTrue(session.completeDetailScroll(typographyRequest))
+    XCTAssertFalse(session.synchronizeManuallyScrolledSubsection(.editorTypography))
+    XCTAssertTrue(session.synchronizeManuallyScrolledSubsection(.editorAssistance))
+    XCTAssertEqual(session.selectedRoute, .subsection(.editorAssistance))
+    XCTAssertEqual(session.detailScrollRequest, typographyRequest)
+    XCTAssertFalse(session.needsDetailScroll)
+  }
+
+  func testNewPageInvalidatesAnOldScrollCompletionAndWaitsForItsOwnLayout() throws {
+    var session = SettingsNavigationSession(selectedRoute: .subsection(.editorTypography))
+    let oldRequest = try XCTUnwrap(session.detailScrollRequest)
+    XCTAssertTrue(session.beginDetailScroll(oldRequest))
+
+    let selection = session.selectSidebarRoute(.tab(.token))
+    XCTAssertTrue(selection.clearsSubsectionAnchors)
+    XCTAssertNil(session.applyingDetailScrollRequestID)
+    XCTAssertNil(session.appliedDetailScrollRequestID)
+    XCTAssertFalse(session.completeDetailScroll(oldRequest))
+    XCTAssertFalse(session.synchronizeManuallyScrolledSubsection(.tokenDeployment))
+
+    let newRequest = try XCTUnwrap(session.detailScrollRequest)
+    XCTAssertTrue(session.beginDetailScroll(newRequest))
+    XCTAssertTrue(session.completeDetailScroll(newRequest))
+    XCTAssertTrue(session.synchronizeManuallyScrolledSubsection(.tokenDeployment))
+    XCTAssertEqual(session.selectedRoute, .subsection(.tokenDeployment))
+    XCTAssertEqual(session.detailScrollRequest, newRequest)
+  }
+
+  func testScrollRequestProgressBelongsToOneWindowSession() throws {
+    var first = SettingsNavigationSession(selectedRoute: .subsection(.editorTypography))
+    var second = SettingsNavigationSession(selectedRoute: .subsection(.editorTypography))
+    let firstRequest = try XCTUnwrap(first.detailScrollRequest)
+    XCTAssertTrue(first.beginDetailScroll(firstRequest))
+    XCTAssertTrue(first.completeDetailScroll(firstRequest))
+
+    XCTAssertFalse(second.completeDetailScroll(firstRequest))
+    XCTAssertFalse(second.synchronizeManuallyScrolledSubsection(.appearanceDefaults))
+    XCTAssertTrue(second.needsDetailScroll)
+    XCTAssertTrue(first.synchronizeManuallyScrolledSubsection(.appearanceDefaults))
+    XCTAssertEqual(second.selectedRoute, .subsection(.editorTypography))
   }
 }

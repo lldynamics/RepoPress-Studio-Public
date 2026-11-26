@@ -2,14 +2,72 @@ import CryptoKit
 import Foundation
 
 extension LocalPublishPreviewService {
+  public func write(package: PublishPackage, profile: SiteProfile) throws -> [String] {
+    guard let rootURL = profile.localRepositoryRootURL else {
+      throw LocalPublishPreviewError.missingRepositoryRoot
+    }
+    return try writeWithEvidence(package: package, rootURL: rootURL, profile: profile).writtenPaths
+  }
+
+  public func write(preview: LocalPublishPreview, profile: SiteProfile) throws -> [String] {
+    guard let rootURL = profile.localRepositoryRootURL else {
+      throw LocalPublishPreviewError.missingRepositoryRoot
+    }
+    return try writeWithEvidence(
+      package: preview.package, rootURL: rootURL, preview: preview, profile: profile
+    ).writtenPaths
+  }
+
+  public func writeAsync(package: PublishPackage, profile: SiteProfile) async throws -> [String] {
+    try await Task.detached(priority: .userInitiated) {
+      try write(package: package, profile: profile)
+    }.value
+  }
+
+  public func writeAsync(preview: LocalPublishPreview, profile: SiteProfile) async throws
+    -> [String]
+  {
+    try await Task.detached(priority: .userInitiated) {
+      try write(preview: preview, profile: profile)
+    }.value
+  }
+
+  func write(package: PublishPackage, rootURL: URL) throws -> [String] {
+    try writeWithEvidence(package: package, rootURL: rootURL).writtenPaths
+  }
+
+  func write(preview: LocalPublishPreview, rootURL: URL) throws -> [String] {
+    try writeWithEvidence(package: preview.package, rootURL: rootURL, preview: preview).writtenPaths
+  }
+
   func writeWithEvidence(
     package: PublishPackage,
     rootURL: URL,
     preview: LocalPublishPreview? = nil,
+    profile: SiteProfile? = nil,
     beforeDestinationIsolation: ((URL) throws -> Void)? = nil,
     afterDestinationIsolation: ((URL) throws -> Void)? = nil
   ) throws -> LocalPublishWriteResult {
-    try recoverInterruptedTransaction(at: rootURL)
+    try withRepositoryWriteLock(at: rootURL, profile: profile) {
+      try recoverInterruptedTransactionWhileLocked(at: rootURL)
+      return try writeAfterRecoveryWhileLocked(
+        package: package, rootURL: rootURL, preview: preview,
+        beforeDestinationIsolation: beforeDestinationIsolation,
+        afterDestinationIsolation: afterDestinationIsolation
+      )
+    }
+  }
+
+  /// The caller holds the repository write lock and has already recovered the
+  /// previous transaction, before capturing any new autosave baseline.
+  func writeAfterRecoveryWhileLocked(
+    package: PublishPackage,
+    rootURL: URL,
+    preview: LocalPublishPreview?,
+    preservingUnchangedImages: Bool = false,
+    beforeDestinationIsolation: ((URL) throws -> Void)? = nil,
+    afterDestinationIsolation: ((URL) throws -> Void)? = nil
+  ) throws -> LocalPublishWriteResult {
     let previewBaseStates: [String: LocalPublishFileState]?
     let previewSourceStates: [String: LocalPublishSourceFileState]?
     if let preview {
@@ -20,7 +78,7 @@ extension LocalPublishPreviewService {
       previewSourceStates = nil
     }
     var seenDestinationPaths = Set<String>()
-    let preparedWrites = try package.files.map { file -> PreparedLocalPublishWrite in
+    let allPreparedWrites = try package.files.map { file -> PreparedLocalPublishWrite in
       guard !isGitControlPath(file.repositoryPath) else {
         throw LocalPublishPreviewError.unsafePath(file.repositoryPath)
       }
@@ -73,12 +131,46 @@ extension LocalPublishPreviewService {
       )
     }
 
-    for prepared in preparedWrites {
+    for prepared in allPreparedWrites {
       try validatePreviewBaseline(
         for: prepared.file,
         destinationURL: prepared.destinationURL,
         expectedBaseStates: previewBaseStates
       )
+    }
+
+    // Live autosave reuses identical managed images without replacing their
+    // inode or making a full rollback copy on every body edit. Preserve their
+    // preview evidence and recheck it while the Markdown transaction applies.
+    // Explicit publish keeps its existing behavior unless this is opted into.
+    let preservedImages = allPreparedWrites.filter { prepared in
+      guard preservingUnchangedImages, prepared.file.kind == .image,
+        prepared.file.operation == .upsert,
+        let sourceState = prepared.expectedSourceState,
+        let baseline = previewBaseStates?[prepared.file.repositoryPath.normalizedRelativePath()]
+      else { return false }
+      return baseline == .fileDigest(sourceState.sha256)
+    }
+    let preservedPaths = Set(
+      preservedImages.map { $0.file.repositoryPath.normalizedRelativePath() })
+    let preparedWrites = allPreparedWrites.filter {
+      !preservedPaths.contains($0.file.repositoryPath.normalizedRelativePath())
+    }
+    func validatePreservedImages() throws {
+      for prepared in preservedImages {
+        try validatePreviewBaseline(
+          for: prepared.file, destinationURL: prepared.destinationURL,
+          expectedBaseStates: previewBaseStates)
+        if let sourceURL = prepared.sourceURL {
+          guard
+            try localPublishSourceFileState(
+              at: sourceURL, repositoryPath: prepared.file.repositoryPath)
+              == prepared.expectedSourceState
+          else {
+            throw LocalPublishPreviewError.sourcePreviewOutdated(prepared.file.repositoryPath)
+          }
+        }
+      }
     }
 
     // Keep the rollback payload beside the journal in the repository. A
@@ -92,11 +184,10 @@ extension LocalPublishPreviewService {
     try fileManager.createDirectory(at: rollbackDirectory, withIntermediateDirectories: true)
 
     var writtenPaths: [String] = []
-    var rollbackEntries: [LocalPublishRollbackEntry] = []
     var transactionEntries: [LocalPublishTransactionEntry] = []
     var appliedStates: [LocalPublishFileState] = []
     let transactionURL = localPublishTransactionURL(for: rootURL)
-    var transactionCommitted = false
+    var transactionStarted = false
     do {
       // Prepare every backup before the first destination is changed, then
       // persist the journal. A process stop at any later point can restore all
@@ -119,14 +210,6 @@ extension LocalPublishPreviewService {
         } else {
           backupURL = nil
         }
-        rollbackEntries.append(
-          LocalPublishRollbackEntry(
-            destinationURL: destinationURL,
-            backupURL: backupURL,
-            appliedState: nil,
-            didMutateDestination: false
-          )
-        )
         let originalState: LocalPublishFileState
         if let backupURL {
           originalState = try localPublishFileState(at: backupURL, fileManager: fileManager)
@@ -159,6 +242,7 @@ extension LocalPublishPreviewService {
         ),
         at: transactionURL
       )
+      transactionStarted = true
 
       for (index, prepared) in preparedWrites.enumerated() {
         let destinationURL =
@@ -187,13 +271,11 @@ extension LocalPublishPreviewService {
           beforeDestinationIsolation: beforeDestinationIsolation,
           afterDestinationIsolation: afterDestinationIsolation
         )
-        rollbackEntries[index].didMutateDestination = true
-
         let appliedState = try localPublishFileState(at: destinationURL, fileManager: fileManager)
-        rollbackEntries[index].appliedState = appliedState
         appliedStates.append(appliedState)
         writtenPaths.append(prepared.file.repositoryPath)
       }
+      try validatePreservedImages()
       try persistLocalPublishTransaction(
         LocalPublishTransaction(
           phase: .committed,
@@ -202,19 +284,17 @@ extension LocalPublishPreviewService {
         ),
         at: transactionURL
       )
-      transactionCommitted = true
-      try fileManager.removeItem(at: transactionURL)
     } catch {
-      if transactionCommitted {
-        throw LocalPublishPreviewError.recoveryFailed(
-          "本地文件已写入，但事务日志清理失败：\(error.localizedDescription)。日志保留在 \(transactionURL.path)"
-        )
-      }
       do {
-        if fileManager.fileExists(atPath: transactionURL.path) {
-          try recoverInterruptedTransaction(at: rootURL)
+        if fileManager.fileExists(atPath: transactionURL.path) || isSymbolicLink(transactionURL) {
+          try recoverInterruptedTransactionWhileLocked(at: rootURL)
+        } else if transactionStarted {
+          // The journal vanished after applying began. Keep the original
+          // backups for review instead of guessing which paths are ours.
+          throw LocalPublishPreviewError.recoveryFailed(
+            "事务日志缺失，回滚目录已保留：\(rollbackDirectory.path)")
         } else {
-          try rollbackLocalPublishWrites(rollbackEntries)
+          try removeRollbackDirectoryIfPresent(rollbackDirectory)
         }
       } catch let rollbackError {
         throw LocalPublishPreviewError.rollbackFailed(
@@ -222,35 +302,13 @@ extension LocalPublishPreviewService {
           rollback: rollbackError.localizedDescription
         )
       }
-      do {
-        if fileManager.fileExists(atPath: transactionURL.path) {
-          try fileManager.removeItem(at: transactionURL)
-        }
-      } catch let cleanupError {
-        throw LocalPublishPreviewError.rollbackFailed(
-          original: error.localizedDescription,
-          rollback: "文件已回滚，但事务日志清理失败：\(cleanupError.localizedDescription)"
-        )
-      }
-      do {
-        if fileManager.fileExists(atPath: rollbackDirectory.path) {
-          try fileManager.removeItem(at: rollbackDirectory)
-        }
-      } catch let cleanupError {
-        throw LocalPublishPreviewError.rollbackFailed(
-          original: error.localizedDescription,
-          rollback: "文件已回滚，但回滚目录清理失败：\(cleanupError.localizedDescription)"
-        )
-      }
       throw error
     }
     do {
-      if fileManager.fileExists(atPath: rollbackDirectory.path) {
-        try fileManager.removeItem(at: rollbackDirectory)
-      }
+      try cleanUpFinishedTransaction(at: transactionURL, rollbackDirectory: rollbackDirectory)
     } catch let cleanupError {
       throw LocalPublishPreviewError.recoveryFailed(
-        "本地文件已写入，但回滚目录清理失败：\(cleanupError.localizedDescription)。目录保留在 \(rollbackDirectory.path)"
+        "本地文件已写入，但事务清理失败：\(cleanupError.localizedDescription)。日志保留在 \(transactionURL.path)"
       )
     }
     return LocalPublishWriteResult(

@@ -4,22 +4,6 @@ import PublishingDomainContracts
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 
-enum KnowledgeArticleInsertionStyle: String {
-  case blockquote
-  case footnote
-}
-
-/// A write target captured before RSS/knowledge work suspends. It prevents an
-/// asynchronous import from following a later editor selection into a
-/// different article.
-struct RSSDraftInsertionTarget {
-  let draftID: UUID
-  let siteProfileID: UUID
-  let bodyMarkdown: String
-  let bodyRevision: UInt64
-  let selectionRange: NSRange?
-}
-
 @MainActor
 enum KnowledgeArticleInsertionService {
   static let knowledgeMarkdownPasteboardType = NSPasteboard.PasteboardType(
@@ -96,7 +80,7 @@ enum KnowledgeArticleInsertionService {
       altText: document.title,
       imagePath: attachment.relativePublishPath
     )
-    let plan = insertionPlan(
+    let plan = KnowledgeArticleInsertionPlan.make(
       fragment: markdown,
       body: currentDraft.bodyMarkdown,
       range: store.activeEditorSelectionRange(for: currentDraft)
@@ -197,11 +181,13 @@ enum KnowledgeArticleInsertionService {
     style: KnowledgeArticleInsertionStyle = .blockquote,
     into store: WorkbenchStore
   ) -> Bool {
-    guard let citation = makeCitation(
-      document: document,
-      selectedResult: selectedResult,
-      fallbackText: fallbackText
-    ) else {
+    guard
+      let citation = makeCitation(
+        document: document,
+        selectedResult: selectedResult,
+        fallbackText: fallbackText
+      )
+    else {
       store.setPublishActionMessage(
         String(localized: "当前资料没有可插入的引用片段。"),
         status: .warning
@@ -210,7 +196,8 @@ enum KnowledgeArticleInsertionService {
     }
 
     let fragment = markdownFragment(for: citation, style: style)
-    let postProcess: ((String) -> String)? = style == .footnote
+    let postProcess: ((String) -> String)? =
+      style == .footnote
       ? { body in
         KnowledgeCitationMarkdownService.appendingCitations(
           to: body,
@@ -284,7 +271,8 @@ enum KnowledgeArticleInsertionService {
       excerpt: excerpt,
       sourceURL: citation?.sourceURL ?? article.link
     )
-    let postProcess: ((String) -> String)? = appendingFootnote
+    let postProcess: ((String) -> String)? =
+      appendingFootnote
       ? { body in
         RSSArticleWorkflow.appendingFootnote(
           to: body,
@@ -345,7 +333,8 @@ enum KnowledgeArticleInsertionService {
     highlight: RSSArticleHighlight?,
     style: KnowledgeArticleInsertionStyle,
     targeting target: RSSDraftInsertionTarget,
-    into store: WorkbenchStore
+    into store: WorkbenchStore,
+    returnsToWriting: Bool = true
   ) -> Bool {
     let fragment = RSSArticleWorkflow.insertionMarkdown(
       article: article,
@@ -360,7 +349,8 @@ enum KnowledgeArticleInsertionService {
       return false
     }
 
-    let postProcess: ((String) -> String)? = style == .footnote
+    let postProcess: ((String) -> String)? =
+      style == .footnote
       ? { body in
         RSSArticleWorkflow.appendingFootnote(
           to: body,
@@ -376,6 +366,7 @@ enum KnowledgeArticleInsertionService {
         : String(localized: "已插入 RSS 引用块。"),
       targeting: target,
       into: store,
+      returnsToWriting: returnsToWriting,
       postProcess: postProcess
     )
   }
@@ -391,7 +382,8 @@ enum KnowledgeArticleInsertionService {
       selectedResult: selectedResult,
       fallbackText: fallbackText
     )
-    let markdown = citation.map { markdownFragment(for: $0, style: style) }
+    let markdown =
+      citation.map { markdownFragment(for: $0, style: style) }
       ?? fallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
     let provider = NSItemProvider()
     provider.registerDataRepresentation(
@@ -423,7 +415,8 @@ enum KnowledgeArticleInsertionService {
       highlight: highlight,
       style: style
     )
-    let markdown = style == .footnote
+    let markdown =
+      style == .footnote
       ? RSSArticleWorkflow.appendingFootnote(
         to: fragment,
         article: article,
@@ -454,11 +447,13 @@ enum KnowledgeArticleInsertionService {
     fallbackText: String,
     style: KnowledgeArticleInsertionStyle = .blockquote
   ) -> String? {
-    guard let citation = makeCitation(
-      document: document,
-      selectedResult: selectedResult,
-      fallbackText: fallbackText
-    ) else {
+    guard
+      let citation = makeCitation(
+        document: document,
+        selectedResult: selectedResult,
+        fallbackText: fallbackText
+      )
+    else {
       return nil
     }
     return markdownFragment(for: citation, style: style)
@@ -475,7 +470,8 @@ enum KnowledgeArticleInsertionService {
     guard !excerpt.isEmpty else { return nil }
 
     let excerptForMarkdown = String(excerpt.prefix(1_200))
-    let locator = result?.chunk.locator?.nilIfEmpty
+    let locator =
+      result?.chunk.locator?.nilIfEmpty
       ?? result?.chunk.headingPath?.nilIfEmpty
       ?? "资料正文"
     let documentIDPrefix = String(document.id.uuidString.prefix(8))
@@ -503,9 +499,10 @@ enum KnowledgeArticleInsertionService {
         .split(separator: "\n", omittingEmptySubsequences: false)
         .map { "> \($0)" }
         .joined(separator: "\n")
-      let source = citation.sourceURL.map {
-        "[\(citation.title)](\($0.absoluteString))"
-      } ?? citation.title
+      let source =
+        citation.sourceURL.map {
+          "[\(citation.title)](\($0.absoluteString))"
+        } ?? citation.title
       return "\(quote)\n>\n> — \(source)，\(citation.locator ?? "资料正文")"
     case .footnote:
       return KnowledgeCitationMarkdownService.footnoteReference(for: citation)
@@ -530,11 +527,12 @@ enum KnowledgeArticleInsertionService {
   }
 
   @discardableResult
-  private static func insert(
+  static func insert(
     _ fragment: String,
     message: String,
     targeting target: RSSDraftInsertionTarget,
     into store: WorkbenchStore,
+    returnsToWriting: Bool = true,
     postProcess: ((String) -> String)? = nil
   ) -> Bool {
     guard let draft = store.drafts.first(where: { $0.id == target.draftID }) else {
@@ -555,17 +553,19 @@ enum KnowledgeArticleInsertionService {
       return false
     }
 
-    let plan = insertionPlan(
+    let plan = KnowledgeArticleInsertionPlan.make(
       fragment: fragment,
       body: target.bodyMarkdown,
       range: target.selectionRange
     )
     let updatedBody = postProcess?(plan.updatedBody) ?? plan.updatedBody
-    guard let staged = store.replaceDraftBody(
-      updatedBody,
-      for: target.draftID,
-      expectedRevision: target.bodyRevision
-    ), staged.wasAccepted else {
+    guard
+      let staged = store.replaceDraftBody(
+        updatedBody,
+        for: target.draftID,
+        expectedRevision: target.bodyRevision
+      ), staged.wasAccepted
+    else {
       store.setPublishActionMessage(
         String(localized: "原文章在插入前已被其他窗口修改，未写入引用；请重新尝试。"),
         status: .warning
@@ -576,7 +576,7 @@ enum KnowledgeArticleInsertionService {
     store.save()
     // A reader operation must never pull a different active editor or another
     // window back to its original target after the user has navigated away.
-    if store.selectedDraftID == target.draftID {
+    if returnsToWriting && store.selectedDraftID == target.draftID {
       store.selectSection(.writing)
       store.requestEditorFocus(
         draftID: target.draftID,
@@ -592,13 +592,19 @@ enum KnowledgeArticleInsertionService {
   }
 
   static func captureRSSDraftInsertionTarget(
-    in store: WorkbenchStore
+    in store: WorkbenchStore,
+    draftID: UUID? = nil
   ) -> RSSDraftInsertionTarget? {
-    guard let selectedDraft = store.selectedDraft ?? store.ensureEditableDraftSelected() else {
+    let selection =
+      draftID.map { store.draft(for: $0) }
+      ?? (store.selectedDraft ?? store.ensureEditableDraftSelected())
+    guard let selectedDraft = selection else {
       store.setPublishActionMessage(String(localized: "请先创建或选择一篇当前文章。"), status: .warning)
       return nil
     }
-    let editorSelection = store.activeEditorSelection
+    // Explicit reader targets append: a shared editor range may belong to
+    // another window, including another editor for this very same draft.
+    let editorSelection = draftID == nil ? store.activeEditorSelection : nil
     store.flushDraftBodyEditorBuffer(for: selectedDraft.id)
     guard let draft = store.drafts.first(where: { $0.id == selectedDraft.id }) else {
       store.setPublishActionMessage(String(localized: "当前文章已变化，请重新选择后再插入。"), status: .warning)
@@ -625,37 +631,6 @@ enum KnowledgeArticleInsertionService {
       bodyMarkdown: buffer.bodyMarkdown,
       bodyRevision: buffer.revision,
       selectionRange: insertionRange
-    )
-  }
-
-  private static func insertionPlan(
-    fragment: String,
-    body: String,
-    range requestedRange: NSRange?
-  ) -> (updatedBody: String, cursorLocation: Int) {
-    let bodyNSString = body as NSString
-    let range: NSRange
-    if let requestedRange, requestedRange.location != NSNotFound {
-      let location = min(max(0, requestedRange.location), bodyNSString.length)
-      let length = min(max(0, requestedRange.length), bodyNSString.length - location)
-      range = NSRange(location: location, length: length)
-    } else {
-      range = NSRange(location: bodyNSString.length, length: 0)
-    }
-    let before = bodyNSString.substring(with: NSRange(location: 0, length: range.location))
-    let afterStart = range.location + range.length
-    let after = bodyNSString.substring(
-      with: NSRange(location: afterStart, length: bodyNSString.length - afterStart)
-    )
-    let leadingSeparator = before.isEmpty || before.hasSuffix("\n") ? "" : "\n\n"
-    let trailingSeparator = after.isEmpty || after.hasPrefix("\n") ? "" : "\n\n"
-    let normalizedFragment = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
-    let replacement = leadingSeparator + normalizedFragment + trailingSeparator
-    return (
-      bodyNSString.replacingCharacters(in: range, with: replacement),
-      range.location
-        + (leadingSeparator as NSString).length
-        + (normalizedFragment as NSString).length
     )
   }
 

@@ -1,4 +1,8 @@
+import Foundation
+import PublishingGitCore
+import PublishingSyncCore
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -237,6 +241,7 @@ final class LocalRepositoryServiceTests: XCTestCase {
       ("content", "content/posts/{year}/{slug}.md"),
       ("src/content/blog", "src/content/blog/{slug}.mdx"),
       (".", "notes/{slug}.md"),
+      ("文章", "文章/随笔😀/{slug}.md"),
     ]
     for rule in validRules {
       XCTAssertTrue(
@@ -265,6 +270,25 @@ final class LocalRepositoryServiceTests: XCTestCase {
           markdownPathPattern: rule.pattern
         ),
         "Expected invalid rule: \(rule)"
+      )
+    }
+  }
+
+  func testRepositoryPublishingRulesRejectEmbeddedUnicodeControlCharacters() {
+    let controls = ["\0", "\t", "\n", "\r", "\u{007F}", "\u{0085}", "\u{200B}", "\u{202E}"]
+    for control in controls {
+      let controlledRoot = "con\(control)tent"
+      XCTAssertFalse(
+        RepositoryPublishingRuleValidation.isValid(
+          contentRoot: controlledRoot, markdownPathPattern: controlledRoot + "/{slug}.md"
+        ),
+        "Control in root: \(String(reflecting: control))"
+      )
+      XCTAssertFalse(
+        RepositoryPublishingRuleValidation.isValid(
+          contentRoot: "content", markdownPathPattern: "content/post\(control)-{slug}.md"
+        ),
+        "Control in pattern: \(String(reflecting: control))"
       )
     }
   }
@@ -725,6 +749,7 @@ final class LocalRepositoryServiceTests: XCTestCase {
     try git(["push", "origin", "main"], rootURL: contributorURL)
 
     var profile = SiteProfile.defaultProfile
+    profile.repositoryBaseURL = remoteURL.absoluteString
     profile.rememberLocalRepositoryRoot(localURL)
     profile.contentRoot = "content"
     let service = LocalRepositoryService()
@@ -787,7 +812,7 @@ final class LocalRepositoryServiceTests: XCTestCase {
       ["rev-parse", "\(remoteCommit):content/posts/remote.md"], rootURL: rootURL)
 
     try git(["switch", "main"], rootURL: rootURL)
-    try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
     try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
     try "local shadow\n".write(
       to: rootURL.appendingPathComponent("README-local-shadow.md"),
@@ -802,6 +827,9 @@ final class LocalRepositoryServiceTests: XCTestCase {
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
     var profile = SiteProfile.defaultProfile
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
 
@@ -861,13 +889,16 @@ final class LocalRepositoryServiceTests: XCTestCase {
     let secondBlobSHA = try git(["rev-parse", "\(remoteCommit):\(secondPath)"], rootURL: rootURL)
 
     try git(["switch", "main"], rootURL: rootURL)
-    try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
     try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
     try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
     var profile = SiteProfile.defaultProfile
     profile.repositoryProvider = .github
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
 
@@ -879,7 +910,7 @@ final class LocalRepositoryServiceTests: XCTestCase {
     args=" $* "
     case "$args" in
       *" status "*) printf '%s\\n' status >> '\(shellQuotedLogPath)' ;;
-      *"rev-parse --abbrev-ref --symbolic-full-name @{upstream}"*) printf '%s\\n' upstream >> '\(shellQuotedLogPath)' ;;
+      *"for-each-ref --format=%(upstream)"*) printf '%s\\n' upstream >> '\(shellQuotedLogPath)' ;;
     esac
     exec /usr/bin/git "$@"
     """.write(to: wrapperURL, atomically: true, encoding: .utf8)
@@ -908,8 +939,10 @@ final class LocalRepositoryServiceTests: XCTestCase {
     XCTAssertEqual(snapshots.map(\.content), ["second remote body", "first remote body"])
     let commandLog = try String(contentsOf: commandLogURL, encoding: .utf8)
     XCTAssertEqual(commandLog.split(whereSeparator: \.isNewline).filter { $0 == "status" }.count, 0)
+    // One capture plus preparation/before-read/after-read authority checks;
+    // no full working-tree status scan is needed for the batch.
     XCTAssertEqual(
-      commandLog.split(whereSeparator: \.isNewline).filter { $0 == "upstream" }.count, 1)
+      commandLog.split(whereSeparator: \.isNewline).filter { $0 == "upstream" }.count, 4)
 
     let cancellationProbe = LocalRepositoryCancellationProbe(cancelAfterCheck: 5)
     let cancelledSnapshots = service.remoteFileSnapshots(
@@ -973,13 +1006,16 @@ final class LocalRepositoryServiceTests: XCTestCase {
     let remoteTip = try git(["rev-parse", "HEAD"], rootURL: rootURL)
 
     try git(["switch", "main"], rootURL: rootURL)
-    try git(["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://gitlab.com/owner/site.git"], rootURL: rootURL)
     try git(["update-ref", "refs/remotes/origin/main", remoteTip], rootURL: rootURL)
     try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
 
     var profile = SiteProfile.defaultProfile
     profile.repositoryProvider = .gitlab
+    profile.repositoryBaseURL = "https://gitlab.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.contentRoot = "content"
 
@@ -1202,7 +1238,8 @@ final class LocalRepositoryServiceTests: XCTestCase {
       safeMode: true,
       repositoryService: LocalRepositoryService(
         gitCommandRunner: GitCommandRunner(executableURL: wrapperURL)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -1365,19 +1402,674 @@ final class LocalRepositoryServiceTests: XCTestCase {
   }
 }
 
-private final class LocalRepositoryCancellationProbe: @unchecked Sendable {
-  private let lock = NSLock()
+private final class LocalRepositoryCancellationProbe: Sendable {
   private let cancelAfterCheck: Int
-  private var checkCount = 0
+  private let checkCount = OSAllocatedUnfairLock(initialState: 0)
 
   init(cancelAfterCheck: Int) {
     self.cancelAfterCheck = cancelAfterCheck
   }
 
   func shouldCancel() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    checkCount += 1
-    return checkCount >= cancelAfterCheck
+    checkCount.withLock { count in
+      count += 1
+      return count >= cancelAfterCheck
+    }
   }
+}
+
+final class LocalRepositoryAuthorizedSnapshotTests: XCTestCase {
+  func testChangedDestinationOrTrackingCommitInvalidatesCapturedSnapshot() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "AuthorizedSnapshot-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ arguments: [String]) throws {
+      try gitTestCommand(arguments, rootURL: root, errorDomain: "AuthorizedSnapshotTests")
+    }
+    try git(["init", "-b", "main"])
+    try git(["config", "user.name", "Tests"])
+    try git(["config", "user.email", "tests@example.invalid"])
+    try "body".write(
+      to: root.appendingPathComponent("article.md"), atomically: true, encoding: .utf8)
+    try git(["add", "article.md"])
+    try git(["commit", "-m", "base"])
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"])
+    try git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+    try git(["config", "branch.main.remote", "origin"])
+    try git(["config", "branch.main.merge", "refs/heads/main"])
+    var profile = SiteProfile.defaultProfile
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
+    profile.rememberLocalRepositoryRoot(root)
+    let service = LocalRepositoryService()
+    let snapshot = try XCTUnwrap(
+      service.prepareAuthorizedUpstream(profile: profile, fetch: false).snapshot)
+    XCTAssertTrue(service.validateAuthorizedUpstream(snapshot, profile: profile))
+    XCTAssertEqual(
+      service.authorizedRemoteFileSnapshots(
+        profile: profile,
+        repositoryPaths: ["article.md"], upstream: snapshot, cancellationCheck: { false }
+      ).count, 1)
+    try git(["remote", "set-url", "origin", "https://github.com/foreign/site.git"])
+    XCTAssertFalse(service.validateAuthorizedUpstream(snapshot, profile: profile))
+    XCTAssertTrue(
+      service.authorizedRemoteFileSnapshots(
+        profile: profile,
+        repositoryPaths: ["article.md"], upstream: snapshot, cancellationCheck: { false }
+      ).isEmpty)
+    try git(["remote", "set-url", "origin", "https://github.com/owner/site.git"])
+    try git(["commit", "--allow-empty", "-m", "new tip"])
+    try git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+    XCTAssertFalse(service.validateAuthorizedUpstream(snapshot, profile: profile))
+  }
+}
+
+final class LocalRepositoryUpstreamAuthorizationTests: XCTestCase {
+  func testForeignOrPlaintextUpstreamCannotFetchOrReadProfileSnapshots() throws {
+    for url in [
+      "https://github.com/foreign/site.git", "http://github.com/authorized/site.git",
+      "git://github.com/authorized/site.git",
+    ] {
+      let fixture = try upstreamFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      try upstreamGit(["remote", "set-url", "origin", url], at: fixture.root)
+      let service = LocalRepositoryService(
+        gitCommandRunner: GitCommandRunner(
+          executableURL: try fetchRecordingGit(at: fixture.base)))
+      XCTAssertEqual(service.fetchUpstream(profile: fixture.profile).status, .failed)
+      XCTAssertTrue(
+        service.remoteFileSnapshots(
+          profile: fixture.profile,
+          repositoryPaths: ["content/posts/remote.md"]
+        ).isEmpty)
+      XCTAssertFalse(
+        FileManager.default.fileExists(atPath: fixture.base.appendingPathComponent("fetch").path))
+      // Inspecting local state and branches requires no remote authorization.
+      XCTAssertEqual(
+        service.localBranches(profile: fixture.profile).filter(\.isCurrent).first?.name, "main")
+      XCTAssertEqual(service.scan(profile: fixture.profile).branchStatus?.branchName, "main")
+    }
+  }
+
+  func testAuthorizedOfflineSnapshotsAndNonrecursiveExplicitFetchRemainAvailable() throws {
+    let fixture = try upstreamFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let service = LocalRepositoryService(
+      gitCommandRunner: GitCommandRunner(
+        executableURL: try fetchRecordingGit(at: fixture.base)))
+    let snapshots = service.remoteFileSnapshots(
+      profile: fixture.profile,
+      repositoryPaths: ["content/posts/remote.md"])
+    XCTAssertEqual(snapshots.count, 1)
+    XCTAssertTrue(snapshots.first?.content.contains("Remote article") == true)
+    XCTAssertEqual(service.fetchUpstream(profile: fixture.profile).status, .succeeded)
+    let arguments = try String(
+      contentsOf: fixture.base.appendingPathComponent("fetch"), encoding: .utf8)
+    XCTAssertTrue(arguments.contains("--recurse-submodules=no"), arguments)
+    XCTAssertTrue(arguments.contains("https://github.com/authorized/site.git"), arguments)
+    XCTAssertTrue(arguments.contains("+refs/heads/main:refs/remotes/origin/main"), arguments)
+  }
+
+  func testRealFetchNeverVisitsUncheckedPopulatedSubmoduleConfiguration() throws {
+    let fixture = try populatedSubmoduleFetchFixture(
+      recursionConfiguration: "fetch.recurseSubmodules")
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    XCTAssertEqual(
+      LocalRepositoryService().fetchUpstream(profile: fixture.profile).status, .succeeded)
+    try assertNonrecursiveFetchPreservedRepository(fixture)
+  }
+
+  func testSafeSyncPrepareNeverVisitsUncheckedPopulatedSubmoduleConfiguration() throws {
+    for configuration in [
+      "fetch.recurseSubmodules", "submodule.modules/child.fetchRecurseSubmodules",
+    ] {
+      let fixture = try populatedSubmoduleFetchFixture(recursionConfiguration: configuration)
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      do {
+        guard
+          case .alreadySynchronized(let branch, let headSHA) =
+            try RepositorySafeSyncService().prepare(profile: fixture.profile)
+        else { return XCTFail("Expected alreadySynchronized for \(configuration)") }
+        XCTAssertEqual(branch, "main", configuration)
+        XCTAssertEqual(headSHA, fixture.headSHA, configuration)
+      } catch {
+        XCTFail("Root fetch must succeed for \(configuration): \(error)")
+      }
+      try assertNonrecursiveFetchPreservedRepository(fixture)
+    }
+  }
+
+  func testRebaseSyncPrepareNeverVisitsUncheckedPopulatedSubmoduleConfiguration() throws {
+    for configuration in [
+      "fetch.recurseSubmodules", "submodule.modules/child.fetchRecurseSubmodules",
+    ] {
+      let fixture = try populatedSubmoduleFetchFixture(recursionConfiguration: configuration)
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      do {
+        guard
+          case .alreadySynchronized(let branch, let headSHA) =
+            try RepositoryRebaseSyncService().prepare(profile: fixture.profile)
+        else { return XCTFail("Expected alreadySynchronized for \(configuration)") }
+        XCTAssertEqual(branch, "main", configuration)
+        XCTAssertEqual(headSHA, fixture.headSHA, configuration)
+      } catch {
+        XCTFail("Root fetch must succeed for \(configuration): \(error)")
+      }
+      try assertNonrecursiveFetchPreservedRepository(fixture)
+    }
+  }
+
+  private struct PopulatedSubmoduleFetchFixture {
+    let base: URL
+    let root: URL
+    let marker: URL
+    let profile: SiteProfile
+    let headSHA: String
+    let workingFiles: [String: Data]
+  }
+
+  private func populatedSubmoduleFetchFixture(recursionConfiguration: String) throws
+    -> PopulatedSubmoduleFetchFixture
+  {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SubmoduleFetchBoundary-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    let child = base.appendingPathComponent("child")
+    let parent = base.appendingPathComponent("parent")
+    let remote = base.appendingPathComponent("parent.git")
+    let local = base.appendingPathComponent("local")
+    for repository in [child, parent] {
+      try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+      try upstreamGit(["init", "-b", "main"], at: repository)
+      try upstreamGit(["config", "user.name", "Boundary Tests"], at: repository)
+      try upstreamGit(["config", "user.email", "tests@example.invalid"], at: repository)
+      try "base\n".write(
+        to: repository.appendingPathComponent("README.md"),
+        atomically: true, encoding: .utf8)
+      try upstreamGit(["add", "README.md"], at: repository)
+      try upstreamGit(["commit", "-m", "base"], at: repository)
+    }
+    try upstreamGit(
+      [
+        "-c", "protocol.file.allow=always", "submodule", "add", child.path,
+        "modules/child",
+      ], at: parent)
+    try upstreamGit(["commit", "-am", "submodule"], at: parent)
+    try upstreamGit(["clone", "--bare", parent.path, remote.path], at: base)
+    try upstreamGit(
+      [
+        "-c", "protocol.file.allow=always", "clone", "--recurse-submodules",
+        remote.path, local.path,
+      ], at: base)
+    try upstreamGit(["config", recursionConfiguration, "true"], at: local)
+    let submodule = local.appendingPathComponent("modules/child")
+    let marker = base.appendingPathComponent("child-command-ran")
+    let quotedMarker = marker.path.replacingOccurrences(of: "'", with: "'\\''")
+    try upstreamGit(
+      ["remote", "set-url", "origin", "ssh://git@github.com/foreign/child.git"], at: submodule)
+    try upstreamGit(
+      ["config", "core.sshCommand", "printf child > '\(quotedMarker)'; exit 1"], at: submodule)
+    var profile = SiteProfile.defaultProfile
+    profile.repositoryBaseURL = remote.absoluteString
+    profile.repoOwner = base.lastPathComponent
+    profile.repoName = "parent"
+    profile.branch = "main"
+    profile.rememberLocalRepositoryRoot(local)
+    let headSHA = try upstreamGit(["rev-parse", "HEAD"], at: local)
+    // A successful prepare must really fetch the parent, rather than skipping all transport.
+    let staleSHA = try upstreamGit(["rev-parse", "HEAD^"], at: local)
+    XCTAssertNotEqual(staleSHA, headSHA)
+    try upstreamGit(["update-ref", "refs/remotes/origin/main", staleSHA], at: local)
+    XCTAssertEqual(
+      try upstreamGit(["rev-parse", "refs/remotes/origin/main"], at: local), staleSHA)
+    XCTAssertEqual(try upstreamGit(["status", "--porcelain"], at: local), "")
+    var workingFiles: [String: Data] = [:]
+    for path in ["README.md", ".gitmodules", "modules/child/README.md"] {
+      workingFiles[path] = try Data(contentsOf: local.appendingPathComponent(path))
+    }
+    return PopulatedSubmoduleFetchFixture(
+      base: base, root: local, marker: marker, profile: profile, headSHA: headSHA,
+      workingFiles: workingFiles)
+  }
+
+  private func assertNonrecursiveFetchPreservedRepository(
+    _ fixture: PopulatedSubmoduleFetchFixture,
+    file: StaticString = #filePath, line: UInt = #line
+  ) throws {
+    XCTAssertEqual(
+      try upstreamGit(["rev-parse", "refs/remotes/origin/main"], at: fixture.root),
+      fixture.headSHA, file: file, line: line)
+    XCTAssertEqual(
+      try upstreamGit(["rev-parse", "HEAD"], at: fixture.root), fixture.headSHA,
+      file: file, line: line)
+    for (path, bytes) in fixture.workingFiles {
+      XCTAssertEqual(
+        try Data(contentsOf: fixture.root.appendingPathComponent(path)), bytes, path,
+        file: file, line: line)
+    }
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: fixture.marker.path), file: file, line: line)
+    XCTAssertEqual(
+      try upstreamGit(["status", "--porcelain"], at: fixture.root), "", file: file, line: line)
+  }
+
+  func testLocalTransportRequiresAnExplicitCompleteProfileDestination() throws {
+    let fixture = try upstreamFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let expected = fixture.base.appendingPathComponent("authorized/site.git")
+    let other = fixture.base.appendingPathComponent("foreign/site.git")
+    var profile = fixture.profile
+    profile.repositoryBaseURL = expected.absoluteString
+    let service = LocalRepositoryService()
+    try upstreamGit(["remote", "set-url", "origin", other.path], at: fixture.root)
+    XCTAssertTrue(
+      service.remoteFileSnapshots(
+        profile: profile,
+        repositoryPaths: ["content/posts/remote.md"]
+      ).isEmpty)
+    try upstreamGit(["remote", "set-url", "origin", expected.path], at: fixture.root)
+    XCTAssertEqual(
+      service.remoteFileSnapshots(
+        profile: profile,
+        repositoryPaths: ["content/posts/remote.md"]
+      ).count, 1)
+  }
+
+  func testExplicitEnterpriseAPISuffixesAuthorizeTheirMatchingGitHostOnly() throws {
+    for provider in RepositoryProvider.allCases {
+      let fixture = try upstreamFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      let host = provider == .github ? "github.enterprise.example" : "gitlab.enterprise.example"
+      let suffix = provider == .github ? "api/v3" : "api/v4"
+      try upstreamGit(
+        ["remote", "set-url", "origin", "https://\(host)/authorized/site.git"], at: fixture.root)
+      var profile = fixture.profile
+      profile.repositoryProvider = provider
+      profile.repositoryBaseURL = "https://\(host)/\(suffix)/"
+      let service = LocalRepositoryService()
+      XCTAssertEqual(
+        service.remoteFileSnapshots(
+          profile: profile,
+          repositoryPaths: ["content/posts/remote.md"]
+        ).count, 1)
+      profile.repositoryBaseURL = "https://\(host)/unsupported/path"
+      XCTAssertTrue(
+        service.remoteFileSnapshots(
+          profile: profile,
+          repositoryPaths: ["content/posts/remote.md"]
+        ).isEmpty)
+      profile.repositoryBaseURL = "https://\(host):8443/\(suffix)"
+      XCTAssertTrue(
+        service.remoteFileSnapshots(
+          profile: profile,
+          repositoryPaths: ["content/posts/remote.md"]
+        ).isEmpty)
+    }
+  }
+
+  func testDirectoriesWithoutGitAndDetachedHeadsKeepLocalScanningAvailable() throws {
+    let plain = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "NonGitUpstream-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: plain) }
+    try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+    var profile = SiteProfile.defaultProfile
+    profile.rememberLocalRepositoryRoot(plain)
+    let service = LocalRepositoryService()
+    XCTAssertEqual(service.fetchUpstream(profile: profile).status, .skipped)
+    XCTAssertFalse(service.scan(profile: profile).hasGitDirectory)
+    XCTAssertEqual(service.fetchUpstream(profile: .defaultProfile).status, .skipped)
+    let fixture = try upstreamFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try upstreamGit(["checkout", "--detach"], at: fixture.root)
+    XCTAssertEqual(service.fetchUpstream(profile: fixture.profile).status, .skipped)
+    XCTAssertTrue(service.scan(profile: fixture.profile).branchStatus?.isDetached == true)
+  }
+
+  func testDifferentUpstreamBranchCannotSupplySiteArticles() throws {
+    let fixture = try upstreamFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try upstreamGit(
+      ["update-ref", "refs/remotes/origin/other", fixture.remoteSHA], at: fixture.root)
+    try upstreamGit(["config", "branch.main.merge", "refs/heads/other"], at: fixture.root)
+    XCTAssertTrue(
+      LocalRepositoryService().remoteFileSnapshots(
+        profile: fixture.profile,
+        repositoryPaths: ["content/posts/remote.md"]
+      ).isEmpty)
+  }
+}
+
+@MainActor
+final class RepositoryAutoSyncUpstreamAuthorizationTests: XCTestCase {
+  func testAutomaticImportWithoutFetchRejectsForeignUpstream() async throws {
+    let fixture = try upstreamFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let store = try await autoImportStore(fixture)
+    try upstreamGit(
+      ["remote", "set-url", "origin", "https://github.com/foreign/site.git"], at: fixture.root)
+    let before = store.drafts
+    _ = await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_000_000))
+    XCTAssertEqual(store.drafts, before)
+    XCTAssertEqual(store.repositoryAutoSyncState.status, .fetchFailed)
+  }
+
+  #if DEBUG
+    func testChangedDestinationBeforeImportRejectsWholeBatchIncludingDeletions() async throws {
+      for deletion in [false, true] {
+        let fixture = try upstreamFixture(deletion: deletion)
+        defer { try? FileManager.default.removeItem(at: fixture.base) }
+        let store = try await autoImportStore(fixture)
+        let before = store.drafts
+        store.repositoryStore.repositoryAutoSyncBeforeImportTestHook = {
+          _ = try? upstreamGit(
+            ["remote", "set-url", "origin", "https://github.com/foreign/site.git"], at: fixture.root
+          )
+        }
+        _ = await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_000_000))
+        XCTAssertEqual(store.drafts, before)
+        XCTAssertEqual(store.repositoryAutoSyncState.status, .fetchFailed)
+        XCTAssertEqual(
+          try upstreamGit(["remote", "get-url", "origin"], at: fixture.root),
+          "https://github.com/foreign/site.git")
+      }
+    }
+
+    func testSameIDProfileChangesBeforeImportRejectDraftAndDeletionEffects() async throws {
+      let changedFields = [
+        "provider", "baseURL", "owner", "repository", "branch", "contentRoot", "assetRoot",
+        "markdownPathPattern",
+      ]
+      for change in changedFields {
+        for effect in ["insert", "update", "deletion"] {
+          let fixture = try upstreamFixture(deletion: effect == "deletion")
+          defer { try? FileManager.default.removeItem(at: fixture.base) }
+          let store = try await autoImportStore(fixture)
+          if effect != "insert" {
+            var existing = ArticleDraft(
+              siteProfileID: store.activeProfileID,
+              title: "Original article",
+              slug: "remote",
+              bodyMarkdown: "Original body",
+              repositoryPath: "content/posts/remote.md",
+              repositorySHA: "original-sha")
+            existing.normalizeRepositoryBinding(for: store.activeProfile)
+            existing.repositoryImportFingerprint = existing.repositoryContentFingerprint
+            store.setDrafts([existing])
+          }
+          let originalID = store.activeProfileID
+          let originalRoot = store.activeProfile.localRepositoryRootPath
+          var draftsAfterProfileEdit: [ArticleDraft]?
+          store.repositoryStore.repositoryAutoSyncBeforeImportTestHook = {
+            var profile = store.activeProfile
+            switch change {
+            case "provider": profile.repositoryProvider = .gitlab
+            case "baseURL": profile.repositoryBaseURL = "https://git.example.invalid"
+            case "owner": profile.repoOwner = "different-owner"
+            case "repository": profile.repoName = "different-site"
+            case "branch": profile.branch = "different-branch"
+            case "contentRoot": profile.contentRoot = "different-content"
+            case "assetRoot": profile.assetRoot = "different-assets"
+            case "markdownPathPattern":
+              profile.markdownPathPattern = "content/other/{slug}.md"
+            default: XCTFail("Unknown profile edit: \(change)")
+            }
+            store.updateActiveProfile(profile)
+            // The settings edit may intentionally normalize existing bindings.
+            // Only subsequent importer mutations must be rejected.
+            draftsAfterProfileEdit = store.drafts
+          }
+
+          _ = await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_000_000))
+
+          let context = "\(change), \(effect)"
+          let expectedDrafts = try XCTUnwrap(draftsAfterProfileEdit, context)
+          XCTAssertEqual(store.activeProfileID, originalID, context)
+          XCTAssertEqual(store.activeProfile.localRepositoryRootPath, originalRoot, context)
+          XCTAssertEqual(store.drafts, expectedDrafts, context)
+          XCTAssertNil(store.repositoryAutoSyncState.lastAutoImportAt, context)
+          XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportedArticleCount, 0, context)
+          XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportDeletionCount, 0, context)
+        }
+      }
+    }
+
+    func testUnchangedProfileImportsAndUpdatesRemoteArticleWhilePreservingLocalDraft() async throws
+    {
+      for updateExisting in [false, true] {
+        let fixture = try upstreamFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.base) }
+        let store = try await autoImportStore(fixture)
+        let local = ArticleDraft(
+          siteProfileID: store.activeProfileID,
+          title: "Local work",
+          slug: "local-work",
+          bodyMarkdown: "Preserve this unpublished local text.")
+        var drafts = [local]
+        var existingID: UUID?
+        if updateExisting {
+          var existing = ArticleDraft(
+            siteProfileID: store.activeProfileID,
+            title: "Original article",
+            slug: "remote",
+            bodyMarkdown: "Original body",
+            repositoryPath: "content/posts/remote.md",
+            repositorySHA: "original-sha")
+          existing.normalizeRepositoryBinding(for: store.activeProfile)
+          existing.repositoryImportFingerprint = existing.repositoryContentFingerprint
+          existingID = existing.id
+          drafts.append(existing)
+        }
+        store.setDrafts(drafts)
+        let preservedLocal = try XCTUnwrap(store.drafts.first { $0.id == local.id })
+        let originalProfile = store.activeProfile
+        var reachedImport = false
+        store.repositoryStore.repositoryAutoSyncBeforeImportTestHook = {
+          reachedImport = true
+          XCTAssertEqual(store.activeProfile, originalProfile)
+        }
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+
+        let didRun = await store.runRepositoryAutoSync(now: now)
+
+        XCTAssertTrue(didRun)
+        XCTAssertTrue(reachedImport)
+        XCTAssertEqual(store.repositoryAutoSyncState.status, .scanned)
+        XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportAt, now)
+        XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportedArticleCount, 1)
+        XCTAssertEqual(store.drafts.first { $0.id == local.id }, preservedLocal)
+        let imported = try XCTUnwrap(
+          store.drafts.first { $0.repositoryPath == "content/posts/remote.md" })
+        if let existingID { XCTAssertEqual(imported.id, existingID) }
+        XCTAssertEqual(imported.title, "Remote article")
+        XCTAssertEqual(imported.bodyMarkdown, "Remote body")
+        XCTAssertEqual(imported.siteProfileID, originalProfile.id)
+        XCTAssertEqual(imported.repositoryImportFingerprint, imported.repositoryContentFingerprint)
+      }
+    }
+  #endif
+
+  private func autoImportStore(_ fixture: UpstreamBoundaryFixture) async throws -> WorkbenchStore {
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(
+        fileURL: fixture.base.appendingPathComponent("workspace.json")),
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    await store.rememberRepositoryRootAsync(fixture.root)
+    store.updateActiveProfile { profile in
+      profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "authorized"
+      profile.repoName = "site"
+      profile.branch = "main"
+      profile.contentRoot = "content"
+      profile.markdownPathPattern = "content/posts/{slug}.md"
+    }
+    store.updateRepositoryAutoSyncSettings(
+      RepositoryAutoSyncSettings(
+        isEnabled: true,
+        intervalMinutes: 5, fetchBeforeScan: false, autoImportRemoteArticles: true))
+    return store
+  }
+}
+
+private struct UpstreamBoundaryFixture {
+  let base: URL
+  let root: URL
+  let profile: SiteProfile
+  let remoteSHA: String
+}
+
+private func upstreamFixture(deletion: Bool = false) throws -> UpstreamBoundaryFixture {
+  let base = FileManager.default.temporaryDirectory.appendingPathComponent(
+    "UpstreamAuthorization-\(UUID().uuidString)", isDirectory: true)
+  let root = base.appendingPathComponent("local", isDirectory: true)
+  try FileManager.default.createDirectory(
+    at: root.appendingPathComponent("content/posts"),
+    withIntermediateDirectories: true)
+  try upstreamGit(["init", "-b", "main"], at: root)
+  try upstreamGit(["config", "user.name", "Boundary Tests"], at: root)
+  try upstreamGit(["config", "user.email", "tests@example.invalid"], at: root)
+  try "base\n".write(
+    to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+  let article = root.appendingPathComponent("content/posts/remote.md")
+  if deletion {
+    try "---\ntitle: Original article\n---\nOriginal body\n".write(
+      to: article, atomically: true, encoding: .utf8)
+  }
+  try upstreamGit(["add", "--", "."], at: root)
+  try upstreamGit(["commit", "-m", "base"], at: root)
+  try upstreamGit(["switch", "-c", "remote-work"], at: root)
+  if deletion {
+    try upstreamGit(["rm", "--", "content/posts/remote.md"], at: root)
+  } else {
+    try "---\ntitle: Remote article\n---\nRemote body\n".write(
+      to: article, atomically: true, encoding: .utf8)
+    try upstreamGit(["add", "--", "content/posts/remote.md"], at: root)
+  }
+  try upstreamGit(["commit", "-m", "remote change"], at: root)
+  let remoteSHA = try upstreamGit(["rev-parse", "HEAD"], at: root)
+  try upstreamGit(["switch", "main"], at: root)
+  try upstreamGit(["remote", "add", "origin", "https://github.com/authorized/site.git"], at: root)
+  try upstreamGit(["update-ref", "refs/remotes/origin/main", remoteSHA], at: root)
+  try upstreamGit(["config", "branch.main.remote", "origin"], at: root)
+  try upstreamGit(["config", "branch.main.merge", "refs/heads/main"], at: root)
+  var profile = SiteProfile.defaultProfile
+  profile.repositoryProvider = .github
+  profile.repoOwner = "authorized"
+  profile.repoName = "site"
+  profile.branch = "main"
+  profile.rememberLocalRepositoryRoot(root)
+  return UpstreamBoundaryFixture(base: base, root: root, profile: profile, remoteSHA: remoteSHA)
+}
+
+@discardableResult
+private func upstreamGit(_ arguments: [String], at root: URL) throws -> String {
+  try gitTestCommand(arguments, rootURL: root, errorDomain: "UpstreamAuthorizationTests")
+}
+
+private func fetchRecordingGit(at base: URL) throws -> URL {
+  let executable = base.appendingPathComponent("git-fixture")
+  let marker = base.appendingPathComponent("fetch").path.replacingOccurrences(
+    of: "'", with: "'\\''")
+  try """
+  #!/bin/sh
+  case " $* " in
+    *" fetch "*) printf '%s\\n' "$@" > '\(marker)'; exit 0 ;;
+  esac
+  exec /usr/bin/git "$@"
+  """.write(to: executable, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+  return executable
+}
+
+final class LocalRepositoryMetadataLayoutTests: XCTestCase {
+  func testProfileFetchNeverExecutesUninspectedMetadataConfiguration() throws {
+    for layout in ["bare", "gitfile", "commondir"] {
+      let fixture = try profileMetadataFixture(layout: layout)
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      let fetch = LocalRepositoryService().fetchUpstream(profile: fixture.profile)
+      XCTAssertEqual(fetch.status, .failed, layout)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.marker.path), layout)
+    }
+  }
+
+  func testProfileFetchPreservesBenignBareAndWhitespaceMetadataLayouts() throws {
+    for layout in ["bare", "gitfile", "commondir"] {
+      let fixture = try profileMetadataFixture(layout: layout, malicious: false)
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      XCTAssertEqual(
+        LocalRepositoryService().fetchUpstream(profile: fixture.profile).status, .succeeded, layout)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.marker.path), layout)
+    }
+  }
+
+  private func profileMetadataFixture(layout: String, malicious: Bool = true) throws -> (
+    base: URL, profile: SiteProfile, marker: URL
+  ) {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "ProfileMetadataLayout-\(UUID().uuidString)", isDirectory: true)
+    let root = base.appendingPathComponent("selected", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ arguments: [String], at directory: URL? = nil) throws {
+      try gitTestCommand(
+        arguments, rootURL: directory ?? root, errorDomain: "ProfileMetadataLayoutTests")
+    }
+    try git(["init", "-b", "main"])
+    try git(["config", "user.name", "Boundary Tests"])
+    try git(["config", "user.email", "tests@example.invalid"])
+    try git(["commit", "--allow-empty", "-m", "base"])
+    if layout == "bare" {
+      let bare = base.appendingPathComponent("bare", isDirectory: true)
+      try git(["clone", "--bare", root.path, bare.path], at: base)
+      try FileManager.default.removeItem(at: root)
+      try FileManager.default.moveItem(at: bare, to: root)
+    }
+    let benignRemote = base.appendingPathComponent("upstream.git", isDirectory: true)
+    if !malicious { try git(["clone", "--bare", root.path, benignRemote.path], at: base) }
+    try? git(["remote", "remove", "origin"])
+    try git([
+      "remote", "add", "origin",
+      malicious ? "git@github.com:authorized/site.git" : benignRemote.path,
+    ])
+    try git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+    try git(["config", "branch.main.remote", "origin"])
+    try git(["config", "branch.main.merge", "refs/heads/main"])
+    let marker = base.appendingPathComponent("ssh-command-ran")
+    let markerPath = marker.path.replacingOccurrences(of: "'", with: "'\\''")
+    if malicious {
+      try git(["config", "core.sshCommand", "printf marker > '\(markerPath)'; exit 1 #"])
+    }
+    let lineEnding = malicious ? "\n" : "\r\n"
+    if layout == "gitfile" {
+      try FileManager.default.moveItem(
+        at: root.appendingPathComponent(".git"), to: root.appendingPathComponent("metadata "))
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("metadata"), withIntermediateDirectories: true)
+      try "[core]\n bare = false\n".write(
+        to: root.appendingPathComponent("metadata/config"), atomically: true, encoding: .utf8)
+      try "gitdir: metadata \(lineEnding)".write(
+        to: root.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    } else if layout == "commondir" {
+      let head = try Data(contentsOf: root.appendingPathComponent(".git/HEAD"))
+      try FileManager.default.moveItem(
+        at: root.appendingPathComponent(".git"), to: root.appendingPathComponent("common "))
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+      try head.write(to: root.appendingPathComponent(".git/HEAD"))
+      try "../common \(lineEnding)".write(
+        to: root.appendingPathComponent(".git/commondir"), atomically: true, encoding: .utf8)
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("common"), withIntermediateDirectories: true)
+      try "[core]\n bare = false\n".write(
+        to: root.appendingPathComponent("common/config"), atomically: true, encoding: .utf8)
+    }
+    var profile = SiteProfile.defaultProfile
+    profile.repoOwner = "authorized"
+    profile.repoName = "site"
+    if !malicious { profile.repositoryBaseURL = benignRemote.absoluteString }
+    profile.rememberLocalRepositoryRoot(root)
+    return (base, profile, marker)
+  }
+
 }

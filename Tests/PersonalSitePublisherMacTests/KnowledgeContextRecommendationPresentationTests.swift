@@ -229,7 +229,8 @@ final class KnowledgeContextRecommendationPresentationTests: XCTestCase {
       excludingDocumentIDs: []
     )
 
-    let snapshot = try XCTUnwrap(KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
+    let snapshot = try XCTUnwrap(
+      KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
     let expected = KnowledgeContextRecommendationPresentationPolicy.groups(
       from: input.results,
       query: query
@@ -239,7 +240,8 @@ final class KnowledgeContextRecommendationPresentationTests: XCTestCase {
     }
 
     XCTAssertEqual(snapshot.groups.strong.map(\.document.id), expected.strong.map(\.document.id))
-    XCTAssertEqual(snapshot.groups.possible.map(\.document.id), expected.possible.map(\.document.id))
+    XCTAssertEqual(
+      snapshot.groups.possible.map(\.document.id), expected.possible.map(\.document.id))
     XCTAssertEqual(snapshot.groups.strong.map(\.reason), expected.strong.map(\.reason))
     XCTAssertEqual(snapshot.semanticRecommendationCount, 1)
     XCTAssertEqual(Set(snapshot.hitsByResultID.keys), Set(renderedResults.map(\.id)))
@@ -255,7 +257,8 @@ final class KnowledgeContextRecommendationPresentationTests: XCTestCase {
       excludingDocumentIDs: [dismissed.document.id]
     )
 
-    let snapshot = try XCTUnwrap(KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
+    let snapshot = try XCTUnwrap(
+      KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
 
     XCTAssertEqual(snapshot.classifiedResultCount, 2)
     XCTAssertFalse(snapshot.groups.strong.map(\.document.id).contains(dismissed.document.id))
@@ -270,7 +273,8 @@ final class KnowledgeContextRecommendationPresentationTests: XCTestCase {
       excludingDocumentIDs: []
     )
 
-    let snapshot = try XCTUnwrap(KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
+    let snapshot = try XCTUnwrap(
+      KnowledgeContextRecommendationPresentationPolicy.snapshot(for: input))
 
     XCTAssertEqual(snapshot.query, input.query)
     XCTAssertTrue(snapshot.groups.strong.isEmpty)

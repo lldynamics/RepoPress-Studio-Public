@@ -7,6 +7,8 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* ShareViewController.swift */; };
+		A10000000000000000000002 /* ShareExtensionLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* ShareExtensionLocalization.swift */; };
+		A10000000000000000000003 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* Localizable.xcstrings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,11 +18,13 @@
 		A10000000000000000000014 /* Distribution.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Distribution.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000015 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		A10000000000000000000016 /* RepoPressShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = RepoPressShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000017 /* ShareExtensionLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionLocalization.swift; sourceTree = "<group>"; };
+		A10000000000000000000018 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		A10000000000000000000020 = {isa = PBXGroup; children = (A10000000000000000000021 /* ShareExtension */, A10000000000000000000022 /* Products */); sourceTree = "<group>"; };
-		A10000000000000000000021 /* ShareExtension */ = {isa = PBXGroup; children = (A10000000000000000000011 /* ShareViewController.swift */, A10000000000000000000012 /* Info.plist */, A10000000000000000000013 /* Development.entitlements */, A10000000000000000000014 /* Distribution.entitlements */, A10000000000000000000015 /* README.md */); name = ShareExtension; sourceTree = "<group>"; };
+		A10000000000000000000021 /* ShareExtension */ = {isa = PBXGroup; children = (A10000000000000000000011 /* ShareViewController.swift */, A10000000000000000000017 /* ShareExtensionLocalization.swift */, A10000000000000000000018 /* Localizable.xcstrings */, A10000000000000000000012 /* Info.plist */, A10000000000000000000013 /* Development.entitlements */, A10000000000000000000014 /* Distribution.entitlements */, A10000000000000000000015 /* README.md */); name = ShareExtension; sourceTree = "<group>"; };
 		A10000000000000000000022 /* Products */ = {isa = PBXGroup; children = (A10000000000000000000016 /* RepoPressShareExtension.appex */); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -29,15 +33,15 @@
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		A10000000000000000000050 /* Project object */ = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; TargetAttributes = { A10000000000000000000030 = { CreatedOnToolsVersion = 26.0; }; }; }; buildConfigurationList = A10000000000000000000051 /* Build configuration list for PBXProject "RepoPressShareExtension" */; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A10000000000000000000020; productRefGroup = A10000000000000000000022 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000030 /* RepoPressShareExtension */); };
+		A10000000000000000000050 /* Project object */ = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; TargetAttributes = { A10000000000000000000030 = { CreatedOnToolsVersion = 26.0; }; }; }; buildConfigurationList = A10000000000000000000051 /* Build configuration list for PBXProject "RepoPressShareExtension" */; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; hasScannedForEncodings = 0; knownRegions = (en, "zh-Hans", Base); mainGroup = A10000000000000000000020; productRefGroup = A10000000000000000000022 /* Products */; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000030 /* RepoPressShareExtension */); };
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A10000000000000000000033 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000033 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000003 /* Localizable.xcstrings in Resources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* ShareViewController.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000031 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* ShareViewController.swift in Sources */, A10000000000000000000002 /* ShareExtensionLocalization.swift in Sources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */

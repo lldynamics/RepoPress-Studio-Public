@@ -4,7 +4,9 @@ import Foundation
 /// Attribute names are exact, case-insensitive tokens; both HTML quoting forms and
 /// legal unquoted values are accepted. Comments and raw-text elements are ignored.
 enum HTMLMetadataScanner {
-  static func elements(named name: String, in html: String, withinHead: Bool = false) -> [[String: String]] {
+  static func elements(named name: String, in html: String, withinHead: Bool = false) -> [[String:
+    String]]
+  {
     let bytes = Array(html.utf8)
     var cursor = 0
     var rawElement: String?

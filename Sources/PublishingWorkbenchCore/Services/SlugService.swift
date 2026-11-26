@@ -18,10 +18,13 @@ public enum SlugService {
   }
 
   public static func slug(from text: String) -> String {
-    let trimmed = text
+    let trimmed =
+      text
       .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
       .lowercased()
-      .replacingOccurrences(of: #"[^a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+"#, with: "-", options: .regularExpression)
+      .replacingOccurrences(
+        of: #"[^a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+"#, with: "-", options: .regularExpression
+      )
       .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
 
     return trimmed.isEmpty ? fallbackSlug() : trimmed
@@ -41,7 +44,8 @@ public enum SlugService {
       ) != nil
     case .lowercaseKebab:
       return value.range(
-        of: #"^[a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+(-[a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+)*$"#,
+        of:
+          #"^[a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+(-[a-z0-9\p{Han}\p{Hiragana}\p{Katakana}]+)*$"#,
         options: .regularExpression
       ) != nil
     }

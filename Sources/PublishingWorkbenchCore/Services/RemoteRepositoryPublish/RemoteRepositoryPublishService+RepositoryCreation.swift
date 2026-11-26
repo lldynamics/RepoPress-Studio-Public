@@ -18,7 +18,8 @@ extension RemoteRepositoryPublishService {
       let currentUser: GitHubCurrentUserResponse = try await send(
         githubRequest(baseURL: baseURL, method: "GET", path: "/user", token: token)
       )
-      createPath = owner.caseInsensitiveCompare(currentUser.login) == .orderedSame
+      createPath =
+        owner.caseInsensitiveCompare(currentUser.login) == .orderedSame
         ? "/user/repos"
         : "/orgs/\(encodedPathComponent(owner))/repos"
     }
@@ -92,7 +93,8 @@ extension RemoteRepositoryPublishService {
 
     return RemoteRepositoryCreationResult(
       provider: .gitlab,
-      repositoryName: created.pathWithNamespace ?? [owner.nilIfEmpty, name].compactMap(\.self).joined(separator: "/"),
+      repositoryName: created.pathWithNamespace
+        ?? [owner.nilIfEmpty, name].compactMap(\.self).joined(separator: "/"),
       defaultBranch: created.defaultBranch,
       sshURL: created.sshURL,
       cloneURL: created.httpURL,

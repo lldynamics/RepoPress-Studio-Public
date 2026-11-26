@@ -10,7 +10,8 @@ extension RemoteRepositoryPublishService {
     let request = gitLabRequest(
       repository: repository,
       method: "GET",
-      path: "/projects/\(encodedPathComponent(repository.projectPath))/repository/files/\(encodedPathComponent(path))",
+      path:
+        "/projects/\(encodedPathComponent(repository.projectPath))/repository/files/\(encodedPathComponent(path))",
       token: token,
       queryItems: [URLQueryItem(name: "ref", value: ref)]
     )
@@ -35,7 +36,8 @@ extension RemoteRepositoryPublishService {
     let request = gitLabRequest(
       repository: repository,
       method: "GET",
-      path: "/projects/\(encodedPathComponent(repository.projectPath))/repository/branches/\(encodedPathComponent(branch))",
+      path:
+        "/projects/\(encodedPathComponent(repository.projectPath))/repository/branches/\(encodedPathComponent(branch))",
       token: token
     )
     let response = try await data(for: request)

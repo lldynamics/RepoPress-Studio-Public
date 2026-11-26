@@ -28,7 +28,9 @@ public struct RepositoryWorktreePushRetryService: Sendable {
     self.sitePreflightService = sitePreflightService
   }
 
-  public func prepare(profile: SiteProfile) throws -> RepositoryWorktreePushRetryConfirmation {
+  public func prepare(
+    profile: SiteProfile, buildAuthorization: RepositoryPublishBuildAuthorization? = nil
+  ) throws -> RepositoryWorktreePushRetryConfirmation {
     let snapshot = try inspect(profile: profile)
     try RepositoryGitExecutionPolicyService(gitCommandRunner: git).validate(
       policy: profile.gitExecutionPolicy, rootURL: URL(fileURLWithPath: snapshot.repositoryRoot)
@@ -40,7 +42,10 @@ public struct RepositoryWorktreePushRetryService: Sendable {
     guard safetyReport.canPublish else {
       throw RepositoryPublishSafetyError.blocked(safetyReport.blockers)
     }
-    let preflight = sitePreflightService.run(profile: profile)
+    let preflight = sitePreflightService.run(profile: profile, authorization: buildAuthorization)
+    if let request = preflight.authorizationRequest {
+      throw RepositoryPublishBuildAuthorizationError.required(request)
+    }
     guard !preflight.blocksPublication else {
       throw RepositoryWorktreePublishError.sitePreflightFailed(preflight.message)
     }
@@ -64,7 +69,8 @@ public struct RepositoryWorktreePushRetryService: Sendable {
 
   public func push(
     profile: SiteProfile,
-    confirmation: RepositoryWorktreePushRetryConfirmation
+    confirmation: RepositoryWorktreePushRetryConfirmation,
+    buildAuthorization: RepositoryPublishBuildAuthorization? = nil
   ) throws -> RepositoryWorktreePublishResult {
     guard confirmation.executionPolicy == profile.gitExecutionPolicy else {
       throw RepositoryWorktreePublishError.snapshotDrift
@@ -74,7 +80,7 @@ public struct RepositoryWorktreePushRetryService: Sendable {
         entries: confirmation.snapshot.entries, reviews: confirmation.fileReviews
       )
     else { throw RepositoryWorktreePublishError.incompleteReview }
-    let current = try prepare(profile: profile)
+    let current = try prepare(profile: profile, buildAuthorization: buildAuthorization)
     guard current.snapshot == confirmation.snapshot,
       current.safetyReport == confirmation.safetyReport,
       current.sitePreflightResult?.outcome == confirmation.sitePreflightResult?.outcome

@@ -4,14 +4,48 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AIPublishingChatDraftApplicationServiceTests: XCTestCase {
-	  func testAppendAssistantContentToExistingBody() throws {
-	    let profileID = UUID()
-	    let draft = ArticleDraft(
-	      siteProfileID: profileID,
-	      title: "Existing Body",
-	      bodyMarkdown: "# Title\n\nOriginal paragraph.\n",
-	      updatedAt: oldUpdatedAt
-	    )
+  func testUnchangedChatReplacementsProduceNoApplicationResult() {
+    let draft = ArticleDraft(
+      siteProfileID: UUID(), title: "No change", bodyMarkdown: "Cafe\u{301}",
+      updatedAt: oldUpdatedAt)
+    let selection = NSRange(location: 0, length: (draft.bodyMarkdown as NSString).length)
+    for mode in [AIPublishingChatDraftApplicationMode.replaceSelection, .replaceBody] {
+      for content in [draft.bodyMarkdown, "  " + draft.bodyMarkdown + "\n", "Café"] {
+        XCTAssertNil(
+          AIPublishingChatDraftApplicationService.applyAssistantContent(
+            content, to: draft, mode: mode, selectionRange: selection))
+        XCTAssertNil(
+          AIPublishingChatDraftApplicationService.applyAssistantMessage(
+            AIPublishingChatMessage(role: .assistant, content: content), to: draft,
+            mode: mode, selectionRange: selection))
+      }
+    }
+    XCTAssertEqual(draft.updatedAt, oldUpdatedAt)
+  }
+
+  func testChatReplacementPreservesRealWhitespaceChangesAndSameTextAppend() throws {
+    let draft = ArticleDraft(siteProfileID: UUID(), title: "Spacing", bodyMarkdown: " original ")
+    for mode in [AIPublishingChatDraftApplicationMode.replaceSelection, .replaceBody] {
+      let result = try XCTUnwrap(
+        AIPublishingChatDraftApplicationService.applyAssistantContent(
+          "original", to: draft, mode: mode,
+          selectionRange: NSRange(location: 0, length: (draft.bodyMarkdown as NSString).length)))
+      XCTAssertEqual(result.draft.bodyMarkdown, "original")
+    }
+    let result = try XCTUnwrap(
+      AIPublishingChatDraftApplicationService.applyAssistantContent(
+        "original", to: draft, mode: .appendToBody))
+    XCTAssertEqual(result.draft.bodyMarkdown, "original\n\noriginal")
+  }
+
+  func testAppendAssistantContentToExistingBody() throws {
+    let profileID = UUID()
+    let draft = ArticleDraft(
+      siteProfileID: profileID,
+      title: "Existing Body",
+      bodyMarkdown: "# Title\n\nOriginal paragraph.\n",
+      updatedAt: oldUpdatedAt
+    )
 
     let result = try XCTUnwrap(
       AIPublishingChatDraftApplicationService.applyAssistantContent(
@@ -43,13 +77,13 @@ final class AIPublishingChatDraftApplicationServiceTests: XCTestCase {
     XCTAssertEqual(result.draft.bodyMarkdown, "Generated section")
   }
 
-	  func testReplaceSelectionUsesAssistantContent() throws {
-	    let draft = ArticleDraft(
-	      siteProfileID: UUID(),
-	      title: "Replace Selection",
-	      bodyMarkdown: "Intro paragraph.\n\nOld paragraph.\n\nTail paragraph.",
-	      updatedAt: oldUpdatedAt
-	    )
+  func testReplaceSelectionUsesAssistantContent() throws {
+    let draft = ArticleDraft(
+      siteProfileID: UUID(),
+      title: "Replace Selection",
+      bodyMarkdown: "Intro paragraph.\n\nOld paragraph.\n\nTail paragraph.",
+      updatedAt: oldUpdatedAt
+    )
     let nsText = draft.bodyMarkdown as NSString
     let selection = nsText.range(of: "Old paragraph.")
 
@@ -71,13 +105,13 @@ final class AIPublishingChatDraftApplicationServiceTests: XCTestCase {
     XCTAssertGreaterThan(result.draft.updatedAt, draft.updatedAt)
   }
 
-	  func testReplaceBodyUsesAssistantContentAsEntireMarkdownBody() throws {
-	    let draft = ArticleDraft(
-	      siteProfileID: UUID(),
-	      title: "Replace Body",
-	      bodyMarkdown: "# Old\n\nOld body.",
-	      updatedAt: oldUpdatedAt
-	    )
+  func testReplaceBodyUsesAssistantContentAsEntireMarkdownBody() throws {
+    let draft = ArticleDraft(
+      siteProfileID: UUID(),
+      title: "Replace Body",
+      bodyMarkdown: "# Old\n\nOld body.",
+      updatedAt: oldUpdatedAt
+    )
 
     let result = try XCTUnwrap(
       AIPublishingChatDraftApplicationService.applyAssistantContent(
@@ -110,7 +144,7 @@ final class AIPublishingChatDraftApplicationServiceTests: XCTestCase {
     XCTAssertNil(result)
   }
 
-	  func testReplaceSelectionRejectsInvalidRange() {
+  func testReplaceSelectionRejectsInvalidRange() {
     let draft = ArticleDraft(
       siteProfileID: UUID(),
       title: "Invalid Selection",
@@ -166,9 +200,9 @@ final class AIPublishingChatDraftApplicationServiceTests: XCTestCase {
     )
 
     XCTAssertNil(result)
-	  }
+  }
 
-	  private var oldUpdatedAt: Date {
-	    Date(timeIntervalSince1970: 1_700_000_000)
-	  }
+  private var oldUpdatedAt: Date {
+    Date(timeIntervalSince1970: 1_700_000_000)
+  }
 }

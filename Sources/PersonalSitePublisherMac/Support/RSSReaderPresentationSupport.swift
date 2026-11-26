@@ -82,7 +82,8 @@ enum RSSArticlePresentationSupport {
     now: Date = Date(),
     calendar: Calendar = .current
   ) -> [RSSArticleHeader] {
-    let filtered = articles
+    let filtered =
+      articles
       .filter { article in
         guard let sourceID else { return true }
         return article.feedID == sourceID
@@ -243,12 +244,14 @@ enum RSSArticlePresentationSupport {
       components.append(String(localized: "订阅正在等待重试"))
     }
     if let error = (feed.lastIssue?.userMessage ?? feed.lastError)?
-      .trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+      .trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty
+    {
       components.append(String(localized: "原因：\(error)"))
     }
     if let retryAt = feed.nextRetryAt ?? feed.lastIssue?.retryAt,
-       retryAt > now,
-       feed.lastIssue?.shouldRetryAutomatically != false {
+      retryAt > now,
+      feed.lastIssue?.shouldRetryAutomatically != false
+    {
       components.append(
         String(localized: "下次重试：\(retryAt.formatted(date: .omitted, time: .shortened))")
       )
@@ -273,7 +276,8 @@ enum RSSArticlePresentationSupport {
       let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)) ?? now
       return date >= start && date <= now
     case .lastThirtyDays:
-      let start = calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now)) ?? now
+      let start =
+        calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now)) ?? now
       return date >= start && date <= now
     }
   }
@@ -392,5 +396,32 @@ enum RSSArticleLanguageResolver {
     if cyrillic > latin / 3 { return "ru" }
     if latin > 0 { return "en" }
     return "und"
+  }
+}
+
+/// Keeps the high-frequency WebKit scroll callback from publishing duplicate
+/// state updates while preserving the initial value, the completion value, and
+/// the 1% progress granularity used by the list presentation.
+enum RSSReadingProgressPolicy {
+  static let minimumPersistDelta = 0.01
+
+  static func shouldRecord(
+    previousProgress: Double?,
+    progress: Double
+  ) -> Bool {
+    guard progress.isFinite else { return false }
+    let normalized = min(max(progress, 0), 1)
+    guard let previousProgress else { return true }
+    let previous = min(max(previousProgress, 0), 1)
+    guard normalized != previous else { return false }
+    if RSSReadingCompletionPolicy.didCrossCompletionThreshold(
+      previousProgress: previous,
+      progress: normalized
+    ) {
+      return true
+    }
+    return normalized == 0
+      || normalized == 1
+      || abs(normalized - previous) >= minimumPersistDelta
   }
 }

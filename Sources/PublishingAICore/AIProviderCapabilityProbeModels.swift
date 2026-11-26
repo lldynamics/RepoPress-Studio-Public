@@ -5,7 +5,7 @@ import PublishingCoreSupport
 /// fragments. It binds observations to the exact preset, endpoint identity,
 /// selected model and probe schema.
 public struct AIProviderCapabilityCacheKey: Codable, Hashable, Sendable {
-  public static let currentProbeSchemaVersion = 1
+  public static let currentProbeSchemaVersion = 2
 
   public let preset: AIProviderPreset
   public let endpointIdentity: String

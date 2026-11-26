@@ -152,8 +152,8 @@ public struct SlugChangeRedirectService: Sendable {
   }
 }
 
-private extension Sequence where Element == String {
-  func uniquedPreservingOrder() -> [String] {
+extension Sequence where Element == String {
+  fileprivate func uniquedPreservingOrder() -> [String] {
     var seen = Set<String>()
     return filter { seen.insert($0).inserted }
   }

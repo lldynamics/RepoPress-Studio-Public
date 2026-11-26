@@ -46,14 +46,13 @@ public final class WorkbenchSettingsFeatureFacade: ObservableObject {
     observe(store.deploymentStore.$deploymentStatusMessage)
 
     observe(store.$aiConnectionProfiles)
+    observe(store.aiStore.$aiCredentialAvailabilityRevision)
     observe(store.aiWorkspaceStore.publisher(for: \.aiTokenAvailability))
     observe(store.aiWorkspaceStore.publisher(for: \.isAIActionRunning))
     observe(store.aiWorkspaceStore.publisher(for: \.aiActionMessage))
 
     observe(store.privacyProtectionStore.$privacySettings)
   }
-
-
 
   private func observe<P: Publisher>(_ publisher: P) where P.Failure == Never {
     publisher

@@ -4,15 +4,22 @@ import PublishingMarkdownCore
 
 @MainActor
 final class MarkdownComposerStatisticsState: ObservableObject {
-  @Published private(set) var value: MarkdownEditorStatistics
+  @Published private var snapshot: MarkdownEditorStatistics?
+  var value: MarkdownEditorStatistics { snapshot ?? .empty }
+  var isPending: Bool { snapshot == nil }
 
-  init(value: MarkdownEditorStatistics = .empty) {
-    self.value = value
+  init(value: MarkdownEditorStatistics? = nil) {
+    snapshot = value
+  }
+
+  func reset() {
+    guard snapshot != nil else { return }
+    snapshot = nil
   }
 
   func update(_ updatedValue: MarkdownEditorStatistics) {
-    guard value != updatedValue else { return }
-    value = updatedValue
+    guard snapshot != updatedValue else { return }
+    snapshot = updatedValue
   }
 }
 

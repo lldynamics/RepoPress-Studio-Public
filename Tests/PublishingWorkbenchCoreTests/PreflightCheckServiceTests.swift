@@ -215,7 +215,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       siteProfileID: profile.id,
       title: "case sensitive title",
       slug: "shared-path",
-      bodyMarkdown: "This second body is intentionally long enough for indexed preflight comparison."
+      bodyMarkdown:
+        "This second body is intentionally long enough for indexed preflight comparison."
     )
     let third = ArticleDraft(
       siteProfileID: profile.id,
@@ -308,7 +309,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       siteProfileID: profile.id,
       title: "Outside Asset Root",
       slug: "outside-asset-root",
-      bodyMarkdown: "This body is intentionally long enough for the preflight image path rule validation.",
+      bodyMarkdown:
+        "This body is intentionally long enough for the preflight image path rule validation.",
       attachments: [attachment]
     )
 
@@ -369,7 +371,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       siteProfileID: profile.id,
       title: "Video Attachment",
       slug: "video-attachment",
-      bodyMarkdown: "This body is intentionally long enough to isolate video attachment preflight behavior.",
+      bodyMarkdown:
+        "This body is intentionally long enough to isolate video attachment preflight behavior.",
       attachments: [attachment]
     )
 
@@ -391,7 +394,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       siteProfileID: profile.id,
       title: "Risk",
       slug: "risk",
-      bodyMarkdown: "This article is long enough. api_key = \"\(secret)\" should never be published in a public post."
+      bodyMarkdown:
+        "This article is long enough. api_key = \"\(secret)\" should never be published in a public post."
     )
 
     let issues = PreflightCheckService().run(
@@ -410,14 +414,16 @@ final class PreflightCheckServiceTests: XCTestCase {
 
   func testReportsInternalAddressAndLocalPathAsWarnings() {
     let profile = SiteProfile.defaultProfile
+    let syntheticPath = ["", "Users", "example", "site", "content", "posts", "demo.md"]
+      .joined(separator: "/")
     let draft = ArticleDraft(
       siteProfileID: profile.id,
       title: "Local Debug",
       slug: "local-debug",
       bodyMarkdown: """
-      This article documents a local preview workflow and includes enough text for the length rule.
-      Preview was tested at http://192.168.1.12:4321 from /Users/example/site/content/posts/demo.md.
-      """
+        This article documents a local preview workflow and includes enough text for the length rule.
+        Preview was tested at http://192.168.1.12:4321 from \(syntheticPath).
+        """
     )
 
     let issues = PreflightCheckService().run(
@@ -427,12 +433,14 @@ final class PreflightCheckServiceTests: XCTestCase {
       includeRepositoryReadiness: false
     )
 
-    XCTAssertTrue(issues.contains {
-      $0.title == CoreL10n.text("内网地址疑似泄露") && $0.severity == .warning
-    })
-    XCTAssertTrue(issues.contains {
-      $0.title == CoreL10n.text("本机路径疑似泄露") && $0.severity == .warning
-    })
+    XCTAssertTrue(
+      issues.contains {
+        $0.title == CoreL10n.text("内网地址疑似泄露") && $0.severity == .warning
+      })
+    XCTAssertTrue(
+      issues.contains {
+        $0.title == CoreL10n.text("本机路径疑似泄露") && $0.severity == .warning
+      })
   }
 
   func testRepositoryBackupPurposeSkipsDeploymentReadinessButKeepsRepositorySafety() {
@@ -444,7 +452,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       title: "Repository Backup",
       slug: "repository-backup",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough so repository backup readiness filtering is isolated."
+      bodyMarkdown:
+        "This body is intentionally long enough so repository backup readiness filtering is isolated."
     )
 
     let issues = PreflightCheckService().run(
@@ -468,7 +477,8 @@ final class PreflightCheckServiceTests: XCTestCase {
       title: "General Draft",
       slug: "general-draft",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough so general draft checks do not require repository readiness."
+      bodyMarkdown:
+        "This body is intentionally long enough so general draft checks do not require repository readiness."
     )
 
     let issues = PreflightCheckService().run(
@@ -497,8 +507,10 @@ final class PreflightCheckServiceTests: XCTestCase {
       imageFileCount: 0,
       changedFiles: [],
       preflightIssues: [
-        .init(severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
-        .init(severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
+        .init(
+          severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
+        .init(
+          severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
         .init(severity: .error, title: "内容目录不存在", message: "content", field: "contentRoot"),
         .init(severity: .warning, title: "图片目录不存在", message: "static", field: "assetRoot"),
       ]

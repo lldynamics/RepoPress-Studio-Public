@@ -48,17 +48,26 @@ extension ContentView {
           deferredPublishIssue.enqueue(
             profileID: store.activeProfileID, draftID: draftID, target: target)
           modalPresentation.dismiss(.compactPublishInspector)
-        }
+        },
+        onRequestAIFix: { requestPublishAIFix(draftID: $0, target: $1, isCompact: true) }
       )
     }
     .frame(width: 420, height: 620)
+    .background { publishFieldReviewHost(isCompact: true) }
   }
 
   /// The one sheet of the publish flow. Its content follows the session:
   /// confirmation, blocking checks, push retry, then the outcome.
   @ViewBuilder
   var publishSheetContent: some View {
-    if let review = publishSession.pendingReview {
+    if let request = publishSession.pendingBuildAuthorization {
+      RepositoryPublishBuildTrustConfirmationView(
+        request: request,
+        cancelAction: { publishSession.finishBuildAuthorization(request, allow: false) },
+        confirmAction: { publishSession.finishBuildAuthorization(request, allow: true) }
+      )
+      .interactiveDismissDisabled(false)
+    } else if let review = publishSession.pendingReview {
       RepositoryWorktreePublishConfirmationView(
         confirmation: review.confirmation,
         subject: review.title,
@@ -103,6 +112,11 @@ extension ContentView {
         },
         dismissAction: { publishSession.outcome = nil }
       )
+    } else if publishSession.isBusy {
+      ProgressView(publishSession.progressTitle ?? String(localized: "正在准备发布…"))
+        .padding(WorkbenchSpacing.spacious)
+        .frame(width: 580)
+        .interactiveDismissDisabled(true)
     }
   }
 
@@ -111,6 +125,59 @@ extension ContentView {
   func resetProfileScopedWindowState() {
     windowSession.selectedContentHealthIssue = nil
     deferredPublishIssue.cancel()
+    clearArticlePublishRepair()
+  }
+
+  func requestPublishAIFix(draftID: UUID, target: PublishReadinessTarget, isCompact: Bool) {
+    publishSession.presentFieldReview(
+      draftID: draftID, target: target, window: windowSession, store: store,
+      manualRepairID: articlePublishRepairSession?.id, isCompact: isCompact)
+  }
+
+  func publishFieldReviewHost(isCompact: Bool) -> some View {
+    WorkspacePublishFieldReviewHost(
+      session: publishSession, window: windowSession, store: store, isCompact: isCompact,
+      currentManualRepairID: { articlePublishRepairSession?.id })
+  }
+
+  func returnToPublishChecks(from repairSession: ArticlePublishRepairSession) {
+    guard articlePublishRepairSession?.id == repairSession.id,
+      !publishSession.isRefreshingChecks
+    else { return }
+    guard store.draft(for: repairSession.draftID) != nil else {
+      endArticlePublishRepair(
+        repairSession,
+        message: String(localized: "文章已不存在，无法返回发布检查。"))
+      return
+    }
+    let currentContext: @MainActor () -> WorkspacePublishSession.Context? = {
+      publishSession.context(
+        window: windowSession, store: store, target: .article(repairSession.draftID))
+    }
+    guard let context = currentContext() else { return }
+    publishSession.refreshDraftChecks(
+      context: context, repairID: repairSession.id, store: store,
+      currentContext: currentContext,
+      currentRepairID: { articlePublishRepairSession?.id },
+      onResult: { openPublishChecks(message: String(localized: "发布检查已刷新。")) })
+  }
+
+  func endArticlePublishRepair(
+    _ repairSession: ArticlePublishRepairSession,
+    message: String? = nil
+  ) {
+    guard articlePublishRepairSession?.id == repairSession.id else { return }
+    clearArticlePublishRepair()
+    if let message {
+      store.setPublishActionMessage(message, status: .information)
+    }
+  }
+
+  func clearArticlePublishRepair() {
+    articlePublishRepairSession = nil
+    publishSession.cancelRepairWork()
+    publishReadinessNavigationRequest = nil
+    readinessInspectorSheet = nil
   }
 
   func performDeferredPublishIssueIfReady() {
@@ -119,5 +186,152 @@ extension ContentView {
         isKeyWindow: windowSession.isKeyWindow, currentProfileID: store.activeProfileID)
     else { return }
     navigateToPublishIssue(draftID: request.draftID, target: request.target)
+  }
+
+  @discardableResult
+  func activateCurrentWindowSharedContext() -> Bool {
+    guard controlActiveState == .key else { return false }
+    let activate: (WorkspaceSection, UUID?) -> Void = { section, draftID in
+      activateSharedContext(section: section, draftID: draftID)
+    }
+    let wasKeyWindow = windowSession.isKeyWindow
+    windowSession.setKeyWindow(true, activateSharedContext: activate)
+    if wasKeyWindow {
+      windowSession.activateSharedContext(activate)
+    }
+    return true
+  }
+
+  func activateSharedContext(
+    section: WorkspaceSection,
+    draftID: UUID?
+  ) {
+    if store.selectedSection != section {
+      store.selectSection(section)
+    }
+    let activatedDraftID = store.activateDraftSelectionContext(draftID)
+    windowSession.receiveSharedDraft(activatedDraftID)
+  }
+}
+
+private struct WorkspacePublishFieldReviewHost: View {
+  @ObservedObject var session: WorkspacePublishSession
+  let window: WorkspaceWindowSession
+  let store: WorkbenchStore
+  let isCompact: Bool
+  let currentManualRepairID: @MainActor () -> UUID?
+
+  var body: some View {
+    if let review = session.fieldReview, review.isCompact == isCompact {
+      ArticleInfoAssistSheetHost(
+        controller: review.controller, store: store,
+        isCurrentDraft: { draftID in
+          session.ownsFieldReview(
+            review, draftID: draftID, window: window, store: store,
+            manualRepairID: currentManualRepairID())
+        },
+        onChanged: { draftID in
+          session.refreshFieldReview(
+            review, draftID: draftID, window: window, store: store,
+            currentManualRepairID: currentManualRepairID)
+        }
+      )
+      .id(review.id)
+      .onDisappear { session.dismissFieldReview(review.id) }
+    }
+  }
+}
+
+extension WorkspacePublishSession {
+  func ownsFieldReview(
+    _ review: FieldReview, draftID: UUID, window: WorkspaceWindowSession, store: WorkbenchStore,
+    manualRepairID: UUID?
+  ) -> Bool {
+    fieldReview?.id == review.id && review.manualRepairID == manualRepairID
+      && review.context.draftID == draftID
+      && context(window: window, store: store, target: .article(draftID)) == review.context
+  }
+
+  func refreshFieldReview(
+    _ review: FieldReview, draftID: UUID, window: WorkspaceWindowSession, store: WorkbenchStore,
+    currentManualRepairID: @escaping @MainActor () -> UUID?
+  ) {
+    let currentRepairID: @MainActor () -> UUID? = { [weak self] in
+      guard let self,
+        self.ownsFieldReview(
+          review, draftID: draftID, window: window, store: store,
+          manualRepairID: currentManualRepairID())
+      else { return nil }
+      return review.id
+    }
+    guard currentRepairID() != nil else { return }
+    // The latest edit or undo needs its own refresh even if the last one is running.
+    cancelRepairRefresh()
+    refreshDraftChecks(
+      context: review.context, repairID: review.id, store: store,
+      currentContext: { [weak self] in
+        self?.context(window: window, store: store, target: .article(draftID))
+      },
+      currentRepairID: currentRepairID)
+  }
+
+  @discardableResult
+  func refreshDraftChecks(
+    context: Context, repairID: UUID, store: WorkbenchStore,
+    currentContext: @escaping @MainActor () -> Context?,
+    currentRepairID: @escaping @MainActor () -> UUID?,
+    onResult: @escaping @MainActor () -> Void = {}
+  ) -> Bool {
+    guard let draftID = context.draftID else { return false }
+    return refreshChecks(
+      context: context, repairID: repairID, currentContext: currentContext,
+      currentRepairID: currentRepairID,
+      operation: { isCurrent in
+        let preflight = await store.runPreflight(for: draftID)
+        guard isCurrent() else { return false }
+        if preflight == nil || store.cachedPreflightResult(for: draftID) == nil {
+          // A concurrent refresh or an editor update can supersede the forced request.
+          guard await store.ensurePreflight(for: draftID) != nil, isCurrent() else { return false }
+        }
+        guard store.cachedPreflightResult(for: draftID) != nil,
+          await store.refreshPublishPreview(for: draftID) != nil
+        else { return false }
+        return store.cachedPreflightResult(for: draftID) != nil
+      },
+      onResult: onResult)
+  }
+}
+
+struct RepositoryPublishBuildTrustConfirmationView: View {
+  let request: RepositoryPublishBuildAuthorizationRequest
+  let cancelAction: () -> Void
+  let confirmAction: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      Label(String(localized: "确认运行发布前构建"), systemImage: "terminal.fill")
+        .font(.workbenchTitle2.weight(.semibold))
+      Text(request.repositoryPath)
+        .font(.workbenchMetadata.monospaced()).textSelection(.enabled)
+      Text(request.commands.joined(separator: "\n"))
+        .font(.workbenchMetadata.monospaced()).textSelection(.enabled)
+      Label(
+        String(
+          localized:
+            "构建会以你的用户权限在这台 Mac 上执行仓库代码，包括项目配置和已安装依赖。只有信任此仓库及其依赖时才继续。本次确认只允许这一次构建；发布确认后的复检需要再次授权。"),
+        systemImage: "exclamationmark.shield.fill"
+      )
+      .font(.workbenchBody).foregroundStyle(WorkbenchTheme.warning)
+      HStack {
+        Spacer()
+        Button(String(localized: "取消"), role: .cancel, action: cancelAction)
+          .keyboardShortcut(.cancelAction)
+        Button(String(localized: "允许这次构建"), action: confirmAction)
+          .workbenchProminentActionStyle().keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(WorkbenchSpacing.spacious)
+    .frame(width: 580)
+    .accessibilityIdentifier("repository-publish-build-trust-confirmation")
   }
 }

@@ -75,9 +75,7 @@ final class AIProviderCapabilityModelsTests: XCTestCase {
       XCTAssertNil(kind.protocolCapability)
     }
 
-    let protocolMappings: [
-      (AIProviderCapabilityProbeKind, AIProviderProtocolCapability)
-    ] = [
+    let protocolMappings: [(AIProviderCapabilityProbeKind, AIProviderProtocolCapability)] = [
       (.toolCalling, .toolCalling),
       (.structuredOutput, .structuredOutput),
     ]

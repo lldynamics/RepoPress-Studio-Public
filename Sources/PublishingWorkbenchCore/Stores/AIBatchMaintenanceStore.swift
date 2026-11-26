@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PublishingAICore
 
 /// One retained queue per site, with one network request in flight per workspace.
 @MainActor
@@ -19,16 +20,29 @@ public final class AIBatchMaintenanceStore {
   @ObservationIgnored
   private var loadFailed = false
   @ObservationIgnored
+  private let persistence = AIBatchMaintenancePersistence()
+  @ObservationIgnored
   private let generate:
     (@MainActor (AIBatchMaintenanceOperation, ArticleDraft, SiteProfile) async throws -> String)?
+  @ObservationIgnored
+  private let appleFoundationGenerator: any AppleFoundationTextGenerating
+
+  private static let onDeviceFingerprintConfig = AIProviderConfig(
+    preset: .local,
+    baseURL: "apple-foundation://on-device",
+    model: AppleFoundationModelService.modelIdentifier,
+    requiresAPIKey: false
+  )
 
   init(
     store: WorkbenchStore,
+    appleFoundationGenerator: any AppleFoundationTextGenerating = AppleFoundationModelService(),
     generate: (
       @MainActor (AIBatchMaintenanceOperation, ArticleDraft, SiteProfile) async throws -> String
     )? = nil
   ) {
     self.store = store
+    self.appleFoundationGenerator = appleFoundationGenerator
     self.generate = generate
     fileURL = store.persistenceStore.persistence.fileURL
       .appendingPathExtension("ai-maintenance.json")
@@ -39,7 +53,10 @@ public final class AIBatchMaintenanceStore {
 
   @discardableResult
   public func create(
-    draftIDs: Set<UUID>, operation: AIBatchMaintenanceOperation, siteProfileID: UUID
+    draftIDs: Set<UUID>,
+    operation: AIBatchMaintenanceOperation,
+    siteProfileID: UUID,
+    executionBackend: AIBatchMaintenanceExecutionBackend = .configuredProvider
   ) -> Bool {
     guard let store, !loadFailed, runningSiteID == nil,
       let profile = store.profiles.first(where: { $0.id == siteProfileID })
@@ -48,25 +65,49 @@ public final class AIBatchMaintenanceStore {
       message = CoreL10n.text("文章尚未保存成功，请先处理保存问题。")
       return false
     }
-    let config = store.aiProviderConfig(for: profile)
+    let isOnDevice = executionBackend == .appleFoundationModels
+    if isOnDevice {
+      guard operation.supportsAppleFoundationModels else {
+        message = AIBatchMaintenanceError.unsupportedOnDeviceOperation.localizedDescription
+        return false
+      }
+      let availability = appleFoundationGenerator.availability()
+      guard availability.isAvailable else {
+        message = availability.localizedSummary
+        return false
+      }
+    }
+    let config = isOnDevice ? Self.onDeviceFingerprintConfig : store.aiProviderConfig(for: profile)
     let drafts = store.drafts.filter {
-      draftIDs.contains($0.id) && !$0.isPrivate && $0.scope == .site(siteProfileID)
+      draftIDs.contains($0.id) && (isOnDevice || !$0.isPrivate)
+        && $0.scope == .site(siteProfileID)
         && !$0.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }.prefix(100)
+    }.prefix(AIBatchMaintenanceQueue.maximumItemCount)
     guard !drafts.isEmpty else {
-      message = CoreL10n.text("请选择当前站点有正文的非私密文章。")
+      message =
+        isOnDevice
+        ? CoreL10n.text("请选择当前站点有正文的文章。")
+        : CoreL10n.text("请选择当前站点有正文的非私密文章。")
       return false
     }
+    let modelName =
+      isOnDevice ? AppleFoundationModelService.modelIdentifier : config.normalizedModel
     let items = drafts.map {
       AIBatchMaintenanceItem(
         draftID: $0.id, draftTitle: $0.title,
         sourceFingerprint: service.fingerprint(draft: $0, profile: profile, config: config),
-        modelName: config.normalizedModel)
+        modelName: modelName)
     }
     queues[siteProfileID] = AIBatchMaintenanceQueue(
-      siteProfileID: siteProfileID, operation: operation, modelName: config.normalizedModel,
+      siteProfileID: siteProfileID,
+      operation: operation,
+      executionBackend: executionBackend,
+      modelName: modelName,
       items: items)
-    message = CoreL10n.format("已准备 %lld 篇文章。点击开始后才发送 AI 请求。", items.count)
+    message =
+      isOnDevice
+      ? CoreL10n.format("已准备 %lld 篇文章（Apple 本机模型离线运行）。点击开始后才执行生成。", items.count)
+      : CoreL10n.format("已准备 %lld 篇文章。点击开始后才发送 AI 请求。", items.count)
     return persist()
   }
 
@@ -90,16 +131,17 @@ public final class AIBatchMaintenanceStore {
   }
 
   public func isCurrent(item: AIBatchMaintenanceItem, siteProfileID: UUID) -> Bool {
+    let isOnDevice = queues[siteProfileID]?.executionBackend == .appleFoundationModels
     guard let store,
-      let draft = store.draft(for: item.draftID), !draft.isPrivate,
+      let draft = store.draft(for: item.draftID), isOnDevice || !draft.isPrivate,
       draft.scope == .site(siteProfileID),
       let profile = store.profiles.first(where: { $0.id == siteProfileID }),
       !store.draftBodyEditorBuffer(for: item.draftID).isDirty
     else { return false }
+    let config = isOnDevice ? Self.onDeviceFingerprintConfig : store.aiProviderConfig(for: profile)
     return !item.sourceFingerprint.isEmpty
-      && service.fingerprint(
-        draft: draft, profile: profile, config: store.aiProviderConfig(for: profile)
-      ) == item.sourceFingerprint
+      && service.fingerprint(draft: draft, profile: profile, config: config)
+        == item.sourceFingerprint
   }
 
   @discardableResult
@@ -192,18 +234,22 @@ public final class AIBatchMaintenanceStore {
   public func regenerate(itemID: UUID, siteProfileID: UUID) -> Bool {
     guard task == nil, !loadFailed, let store,
       var queue = queues[siteProfileID],
-      let item = queue.items.first(where: { $0.id == itemID }), item.status != .running,
-      let draft = store.draft(for: item.draftID), !draft.isPrivate,
+      let item = queue.items.first(where: { $0.id == itemID }), item.status != .running
+    else { return false }
+    let isOnDevice = queue.executionBackend == .appleFoundationModels
+    guard let draft = store.draft(for: item.draftID), isOnDevice || !draft.isPrivate,
       draft.scope == .site(siteProfileID),
       let profile = store.profiles.first(where: { $0.id == siteProfileID }),
       !store.draftBodyEditorBuffer(for: draft.id).isDirty
     else { return false }
-    let config = store.aiProviderConfig(for: profile)
+    let config = isOnDevice ? Self.onDeviceFingerprintConfig : store.aiProviderConfig(for: profile)
+    let modelName =
+      isOnDevice ? AppleFoundationModelService.modelIdentifier : config.normalizedModel
     queue.requeue(
       id: itemID,
       draftTitle: draft.title,
       sourceFingerprint: service.fingerprint(draft: draft, profile: profile, config: config),
-      modelName: config.normalizedModel
+      modelName: modelName
     )
     guard queue.items.first(where: { $0.id == itemID })?.status == .pending else { return false }
     queue.resume()
@@ -230,8 +276,13 @@ public final class AIBatchMaintenanceStore {
       let item = queue.beginNext(eligibleItemIDs: eligibleItemIDs)
     {
       queues[siteProfileID] = queue
-      guard persist() else {
+      guard await persistInBackground() else {
         queues[siteProfileID]?.recoverInterrupted()
+        break
+      }
+      if Task.isCancelled || queues[siteProfileID]?.isPaused != false {
+        queues[siteProfileID]?.recoverInterrupted()
+        _ = await persistInBackground()
         break
       }
       do {
@@ -245,13 +296,25 @@ public final class AIBatchMaintenanceStore {
         // Legacy items are upgraded at their first actual dispatch. New items
         // already carry this frozen model, so a later single-item redo cannot
         // relabel retained ready results.
-        let modelName = store.aiProviderConfig(for: profile).normalizedModel
+        let isOnDevice = queue.executionBackend == .appleFoundationModels
+        let modelName =
+          isOnDevice
+          ? AppleFoundationModelService.modelIdentifier
+          : store.aiProviderConfig(for: profile).normalizedModel
         if queues[siteProfileID]?.items.first(where: { $0.id == item.id })?.modelName == nil {
           queues[siteProfileID]?.setModelName(id: item.id, modelName: modelName)
         }
-        let result: String
+        let result: AIChatCompletionResult
         if let generate {
-          result = try await generate(queue.operation, draft, profile)
+          result = AIChatCompletionResult(
+            content: try await generate(queue.operation, draft, profile))
+        } else if isOnDevice {
+          result = try await store.aiStore.generateBatchMaintenanceWithAppleFoundationModel(
+            operation: queue.operation,
+            draft: draft,
+            profile: profile,
+            generator: appleFoundationGenerator
+          )
         } else {
           result = try await store.aiStore.generateBatchMaintenance(
             operation: queue.operation, draft: draft, profile: profile)
@@ -259,19 +322,29 @@ public final class AIBatchMaintenanceStore {
         guard isCurrent(item: item, siteProfileID: siteProfileID) else {
           throw AIBatchMaintenanceError.changed
         }
-        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else {
-          throw AIBatchMaintenanceError.invalidResult
+        let trimmed = result.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.isTruncated {
+          queues[siteProfileID]?.fail(
+            id: item.id,
+            message: AIPublishingTruncationNotice.blockedEdit,
+            partialResult: trimmed.utf8.count <= 128_000 ? trimmed.nilIfEmpty : nil
+          )
+        } else {
+          guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else {
+            throw AIBatchMaintenanceError.invalidResult
+          }
+          if queue.operation != .terminologyReview && queue.operation != .internalLinksReview,
+            service.suggestion(operation: queue.operation, text: trimmed) == nil
+          {
+            throw AIBatchMaintenanceError.invalidResult
+          }
+          queues[siteProfileID]?.complete(id: item.id, resultText: trimmed)
         }
-        if queue.operation != .terminologyReview && queue.operation != .internalLinksReview,
-          service.suggestion(operation: queue.operation, text: trimmed) == nil
-        {
-          throw AIBatchMaintenanceError.invalidResult
-        }
-        queues[siteProfileID]?.complete(id: item.id, resultText: trimmed)
       } catch {
         queues[siteProfileID]?.fail(id: item.id, message: error.localizedDescription)
-        if store == nil { queues[siteProfileID]?.pause() }
+        // An invalidated generation is terminal for this run, not permission
+        // to start sending the remaining articles with a new credential.
+        if store == nil || error is CancellationError { queues[siteProfileID]?.pause() }
         if let authorizationError = error as? AIPublishingAssistantError {
           switch authorizationError {
           case .missingAPIKey, .dataSharingConsentRequired:
@@ -279,8 +352,11 @@ public final class AIBatchMaintenanceStore {
           default: break
           }
         }
+        if case .unavailable = error as? AppleFoundationModelError {
+          queues[siteProfileID]?.pause()
+        }
       }
-      guard persist() else { break }
+      guard await persistInBackground() else { break }
     }
   }
 
@@ -301,15 +377,26 @@ public final class AIBatchMaintenanceStore {
     }
   }
 
+  /// A request starts only after its running state reaches disk; the next request
+  /// waits for the preceding result. No fire-and-forget writes or reordered snapshots.
+  private func persistInBackground() async -> Bool {
+    guard !loadFailed else { return false }
+    let snapshot = Array(queues.values)
+    do {
+      try await persistence.saveInBackground(snapshot, to: fileURL)
+      return true
+    } catch {
+      for key in Array(queues.keys) { queues[key]?.pause() }
+      message = CoreL10n.format("AI 批次进度尚未保存：%@。%@", fileURL.path, error.localizedDescription)
+      return false
+    }
+  }
+
   @discardableResult
   private func persist() -> Bool {
     guard !loadFailed else { return false }
     do {
-      let data = try JSONEncoder().encode(Array(queues.values))
-      guard data.count <= 32 * 1_024 * 1_024 else { throw AIBatchMaintenanceError.invalidResult }
-      try FileManager.default.createDirectory(
-        at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try data.write(to: fileURL, options: [.atomic])
+      try persistence.save(Array(queues.values), to: fileURL)
       return true
     } catch {
       for key in Array(queues.keys) { queues[key]?.pause() }

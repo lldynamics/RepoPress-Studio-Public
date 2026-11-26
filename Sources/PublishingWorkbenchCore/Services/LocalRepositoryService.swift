@@ -62,28 +62,22 @@ public struct LocalRepositoryService: @unchecked Sendable {
     return branches
   }
 
-  public func switchLocalBranch(profile: SiteProfile, to branchName: String) throws {
+  public func switchLocalBranch(profile: SiteProfile, to branchName: String)
+    throws(LocalRepositoryServiceError)
+  {
     let branchName = branchName.trimmedForPublishing
     guard isValidBranchName(branchName) else {
       throw LocalRepositoryServiceError.invalidBranchName
     }
 
-    guard let result = try profile.withLocalRepositoryRootAccess({ rootURL in
-      try self.requireCleanWorkingTree(rootURL: rootURL)
-      return self.runGitCommand(["switch", "--", branchName], rootURL: rootURL)
-    }) else {
-      throw LocalRepositoryServiceError.repositoryUnavailable
-    }
-    guard result.terminationStatus == 0 else {
-      throw LocalRepositoryServiceError.commandFailed(terminated: result.terminationStatus, output: result.output)
-    }
+    try changeLocalBranch(["switch", "--", branchName], profile: profile)
   }
 
   public func createAndSwitchLocalBranch(
     profile: SiteProfile,
     branchName: String,
     from sourceBranch: String?
-  ) throws {
+  ) throws(LocalRepositoryServiceError) {
     let branchName = branchName.trimmedForPublishing
     guard isValidBranchName(branchName) else {
       throw LocalRepositoryServiceError.invalidBranchName
@@ -93,22 +87,34 @@ public struct LocalRepositoryService: @unchecked Sendable {
       throw LocalRepositoryServiceError.invalidBranchName
     }
 
-    guard let result = try profile.withLocalRepositoryRootAccess({ rootURL in
-      try self.requireCleanWorkingTree(rootURL: rootURL)
-      var arguments = ["switch", "-c", branchName]
-      if let sourceBranch {
-        arguments.append(sourceBranch)
-      }
-      return self.runGitCommand(arguments, rootURL: rootURL)
-    }) else {
-      throw LocalRepositoryServiceError.repositoryUnavailable
+    var arguments = ["switch", "-c", branchName]
+    if let sourceBranch {
+      arguments.append(sourceBranch)
     }
-    guard result.terminationStatus == 0 else {
-      throw LocalRepositoryServiceError.commandFailed(terminated: result.terminationStatus, output: result.output)
-    }
+    try changeLocalBranch(arguments, profile: profile)
   }
 
-  private func requireCleanWorkingTree(rootURL: URL) throws {
+  private func changeLocalBranch(_ arguments: [String], profile: SiteProfile)
+    throws(LocalRepositoryServiceError)
+  {
+    guard
+      let result = profile.withLocalRepositoryRootAccess({ rootURL in
+        Result<Void, LocalRepositoryServiceError>(catching: {
+          () throws(LocalRepositoryServiceError) in
+          try requireCleanWorkingTree(rootURL: rootURL)
+          let command = runGitCommand(arguments, rootURL: rootURL)
+          guard command.terminationStatus == 0 else {
+            throw .commandFailed(terminated: command.terminationStatus, output: command.output)
+          }
+        })
+      })
+    else {
+      throw .repositoryUnavailable
+    }
+    try result.get()
+  }
+
+  private func requireCleanWorkingTree(rootURL: URL) throws(LocalRepositoryServiceError) {
     let result = runGitCommand(
       ["status", "--porcelain", "--untracked-files=normal"],
       rootURL: rootURL
@@ -193,32 +199,20 @@ public struct LocalRepositoryService: @unchecked Sendable {
     repositoryPaths: [String],
     cancellationCheck: @escaping @Sendable () -> Bool
   ) -> [RepositoryFileSnapshot] {
-    guard !repositoryPaths.isEmpty else {
+    guard !repositoryPaths.isEmpty, !cancellationCheck() else {
       return []
     }
 
-    return profile.withLocalRepositoryRootAccess { rootURL in
-      remoteFileSnapshots(
-        rootURL: rootURL,
-        repositoryPaths: repositoryPaths,
-        repositoryProvider: profile.repositoryProvider,
-        cancellationCheck: cancellationCheck
-      )
-    } ?? []
+    guard let upstream = prepareAuthorizedUpstream(profile: profile, fetch: false).snapshot else {
+      return []
+    }
+    return authorizedRemoteFileSnapshots(
+      profile: profile, repositoryPaths: repositoryPaths,
+      upstream: upstream, cancellationCheck: cancellationCheck)
   }
 
   public func fetchUpstream(profile: SiteProfile) -> RepositoryFetchResult {
-    guard let result = profile.withLocalRepositoryRootAccess({ rootURL in
-      fetchUpstream(rootURL: rootURL)
-    }) else {
-      return RepositoryFetchResult(
-        status: .skipped,
-        remoteName: nil,
-        upstreamName: nil,
-        message: "未选择本地仓库，跳过远端 fetch。"
-      )
-    }
-    return result
+    prepareAuthorizedUpstream(profile: profile, fetch: true).fetch
   }
 
 }

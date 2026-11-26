@@ -2,6 +2,22 @@ import PublishingAICore
 import PublishingCoreSupport
 import SwiftUI
 
+/// Discovery metadata is a candidate list, not proof that this endpoint can chat.
+/// Only an explicit provider non-chat declaration excludes a model; heuristics
+/// never make a candidate look verified. Display order is stable by ID.
+enum AIModelSelectionPresentation {
+  static func candidates(from models: [AIModelDescriptor]) -> [AIModelDescriptor] {
+    var byID: [String: AIModelDescriptor] = [:]
+    for model in models where !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if let prior = byID[model.id], prior.hasProviderMetadata { continue }
+      byID[model.id] = model
+    }
+    return byID.values
+      .filter { !$0.hasProviderMetadata || $0.isChat }
+      .sorted { $0.id < $1.id }
+  }
+}
+
 struct AIModelSearchPopoverView: View {
   let models: [AIModelDescriptor]
   let selectedModel: String
@@ -11,9 +27,9 @@ struct AIModelSearchPopoverView: View {
   var filteredModels: [AIModelDescriptor] {
     let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty {
-      return models
+      return AIModelSelectionPresentation.candidates(from: models)
     }
-    return models.filter {
+    return AIModelSelectionPresentation.candidates(from: models).filter {
       $0.id.localizedCaseInsensitiveContains(trimmed)
         || $0.name.localizedCaseInsensitiveContains(trimmed)
     }
@@ -37,12 +53,15 @@ struct AIModelSearchPopoverView: View {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(.workbenchSecondary)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         }
       }
       .padding(WorkbenchSpacing.control)
       .background(Color.primary.opacity(0.04))
 
+      Text("候选模型的文本接口能力未验证；请选择后主动测试。")
+        .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+        .padding(.horizontal, WorkbenchSpacing.control)
       Divider()
 
       if filteredModels.isEmpty {
@@ -84,7 +103,7 @@ struct AIModelSearchPopoverView: View {
                       .font(.workbenchMetadata.weight(.medium))
                       .padding(.horizontal, WorkbenchSpacing.tight)
                       .padding(.vertical, 2)
-                      .background(Color.secondary.opacity(0.12), in: Capsule())
+                      .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
                       .foregroundStyle(.workbenchSecondary)
                   }
 
@@ -93,7 +112,7 @@ struct AIModelSearchPopoverView: View {
                       .font(.workbenchMetadata.weight(.medium))
                       .padding(.horizontal, WorkbenchSpacing.tight)
                       .padding(.vertical, 2)
-                      .background(Color.secondary.opacity(0.12), in: Capsule())
+                      .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
                       .foregroundStyle(.workbenchSecondary)
                   }
 
@@ -113,7 +132,7 @@ struct AIModelSearchPopoverView: View {
                   in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
                 )
               }
-              .buttonStyle(.plain)
+              .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
             }
           }
           .padding(WorkbenchSpacing.icon)
@@ -124,9 +143,13 @@ struct AIModelSearchPopoverView: View {
       Divider()
 
       HStack {
-        Text("共 \(models.count) 个可用模型")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
+        Text(
+          String(
+            format: String(localized: "共 %lld 个候选模型"),
+            Int64(AIModelSelectionPresentation.candidates(from: models).count))
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
         Spacer()
         if !searchText.isEmpty {
           Text("已筛选出 \(filteredModels.count) 个")

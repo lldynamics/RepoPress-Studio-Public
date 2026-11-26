@@ -20,15 +20,19 @@ public actor RSSArticleFullTextRequestBroker {
 
   private let limiter: RSSArticleFullTextRequestLimiter
   private var inFlightByRequestKey: [RequestKey: InFlightRequest] = [:]
+  private let diagnosticHandler: @Sendable (RSSFullTextRequestDiagnostic) -> Void
+  public private(set) var diagnostics = RSSFullTextRequestDiagnosticSummary()
 
   public init(
     maximumConcurrentRequests: Int = 2,
-    maximumConcurrentRequestsPerHost: Int = 1
+    maximumConcurrentRequestsPerHost: Int = 1,
+    diagnosticHandler: (@Sendable (RSSFullTextRequestDiagnostic) -> Void)? = nil
   ) {
     self.limiter = RSSArticleFullTextRequestLimiter(
       maximumConcurrentRequests: maximumConcurrentRequests,
       maximumConcurrentRequestsPerHost: maximumConcurrentRequestsPerHost
     )
+    self.diagnosticHandler = diagnosticHandler ?? RSSFullTextRequestDiagnostic.log
   }
 
   public func fetch(
@@ -80,6 +84,7 @@ public actor RSSArticleFullTextRequestBroker {
     }
 
     let token = UUID()
+    let started = ContinuousClock.now
     let normalizedHost = host.lowercased()
     let limiter = self.limiter
     let task = Task<RSSArticleFullTextRecord, Error> {
@@ -90,9 +95,19 @@ public actor RSSArticleFullTextRequestBroker {
     do {
       let result = try await task.value
       removeInFlightRequest(requestKey: requestKey, token: token)
+      let outcome: RSSFullTextRequestDiagnostic.Outcome
+      switch result.status {
+      case .ready: outcome = .ready
+      case .rejected: outcome = .rejected
+      case .failed: outcome = .otherFailure
+      }
+      recordDiagnostic(requestID: token, started: started, outcome: outcome)
       return result
     } catch {
       removeInFlightRequest(requestKey: requestKey, token: token)
+      recordDiagnostic(
+        requestID: token, started: started,
+        outcome: RSSFullTextRequestDiagnostic.outcome(for: error))
       throw error
     }
   }
@@ -100,6 +115,20 @@ public actor RSSArticleFullTextRequestBroker {
   private func removeInFlightRequest(requestKey: RequestKey, token: UUID) {
     guard inFlightByRequestKey[requestKey]?.token == token else { return }
     inFlightByRequestKey.removeValue(forKey: requestKey)
+  }
+
+  private func recordDiagnostic(
+    requestID: UUID,
+    started: ContinuousClock.Instant,
+    outcome: RSSFullTextRequestDiagnostic.Outcome
+  ) {
+    let duration = started.duration(to: .now).components
+    let event = RSSFullTextRequestDiagnostic(
+      requestID: requestID, outcome: outcome,
+      durationMilliseconds: Double(duration.seconds) * 1_000
+        + Double(duration.attoseconds) / 1_000_000_000_000_000)
+    diagnostics.record(event)
+    diagnosticHandler(event)
   }
 }
 

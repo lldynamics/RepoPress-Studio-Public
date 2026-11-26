@@ -25,6 +25,9 @@ struct WorkspaceTaskCenterView: View {
   var body: some View {
     VStack(spacing: 0) {
       header
+      WorkspaceBackupStatusHost(scheduler: store.workspaceBackupScheduler)
+        .padding(.horizontal, WorkbenchSpacing.card)
+        .padding(.bottom, WorkbenchSpacing.card)
       TabView {
         taskList
           .tabItem { Label("任务", systemImage: "list.bullet.rectangle") }
@@ -222,6 +225,31 @@ struct WorkspaceTaskCenterView: View {
   }
 }
 
+/// Observe only the scheduler leaf; presenting status never starts file IO.
+private struct WorkspaceBackupStatusHost: View {
+  @ObservedObject var scheduler: WorkspaceBackupScheduler
+
+  var body: some View {
+    let lastPath = scheduler.settings.lastBackupPath.map {
+      URL(fileURLWithPath: $0).standardizedFileURL.path
+    }
+    let hasValidation = scheduler.recentBackups.contains {
+      $0.backupURL.standardizedFileURL.path == lastPath
+    }
+    WorkspaceBackupStatusView(
+      presentation: WorkspaceBackupStatusPresentation(
+        settings: scheduler.settings,
+        cloudUploadStatus: scheduler.cloudUploadStatus,
+        isRunning: scheduler.isRunning,
+        hasFullValidationRecord: hasValidation,
+        invalidRecentBackupCount: scheduler.invalidRecentBackupCount,
+        statusLevel: scheduler.statusLevel,
+        statusMessage: scheduler.statusMessage
+      )
+    )
+  }
+}
+
 private struct TaskCenterReleaseRecordFocus: Identifiable {
   let id: UUID
 }
@@ -364,7 +392,7 @@ private struct WorkspaceTaskCenterRow: View {
     case .completed:
       return WorkbenchTheme.success
     case .cancelled, .waiting, .needsAttention:
-      return .secondary
+      return WorkbenchTheme.neutral
     }
   }
 }

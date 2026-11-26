@@ -1,10 +1,145 @@
+import Foundation
 import PublishingWorkbenchCore
 
 enum WritingDraftListDisplayMode: String, CaseIterable, Identifiable {
   case flat
   case folders
+  case publicationDate = "publication-date"
+
+  init?(rawValue: String) {
+    switch rawValue {
+    case "flat": self = .flat
+    case "folders": self = .folders
+    case "publication-date", "publication-year", "publication-month", "publication-day":
+      self = .publicationDate
+    default: return nil
+    }
+  }
 
   var id: String { rawValue }
+}
+
+/// A presentation tree built from the complete current filtered order. Paging
+/// and disclosure affect its flattened entries, never its group counts.
+struct WritingDraftPublicationDateProjection {
+  struct Row {
+    let index: Int
+    let draft: ArticleDraft
+  }
+
+  struct Node: Identifiable {
+    enum Kind: String { case year, month, unknown }
+    let id: String
+    let kind: Kind
+    let periodStart: Date?
+    let title: String
+    var totalDraftCount = 0
+    var children: [Node] = []
+    var rows: [Row] = []
+  }
+
+  struct Entry: Identifiable {
+    let id: String
+    let node: Node?
+    let row: Row?
+    let depth: Int
+  }
+
+  private(set) var roots: [Node] = []
+  private(set) var ancestorsByDraftID: [UUID: [String]] = [:]
+
+  var allNodeIDs: Set<String> {
+    Set(roots.flatMap { [$0.id] + $0.children.map(\.id) })
+  }
+
+  init(
+    filteredDrafts: [ArticleDraft], calendar: Calendar = .current,
+    locale: Locale = .current, publicationDate: (ArticleDraft) -> Date?
+  ) {
+    let yearFormatter = DateFormatter()
+    yearFormatter.locale = locale
+    yearFormatter.calendar = calendar
+    yearFormatter.timeZone = calendar.timeZone
+    yearFormatter.setLocalizedDateFormatFromTemplate("y")
+    let monthFormatter = DateFormatter()
+    monthFormatter.locale = locale
+    monthFormatter.calendar = calendar
+    monthFormatter.timeZone = calendar.timeZone
+    monthFormatter.setLocalizedDateFormatFromTemplate("MMMM")
+    var rootIndices: [String: Int] = [:]
+    var monthIndices: [String: Int] = [:]
+    var seenDraftIDs: Set<UUID> = []
+    for (index, draft) in filteredDrafts.enumerated() {
+      guard seenDraftIDs.insert(draft.id).inserted else { continue }
+      let row = Row(index: index, draft: draft)
+      let date = publicationDate(draft).flatMap {
+        $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
+      }
+      guard let date,
+        let yearStart = calendar.dateInterval(of: .year, for: date)?.start,
+        let monthStart = calendar.dateInterval(of: .month, for: date)?.start
+      else {
+        let id = "publication-date:unknown"
+        let rootIndex = rootIndices[id] ?? roots.count
+        if rootIndices[id] == nil {
+          rootIndices[id] = rootIndex
+          roots.append(
+            Node(id: id, kind: .unknown, periodStart: nil, title: String(localized: "日期未知")))
+        }
+        roots[rootIndex].totalDraftCount += 1
+        roots[rootIndex].rows.append(row)
+        ancestorsByDraftID[draft.id] = [id]
+        continue
+      }
+      let yearID = "publication-date:year:\(yearStart.timeIntervalSinceReferenceDate)"
+      let monthID = "\(yearID):month:\(monthStart.timeIntervalSinceReferenceDate)"
+      let yearIndex = rootIndices[yearID] ?? roots.count
+      if rootIndices[yearID] == nil {
+        rootIndices[yearID] = yearIndex
+        roots.append(
+          Node(
+            id: yearID, kind: .year, periodStart: yearStart,
+            title: yearFormatter.string(from: yearStart)))
+      }
+      let monthIndex = monthIndices[monthID] ?? roots[yearIndex].children.count
+      if monthIndices[monthID] == nil {
+        monthIndices[monthID] = monthIndex
+        roots[yearIndex].children.append(
+          Node(
+            id: monthID, kind: .month, periodStart: monthStart,
+            title: monthFormatter.string(from: monthStart)))
+      }
+      roots[yearIndex].totalDraftCount += 1
+      roots[yearIndex].children[monthIndex].totalDraftCount += 1
+      roots[yearIndex].children[monthIndex].rows.append(row)
+      ancestorsByDraftID[draft.id] = [yearID, monthID]
+    }
+  }
+
+  /// Only groups containing loaded articles appear. The external load-more
+  /// control stays available even when every rendered group is collapsed.
+  func entries(loadedDraftIDs: Set<UUID>, expandedNodeIDs: Set<String>) -> [Entry] {
+    var entries: [Entry] = []
+    for root in roots {
+      let loadedRootRows = root.rows.filter { loadedDraftIDs.contains($0.draft.id) }
+      let loadedMonths = root.children.filter { month in
+        month.rows.contains { loadedDraftIDs.contains($0.draft.id) }
+      }
+      guard !loadedRootRows.isEmpty || !loadedMonths.isEmpty else { continue }
+      entries.append(Entry(id: root.id, node: root, row: nil, depth: 0))
+      guard expandedNodeIDs.contains(root.id) else { continue }
+      entries += loadedRootRows.map {
+        Entry(id: "article:\($0.draft.id.uuidString)", node: nil, row: $0, depth: 1)
+      }
+      for month in loadedMonths {
+        entries.append(Entry(id: month.id, node: month, row: nil, depth: 1))
+        guard expandedNodeIDs.contains(month.id) else { continue }
+        entries += month.rows.filter { loadedDraftIDs.contains($0.draft.id) }
+          .map { Entry(id: "article:\($0.draft.id.uuidString)", node: nil, row: $0, depth: 2) }
+      }
+    }
+    return entries
+  }
 }
 
 /// Presentation-only expansion state for the writing-draft folder projection.

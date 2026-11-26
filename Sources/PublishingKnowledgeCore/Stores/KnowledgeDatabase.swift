@@ -49,7 +49,7 @@ public enum KnowledgeDatabaseWALCheckpointMode: Sendable {
 }
 
 final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSource {
-  static let currentSchemaVersion = 12
+  static let currentSchemaVersion = 13
 
   let lock = NSLock()
   /// Immutable flat vector snapshots keyed by model and dimension.  All
@@ -57,6 +57,7 @@ final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSourc
   /// itself is Sendable and never mutated after insertion.
   let semanticFlatVectorIndexes = KnowledgeSemanticVectorFlatIndexCache()
   var semanticFlatVectorIndexChangeToken: Int64 = 0
+  var semanticFlatVectorIndexDataVersion: Int?
   /// Counts successful snapshot construction for deterministic complexity checks.
   var semanticFlatVectorIndexBuildCount = 0
   let statementCache = SQLitePreparedStatementCache()
@@ -95,6 +96,9 @@ final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSourc
           found: existingUserVersion,
           supported: Self.currentSchemaVersion
         )
+      }
+      do { try SQLiteSchemaBoundary.validate(database) } catch {
+        throw KnowledgeLibraryError.databaseIntegrity(error.localizedDescription)
       }
       try execute("PRAGMA journal_mode = WAL;")
       try execute("PRAGMA synchronous = NORMAL;")

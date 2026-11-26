@@ -1,4 +1,7 @@
+import Foundation
+import PublishingCoreSupport
 import PublishingDomainContracts
+import PublishingTestSupport
 import XCTest
 
 @testable import PublishingWorkbenchCore
@@ -42,15 +45,18 @@ final class DraftVersionComparisonServiceTests: XCTestCase {
     XCTAssertEqual(comparison.fieldChanges.map(\.field), [.title, .tags])
     XCTAssertEqual(comparison.removedLineCount, 1)
     XCTAssertEqual(comparison.addedLineCount, 2)
-    XCTAssertTrue(comparison.bodyLineDiffs.contains {
-      $0.kind == .removed && $0.text == "第一段"
-    })
-    XCTAssertTrue(comparison.bodyLineDiffs.contains {
-      $0.kind == .added && $0.text == "第一段已更新"
-    })
-    XCTAssertTrue(comparison.bodyLineDiffs.contains {
-      $0.kind == .unchanged && $0.text == "保留段落"
-    })
+    XCTAssertTrue(
+      comparison.bodyLineDiffs.contains {
+        $0.kind == .removed && $0.text == "第一段"
+      })
+    XCTAssertTrue(
+      comparison.bodyLineDiffs.contains {
+        $0.kind == .added && $0.text == "第一段已更新"
+      })
+    XCTAssertTrue(
+      comparison.bodyLineDiffs.contains {
+        $0.kind == .unchanged && $0.text == "保留段落"
+      })
   }
 
   func testComparisonCollapsesDistantUnchangedLines() {
@@ -158,5 +164,765 @@ final class DraftVersionComparisonServiceTests: XCTestCase {
     let restored = service.restoringContent(from: snapshot, into: current)
 
     XCTAssertNil(restored.coverAttachmentID)
+  }
+}
+
+final class WritingCalendarServiceTests: XCTestCase {
+  private let profile = SiteProfile.defaultProfile
+  private let utc = TimeZone.gmt
+
+  func testDateEvidenceInvalidatesListGroupingWithoutChangingRepositoryOrEditorMetadata() {
+    let original = makeDraft(body: "Synthetic", day: "2026-10-02")
+    var changed = original
+    changed.articleDateIsTrusted = false
+    XCTAssertNotEqual(changed.listMetadataProjection, original.listMetadataProjection)
+    XCTAssertFalse(changed.hasSameListMetadata(as: original))
+    XCTAssertEqual(changed.metadataProjection, original.metadataProjection)
+    XCTAssertEqual(changed.repositoryContentFingerprint, original.repositoryContentFingerprint)
+  }
+
+  func testCalendarShowsEveryDayWithoutInventingHistoricalWritingChanges() {
+    let value = report([])
+    XCTAssertEqual(value.days.count, 31)
+    XCTAssertTrue(value.writingChanges.isEmpty)
+  }
+
+  func testArchiveShowsCurrentTotalWithoutInventingHistoricalIncrements() throws {
+    let draft = makeDraft(body: "中文 hello world", day: "2026-10-02")
+    let value = report([draft])
+    let archived = try day("2026-10-02", in: value)
+    XCTAssertEqual(archived.archivedArticles.map(\.id), [draft.id])
+    XCTAssertEqual(archived.archivedCurrentWritingUnits, 4)
+    XCTAssertTrue(value.writingChanges.isEmpty)
+  }
+
+  func testFileMtimeFallbackIsUndatedEvenWhenPublishedFlagIsSet() {
+    var draft = makeDraft(body: "历史正文", day: "2026-10-02")
+    draft.importedFrontMatter = .init(rawBlock: "---\ntitle: Legacy\n---", syntax: .yaml)
+    draft.repositoryPath = "posts/legacy.md"
+    draft.articleDateIsTrusted = nil
+    draft.createdAt = date("2026-10-02T00:00:00Z")
+    draft.updatedAt = date("2026-10-20T00:00:00Z")
+    draft.status = .published
+    let value = report([draft])
+    XCTAssertEqual(value.undatedArticleCount, 1)
+    XCTAssertTrue(value.rangeArticles.isEmpty)
+  }
+
+  func testImportedSourceDateAndDatedPathAreAcceptedWithoutReadingFiles() throws {
+    var source = makeDraft(body: "Source", day: "2026-10-02")
+    source.importedFrontMatter = .init(rawBlock: "---\ndate: 2026-10-02\n---", syntax: .yaml)
+    source.repositoryPath = "posts/article.md"
+    source.articleDateIsTrusted = nil
+    var path = makeDraft(body: "Path", day: "2026-10-03")
+    path.importedFrontMatter = .init(rawBlock: "", syntax: .yaml)
+    path.repositoryPath = "posts/2026-10-03-article.md"
+    path.articleDateIsTrusted = nil
+    let value = report([source, path])
+    XCTAssertEqual(value.undatedArticleCount, 0)
+    XCTAssertEqual(try day("2026-10-02", in: value).archivedArticles.map(\.id), [source.id])
+    XCTAssertEqual(try day("2026-10-03", in: value).archivedArticles.map(\.id), [path.id])
+  }
+
+  func testNativeEvidenceSurvivesProjectBindingAndDetachedLegacyStaysUnknown() throws {
+    XCTAssertEqual(ArticleDraft.empty(profile: profile).articleDateIsTrusted, true)
+    XCTAssertEqual(
+      ArticleDraft.emptyGeneralDraft(editingProfile: profile).articleDateIsTrusted, true)
+    var native = makeDraft(body: "Native", day: "2026-10-02")
+    native.recordProjectFile(
+      profile: profile, repositoryPath: "posts/native.md", renderedContentDigest: "synthetic")
+    XCTAssertEqual(
+      try day("2026-10-02", in: report([native])).archivedArticles.map(\.id), [native.id])
+    native.articleDateIsTrusted = nil
+    native.detachFromRepository()
+    XCTAssertEqual(report([native]).undatedArticleCount, 1)
+  }
+
+  func testRepositoryRefreshPreservesObservationsWithoutRecordingImports() throws {
+    var existing = makeDraft(body: "Before", day: "2026-10-02")
+    existing.repositoryPath = "posts/article.md"
+    existing.writingActivity = [.init(dayKey: "2026-10-05", netWritingUnits: 4, bodySaveCount: 1)]
+    var imported = makeDraft(body: "远端正文替换", day: "2026-10-03")
+    imported.repositoryPath = existing.repositoryPath
+    imported.articleDateIsTrusted = false
+    let plan = LocalContentImportMergeService().makePlan(
+      existingDrafts: [existing],
+      result: .init(importedDrafts: [imported], skippedPaths: []))
+    let refreshed = try XCTUnwrap(plan.drafts.first)
+    XCTAssertEqual(refreshed.id, existing.id)
+    XCTAssertEqual(refreshed.writingActivity, existing.writingActivity)
+    XCTAssertEqual(refreshed.articleDateIsTrusted, false)
+    XCTAssertEqual(refreshed.bodyMarkdown, imported.bodyMarkdown)
+  }
+
+  func testRealInsertionDeletionAndReplacementRecordsRemainSeparateAtZeroNet() throws {
+    var draft = makeDraft(body: "你好", day: "2026-10-02")
+    var previous = draft
+    draft.bodyMarkdown = "你好世界"
+    draft.recordLocalBodySave(replacing: previous, at: date("2026-10-05T09:00:00Z"), timeZone: utc)
+    previous = draft
+    draft.bodyMarkdown = "你好"
+    draft.recordLocalBodySave(replacing: previous, at: date("2026-10-05T10:00:00Z"), timeZone: utc)
+    previous = draft
+    draft.bodyMarkdown = "再见"
+    draft.recordLocalBodySave(replacing: previous, at: date("2026-10-05T11:00:00Z"), timeZone: utc)
+    let saved = try XCTUnwrap(draft.writingActivity?.first)
+    XCTAssertEqual(saved.netWritingUnits, 0)
+    XCTAssertEqual(saved.addedWritingUnits, 4)
+    XCTAssertEqual(saved.removedWritingUnits, 4)
+    XCTAssertEqual(saved.bodySaveCount, 3)
+    XCTAssertEqual(
+      try day("2026-10-02", in: report([draft])).archivedArticles.map(\.id), [draft.id])
+    XCTAssertTrue(try day("2026-10-05", in: report([draft])).archivedArticles.isEmpty)
+  }
+
+  func testSaveCivilDayDoesNotMovePublicationDateOrChangeWithViewerTimezone() throws {
+    let original = makeDraft(body: "一", day: "2026-10-02")
+    var draft = original
+    draft.bodyMarkdown = "一二"
+    draft.recordLocalBodySave(
+      replacing: original, at: date("2026-10-05T23:30:00Z"),
+      timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai")))
+    let value = report([draft])
+    XCTAssertEqual(value.writingChanges.first?.dayKey, "2026-10-06")
+    XCTAssertEqual(value.writingChanges.first?.addedWritingUnits, 1)
+    XCTAssertEqual(try day("2026-10-02", in: value).archivedArticles.map(\.id), [draft.id])
+    XCTAssertTrue(try day("2026-10-06", in: value).archivedArticles.isEmpty)
+  }
+
+  func testMetadataOnlySaveRetainsLiveLedgerWithoutInventingActivity() {
+    var original = makeDraft(body: "一", day: "2026-10-02")
+    original.writingActivity = [.init(dayKey: "2026-10-05", netWritingUnits: 3, bodySaveCount: 1)]
+    var edited = original
+    edited.writingActivity = nil
+    edited.title = "Metadata only"
+    edited.recordLocalBodySave(replacing: original, at: date("2026-10-06T09:00:00Z"), timeZone: utc)
+    XCTAssertEqual(edited.writingActivity, original.writingActivity)
+  }
+
+  func testLegacyNetOnlyDataCannotBecomeSeparateInsertionsAndDeletions() throws {
+    var draft = makeDraft(body: "你好", day: "2026-10-02")
+    let legacyData = try JSONEncoder().encode(draft)
+    let fingerprint = draft.repositoryContentFingerprint
+    let metadata = draft.metadataProjection
+    draft.writingActivity = [.init(dayKey: "2026-10-05", netWritingUnits: -2, bodySaveCount: 2)]
+    let restored = try JSONDecoder().decode(ArticleDraft.self, from: JSONEncoder().encode(draft))
+    XCTAssertEqual(restored.writingActivity, draft.writingActivity)
+    XCTAssertEqual(restored.repositoryContentFingerprint, fingerprint)
+    XCTAssertEqual(restored.metadataProjection, metadata)
+    XCTAssertNil(report([restored]).writingChanges.first?.addedWritingUnits)
+    XCTAssertNil(report([restored]).writingChanges.first?.removedWritingUnits)
+    var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+    legacy.removeValue(forKey: "articleDateIsTrusted")
+    let decoded = try JSONDecoder().decode(
+      ArticleDraft.self, from: JSONSerialization.data(withJSONObject: legacy))
+    XCTAssertNil(decoded.articleDateIsTrusted)
+    XCTAssertEqual(report([decoded]).undatedArticleCount, 1)
+  }
+
+  func testOlderArticlesRemainQueryableAndRangeIncludesBothBoundaryDates() throws {
+    let older = makeDraft(body: "Older", day: "2026-09-30")
+    let first = makeDraft(body: "First", day: "2026-10-01")
+    let last = makeDraft(body: "Last", day: "2026-10-02")
+    let excluded = makeDraft(body: "Excluded", day: "2026-10-03")
+    let value = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"),
+      drafts: [older, first, last, excluded], profile: profile, scope: .site(profile.id),
+      rangeStart: date("2026-09-30T15:00:00Z"), rangeEnd: date("2026-10-02T01:00:00Z"),
+      timeZone: utc)
+    XCTAssertEqual(Set(value.rangeArticles.map(\.id)), [older.id, first.id, last.id])
+    XCTAssertEqual(try day("2026-10-02", in: value).archivedArticles.map(\.id), [last.id])
+    XCTAssertFalse(try day("2026-10-03", in: value).isInRange)
+    let september = WritingCalendarService().report(
+      month: date("2026-09-01T00:00:00Z"),
+      drafts: [older], profile: profile, scope: .site(profile.id), timeZone: utc)
+    XCTAssertEqual(try day("2026-09-30", in: september).archivedArticles.map(\.id), [older.id])
+  }
+
+  func testTwoLocalSaveDaysDoNotCombineOnTheLaterPublicationDate() throws {
+    let original = makeDraft(body: "", day: "2026-10-31")
+    var draft = original
+    draft.bodyMarkdown = String(repeating: "中", count: 1_000)
+    draft.recordLocalBodySave(replacing: original, at: date("2026-10-29T10:00:00Z"), timeZone: utc)
+    let first = draft
+    draft.bodyMarkdown += String(repeating: "中", count: 1_000)
+    draft.recordLocalBodySave(replacing: first, at: date("2026-10-30T10:00:00Z"), timeZone: utc)
+    let value = report([draft])
+    XCTAssertEqual(value.writingChanges.map(\.addedWritingUnits), [1_000, 1_000])
+    XCTAssertEqual(value.writingChanges.map(\.dayKey), ["2026-10-29", "2026-10-30"])
+    XCTAssertEqual(try day("2026-10-31", in: value).archivedArticles.count, 1)
+    XCTAssertTrue(try day("2026-10-29", in: value).archivedArticles.isEmpty)
+  }
+
+  func testMaskScopeAndBuiltInGuidesApplyToArchiveAndIndependentStatistics() throws {
+    let visible = makeDraft(body: "Visible", day: "2026-10-02")
+    var hidden = makeDraft(body: "Hidden", day: "2026-10-02")
+    hidden.visibility = .private
+    hidden.writingActivity = [.init(dayKey: "2026-10-02", netWritingUnits: 50, bodySaveCount: 1)]
+    var other = makeDraft(body: "Other", day: "2026-10-02")
+    other.assignToSite(UUID())
+    var guide = makeDraft(body: "Guide", day: "2026-10-02")
+    guide.softwareGuideID = "getting-started"
+    let value = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"),
+      drafts: [visible, hidden, other, guide], profile: profile, scope: .site(profile.id),
+      maskedDraftIDs: [hidden.id], timeZone: utc)
+    XCTAssertEqual(value.rangeArticles.map(\.id), [visible.id])
+    XCTAssertTrue(value.writingChanges.isEmpty)
+  }
+
+  func testDayCellShowsGrossEditsWhenNoArticlesWerePublishedThatDay() throws {
+    var draft = makeDraft(body: "一二", day: "2026-10-02")
+    let original = draft
+    draft.bodyMarkdown = "一二三四"
+    draft.recordLocalBodySave(replacing: original, at: date("2026-10-05T09:00:00Z"), timeZone: utc)
+    let expanded = draft
+    draft.bodyMarkdown = "一二"
+    draft.recordLocalBodySave(replacing: expanded, at: date("2026-10-05T10:00:00Z"), timeZone: utc)
+
+    let value = report([draft])
+    let editedDay = try day("2026-10-05", in: value)
+    XCTAssertTrue(editedDay.archivedArticles.isEmpty)
+    XCTAssertEqual(editedDay.observedAddedWritingUnits, 2)
+    XCTAssertEqual(editedDay.observedRemovedWritingUnits, 2)
+    XCTAssertTrue(editedDay.hasPositiveObservedWritingActivity)
+    XCTAssertFalse(editedDay.hasUnquantifiedEditingActivity)
+    XCTAssertEqual(try day("2026-10-02", in: value).archivedArticles.map(\.id), [draft.id])
+    XCTAssertNil(try day("2026-10-02", in: value).observedAddedWritingUnits)
+    XCTAssertEqual(value.writingChanges.first?.netWritingUnits, 0)
+  }
+
+  func testDayCellIncludesOutOfPublicationRangeAndUndatedArticleEdits() throws {
+    var outside = makeDraft(body: "Outside publication range", day: "2026-09-30")
+    outside.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 5, bodySaveCount: 1,
+        addedWritingUnits: 8, removedWritingUnits: 3)
+    ]
+    var undated = makeDraft(body: "No trusted publication date", day: "2026-10-05")
+    undated.articleDateIsTrusted = false
+    undated.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: -2, bodySaveCount: 1,
+        addedWritingUnits: 1, removedWritingUnits: 3)
+    ]
+    let value = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: [outside, undated], profile: profile,
+      scope: .site(profile.id), rangeStart: date("2026-10-05T00:00:00Z"),
+      rangeEnd: date("2026-10-05T23:59:59Z"), timeZone: utc)
+
+    let editedDay = try day("2026-10-05", in: value)
+    XCTAssertEqual(editedDay.observedAddedWritingUnits, 9)
+    XCTAssertEqual(editedDay.observedRemovedWritingUnits, 6)
+    XCTAssertTrue(editedDay.archivedArticles.isEmpty)
+    XCTAssertTrue(value.rangeArticles.isEmpty)
+    XCTAssertEqual(value.undatedArticleCount, 1)
+    // The bottom report still describes selected publication-date articles.
+    XCTAssertTrue(value.writingChanges.isEmpty)
+  }
+
+  func testDayCellMarksLegacyPartialAndInvalidGrossRecordsWithoutInventingTotals() throws {
+    var draft = makeDraft(body: "Synthetic", day: "2026-10-02")
+    draft.writingActivity = [
+      .init(dayKey: "2026-10-05", netWritingUnits: 100, bodySaveCount: 1),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: 2, bodySaveCount: 1,
+        addedWritingUnits: 4, removedWritingUnits: 2),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: 100, bodySaveCount: 1,
+        addedWritingUnits: 100, removedWritingUnits: nil),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: -3, bodySaveCount: 1,
+        addedWritingUnits: -1, removedWritingUnits: 2),
+    ]
+    let value = report([draft])
+    let legacy = try day("2026-10-05", in: value)
+    XCTAssertNil(legacy.observedAddedWritingUnits)
+    XCTAssertNil(legacy.observedRemovedWritingUnits)
+    XCTAssertTrue(legacy.hasUnquantifiedEditingActivity)
+    XCTAssertFalse(legacy.hasPositiveObservedWritingActivity)
+    let mixed = try day("2026-10-06", in: value)
+    XCTAssertEqual(mixed.observedAddedWritingUnits, 4)
+    XCTAssertEqual(mixed.observedRemovedWritingUnits, 2)
+    XCTAssertTrue(mixed.hasUnquantifiedEditingActivity)
+    XCTAssertTrue(mixed.hasPositiveObservedWritingActivity)
+  }
+
+  func testDayCellScopeMaskGuideAndUUIDDeduplicationApplyBeforeEditingAggregation() throws {
+    var visible = makeDraft(body: "Visible", day: "2026-10-02")
+    visible.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 1, bodySaveCount: 1,
+        addedWritingUnits: 2, removedWritingUnits: 1)
+    ]
+    var hidden = visible
+    hidden.id = UUID()
+    hidden.visibility = .private
+    var other = visible
+    other.id = UUID()
+    other.assignToSite(UUID())
+    var guide = visible
+    guide.id = UUID()
+    guide.softwareGuideID = "synthetic-guide"
+    var general = ArticleDraft(
+      siteProfileID: profile.id, scope: .general, title: "General", date: visible.date,
+      articleDateIsTrusted: true)
+    general.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 4, bodySaveCount: 1,
+        addedWritingUnits: 7, removedWritingUnits: 3)
+    ]
+    let drafts = [visible, visible, hidden, other, guide, general, general]
+    let site = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: drafts, profile: profile,
+      scope: .site(profile.id), maskedDraftIDs: [hidden.id], timeZone: utc)
+    XCTAssertEqual(try day("2026-10-05", in: site).observedAddedWritingUnits, 2)
+    XCTAssertEqual(try day("2026-10-05", in: site).observedRemovedWritingUnits, 1)
+    let local = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: drafts, profile: profile,
+      scope: .general, maskedDraftIDs: [hidden.id], timeZone: utc)
+    XCTAssertEqual(try day("2026-10-05", in: local).observedAddedWritingUnits, 7)
+    XCTAssertEqual(try day("2026-10-05", in: local).observedRemovedWritingUnits, 3)
+  }
+
+  func testDayCellUsesRecordedCivilDayAndKeepsOutsideRangeCellsDisabled() throws {
+    let original = makeDraft(body: "一", day: "2026-10-02")
+    var draft = original
+    draft.bodyMarkdown = "一二三"
+    draft.recordLocalBodySave(
+      replacing: original, at: date("2026-10-05T23:30:00Z"),
+      timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai")))
+    draft.writingActivity?.append(contentsOf: [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 9, bodySaveCount: 1,
+        addedWritingUnits: 9, removedWritingUnits: 0),
+      .init(
+        dayKey: "2026-10-07", netWritingUnits: 9, bodySaveCount: 1,
+        addedWritingUnits: 9, removedWritingUnits: 0),
+      .init(
+        dayKey: "2026-09-30", netWritingUnits: 9, bodySaveCount: 1,
+        addedWritingUnits: 9, removedWritingUnits: 0),
+      .init(
+        dayKey: "2026-11-01", netWritingUnits: 9, bodySaveCount: 1,
+        addedWritingUnits: 9, removedWritingUnits: 0),
+    ])
+    let value = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: [draft], profile: profile,
+      scope: .site(profile.id), rangeStart: date("2026-10-06T00:00:00Z"),
+      rangeEnd: date("2026-10-06T23:59:59Z"), timeZone: utc)
+    XCTAssertEqual(try day("2026-10-06", in: value).observedAddedWritingUnits, 2)
+    XCTAssertEqual(try day("2026-10-06", in: value).observedRemovedWritingUnits, 0)
+    XCTAssertEqual(value.days.compactMap(\.observedAddedWritingUnits), [2])
+    for key in ["2026-10-05", "2026-10-07"] {
+      let disabled = try day(key, in: value)
+      XCTAssertFalse(disabled.isInRange)
+      XCTAssertNil(disabled.observedAddedWritingUnits)
+      XCTAssertFalse(disabled.hasPositiveObservedWritingActivity)
+    }
+  }
+
+  func testDayCellDistinguishesKnownZeroMissingAndPositiveGrossActivity() throws {
+    var draft = makeDraft(body: "Synthetic", day: "2026-10-02")
+    draft.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 0, bodySaveCount: 1,
+        addedWritingUnits: 0, removedWritingUnits: 0),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: -4, bodySaveCount: 1,
+        addedWritingUnits: 0, removedWritingUnits: 4),
+      .init(
+        dayKey: "2026-10-07", netWritingUnits: 100, bodySaveCount: 0,
+        addedWritingUnits: 100, removedWritingUnits: 0),
+      .init(
+        dayKey: "2026-10-07", netWritingUnits: 100, bodySaveCount: -1,
+        addedWritingUnits: 100, removedWritingUnits: 0),
+    ]
+    let value = report([draft])
+    let zero = try day("2026-10-05", in: value)
+    XCTAssertEqual(zero.observedAddedWritingUnits, 0)
+    XCTAssertEqual(zero.observedRemovedWritingUnits, 0)
+    XCTAssertFalse(zero.hasPositiveObservedWritingActivity)
+    XCTAssertFalse(zero.hasUnquantifiedEditingActivity)
+    let removed = try day("2026-10-06", in: value)
+    XCTAssertEqual(removed.observedAddedWritingUnits, 0)
+    XCTAssertEqual(removed.observedRemovedWritingUnits, 4)
+    XCTAssertTrue(removed.hasPositiveObservedWritingActivity)
+    let noSave = try day("2026-10-07", in: value)
+    XCTAssertNil(noSave.observedAddedWritingUnits)
+    XCTAssertNil(noSave.observedRemovedWritingUnits)
+    XCTAssertFalse(noSave.hasUnquantifiedEditingActivity)
+    XCTAssertNil(try day("2026-10-08", in: value).observedAddedWritingUnits)
+  }
+
+  func testDayCellOverflowSkipsWholeRecordAndPreservesKnownSubtotals() throws {
+    var draft = makeDraft(body: "Outside publication range", day: "2026-09-30")
+    draft.writingActivity = [
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 0, bodySaveCount: 1,
+        addedWritingUnits: Int.max, removedWritingUnits: 2),
+      .init(
+        dayKey: "2026-10-05", netWritingUnits: 0, bodySaveCount: 1,
+        addedWritingUnits: 1, removedWritingUnits: 3),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: 0, bodySaveCount: 1,
+        addedWritingUnits: 2, removedWritingUnits: Int.max),
+      .init(
+        dayKey: "2026-10-06", netWritingUnits: 0, bodySaveCount: 1,
+        addedWritingUnits: 3, removedWritingUnits: 1),
+    ]
+    let value = WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: [draft], profile: profile,
+      scope: .site(profile.id), rangeStart: date("2026-10-05T00:00:00Z"),
+      rangeEnd: date("2026-10-06T23:59:59Z"), timeZone: utc)
+    let addedOverflow = try day("2026-10-05", in: value)
+    XCTAssertEqual(addedOverflow.observedAddedWritingUnits, Int.max)
+    XCTAssertEqual(addedOverflow.observedRemovedWritingUnits, 2)
+    XCTAssertTrue(addedOverflow.hasUnquantifiedEditingActivity)
+    let removedOverflow = try day("2026-10-06", in: value)
+    XCTAssertEqual(removedOverflow.observedAddedWritingUnits, 2)
+    XCTAssertEqual(removedOverflow.observedRemovedWritingUnits, Int.max)
+    XCTAssertTrue(removedOverflow.hasUnquantifiedEditingActivity)
+    XCTAssertTrue(value.rangeArticles.isEmpty)
+    XCTAssertTrue(value.writingChanges.isEmpty)
+  }
+
+  private func report(_ drafts: [ArticleDraft]) -> WritingCalendarMonth {
+    WritingCalendarService().report(
+      month: date("2026-10-01T00:00:00Z"), drafts: drafts,
+      profile: profile, scope: .site(profile.id), timeZone: utc)
+  }
+
+  private func makeDraft(body: String, day: String) -> ArticleDraft {
+    ArticleDraft(
+      siteProfileID: profile.id, title: "Synthetic", date: date(day + "T00:00:00Z"),
+      articleDateIsTrusted: true, bodyMarkdown: body, createdAt: date("2026-10-31T12:00:00Z"))
+  }
+
+  private func day(_ key: String, in report: WritingCalendarMonth) throws -> WritingCalendarDay {
+    try XCTUnwrap(report.days.first { $0.dayKey == key })
+  }
+
+  private func date(_ value: String) -> Date {
+    guard let parsed = ISO8601DateFormatter().date(from: value) else {
+      XCTFail("Invalid synthetic date fixture")
+      return .distantPast
+    }
+    return parsed
+  }
+}
+
+@MainActor
+final class WritingCalendarStoreTests: XCTestCase {
+  func testEditorBodySaveRecordsOnceAndMetadataSaveRetainsTheLiveLedger() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "WritingCalendarSave")
+    store.createGeneralDraft()
+    let original = try XCTUnwrap(store.selectedDraft)
+    var edited = original
+    edited.bodyMarkdown = "你好世界"
+    store.updateDraft(edited)
+    let saved = try XCTUnwrap(store.draft(for: original.id))
+    XCTAssertEqual(saved.writingActivity?.first?.netWritingUnits, 4)
+    XCTAssertEqual(saved.writingActivity?.first?.bodySaveCount, 1)
+    var metadataOnly = saved
+    metadataOnly.writingActivity = nil
+    metadataOnly.title = "Synthetic metadata update"
+    store.updateDraft(metadataOnly)
+    XCTAssertEqual(store.draft(for: original.id)?.writingActivity, saved.writingActivity)
+  }
+
+  func testAcceptedEditorBufferIsRecordedOnFlushAndRejectedBufferIsNotRecorded() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "WritingCalendarBuffer")
+    store.createGeneralDraft()
+    let original = try XCTUnwrap(store.selectedDraft)
+    let buffer = store.draftBodyEditorBuffer(for: original.id)
+    _ = store.stageDraftBody("一二三", for: original.id, baseRevision: buffer.revision)
+    let rejected = store.stageDraftBody("错误覆盖", for: original.id, baseRevision: buffer.revision)
+    XCTAssertEqual(rejected?.wasAccepted, false)
+    store.flushDraftBodyEditorBuffers()
+    let saved = try XCTUnwrap(store.draft(for: original.id))
+    XCTAssertEqual(saved.bodyMarkdown, "一二三")
+    XCTAssertEqual(saved.writingActivity?.first?.netWritingUnits, 3)
+    XCTAssertEqual(saved.writingActivity?.first?.bodySaveCount, 1)
+  }
+
+  func testCopyClearsHistoryWhileMoveRetainsIt() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "WritingCalendarCopy")
+    let target = store.createProfile(named: "Synthetic target")
+    store.createGeneralDraft()
+    var source = try XCTUnwrap(store.selectedDraft)
+    source.bodyMarkdown = "本机正文"
+    store.updateDraft(source)
+    source = try XCTUnwrap(store.draft(for: source.id))
+    XCTAssertNotNil(source.writingActivity)
+    let copied = try XCTUnwrap(store.copyDraft(source.id, toProfileID: target.id))
+    XCTAssertNil(copied.writingActivity)
+    let moveTarget = store.createProfile(named: "Synthetic move target")
+    let plan = store.draftOwnershipTransferPlan(
+      draftIDs: [source.id], operation: .moveToSite, targetProfileID: moveTarget.id)
+    XCTAssertNotNil(store.applyDraftOwnershipTransfer(plan))
+    XCTAssertEqual(store.draft(for: source.id)?.siteProfileID, moveTarget.id)
+    XCTAssertEqual(store.draft(for: source.id)?.writingActivity, source.writingActivity)
+  }
+
+  func testAnExplicitDateEditPromotesAnUnprovenLegacyDate() throws {
+    let store = try TestWorkbenchFactory.makeStore(prefix: "WritingCalendarDateEdit")
+    store.createGeneralDraft()
+    let original = try XCTUnwrap(store.selectedDraft)
+    var legacy = original
+    legacy.articleDateIsTrusted = false
+    store.publishingStore.drafts = [legacy]
+    var edited = legacy
+    edited.date = legacy.date.addingTimeInterval(-86_400)
+    store.updateDraft(edited)
+    XCTAssertEqual(store.draft(for: original.id)?.articleDateIsTrusted, true)
+    XCTAssertNil(store.draft(for: original.id)?.writingActivity)
+  }
+}
+
+@MainActor
+final class WritingCalendarPropagationTests: XCTestCase {
+  private let savedAt = Date(timeIntervalSince1970: 1_791_158_400)
+
+  func testOldDraftJSONWithoutCalendarFieldsDecodesAsUnknown() throws {
+    let draft = draftWithHistory()
+    var object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)) as? [String: Any])
+    object.removeValue(forKey: "articleDateIsTrusted")
+    object.removeValue(forKey: "writingActivity")
+    let decoded = try JSONDecoder().decode(
+      ArticleDraft.self, from: JSONSerialization.data(withJSONObject: object))
+    XCTAssertNil(decoded.articleDateIsTrusted)
+    XCTAssertNil(decoded.writingActivity)
+  }
+
+  func testOverflowRemainsUnknownAndStoredCountersKeepLegacyIntShape() throws {
+    let cases: [(Int, Int, Int, Int, String)] = [
+      (Int.max, 1, Int.max, 0, "中文"),
+      (Int.min, 1, 0, Int.max, ""),
+      (0, Int.max, 0, 0, "中文"),
+      (0, 1, Int.max, Int.max, "字"),
+      (0, 0, 0, 0, "中文"),
+      (0, -1, 0, 0, "中文"),
+    ]
+    for (net, saves, added, removed, body) in cases {
+      var previous = draftWithHistory()
+      previous.writingActivity = [
+        .init(
+          dayKey: dayKey, netWritingUnits: net, bodySaveCount: saves,
+          addedWritingUnits: added, removedWritingUnits: removed)
+      ]
+      var changed = previous
+      changed.bodyMarkdown = body
+      changed.recordLocalBodySave(replacing: previous, at: savedAt, timeZone: .gmt)
+      let day = try XCTUnwrap(changed.writingActivity?.first)
+      XCTAssertGreaterThan(day.bodySaveCount, 0)
+      if net == Int.max { XCTAssertEqual(day.netWritingUnits, Int.max) }
+      if net == Int.min { XCTAssertEqual(day.netWritingUnits, Int.min) }
+      if saves == Int.max { XCTAssertEqual(day.bodySaveCount, Int.max) }
+      if saves <= 0 { XCTAssertEqual(day.bodySaveCount, 1) }
+      XCTAssertNil(day.addedWritingUnits)
+      XCTAssertNil(day.removedWritingUnits)
+      let projected = WritingCalendarChange(article: article(for: changed), activity: day)
+      XCTAssertNil(projected.netWritingUnits)
+      XCTAssertNil(projected.addedWritingUnits)
+
+      // A subsequent ordinary save must not turn incomplete evidence into a total.
+      let incomplete = changed
+      changed.bodyMarkdown += "文"
+      changed.recordLocalBodySave(replacing: incomplete, at: savedAt, timeZone: .gmt)
+      XCTAssertNil(changed.writingActivity?.first?.addedWritingUnits)
+      XCTAssertNil(changed.writingActivity?.first?.removedWritingUnits)
+      let data = try JSONEncoder().encode(try XCTUnwrap(changed.writingActivity?.first))
+      let legacy = try JSONDecoder().decode(LegacyDay.self, from: data)
+      XCTAssertGreaterThan(legacy.bodySaveCount, 0)
+      XCTAssertNil(legacy.addedWritingUnits)
+      XCTAssertNil(legacy.removedWritingUnits)
+    }
+  }
+
+  func testArchiveTotalOverflowIsUnknownWithoutWrappingOrSaturation() {
+    var day = WritingCalendarDay(dayKey: dayKey, date: savedAt, isInRange: true)
+    day.archivedArticles = [article(count: Int.max), article(count: 1)]
+    XCTAssertNil(day.archivedCurrentWritingUnits)
+    day.archivedArticles = [article(count: -1)]
+    XCTAssertNil(day.archivedCurrentWritingUnits)
+    day.archivedArticles = [article(count: 3), article(count: 4)]
+    XCTAssertEqual(day.archivedCurrentWritingUnits, 7)
+  }
+
+  func testPersistenceAndFullBackupRoundTripPreserveDateEvidenceAndLedger() throws {
+    let root = try temporaryRoot()
+    let profile = SiteProfile.defaultProfile
+    let draft = draftWithHistory(profile: profile)
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: [draft], releaseRecords: [])
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json"))
+    _ = try persistence.save(snapshot)
+    let loaded = try persistence.loadPrimarySnapshot()
+    XCTAssertEqual(loaded.drafts.first?.writingActivity, draft.writingActivity)
+    XCTAssertEqual(loaded.drafts.first?.articleDateIsTrusted, true)
+
+    let archive = root.appendingPathComponent("synthetic.psworkspacebackup")
+    _ = try WorkspaceBackupService().createBackup(
+      at: archive, snapshot: loaded, knowledgeRootURL: root.appendingPathComponent("knowledge"),
+      applicationVersion: "test", selectedCategories: [.workbench])
+    let backup = try JSONDecoder.workbench.decode(
+      WorkbenchSnapshot.self,
+      from: Data(
+        contentsOf: archive.appendingPathComponent(WorkspaceBackupService.workbenchRelativePath)))
+    XCTAssertEqual(backup.drafts.first?.writingActivity, draft.writingActivity)
+    XCTAssertEqual(backup.drafts.first?.articleDateIsTrusted, true)
+  }
+
+  func testSelectiveArticleRestoreKeepsTrustedDateButCreatesNoCopiedHistory() throws {
+    let root = try temporaryRoot()
+    let profile = SiteProfile.defaultProfile
+    let original = draftWithHistory(profile: profile)
+    let archive = root.appendingPathComponent("synthetic.psworkspacebackup")
+    let service = WorkspaceBackupService()
+    _ = try service.createBackup(
+      at: archive,
+      snapshot: WorkbenchSnapshot(
+        profiles: [profile], activeProfileID: profile.id, drafts: [original], releaseRecords: []),
+      knowledgeRootURL: root.appendingPathComponent("knowledge"),
+      applicationVersion: "test", selectedCategories: [.workbench])
+    let preview = try service.inspectArticlesForRestore(at: archive)
+    let prepared = try service.prepareArticleRestore(
+      preview: preview, selectedDraftIDs: [original.id], editingProfileID: profile.id,
+      attachmentRootURL: root.appendingPathComponent("attachments"))
+    let restored = try XCTUnwrap(prepared.drafts.first)
+    XCTAssertNotEqual(restored.id, original.id)
+    XCTAssertEqual(restored.date, original.date)
+    XCTAssertEqual(restored.articleDateIsTrusted, true)
+    XCTAssertNil(restored.writingActivity)
+  }
+
+  func testTranslationPreservesTrustedDateWithoutCopyingSourceActivity() throws {
+    let source = draftWithHistory()
+    let plan = try AITranslationDraftPlanningService.plan(
+      source: source, targetLanguageCode: "en", translatedTitle: "Synthetic translation",
+      translatedSummary: "", translatedBodyMarkdown: "Translated words")
+    let translated = try AITranslationDraftPlanningService.materialize(plan, currentSource: source)
+    XCTAssertNotEqual(translated.id, source.id)
+    XCTAssertEqual(translated.date, source.date)
+    XCTAssertEqual(translated.articleDateIsTrusted, source.articleDateIsTrusted)
+    XCTAssertNil(translated.writingActivity)
+  }
+
+  func testRepositoryRefreshRetainsLedgerAndDoesNotCountImportedBody() throws {
+    let root = try temporaryRoot()
+    var profile = SiteProfile.defaultProfile
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    let importer = LocalContentImportService(isContentIndexEnabled: false)
+    let document = "---\ntitle: Synthetic\ndate: 2026-10-05\n---\n\nOriginal body"
+    var original = try importer.parseProjectDocument(
+      document, repositoryPath: "content/posts/synthetic.md", rootURL: root, profile: profile)
+    original.writingActivity = draftWithHistory().writingActivity
+    let incoming = try importer.parseProjectDocument(
+      document.replacingOccurrences(of: "Original body", with: "Imported replacement"),
+      repositoryPath: "content/posts/synthetic.md", rootURL: root, profile: profile)
+    let plan = LocalContentImportMergeService().makePlan(
+      existingDrafts: [original], result: .init(importedDrafts: [incoming], skippedPaths: []))
+    let merged = try XCTUnwrap(plan.drafts.first)
+    XCTAssertEqual(merged.id, original.id)
+    XCTAssertEqual(merged.writingActivity, original.writingActivity)
+    XCTAssertEqual(merged.articleDateIsTrusted, true)
+    XCTAssertTrue(merged.bodyMarkdown.contains("Imported replacement"))
+  }
+
+  func testVersionRestoreKeepsCurrentLedgerAndCountsTheNewBodyDifference() throws {
+    var current = draftWithHistory()
+    current.bodyMarkdown = "中文"
+    var historical = current
+    historical.bodyMarkdown = "中"
+    historical.articleDateIsTrusted = false
+    historical.writingActivity = nil
+    var restored = DraftVersionComparisonService().restoringContent(from: historical, into: current)
+    restored.recordLocalBodySave(replacing: current, at: savedAt, timeZone: .gmt)
+    XCTAssertEqual(restored.articleDateIsTrusted, false)
+    XCTAssertEqual(restored.writingActivity?.first?.bodySaveCount, 2)
+    XCTAssertEqual(restored.writingActivity?.first?.addedWritingUnits, 1)
+    XCTAssertEqual(restored.writingActivity?.first?.removedWritingUnits, 1)
+  }
+
+  func testProjectConflictRetainsOriginalLedgerAndClearsRecoveryCopy() async throws {
+    let root = try temporaryRoot()
+    let repository = root.appendingPathComponent("repository")
+    try FileManager.default.createDirectory(
+      at: repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    let store = try TestWorkbenchFactory.makeStore(
+      fileURL: root.appendingPathComponent("app/workbench.json"))
+    store.updateActiveProfile {
+      $0.localRepositoryRootPath = repository.path
+      $0.markdownPathPattern = "content/posts/{slug}.md"
+    }
+    await store.waitForPendingSave()
+    store.createDraft()
+    var draft = try XCTUnwrap(store.selectedDraft)
+    draft.slug = "synthetic"
+    draft.bodyMarkdown = "Original body"
+    store.updateDraft(draft)
+    let wrote = await store.writeSiteDraftToProject(draftID: draft.id)
+    XCTAssertTrue(wrote)
+    await store.waitForPendingSiteDraftFileWrites()
+    draft = try XCTUnwrap(store.draft(for: draft.id))
+    var external = draft
+    external.bodyMarkdown = "External body"
+    let document = FrontMatterRenderer().renderDocument(
+      draft: external, profile: store.activeProfile)
+    try document.write(
+      to: repository.appendingPathComponent(try XCTUnwrap(draft.repositoryPath)),
+      atomically: true, encoding: .utf8)
+    draft.bodyMarkdown = "Local body"
+    store.updateDraft(draft)
+    let review = try await store.prepareProjectFileConflictReview(draftID: draft.id)
+    XCTAssertNotNil(review.draft.writingActivity)
+    try await store.resolveProjectFileConflict(review, resolution: .keepBoth)
+    XCTAssertEqual(store.draft(for: draft.id)?.writingActivity, review.draft.writingActivity)
+    let recovery = try XCTUnwrap(store.drafts.first { $0.id != draft.id })
+    XCTAssertNil(recovery.writingActivity)
+    XCTAssertEqual(recovery.articleDateIsTrusted, review.draft.articleDateIsTrusted)
+    await store.waitForPendingSave()
+  }
+
+  private var dayKey: String { WritingCalendarDate.dayKey(for: savedAt, timeZone: .gmt) }
+
+  private func draftWithHistory(profile: SiteProfile = .defaultProfile) -> ArticleDraft {
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Synthetic", date: savedAt,
+      articleDateIsTrusted: true, bodyMarkdown: "中")
+    draft.writingActivity = [
+      .init(
+        dayKey: dayKey, netWritingUnits: 1, bodySaveCount: 1,
+        addedWritingUnits: 1, removedWritingUnits: 0)
+    ]
+    return draft
+  }
+
+  private func article(for draft: ArticleDraft) -> WritingCalendarArticle {
+    WritingCalendarArticle(
+      id: draft.id, title: draft.title, currentWritingUnits: draft.wordCount,
+      publicationDate: draft.date)
+  }
+
+  private func article(count: Int) -> WritingCalendarArticle {
+    WritingCalendarArticle(
+      id: UUID(), title: "Synthetic", currentWritingUnits: count, publicationDate: savedAt)
+  }
+
+  private func temporaryRoot() throws -> URL {
+    let root = TestTemporaryDirectory.rootURL
+      .appendingPathComponent("calendar-propagation-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    addTeardownBlock { try FileManager.default.removeItem(at: root) }
+    return root
+  }
+
+  /// Matches the mandatory numeric fields consumed by existing clients.
+  private struct LegacyDay: Decodable {
+    let netWritingUnits: Int
+    let bodySaveCount: Int
+    let addedWritingUnits: Int?
+    let removedWritingUnits: Int?
   }
 }

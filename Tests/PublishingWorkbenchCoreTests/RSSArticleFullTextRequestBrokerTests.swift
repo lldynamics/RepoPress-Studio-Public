@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 
@@ -47,7 +48,10 @@ final class RSSArticleFullTextRequestBrokerTests: XCTestCase {
   }
 
   func testDeduplicatesConcurrentRequestsForTheSameArticle() async throws {
-    let broker = RSSArticleFullTextRequestBroker()
+    let events = OSAllocatedUnfairLock<[RSSFullTextRequestDiagnostic]>(initialState: [])
+    let broker = RSSArticleFullTextRequestBroker { event in
+      events.withLock { $0.append(event) }
+    }
     let probe = Probe()
 
     async let first = broker.perform(articleID: "same", host: "example.com") {
@@ -67,6 +71,10 @@ final class RSSArticleFullTextRequestBrokerTests: XCTestCase {
     XCTAssertEqual(records.map(\.articleID), ["same", "same"])
     let callCount = await probe.callCount
     XCTAssertEqual(callCount, 1)
+    let diagnostics = await broker.diagnostics
+    XCTAssertEqual(diagnostics.completedCount, 1)
+    XCTAssertEqual(diagnostics.lastEvent?.outcome.rawValue, "ready")
+    XCTAssertEqual(events.withLock { $0.count }, 1)
   }
 
   func testLimitsGlobalAndPerHostConcurrency() async throws {
@@ -127,6 +135,143 @@ final class RSSArticleFullTextRequestBrokerTests: XCTestCase {
     XCTAssertEqual(retried.status, .ready)
     let callCount = await probe.callCount
     XCTAssertEqual(callCount, 2)
+  }
+
+  func testDiagnosticsClassifyFailureAndCancellationAndCountRetryAttempts() async throws {
+    let events = OSAllocatedUnfairLock<[RSSFullTextRequestDiagnostic]>(initialState: [])
+    let attempts = OSAllocatedUnfairLock(initialState: 0)
+    let broker = RSSArticleFullTextRequestBroker { event in
+      events.withLock { $0.append(event) }
+    }
+
+    do {
+      _ = try await broker.perform(articleID: "retry", host: "example.com") {
+        attempts.withLock { $0 += 1 }
+        throw RSSReaderError.network("retry-sensitive-error")
+      }
+      XCTFail("首次请求应失败")
+    } catch let error as RSSReaderError {
+      XCTAssertEqual(error, .network("retry-sensitive-error"))
+    }
+
+    do {
+      _ = try await broker.perform(articleID: "cancel", host: "example.com") {
+        throw CancellationError()
+      }
+      XCTFail("取消的请求应抛出 CancellationError")
+    } catch is CancellationError {
+      // Expected.
+    }
+
+    let retried = try await broker.perform(articleID: "retry", host: "example.com") {
+      attempts.withLock { $0 += 1 }
+      return Self.record(articleID: "retry")
+    }
+
+    XCTAssertEqual(retried.status, .ready)
+    XCTAssertEqual(attempts.withLock { $0 }, 2)
+    let diagnostics = await broker.diagnostics
+    XCTAssertEqual(diagnostics.completedCount, 3)
+    XCTAssertEqual(diagnostics.failureCount, 1)
+    XCTAssertEqual(diagnostics.cancellationCount, 1)
+    XCTAssertEqual(
+      events.withLock { $0.map { $0.outcome.rawValue } },
+      ["networkFailure", "cancelled", "ready"]
+    )
+  }
+
+  func testDiagnosticErrorClassificationCoversRSSAndURLFailures() {
+    let cases: [(any Error, String)] = [
+      (RSSReaderError.network("network detail"), "networkFailure"),
+      (RSSReaderError.invalidHTTPResponse, "networkFailure"),
+      (RSSReaderError.httpStatus(503), "httpFailure"),
+      (RSSReaderError.persistence("disk detail"), "persistenceFailure"),
+      (RSSReaderError.invalidFeedURL, "otherFailure"),
+      (URLError(.cancelled), "cancelled"),
+      (URLError(.timedOut), "networkFailure"),
+      (TestError.expected, "otherFailure"),
+    ]
+
+    for (error, expectedOutcome) in cases {
+      XCTAssertEqual(
+        RSSFullTextRequestDiagnostic.outcome(for: error).rawValue,
+        expectedOutcome,
+        "Unexpected classification for \(type(of: error))"
+      )
+    }
+  }
+
+  func testDiagnosticEventExcludesSourceURLBodyAndRawErrorMessage() async throws {
+    let events = OSAllocatedUnfairLock<[RSSFullTextRequestDiagnostic]>(initialState: [])
+    let broker = RSSArticleFullTextRequestBroker { event in
+      events.withLock { $0.append(event) }
+    }
+    let sourceURL = try XCTUnwrap(
+      URL(string: "https://example.com/private-article?token=secret-url-token"))
+    let privateBody = "private article body secret-body-marker"
+    let rawError = "origin response included secret-error-marker"
+
+    do {
+      _ = try await broker.perform(
+        articleID: "private-article-guid",
+        host: "example.com",
+        sourceURL: sourceURL
+      ) {
+        _ = privateBody
+        throw RSSReaderError.network(rawError)
+      }
+      XCTFail("Expected the simulated network failure")
+    } catch let error as RSSReaderError {
+      XCTAssertEqual(error, .network(rawError))
+    }
+
+    let event = try XCTUnwrap(events.withLock { $0.last })
+    let publicDiagnostic = "\(event) \(event.logMessage)"
+    for sensitiveValue in [sourceURL.absoluteString, privateBody, rawError, "private-article-guid"]
+    {
+      XCTAssertFalse(publicDiagnostic.contains(sensitiveValue))
+    }
+    XCTAssertEqual(event.outcome.rawValue, "networkFailure")
+  }
+
+  func testSummaryRetainsOnlyBoundedCountersAndMostRecentEvent() async throws {
+    let broker = RSSArticleFullTextRequestBroker()
+    var lastRequestID: UUID?
+
+    for index in 0..<12 {
+      _ = try await broker.perform(articleID: "article-\(index)", host: "example.com") {
+        Self.record(articleID: "article-\(index)")
+      }
+      lastRequestID = await broker.diagnostics.lastEvent?.requestID
+    }
+
+    let summary = await broker.diagnostics
+    XCTAssertEqual(summary.completedCount, 12)
+    XCTAssertEqual(summary.lastEvent?.requestID, lastRequestID)
+  }
+
+  func testReturnedRejectionAndFailureRemainDistinctFromSuccessfulExtraction() async throws {
+    let broker = RSSArticleFullTextRequestBroker()
+    let rejected = try await broker.perform(articleID: "rejected", host: "example.com") {
+      .rejected(articleID: "rejected", failureMessage: "private rejection reason")
+    }
+    let first = await broker.diagnostics
+    XCTAssertEqual(rejected.status, .rejected)
+    XCTAssertEqual(first.rejectionCount, 1)
+    XCTAssertEqual(first.failureCount, 0)
+    XCTAssertEqual(first.lastEvent?.outcome, .rejected)
+
+    let failed = try await broker.perform(articleID: "failed", host: "example.com") {
+      .failed(articleID: "failed", failureMessage: "private extraction reason")
+    }
+    let final = await broker.diagnostics
+    XCTAssertEqual(failed.status, .failed)
+    XCTAssertEqual(final.completedCount, 2)
+    XCTAssertEqual(final.rejectionCount, 1)
+    XCTAssertEqual(final.failureCount, 1)
+    XCTAssertEqual(final.lastEvent?.outcome, .otherFailure)
+    XCTAssertNotEqual(first.lastEvent?.requestID, final.lastEvent?.requestID)
+    XCTAssertGreaterThanOrEqual(try XCTUnwrap(final.lastEvent).durationMilliseconds, 0)
   }
 
   func testDoesNotDeduplicateWhenSameGUIDMovesToAnotherSourceURL() async throws {

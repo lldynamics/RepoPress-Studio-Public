@@ -5,7 +5,6 @@ import SwiftUI
 struct AIAdvancedSettingsSection: View {
   @Binding var settings: AIProviderAdvancedSettings
   let reasoningSupport: AIProviderCapabilitySupport
-  let usesCodexAppServer: Bool
   var subsectionAnchor: SettingsSubsection? = nil
   /// The settings navigator can provide this binding to expand the disclosure before scrolling.
   var isExpanded: Binding<Bool>? = nil
@@ -15,9 +14,7 @@ struct AIAdvancedSettingsSection: View {
   var body: some View {
     Section {
       DisclosureGroup(isExpanded: disclosureBinding) {
-        if !usesCodexAppServer {
-          networkProxyContent
-        }
+        networkProxyContent
         conversationGenerationContent
       } label: {
         Label("高级 AI 设置", systemImage: "slider.horizontal.3")
@@ -56,60 +53,88 @@ struct AIAdvancedSettingsSection: View {
   }
 
   private var conversationGenerationContent: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
       Text("模型生成与推理参数").font(.workbenchHeadline)
       Text("以下设置仅对当前连接的聊天生成生效。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-      if usesCodexAppServer {
-        Label("ChatGPT 模型与推理等级在上方账户区设置。", systemImage: "slider.horizontal.3")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .accessibilityIdentifier("settings-ai-codex-reasoning-location")
-      } else {
-        Picker("思考深度 (Reasoning Effort)", selection: $settings.reasoningPreference) {
-          ForEach(AIProviderReasoningPreference.allCases) { preference in
-            Text(verbatim: preference.localizedTitle).tag(preference)
-          }
+      Picker("思考深度 (Reasoning Effort)", selection: $settings.reasoningPreference) {
+        ForEach(AIProviderReasoningPreference.allCases) { preference in
+          Text(verbatim: preference.localizedTitle).tag(preference)
         }
-        .disabled(reasoningSupport == .unsupported)
-        .accessibilityHint(reasoningAccessibilityHint)
-        Toggle("自定义 Temperature (温度)", isOn: temperatureEnabledBinding)
-        if settings.temperature != nil {
-          VStack(alignment: .leading, spacing: 4) {
-            LabeledContent("Temperature") {
-              HStack(spacing: 10) {
-                Slider(value: temperatureBinding, in: 0...2, step: 0.1)
-                  .frame(minWidth: 180)
-                Text(
-                  settings.normalizedTemperature ?? 0, format: .number.precision(.fractionLength(1))
-                )
-                .font(.workbenchBody.monospacedDigit())
-                .frame(width: 30, alignment: .trailing)
+      }
+      .disabled(reasoningSupport == .unsupported)
+      .accessibilityHint(reasoningAccessibilityHint)
+
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        LabeledContent("Temperature (采样温度)") {
+          HStack(spacing: WorkbenchSpacing.control) {
+            Slider(value: temperatureBinding, in: 0...2, step: 0.1)
+              .frame(minWidth: 160)
+            Text(
+              settings.temperature != nil
+                ? String(format: "%.1f", settings.normalizedTemperature ?? 0.7)
+                : "默认 0.7"
+            )
+            .font(.workbenchBody.monospacedDigit())
+            .frame(width: 60, alignment: .trailing)
+
+            if settings.temperature != nil {
+              Button {
+                settings.temperature = nil
+              } label: {
+                Image(systemName: "arrow.counterclockwise")
+                  .font(.workbenchMetadata)
+                  .foregroundStyle(.workbenchSecondary)
               }
-            }
-            HStack {
-              Text("0.0 精确严谨").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
-              Spacer()
-              Text("0.7 平衡默认").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
-              Spacer()
-              Text("2.0 创意发散").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+              .buttonStyle(
+                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
+              )
+              .help("恢复默认 Temperature (0.7)")
+              .accessibilityLabel("恢复默认 Temperature")
             }
           }
         }
-        Toggle("限制最大输出 Tokens", isOn: maximumTokensEnabledBinding)
-        if settings.maximumOutputTokens != nil {
-          LabeledContent("最大输出 Tokens") {
-            Stepper(
-              value: maximumTokensBinding,
-              in: 256...AIProviderAdvancedSettings.maximumOutputTokenLimit, step: 256
-            ) {
-              Text(settings.normalizedMaximumOutputTokens ?? 0, format: .number)
-                .font(.workbenchBody.monospacedDigit())
+        HStack {
+          Text("0.0 精确严谨").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+          Spacer()
+          Text("0.7 平衡默认").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+          Spacer()
+          Text("2.0 创意发散").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+        }
+      }
+
+      LabeledContent("最大输出 Tokens") {
+        HStack(spacing: WorkbenchSpacing.control) {
+          Stepper(
+            value: maximumTokensBinding,
+            in: 256...AIProviderAdvancedSettings.maximumOutputTokenLimit,
+            step: 256
+          ) {
+            Text(
+              settings.maximumOutputTokens != nil
+                ? "\(settings.normalizedMaximumOutputTokens ?? 4096)"
+                : "自动 (4,096)"
+            )
+            .font(.workbenchBody.monospacedDigit())
+          }
+          if settings.maximumOutputTokens != nil {
+            Button {
+              settings.maximumOutputTokens = nil
+            } label: {
+              Image(systemName: "arrow.counterclockwise")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
             }
+            .buttonStyle(
+              WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
+            )
+            .help("恢复自动输出 Token 限制")
+            .accessibilityLabel("恢复自动输出 Token 限制")
           }
         }
       }
+
       systemPromptContent
       if hasConversationParameterOverrides {
         HStack {
@@ -156,9 +181,9 @@ struct AIAdvancedSettingsSection: View {
 
   private var hasConversationParameterOverrides: Bool {
     !settings.normalizedSystemPrompt.isEmpty
-      || (!usesCodexAppServer && settings.normalizedTemperature != nil)
-      || (!usesCodexAppServer && settings.normalizedMaximumOutputTokens != nil)
-      || (!usesCodexAppServer && settings.reasoningPreference != .automatic)
+      || settings.normalizedTemperature != nil
+      || settings.normalizedMaximumOutputTokens != nil
+      || settings.reasoningPreference != .automatic
   }
 
   private var systemPromptBinding: Binding<String> {
@@ -170,27 +195,11 @@ struct AIAdvancedSettingsSection: View {
       })
   }
 
-  private var temperatureEnabledBinding: Binding<Bool> {
-    Binding(
-      get: { settings.temperature != nil },
-      set: {
-        settings.temperature = $0 ? (settings.temperature ?? 0.7) : nil
-      })
-  }
-
   private var temperatureBinding: Binding<Double> {
     Binding(
       get: { settings.normalizedTemperature ?? 0.7 },
       set: {
         settings.temperature = min(2, max(0, $0))
-      })
-  }
-
-  private var maximumTokensEnabledBinding: Binding<Bool> {
-    Binding(
-      get: { settings.maximumOutputTokens != nil },
-      set: {
-        settings.maximumOutputTokens = $0 ? (settings.maximumOutputTokens ?? 4_096) : nil
       })
   }
 

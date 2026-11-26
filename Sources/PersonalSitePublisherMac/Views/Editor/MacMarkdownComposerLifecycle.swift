@@ -10,7 +10,10 @@ extension MacMarkdownComposerView {
   }
 
   func handleComposerDraftChange(from oldDraftID: UUID) {
+    editorSessionState.liveEditingController.detach()
+    editorColumnGeometry = nil
     pendingInlineStructuredEditApplyRequestID = nil
+    editorSessionState.completionInsertionState.pending = nil
     pendingFindReplacement = nil
     pendingDuplicateTitleRemoval = nil
     // Review state is application-scoped and draft-keyed. Switching one
@@ -18,14 +21,22 @@ extension MacMarkdownComposerView {
     // destination composer simply hides sessions for other draft IDs.
     selectionBubblePresentationState.reset()
     cancelFindMatchRefresh()
-    editorStatisticsState.update(.empty)
+    editorStatisticsState.reset()
     editorState.trackDraft(draft.id)
     flushEditorSessionSave(for: oldDraftID)
     cancelAttachmentImport()
     dismissInsertedImageMetadata()
     cancelSelectionAIAction()
+    articleInfoAssist.cancel()
+    presentationState.pendingArticleInfoTemplate = nil
     cancelInlineGhostText()
     activeWritingContextPanel = nil
+    // Do not let the previous article's outline flash while the new analysis
+    // is pending. Same-article edits intentionally retain the prior snapshot.
+    markdownAnalysisDraftID = nil
+    markdownAnalysis = .empty
+    appliedMarkdownAnalysisGeneration = markdownAnalysisGeneration
+    collapsedOutlineItemIDs = []
     cancelAIPromptClipboardTask()
     editorEditRequest = nil
     markdownTextFocusRequest = nil
@@ -39,19 +50,22 @@ extension MacMarkdownComposerView {
   }
 
   func handleComposerDisappear() {
+    editorSessionState.liveEditingController.detach()
     let recoveryOwnerID = frontMatterRecoveryOwnerID
     let windowID = workspaceWindowSession?.windowID
     sceneCommandRouter.unregisterMarkdownEditor(owner: sceneCommandOwnerID)
     cancelFindMatchRefresh()
     editorSessionState.findReplacePlanningCoordinator.cancel()
-    editorSessionSaveTask?.cancel()
-    editorSessionSaveTask = nil
     markdownAnalysisTask?.cancel()
     markdownAnalysisTask = nil
     cancelAttachmentImport()
-    persistEditorSession(for: draft.id)
-    MarkdownFrontMatterRecoveryWindowRegistry.shared.unregister(recoveryOwnerID)
+    flushEditorSessionSave(for: editorSessionSaveCoordinator.draftID)
+    editorSessionSaveCoordinator.deactivate()
+    MarkdownFrontMatterRecoveryWindowRegistry.shared.unregister(
+      recoveryOwnerID, composerID: sceneCommandOwnerID)
     cancelSelectionAIAction()
+    articleInfoAssist.cancel()
+    presentationState.pendingArticleInfoTemplate = nil
     cancelInlineGhostText()
     cancelAIPromptClipboardTask()
     externalBrowserPreviewCoordinator.cancelPendingOpen()

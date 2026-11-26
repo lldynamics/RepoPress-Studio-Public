@@ -378,7 +378,7 @@ public final class WorkbenchActivityStatusFacade: ObservableObject {
       title: store.knowledge.importOperationTitle ?? WorkbenchTaskKind.knowledgeImport.title,
       detail: CoreL10n.format("资料导入失败：%@", failure),
       state: .failed,
-      failureReason: failure
+      failureReason: store.knowledge.lastImportRecoveryMessage ?? failure
     )
   }
 
@@ -635,10 +635,10 @@ public final class WorkbenchActivityStatusFacade: ObservableObject {
   }
 
   private var currentGitFailureRecord: ReleaseRecord? {
-    guard lastGitOperationKind != .local else { return nil }
     return store.activeProfileReleaseRecords.first {
-      $0.kind == .remotePublishFailure
-        && !(releaseRecordIDsBeforeGitOperation?.contains($0.id) ?? false)
+      lastGitOperationKind != .local && $0.kind == .remotePublishFailure
+        && !(releaseRecordIDsBeforeGitOperation?.contains($0.id)
+          ?? ($0.createdAt < store.sessionStartedAt))
     }
   }
 

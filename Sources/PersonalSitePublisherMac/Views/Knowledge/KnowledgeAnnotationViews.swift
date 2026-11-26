@@ -74,7 +74,7 @@ struct KnowledgeAnnotationEditorView: View {
 
   private var editorBorder: some View {
     RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-      .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+      .stroke(Color.primary.opacity(0.14), lineWidth: 1)
   }
 
   private func save() {
@@ -126,7 +126,7 @@ struct KnowledgeDocumentInsightsSection: View {
     }
     .padding(WorkbenchSpacing.content)
     .background(
-      Color.secondary.opacity(0.055),
+      WorkbenchBackgroundStyle.card,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
     )
     .accessibilityElement(children: .contain)
@@ -186,7 +186,7 @@ struct KnowledgeDocumentInsightsSection: View {
           HStack(alignment: .top, spacing: 8) {
             Image(systemName: "text.quote")
               .font(.workbenchMetadata)
-              .foregroundStyle(.tertiary)
+              .foregroundStyle(.workbenchSecondary)
               .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
               Text(backlink.chunkLocator?.nilIfEmpty ?? "正文片段")
@@ -230,11 +230,12 @@ struct KnowledgeDocumentInsightsSection: View {
         }
         Spacer()
       }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        "被\(targetKindTitle(group.targetKind))“\(group.targetTitle)”引用，"
+          + "共 \(group.citedChunkIDs.count) 个片段"
+      )
     }
-    .accessibilityLabel(
-      "被\(targetKindTitle(group.targetKind))“\(group.targetTitle)”引用，"
-        + "共 \(group.citedChunkIDs.count) 个片段"
-    )
   }
 
   private func targetKindTitle(_ kind: KnowledgeBacklinkTargetKind) -> String {

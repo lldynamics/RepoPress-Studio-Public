@@ -18,10 +18,15 @@ public struct DraftBodyEditorBuffer: Hashable, Sendable {
 public struct DraftBodyEditorBufferStageResult: Hashable, Sendable {
   public var buffer: DraftBodyEditorBuffer
   public var wasAccepted: Bool
+  public var conflictRecovery: DraftBodyConflictRecovery?
 
-  public init(buffer: DraftBodyEditorBuffer, wasAccepted: Bool) {
+  public init(
+    buffer: DraftBodyEditorBuffer, wasAccepted: Bool,
+    conflictRecovery: DraftBodyConflictRecovery? = nil
+  ) {
     self.buffer = buffer
     self.wasAccepted = wasAccepted
+    self.conflictRecovery = conflictRecovery
   }
 }
 
@@ -60,27 +65,55 @@ extension WorkbenchStore {
     )
   }
 
+  /// Status-only snapshots include accepted edits before the debounced commit.
+  /// This never flushes, persists, creates buffers, or mutates the draft list.
+  public func draftsIncludingPendingBodyEdits(for draftIDs: Set<UUID>) -> [ArticleDraft] {
+    drafts.compactMap { draft in
+      guard draftIDs.contains(draft.id) else { return nil }
+      guard let buffer = publishingStore.draftBodyEditorBuffers[draft.id], buffer.isDirty else {
+        return draft
+      }
+      var current = draft
+      current.bodyMarkdown = buffer.bodyMarkdown
+      return current
+    }
+  }
+
   @discardableResult
   public func stageDraftBody(
     _ bodyMarkdown: String,
     for draftID: UUID,
     baseRevision: UInt64,
     replacingBaseBody baseBodyMarkdown: String? = nil,
-    notifyEditorObservers: Bool = true
+    notifyEditorObservers: Bool = true,
+    preserveRejectedBody: Bool = false
   ) -> DraftBodyEditorBufferStageResult? {
     guard drafts.contains(where: { $0.id == draftID }) else { return nil }
 
     let current = draftBodyEditorBuffer(for: draftID)
-    let canRebaseUnchangedBody = baseBodyMarkdown == current.bodyMarkdown
+    let canRebaseUnchangedBody =
+      preserveRejectedBody
+      ? baseBodyMarkdown?.utf8.elementsEqual(current.bodyMarkdown.utf8) == true
+      : baseBodyMarkdown == current.bodyMarkdown
+    let matchesCurrentBody =
+      preserveRejectedBody
+      ? bodyMarkdown.utf8.elementsEqual(current.bodyMarkdown.utf8)
+      : bodyMarkdown == current.bodyMarkdown
+    let matchesEditorBase =
+      !preserveRejectedBody || baseBodyMarkdown == nil || canRebaseUnchangedBody
     guard
-      baseRevision == current.revision
-        || bodyMarkdown == current.bodyMarkdown
+      (baseRevision == current.revision && matchesEditorBase)
+        || matchesCurrentBody
         || canRebaseUnchangedBody
     else {
-      return DraftBodyEditorBufferStageResult(buffer: current, wasAccepted: false)
+      let recovery =
+        preserveRejectedBody
+        ? preserveRejectedDraftBody(bodyMarkdown, for: draftID) : nil
+      return DraftBodyEditorBufferStageResult(
+        buffer: current, wasAccepted: false, conflictRecovery: recovery)
     }
 
-    guard bodyMarkdown != current.bodyMarkdown else {
+    guard !matchesCurrentBody else {
       return DraftBodyEditorBufferStageResult(buffer: current, wasAccepted: true)
     }
 

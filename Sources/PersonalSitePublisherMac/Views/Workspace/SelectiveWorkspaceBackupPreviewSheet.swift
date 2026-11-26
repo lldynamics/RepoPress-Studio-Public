@@ -1,4 +1,3 @@
-import AppKit
 import PublishingBackupCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -7,6 +6,7 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
   let preview: WorkspaceBackupSelectiveRestorePreview
   @ObservedObject var dataManagement: WorkbenchDataManagementFeatureFacade
   let prepareRestore: @MainActor (Set<WorkspaceBackupCategory>) async throws -> Void
+  let onRestorePrepared: @MainActor () -> Void
 
   @Environment(\.dismiss) private var dismiss
   @State private var selectedCategories: Set<WorkspaceBackupCategory>
@@ -19,11 +19,13 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
   init(
     preview: WorkspaceBackupSelectiveRestorePreview,
     dataManagement: WorkbenchDataManagementFeatureFacade,
-    prepareRestore: @escaping @MainActor (Set<WorkspaceBackupCategory>) async throws -> Void
+    prepareRestore: @escaping @MainActor (Set<WorkspaceBackupCategory>) async throws -> Void,
+    onRestorePrepared: @escaping @MainActor () -> Void
   ) {
     self.preview = preview
     self.dataManagement = dataManagement
     self.prepareRestore = prepareRestore
+    self.onRestorePrepared = onRestorePrepared
     _selectedCategories = State(initialValue: Set(preview.availableCategories))
   }
 
@@ -44,8 +46,13 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
           .disabled(isPreparingRestore)
       }
 
-      LabeledContent("备份时间", value: preview.backupPreview.createdAt.formatted(date: .abbreviated, time: .shortened))
-      LabeledContent("文件大小", value: ByteCountFormatter.string(fromByteCount: preview.backupPreview.totalByteCount, countStyle: .file))
+      LabeledContent(
+        "备份时间",
+        value: preview.backupPreview.createdAt.formatted(date: .abbreviated, time: .shortened))
+      LabeledContent(
+        "文件大小",
+        value: ByteCountFormatter.string(
+          fromByteCount: preview.backupPreview.totalByteCount, countStyle: .file))
       LabeledContent("格式版本", value: preview.backupPreview.formatVersion.formatted())
       AccessibleStatusMessage(
         message: preview.backupPreview.includesAPIKeys
@@ -81,10 +88,11 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
           }
-          if preview.replacementCategories.contains(category), selectedCategories.contains(category) {
+          if preview.replacementCategories.contains(category), selectedCategories.contains(category)
+          {
             Text("将替换本机该类别")
               .font(.workbenchMetadata)
-              .foregroundStyle(.orange)
+              .foregroundStyle(WorkbenchTheme.warning)
               .padding(.leading, WorkbenchSpacing.spacious)
           }
         }
@@ -99,7 +107,8 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
         Button("按文章添加草稿…", systemImage: "checklist") {
           isArticleSelectionPresented = true
         }
-        .disabled(!preview.availableCategories.contains(.workbench) || isPreparingRestore)
+        .disabled(
+          !preview.availableCategories.contains(.workbench) || isPreparingRestore)
         Spacer()
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -111,7 +120,9 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
             isConfirmingRestore = true
           }
         }
-        .disabled(selectedCategories.isEmpty || isPreparingRestore || preview.backupPreview.includesAPIKeys)
+        .disabled(
+          selectedCategories.isEmpty || isPreparingRestore
+            || preview.backupPreview.includesAPIKeys)
       }
 
       if isPreparingRestore {
@@ -133,7 +144,7 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
       isPresented: $isConfirmingRestore,
       titleVisibility: .visible
     ) {
-      Button("保存当前数据并重新启动", role: .destructive) {
+      Button("保存当前数据并退出", role: .destructive) {
         prepareSelectedRestore()
       }
       Button("取消", role: .cancel) {}
@@ -183,6 +194,8 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
   }
 
   private func prepareSelectedRestore() {
+    guard !isPreparingRestore else { return }
+    restoreError = nil
     isPreparingRestore = true
     Task { @MainActor in
       do {
@@ -192,8 +205,7 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
         isPreparingRestore = false
         return
       }
-      isPreparingRestore = false
-      NSApp.terminate(nil)
+      onRestorePrepared()
     }
   }
 
@@ -201,8 +213,11 @@ struct SelectiveWorkspaceBackupPreviewSheet: View {
     Binding(
       get: { selectedCategories.contains(category) },
       set: { selected in
-        if selected { selectedCategories.insert(category) }
-        else { selectedCategories.remove(category) }
+        if selected {
+          selectedCategories.insert(category)
+        } else {
+          selectedCategories.remove(category)
+        }
       }
     )
   }

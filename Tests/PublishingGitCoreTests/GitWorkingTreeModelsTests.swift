@@ -36,7 +36,8 @@ final class GitWorkingTreeModelsTests: XCTestCase {
       repositorySHA: "0123456789abcdef"
     )
     let snapshotData = try JSONEncoder().encode(snapshot)
-    XCTAssertEqual(try JSONDecoder().decode(RepositoryFileSnapshot.self, from: snapshotData), snapshot)
+    XCTAssertEqual(
+      try JSONDecoder().decode(RepositoryFileSnapshot.self, from: snapshotData), snapshot)
   }
 
   func testStructuredPairPreservesExactPathsAndLegacyDisplayPayload() throws {
@@ -129,9 +130,15 @@ final class GitWorkingTreeModelsTests: XCTestCase {
     let invalidPayloads: [[String: Any]] = [
       base.merging(["sourcePath": "content/old.md"], uniquingKeysWith: { _, new in new }),
       base.merging(["destinationPath": "content/new.md"], uniquingKeysWith: { _, new in new }),
-      base.merging(["sourcePath": NSNull(), "destinationPath": "content/new.md"], uniquingKeysWith: { _, new in new }),
-      base.merging(["sourcePath": "content/old.md", "destinationPath": NSNull()], uniquingKeysWith: { _, new in new }),
-      base.merging(["sourcePath": "content/other.md", "destinationPath": "content/new.md"], uniquingKeysWith: { _, new in new }),
+      base.merging(
+        ["sourcePath": NSNull(), "destinationPath": "content/new.md"],
+        uniquingKeysWith: { _, new in new }),
+      base.merging(
+        ["sourcePath": "content/old.md", "destinationPath": NSNull()],
+        uniquingKeysWith: { _, new in new }),
+      base.merging(
+        ["sourcePath": "content/other.md", "destinationPath": "content/new.md"],
+        uniquingKeysWith: { _, new in new }),
     ]
 
     for payload in invalidPayloads {
@@ -157,7 +164,8 @@ final class GitWorkingTreeModelsTests: XCTestCase {
   }
 
   func testLegacyPairFallbackUsesTheLastSeparator() throws {
-    let payload = "{\"status\":\"R100\",\"path\":\"old -> source.md -> new.md\",\"kind\":\"renamed\"}"
+    let payload =
+      "{\"status\":\"R100\",\"path\":\"old -> source.md -> new.md\",\"kind\":\"renamed\"}"
     let file = try JSONDecoder().decode(
       RepositoryChangedFile.self,
       from: Data(payload.utf8)

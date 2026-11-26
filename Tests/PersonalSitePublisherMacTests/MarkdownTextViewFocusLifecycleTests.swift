@@ -198,6 +198,72 @@ final class MarkdownTextViewFocusLifecycleTests: XCTestCase {
     XCTAssertTrue(textView.isEditable)
   }
 
+  func testMountedReadOnlyEditorConflictsLocalHistoryOnExternalReplacement() async throws {
+    let source = "before $x$ after"
+    let state = FocusLifecyclePresentationBindingState(source: source)
+    let target = MarkdownEditorCommandTarget()
+    let documentID = UUID()
+    let controller = MacLiveEditingController()
+    let hosting = NSHostingView(
+      rootView: FocusLifecycleMountedEditor(state: state, target: target, documentID: documentID))
+    hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+    let sibling = makeSiblingResponder()
+    let window = makeWindow(textView: hosting, sibling: sibling)
+    window.makeKeyAndOrderFront(nil)
+    defer {
+      controller.detach()
+      _ = window.makeFirstResponder(nil)
+      window.orderOut(nil)
+    }
+
+    try await waitForMountedEditor { target.coordinator?.textView != nil }
+    let coordinator = try XCTUnwrap(target.coordinator)
+    let view = try XCTUnwrap(coordinator.textView)
+    XCTAssertTrue(window.makeFirstResponder(view))
+    controller.configure(
+      target: target, providerSummary: "Synthetic", readiness: { false },
+      snapshot: { target.liveEditingSnapshot(documentID: documentID, revision: state.revision) },
+      request: { _ in throw CancellationError() }, apply: { _, _, _ in false },
+      cancel: { _ in })
+    controller.beginHistoryObservation()
+
+    let insertion = NSRange(location: source.utf16.count, length: 0)
+    view.insertText(" local edit", replacementRange: insertion)
+    try await waitForMountedEditor { controller.historyRows.count == 1 }
+    let originalRow = try XCTUnwrap(controller.historyRows.first)
+    XCTAssertTrue(originalRow.canUndo)
+    XCTAssertTrue(target.flushPendingWrites(for: documentID))
+    let undo = try XCTUnwrap(view.undoManager)
+    XCTAssertTrue(window.makeFirstResponder(sibling))
+    try await waitForMountedEditor {
+      coordinator.readOnlyPresentationDocument?.source == source + " local edit"
+    }
+    XCTAssertTrue(undo.canUndo)
+
+    let external = source + " remote edit"
+    state.revision += 1
+    state.text = external
+    try await waitForMountedEditor { coordinator.representedText == external }
+    XCTAssertTrue(window.makeFirstResponder(view))
+    controller.beginHistoryObservation()
+
+    XCTAssertEqual(view.string, external)
+    XCTAssertFalse(undo.canUndo)
+    XCTAssertEqual(controller.historyRows.map(\.id), [originalRow.id])
+    XCTAssertNotNil(controller.historyRows.first?.conflictReason)
+  }
+
+  private func waitForMountedEditor(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !condition(), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    guard condition() else {
+      XCTFail("Timed out waiting for the mounted editor.")
+      throw CocoaError(.coderReadCorrupt)
+    }
+  }
+
   private func makeReadOnlyPresentationCoordinator(
     state: FocusLifecyclePresentationBindingState
   ) -> MacMarkdownTextView.Coordinator {
@@ -247,7 +313,7 @@ final class MarkdownTextViewFocusLifecycleTests: XCTestCase {
   }
 
   private func makeWindow(
-    textView: DroppableMarkdownTextView,
+    textView: NSView,
     sibling: NSView
   ) -> NSWindow {
     let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 220))
@@ -266,13 +332,38 @@ final class MarkdownTextViewFocusLifecycleTests: XCTestCase {
 }
 
 @MainActor
-private final class FocusLifecyclePresentationBindingState {
-  var text: String
+private final class FocusLifecyclePresentationBindingState: ObservableObject {
+  @Published var text: String
+  var revision: UInt64 = 0
   var selectedRange = NSRange(location: 0, length: 0)
   var isFrontMatterSelection = false
 
   init(source: String) {
     text = source
+  }
+}
+
+@MainActor
+private struct FocusLifecycleMountedEditor: View {
+  @ObservedObject var state: FocusLifecyclePresentationBindingState
+  let target: MarkdownEditorCommandTarget
+  let documentID: UUID
+
+  var body: some View {
+    MacMarkdownTextView(
+      text: $state.text, bodyMarkdown: state.text, bodyUTF16Offset: 0,
+      selectedRange: .constant(NSRange(location: 0, length: 0)),
+      isFrontMatterSelection: .constant(false),
+      comfortConfiguration: MarkdownEditorComfortConfiguration(), diagnostics: [], attachments: [],
+      readOnlyNativePresentationEnabled: true, ghostText: "", ssgSnippets: [],
+      commandTarget: target, commandTargetDocumentID: documentID,
+      onStatisticsChanged: { _ in }, onFileDropTargetChanged: { _ in },
+      onPasteMessage: { _ in }, onEditRequestHandled: { _ in },
+      onGhostTextAccepted: { _ in }, onGhostTextDismissed: {},
+      onInlineAICompletionRequested: {}, onSSGSnippetShortcut: { _ in },
+      onLiveBodyChange: { _, _ in state.revision += 1 },
+      onScrollPositionChanged: { _ in }, onDroppedFiles: { _ in },
+      onDroppedMarkdown: { _, _, _ in })
   }
 }
 

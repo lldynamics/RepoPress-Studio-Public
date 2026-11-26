@@ -3,6 +3,30 @@ import Foundation
 import PublishingCoreSupport
 import PublishingWorkbenchCore
 
+struct WorkspacePaletteArticleResultPresentation {
+  static let defaultVisibleResultLimit = 12
+
+  static func visibleDrafts(
+    from matchingDrafts: [ArticleDraft],
+    showsAll: Bool
+  ) -> [ArticleDraft] {
+    guard !showsAll else { return matchingDrafts }
+    return Array(matchingDrafts.prefix(defaultVisibleResultLimit))
+  }
+
+  static func shouldOfferViewAll(visibleCount: Int, resultCount: Int) -> Bool {
+    visibleCount < resultCount
+  }
+
+  static func visibleHits(
+    from matchingHits: [DraftFullTextSearchHit],
+    showsAll: Bool
+  ) -> [DraftFullTextSearchHit] {
+    guard !showsAll else { return matchingHits }
+    return Array(matchingHits.prefix(defaultVisibleResultLimit))
+  }
+}
+
 @MainActor
 final class WorkspaceCommandPaletteArticleSearch: ObservableObject {
   typealias Search = @Sendable (String, [ArticleDraft], Int) async -> [DraftFullTextSearchHit]

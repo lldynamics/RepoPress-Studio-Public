@@ -48,15 +48,16 @@ public struct KnowledgeSearchDiversificationService: Sendable {
     prepared.reserveCapacity(uniqueCandidates.count)
     for candidate in uniqueCandidates {
       try cancellationCheck()
-      prepared.append(RankedCandidate(
-        result: candidate,
-        adjustedScore: max(candidate.score, 0.000_001)
-          * qualityService.assessment(for: candidate.chunk.content).scoreMultiplier,
-        fingerprint: try fingerprint(
-          candidate.chunk.content,
-          cancellationCheck: cancellationCheck
-        )
-      ))
+      prepared.append(
+        RankedCandidate(
+          result: candidate,
+          adjustedScore: max(candidate.score, 0.000_001)
+            * qualityService.assessment(for: candidate.chunk.content).scoreMultiplier,
+          fingerprint: try fingerprint(
+            candidate.chunk.content,
+            cancellationCheck: cancellationCheck
+          )
+        ))
     }
     var remaining = prepared
     var selected: [RankedCandidate] = []
@@ -87,8 +88,9 @@ public struct KnowledgeSearchDiversificationService: Sendable {
           bestValue = value
           bestIndex = index
         } else if value == bestValue,
-                  let currentBestIndex = bestIndex,
-                  precedes(candidate.result, remaining[currentBestIndex].result) {
+          let currentBestIndex = bestIndex,
+          precedes(candidate.result, remaining[currentBestIndex].result)
+        {
           bestIndex = index
         }
       }
@@ -150,7 +152,8 @@ public struct KnowledgeSearchDiversificationService: Sendable {
     cancellationCheck: () throws -> Void
   ) rethrows -> Set<String> {
     try cancellationCheck()
-    let normalized = content
+    let normalized =
+      content
       .lowercased()
       .unicodeScalars
       .filter { CharacterSet.alphanumerics.contains($0) }

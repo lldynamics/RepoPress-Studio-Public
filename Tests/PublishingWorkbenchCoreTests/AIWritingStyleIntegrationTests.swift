@@ -16,7 +16,7 @@ final class AIWritingStyleIntegrationTests: XCTestCase {
         service: "AIWritingStyleIntegrationTests.\(UUID().uuidString)",
         accountPrefix: "test",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)))
     var connection = store.activeAIConnectionProfile

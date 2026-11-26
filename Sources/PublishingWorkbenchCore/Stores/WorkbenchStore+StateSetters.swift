@@ -7,7 +7,10 @@ extension WorkbenchStore {
     if let previousProfile,
       previousProfile.aiConnectionProfileID != synchronizedProfile.aiConnectionProfileID
     {
-      aiStore.cancelArticleStreamingAuthorization(profileID: profile.id)
+      aiStore.cancelNonStreamingAuthorization(profileID: profile.id)
+      aiStore.invalidateLegacyModelBudget(
+        connectionID: previousProfile.aiConnectionProfileID, siteID: profile.id
+      )
     }
     publishingStore.activeProfile = synchronizedProfile
     if previousProfile.map(DraftRepositoryIdentity.init(profile:))
@@ -74,7 +77,7 @@ extension WorkbenchStore {
       rejectedProfile.aiProviderConfig = existingProfile.aiProviderConfig
       return rejectedProfile
     }
-    aiStore.cancelStreamingAuthorization(connectionID: connectionID)
+    aiStore.cancelNonStreamingAuthorization(connectionID: connectionID)
     aiConnectionProfiles[connectionIndex].config = profile.aiProviderConfig
     for siteIndex in publishingStore.profiles.indices
     where publishingStore.profiles[siteIndex].aiConnectionProfileID == connectionID {

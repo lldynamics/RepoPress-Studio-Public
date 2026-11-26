@@ -60,7 +60,7 @@ struct KnowledgeMetadataEditorView: View {
             .frame(minHeight: 140)
             .overlay {
               RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(WorkbenchBorderStyle.stroke, lineWidth: 1)
             }
         }
       }

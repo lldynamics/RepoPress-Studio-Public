@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
-@testable import PublishingWorkbenchCore
+
+@testable import PublishingAICore
 
 final class AIChatSurfaceOperationOwnershipPolicyTests: XCTestCase {
   func testInspectorWithoutLocalTaskCannotCancelWindowOperation() {
@@ -24,31 +25,4 @@ final class AIChatSurfaceOperationOwnershipPolicyTests: XCTestCase {
     )
   }
 
-  @MainActor
-  func testSurfaceTokenCannotCancelForeignOperationButOwnedOperationCanStop() {
-    let coordinator = AIChatOperationCoordinator()
-    let foreignOwnerToken = UUID()
-    let surfaceOwnerToken = UUID()
-
-    let operationID = coordinator.begin(ownerToken: foreignOwnerToken)
-    XCTAssertNotNil(operationID)
-    XCTAssertFalse(
-      coordinator.requestCancellation(
-        whileRunning: true,
-        expectedOwnerToken: surfaceOwnerToken
-      )
-    )
-    XCTAssertFalse(coordinator.isCancellationRequested)
-    XCTAssertTrue(
-      coordinator.requestCancellation(
-        whileRunning: true,
-        expectedOwnerToken: foreignOwnerToken
-      )
-    )
-    XCTAssertTrue(coordinator.isCancellationRequested)
-    guard let operationID else {
-      return XCTFail("expected the foreign operation to be admitted")
-    }
-    XCTAssertTrue(coordinator.finish(operationID))
-  }
 }

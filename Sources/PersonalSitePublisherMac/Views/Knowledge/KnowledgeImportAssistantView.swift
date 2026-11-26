@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingKnowledgeCore
 import SwiftUI
 
 struct KnowledgeImportAssistantView: View {
@@ -12,6 +12,8 @@ struct KnowledgeImportAssistantView: View {
   @State private var performsPDFOCR = true
   @State private var performsImageOCR = true
   @State private var isAnalyzing = false
+  @State private var isCancellingAnalysis = false
+  @State private var analysisProgress: KnowledgeImportProgress?
   @State private var isCommitting = false
   @State private var statusMessage: WorkbenchStatePresentation?
   @State private var analysisTask: Task<Void, Never>?
@@ -97,11 +99,13 @@ struct KnowledgeImportAssistantView: View {
 
   private var sourceSection: some View {
     GroupBox(String(localized: "1. 选择来源")) {
+      let dropImage = isFileDropTargeted ? "tray.and.arrow.down.fill" : "arrow.down.doc"
+      let dropStyle = isFileDropTargeted ? workbenchAccentColor : WorkbenchTheme.secondaryText
       VStack(alignment: .leading, spacing: 12) {
         HStack(spacing: 10) {
-          Image(systemName: isFileDropTargeted ? "tray.and.arrow.down.fill" : "arrow.down.doc")
+          Image(systemName: dropImage)
             .font(.workbenchTitle3)
-            .foregroundStyle(isFileDropTargeted ? workbenchAccentColor : Color.secondary)
+            .foregroundStyle(dropStyle)
           VStack(alignment: .leading, spacing: 2) {
             Text(
               isFileDropTargeted
@@ -109,7 +113,7 @@ struct KnowledgeImportAssistantView: View {
                 : String(localized: "可直接拖入文件或文件夹")
             )
             .font(.workbenchBody.weight(.medium))
-            Text(String(localized: "支持一次拖入多项；会先分析、去重，再由你确认保存。"))
+            Text(String(localized: "支持拖入多项；分析去重后再确认保存。"))
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
           }
@@ -126,7 +130,7 @@ struct KnowledgeImportAssistantView: View {
         .overlay {
           RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
             .stroke(
-              isFileDropTargeted ? workbenchAccentColor : Color.secondary.opacity(0.22),
+              isFileDropTargeted ? workbenchAccentColor : Color.primary.opacity(0.14),
               style: StrokeStyle(lineWidth: isFileDropTargeted ? 2 : 1, dash: [6, 4])
             )
         }
@@ -140,15 +144,14 @@ struct KnowledgeImportAssistantView: View {
         .accessibilityHint(Text("释放后生成导入预览，不会立即保存"))
 
         Divider()
-
         HStack {
           VStack(alignment: .leading, spacing: 3) {
             Text("本地文件或文件夹")
               .font(.workbenchBody.weight(.medium))
-            Text("支持 JPEG、PNG、HEIC、Markdown、TXT、HTML、PDF；文件夹会批量分析。")
+            Text("支持常见图片、Markdown、TXT、HTML 及 PDF 文档。")
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
-            Text("图片按原文件保存，保留拍摄与位置信息；预览和 OCR 不修改图片。")
+            Text("图片按原文件保存并保留元数据；OCR 不修改原图。")
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
           }
@@ -162,7 +165,6 @@ struct KnowledgeImportAssistantView: View {
         }
 
         Divider()
-
         Toggle(isOn: $performsPDFOCR) {
           VStack(alignment: .leading, spacing: 3) {
             Text("识别扫描版 PDF")
@@ -203,7 +205,9 @@ struct KnowledgeImportAssistantView: View {
           WorkbenchStateView(
             presentation: WorkbenchStatePresentation(
               kind: .loading(
-                detail: String(localized: "正在提取正文并检查重复内容…")
+                detail: KnowledgeImportAnalysisPresentation.detail(
+                  progress: analysisProgress, isCancelling: isCancellingAnalysis
+                )
               )
             ),
             density: .inline,
@@ -216,12 +220,16 @@ struct KnowledgeImportAssistantView: View {
               )
             )
           )
+          if let analysisProgress, case .recognizingPDFPage = analysisProgress {
+            Text("首次识别可能需要较长时间；取消后会在当前页面返回时停止。")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+          }
         }
         if let statusMessage {
-          WorkbenchStateView(
-            presentation: statusMessage,
-            density: .inline
-          )
+          WorkbenchStateView(presentation: statusMessage, density: .inline)
+            .accessibilityLabel(Text(verbatim: statusMessage.announcementText))
+            .accessibilityIdentifier("knowledge-import-status")
         }
       }
       .padding(.top, WorkbenchSpacing.tight)
@@ -357,7 +365,7 @@ struct KnowledgeImportAssistantView: View {
           Text(candidate.title)
             .font(.workbenchBody.weight(.medium))
             .workbenchTruncatedTitle(candidate.title)
-          Text(candidateDetail(candidate))
+          Text(KnowledgeImportCandidatePresentation.detail(candidate))
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
             .lineLimit(2)
@@ -367,7 +375,7 @@ struct KnowledgeImportAssistantView: View {
           .font(.workbenchMetadata.weight(.medium))
           .foregroundStyle(
             candidate.disposition == .duplicate
-              ? Color.secondary
+              ? WorkbenchTheme.secondaryText
               : candidate.disposition == .update ? WorkbenchTheme.info : WorkbenchTheme.success)
       }
     }
@@ -515,14 +523,22 @@ struct KnowledgeImportAssistantView: View {
       )
       return
     }
-    analyze {
+    analyze { generation in
       return try await knowledge.makeImportPreview(
         sourceURLs: fileURLs,
         options: KnowledgeImportOptions(
           performsPDFOCR: performsPDFOCR,
           performsImageOCR: performsImageOCR,
           maximumPDFOCRPageCount: 200
-        )
+        ),
+        progress: { progress in
+          Task { @MainActor in
+            guard analysisGeneration == generation, isAnalyzing, !isCancellingAnalysis else {
+              return
+            }
+            analysisProgress = progress
+          }
+        }
       )
     }
   }
@@ -538,34 +554,39 @@ struct KnowledgeImportAssistantView: View {
 
   private func analyzeWebURL() {
     guard let webURL else { return }
-    analyze {
+    analyze { _ in
       try await knowledge.makeWebImportPreview(url: webURL)
     }
   }
 
   private func cancelAnalysis() {
-    guard isAnalyzing else { return }
+    guard isAnalyzing, !isCancellingAnalysis else { return }
+    isCancellingAnalysis = true
     analysisTask?.cancel()
     statusMessage = nil
   }
 
   private func analyze(
-    _ operation: @escaping @MainActor () async throws -> KnowledgeImportPreview
+    _ operation: @escaping @MainActor (UUID) async throws -> KnowledgeImportPreview
   ) {
     analysisTask?.cancel()
     let generation = UUID()
     analysisGeneration = generation
     isAnalyzing = true
+    isCancellingAnalysis = false
+    analysisProgress = nil
     statusMessage = nil
     analysisTask = Task {
       defer {
         if analysisGeneration == generation {
           isAnalyzing = false
+          isCancellingAnalysis = false
+          analysisProgress = nil
           analysisTask = nil
         }
       }
       do {
-        let generatedPreview = try await operation()
+        let generatedPreview = try await operation(generation)
         try Task.checkCancellation()
         guard analysisGeneration == generation else { return }
         preview = generatedPreview
@@ -606,21 +627,20 @@ struct KnowledgeImportAssistantView: View {
   }
 
   private func importCompletion(_ result: KnowledgeImportResult) -> some View {
-    WorkbenchStateView(
-      presentation: WorkbenchStatePresentation(
-        kind: .success(
-          detail: String(
-            format: String(localized: "导入完成：新增 %@，更新 %@，跳过 %@。"),
-            "\(result.insertedCount)",
-            "\(result.updatedCount)",
-            "\(result.skippedCount)"
-          )
+    let presentation = WorkbenchStatePresentation(
+      kind: .success(
+        detail: String(
+          format: String(localized: "导入完成：新增 %@，更新 %@，跳过 %@。"),
+          "\(result.insertedCount)",
+          "\(result.updatedCount)",
+          "\(result.skippedCount)"
         )
-      ),
-      density: .compactPane
+      )
     )
-    .frame(maxWidth: .infinity, minHeight: 260)
-    .accessibilityIdentifier("knowledge-import-completion")
+    return WorkbenchStateView(presentation: presentation, density: .compactPane)
+      .frame(maxWidth: .infinity, minHeight: 260)
+      .accessibilityLabel(Text(verbatim: presentation.announcementText))
+      .accessibilityIdentifier("knowledge-import-completion")
   }
 
   private func previewStatusPresentation(
@@ -644,49 +664,4 @@ struct KnowledgeImportAssistantView: View {
     )
   }
 
-  private func candidateDetail(_ candidate: KnowledgeImportCandidate) -> String {
-    var parts = [candidate.kind.localizedDisplayName]
-    if let image = candidate.imageMetadata {
-      parts.append("\(image.pixelWidth) × \(image.pixelHeight)")
-      parts.append("识别 \(image.recognizedRegionCount) 个区域")
-      parts.append(
-        image.wasPrivacySanitized
-          ? String(localized: "已通过隐私清理") : String(localized: "保留原文件")
-      )
-      return parts.joined(separator: " · ")
-    }
-    if !candidate.authors.isEmpty {
-      parts.append(candidate.authors.joined(separator: "、"))
-    }
-    parts.append(
-      String(
-        format: String(localized: "%@ 个章节/页面"),
-        "\(candidate.sections.count)"
-      )
-    )
-    parts.append(
-      String(
-        format: String(localized: "%@ 字符"),
-        "\(candidate.normalizedText.count)"
-      )
-    )
-    return parts.joined(separator: " · ")
-  }
-
-}
-
-enum KnowledgeImportSelectionPresentation {
-  static let initialCandidateLimit = 50
-  static let initialWarningLimit = 12
-
-  static func selectedPreview(
-    from preview: KnowledgeImportPreview,
-    selectedCandidateIDs: Set<UUID>
-  ) -> KnowledgeImportPreview {
-    KnowledgeImportPreview(
-      sourceName: preview.sourceName,
-      candidates: preview.candidates.filter { selectedCandidateIDs.contains($0.id) },
-      warnings: preview.warnings
-    )
-  }
 }

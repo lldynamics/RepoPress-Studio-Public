@@ -109,7 +109,7 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
         if !automaticSnapshotError.isEmpty {
           Label("自动备份失败：\(automaticSnapshotError)", systemImage: "exclamationmark.icloud.fill")
             .font(.workbenchMetadata)
-            .foregroundStyle(.red)
+            .foregroundStyle(WorkbenchTheme.risk)
         }
         if lastSnapshotSuccessAt > 0 {
           Label {
@@ -128,12 +128,12 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
         if !lastSnapshotError.isEmpty {
           Label("上次备份失败：\(lastSnapshotError)", systemImage: "exclamationmark.icloud.fill")
             .font(.workbenchMetadata)
-            .foregroundStyle(.red)
+            .foregroundStyle(WorkbenchTheme.risk)
         }
         if isWorking { ProgressView("正在处理笔记快照…") }
         if let resultMessage {
           Label(resultMessage, systemImage: "checkmark.circle.fill")
-            .foregroundStyle(.green)
+            .foregroundStyle(WorkbenchTheme.success)
         }
       }
       .padding(WorkbenchSpacing.spacious)
@@ -191,7 +191,7 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
                 .foregroundStyle(.workbenchSecondary)
             }
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         }
       }
     }
@@ -267,15 +267,13 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
   }
 
   private func createICloudSnapshotNow() {
-    guard !isWorking else { return }
+    guard !isWorking, knowledge.allowsCloudTransfers else { return }
     isWorking = true
     Task {
       defer { isWorking = false }
       do {
         let package = try await knowledge.exportNotePackage(selectedIDs: [])
-        let creation = try await Task.detached(priority: .userInitiated) {
-          try KnowledgeNoteSnapshotBackupService.createICloudSnapshot(package)
-        }.value
+        let creation = try await knowledge.createICloudNoteSnapshot(package)
         let now = Date().timeIntervalSince1970
         UserDefaults.standard.set(now, forKey: "knowledgeNoteICloudSnapshotLastSuccessAt")
         UserDefaults.standard.set(creation.url.path, forKey: "knowledgeNoteICloudSnapshotLastURL")

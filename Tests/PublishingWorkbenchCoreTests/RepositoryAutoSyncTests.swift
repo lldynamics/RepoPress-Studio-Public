@@ -167,7 +167,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testStorePersistsAutoSyncSettings() async throws {
     let url = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     store.updateRepositoryAutoSyncSettings(
       RepositoryAutoSyncSettings(
@@ -179,7 +181,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
     )
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(reloaded.repositoryAutoSyncSettings.isEnabled)
     XCTAssertEqual(reloaded.repositoryAutoSyncSettings.normalizedIntervalMinutes, 25)
     XCTAssertFalse(reloaded.repositoryAutoSyncSettings.fetchBeforeScan)
@@ -188,7 +192,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testAutomationSettingsAndStatesStayBoundWhenSwitchingProfiles() async throws {
     let url = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let firstID = store.activeProfileID
     let second = store.createProfile(named: "Secondary")
     let secondID = second.id
@@ -225,7 +231,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
     store.save()
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.repositoryAutoSyncSettings(for: firstID).normalizedIntervalMinutes, 25)
     XCTAssertEqual(reloaded.repositoryAutoSyncState(for: firstID).message, "first")
     XCTAssertEqual(reloaded.repositoryAutoSyncSettings(for: secondID).normalizedIntervalMinutes, 40)
@@ -236,7 +244,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testBackgroundTickUsesExplicitSecondaryProfileWithoutImportingIntoActiveSite() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let firstID = store.activeProfileID
     let secondID = store.createProfile(named: "Secondary").id
@@ -271,67 +281,272 @@ final class RepositoryAutoSyncTests: XCTestCase {
     XCTAssertEqual(store.drafts.filter { $0.siteProfileID == firstID }.count, 1)
   }
 
-#if DEBUG
-  func testBackgroundAutoSyncDropsStaleResultWhenSettingsChangeDuringRun() async throws {
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
-    )
-    let firstID = store.activeProfileID
-    let secondID = store.createProfile(named: "Secondary").id
-    store.updateRepositoryAutoSyncSettings(
-      RepositoryAutoSyncSettings(
-        isEnabled: true,
-        intervalMinutes: 5,
-        fetchBeforeScan: true,
-        autoImportRemoteArticles: true
-      ),
-      for: secondID
-    )
-    store.setRepositoryAutoSyncState(
-      RepositoryAutoSyncState(status: .idle, message: "before"),
-      for: secondID
-    )
-    store.selectProfile(firstID)
+  #if DEBUG
+    func testBackgroundReplacementDropsLateResultAndKeepsItsOwnTaskSlot() async throws {
+      let store = try makeLifecycleStore()
+      let firstID = store.activeProfileID
+      let secondID = store.createProfile(named: "Secondary").id
+      store.selectProfile(firstID)
+      let initial = RepositoryAutoSyncSettings(isEnabled: true, intervalMinutes: 5)
+      store.updateRepositoryAutoSyncSettings(initial, for: secondID)
+      store.setRepositoryAutoSyncState(
+        RepositoryAutoSyncState(status: .idle, message: "before"), for: secondID)
 
-    let gate = RepositoryAutoSyncTestGate()
-    store.repositoryStore.backgroundRepositoryAutoSyncTestHook = {
-      await gate.wait()
+      let original = RepositoryAutoSyncTestGate(description: "original check registered")
+      let replacement = RepositoryAutoSyncTestGate(description: "replacement check registered")
+      var starts = 0
+      store.repositoryStore.repositoryAutoSyncBeforeRunTestHook = { profileID in
+        guard profileID == secondID else { return }
+        starts += 1
+        if starts == 1 {
+          await original.wait()
+        } else if starts == 2 {
+          await replacement.wait()
+        }
+      }
+
+      let originalRun = Task {
+        await store.runRepositoryAutoSync(
+          for: secondID, now: Date(timeIntervalSince1970: 1_900_000_500))
+      }
+      await fulfillment(of: [original.entered], timeout: 3)
+      store.updateRepositoryAutoSyncSettings(.init(isEnabled: false), for: secondID)
+      let disabled = store.repositoryAutoSyncState(for: secondID)
+      XCTAssertEqual(disabled.status, .disabled)
+      store.updateRepositoryAutoSyncSettings(initial, for: secondID)
+      let expectedStateBeforeResult = store.repositoryAutoSyncState(for: secondID)
+
+      let replacementTime = Date(timeIntervalSince1970: 1_900_000_600)
+      let replacementRun = Task {
+        await store.runRepositoryAutoSync(for: secondID, now: replacementTime)
+      }
+      await fulfillment(of: [replacement.entered], timeout: 3)
+      original.release()
+      let originalDidRun = await originalRun.value
+      XCTAssertFalse(originalDidRun)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: secondID), expectedStateBeforeResult)
+
+      // A tick skips an already-running check. It must not start a third task
+      // after the original task's late cleanup.
+      let didStartThirdCheck = await store.tickRepositoryAutoSync(
+        for: secondID, now: replacementTime)
+      XCTAssertFalse(didStartThirdCheck)
+      replacement.release()
+      let replacementDidRun = await replacementRun.value
+      XCTAssertTrue(replacementDidRun)
+      XCTAssertEqual(starts, 2)
+      XCTAssertEqual(store.activeProfileID, firstID)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: firstID), .idle)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: secondID).lastRunAt, replacementTime)
     }
 
-    let runTask = Task {
-      await store.runRepositoryAutoSync(
-        for: secondID,
-        now: Date(timeIntervalSince1970: 1_900_000_500)
+    func testEditingSecondSiteSettingsDoesNotCancelFirstSiteForegroundCheck() async throws {
+      let store = try makeLifecycleStore()
+      let firstID = store.activeProfileID
+      let secondID = store.createProfile(named: "Secondary").id
+      store.selectProfile(firstID)
+      store.updateRepositoryAutoSyncSettings(.init(isEnabled: true), for: firstID)
+      let first = RepositoryAutoSyncTestGate(description: "first site check registered")
+      store.repositoryStore.repositoryAutoSyncBeforeRunTestHook = { profileID in
+        if profileID == firstID { await first.wait() }
+      }
+      let now = Date(timeIntervalSince1970: 1_900_000_700)
+      let firstRun = Task { await store.runRepositoryAutoSync(for: firstID, now: now) }
+      await fulfillment(of: [first.entered], timeout: 3)
+      store.updateRepositoryAutoSyncSettings(.init(isEnabled: false), for: secondID)
+      first.release()
+
+      let didRun = await firstRun.value
+      XCTAssertTrue(didRun)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: firstID).lastRunAt, now)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: secondID).status, .disabled)
+    }
+
+    func testSwitchingAwayAndBackDiscardsForegroundCheckButKeepsOtherSitePolling() async throws {
+      let store = try makeLifecycleStore()
+      let firstID = store.activeProfileID
+      let secondID = store.createProfile(named: "Secondary").id
+      store.selectProfile(firstID)
+      let settings = RepositoryAutoSyncSettings(isEnabled: true)
+      store.updateRepositoryAutoSyncSettings(settings, for: firstID)
+      store.updateRepositoryAutoSyncSettings(settings, for: secondID)
+      let firstState = store.repositoryAutoSyncState(for: firstID)
+      let first = RepositoryAutoSyncTestGate(description: "foreground check registered")
+      let second = RepositoryAutoSyncTestGate(description: "background check registered")
+      store.repositoryStore.repositoryAutoSyncBeforeRunTestHook = { profileID in
+        await (profileID == firstID ? first : second).wait()
+      }
+      let now = Date(timeIntervalSince1970: 1_900_000_800)
+      let firstRun = Task { await store.runRepositoryAutoSync(for: firstID, now: now) }
+      let secondRun = Task { await store.runRepositoryAutoSync(for: secondID, now: now) }
+      await fulfillment(of: [first.entered, second.entered], timeout: 3)
+      store.selectProfile(secondID)
+      store.selectProfile(firstID)
+      first.release()
+      second.release()
+
+      let firstDidRun = await firstRun.value
+      let secondDidRun = await secondRun.value
+      XCTAssertFalse(firstDidRun)
+      XCTAssertTrue(secondDidRun)
+      XCTAssertEqual(store.repositoryAutoSyncState, firstState)
+      XCTAssertEqual(store.repositoryAutoSyncState(for: secondID).lastRunAt, now)
+    }
+
+    func testCancelledScanCannotPublishItsCompletedSnapshot() async throws {
+      let store = try makeLifecycleStore()
+      let gate = RepositoryAutoSyncTestGate(description: "scan snapshot ready")
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = { await gate.wait() }
+      let scan = Task { await store.refreshRepositoryReportAsync() }
+      await fulfillment(of: [gate.entered], timeout: 3)
+      store.cancelRepositoryScan()
+      gate.release()
+      await scan.value
+
+      XCTAssertNil(store.repositoryReport(for: store.activeProfile))
+      XCTAssertEqual(store.repositoryScanState.message, RepositoryScanState.cancelled().message)
+    }
+
+    func testLateScanCleanupDoesNotPreventCancellingItsReplacement() async throws {
+      let store = try makeLifecycleStore()
+      let original = RepositoryAutoSyncTestGate(
+        description: "original scan awaiting reconciliation")
+      store.repositoryStore.repositoryScanBeforeReconcileTestHook = { await original.wait() }
+      let originalScan = Task { await store.refreshRepositoryReportAsync() }
+      await fulfillment(of: [original.entered], timeout: 3)
+      let reportFromOriginalScan = store.repositoryReport(for: store.activeProfile)
+      XCTAssertNotNil(reportFromOriginalScan)
+
+      let replacement = RepositoryAutoSyncTestGate(description: "replacement scan snapshot ready")
+      var replacementWasCancelled = false
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = {
+        await replacement.wait()
+        replacementWasCancelled = Task.isCancelled
+      }
+      let replacementScan = Task { await store.refreshRepositoryReportAsync() }
+      await fulfillment(of: [replacement.entered], timeout: 3)
+      original.release()
+      await originalScan.value
+
+      XCTAssertTrue(store.repositoryScanState.isScanning)
+      store.cancelRepositoryScan()
+      replacement.release()
+      await replacementScan.value
+      XCTAssertTrue(replacementWasCancelled)
+      XCTAssertEqual(store.repositoryReport(for: store.activeProfile), reportFromOriginalScan)
+      XCTAssertEqual(store.repositoryScanState.message, RepositoryScanState.cancelled().message)
+    }
+
+    func testSafeSyncWaitsForAnAlreadyCancelledScanToExit() async throws {
+      let store = try makeLifecycleStore()
+      let scanReady = RepositoryAutoSyncTestGate(description: "scan snapshot ready")
+      store.repositoryStore.repositoryScanBeforeApplyingTestHook = { await scanReady.wait() }
+      let scan = Task { await store.refreshRepositoryReportAsync() }
+      await fulfillment(of: [scanReady.entered], timeout: 3)
+      store.cancelRepositoryScan()
+
+      var safeSyncCanProceed = false
+      let drainStarted = expectation(description: "safe sync entered the drain")
+      let drain = Task {
+        drainStarted.fulfill()
+        await store.repositoryStore.cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+        safeSyncCanProceed = true
+      }
+      await fulfillment(of: [drainStarted], timeout: 3)
+      XCTAssertFalse(safeSyncCanProceed)
+      scanReady.release()
+      await scan.value
+      await drain.value
+      XCTAssertTrue(safeSyncCanProceed)
+      XCTAssertNil(store.repositoryReport(for: store.activeProfile))
+    }
+
+    func testScanAndRememberRootCannotImportIntoTheSiteSelectedWhileWaiting() async throws {
+      let roots = try temporaryPersistenceURL().deletingLastPathComponent()
+      defer { try? FileManager.default.removeItem(at: roots) }
+      let firstRoot = roots.appendingPathComponent("first", isDirectory: true)
+      let secondRoot = roots.appendingPathComponent("second", isDirectory: true)
+      for root in [firstRoot, secondRoot] {
+        let articles = root.appendingPathComponent("content/posts", isDirectory: true)
+        try FileManager.default.createDirectory(at: articles, withIntermediateDirectories: true)
+        try "---\ntitle: Late Discovery\n---\n\nBody.\n".write(
+          to: articles.appendingPathComponent("late-discovery.md"), atomically: true,
+          encoding: .utf8)
+      }
+
+      for rememberRoot in [false, true] {
+        let store = try makeLifecycleStore()
+        let firstID = store.activeProfileID
+        let secondID = store.createProfile(named: "Secondary").id
+        store.updateActiveProfile { profile in
+          profile.rememberLocalRepositoryRoot(secondRoot)
+          profile.markdownPathPattern = "content/posts/{slug}.md"
+        }
+        store.selectProfile(firstID)
+        if !rememberRoot {
+          store.updateActiveProfile { $0.rememberLocalRepositoryRoot(firstRoot) }
+        }
+        let gate = RepositoryAutoSyncTestGate(
+          description: "scan published and waiting to reconcile")
+        store.repositoryStore.repositoryScanBeforeReconcileTestHook = { await gate.wait() }
+
+        let run = Task {
+          if rememberRoot {
+            await store.rememberRepositoryRootAsync(firstRoot)
+          } else {
+            await store.scanRepositoryAsync()
+          }
+        }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        store.selectProfile(secondID)
+        gate.release()
+        await run.value
+
+        XCTAssertFalse(
+          store.drafts.contains { $0.repositoryPath == "content/posts/late-discovery.md" })
+        store.repositoryStore.repositoryScanBeforeReconcileTestHook = nil
+        await store.scanRepositoryAsync()
+        XCTAssertTrue(
+          store.drafts.contains {
+            $0.siteProfileID == secondID && $0.repositoryPath == "content/posts/late-discovery.md"
+          })
+      }
+    }
+
+    func testWritingPreparationDoesNotUseItsReportAfterSwitchingAwayAndBack() async throws {
+      let store = try makeLifecycleStore()
+      let firstID = store.activeProfileID
+      let secondID = store.createProfile(named: "Secondary").id
+      store.selectProfile(firstID)
+      let profile = store.activeProfile
+      let gate = RepositoryAutoSyncTestGate(description: "writing scan waiting to reconcile")
+      store.repositoryStore.repositoryScanBeforeReconcileTestHook = { await gate.wait() }
+      let preparation = Task { await store.prepareRepositoryForWriting(expectedProfile: profile) }
+      await fulfillment(of: [gate.entered], timeout: 3)
+      store.selectProfile(secondID)
+      store.selectProfile(firstID)
+      gate.release()
+      let result = await preparation.value
+
+      XCTAssertEqual(result.outcome, .cancelled)
+      XCTAssertEqual(result.summary.insertedCount, 0)
+    }
+
+    private func makeLifecycleStore() throws -> WorkbenchStore {
+      WorkbenchStore(
+        persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+        safeMode: true,
+        keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+        deploymentTokenStore: .inMemoryDeployment()
       )
     }
-    for _ in 0..<20 where !(await gate.hasEntered()) {
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-    let gateEntered = await gate.hasEntered()
-    XCTAssertTrue(gateEntered)
-    store.updateRepositoryAutoSyncSettings(
-      RepositoryAutoSyncSettings(
-        isEnabled: false,
-        intervalMinutes: 30,
-        fetchBeforeScan: true,
-        autoImportRemoteArticles: true
-      ),
-      for: secondID
-    )
-    await gate.release()
-
-    let didRun = await runTask.value
-    XCTAssertFalse(didRun)
-    XCTAssertEqual(store.activeProfileID, firstID)
-    XCTAssertEqual(store.repositoryAutoSyncState(for: secondID).status, .disabled)
-    XCTAssertEqual(store.repositoryAutoSyncState(for: secondID).message, "自动检查远端未启用。")
-    XCTAssertEqual(store.repositoryAutoSyncState(for: firstID), .idle)
-  }
-#endif
+  #endif
 
   func testStorePersistsAutoSyncRunState() async throws {
     let url = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let now = Date(timeIntervalSince1970: 1_800_000_222)
     store.updateRepositoryAutoSyncSettings(
       RepositoryAutoSyncSettings(isEnabled: true, intervalMinutes: 5)
@@ -341,7 +556,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
     XCTAssertTrue(didRun)
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(reloaded.repositoryAutoSyncSettings.isEnabled)
     XCTAssertEqual(reloaded.repositoryAutoSyncState.status, .waitingForRepository)
     XCTAssertEqual(reloaded.repositoryAutoSyncState.lastRunAt, now)
@@ -351,7 +568,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testAutoSyncTickRunsOnlyWhenDue() async throws {
     let persistenceURL = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.updateRepositoryAutoSyncSettings(
       RepositoryAutoSyncSettings(isEnabled: true, intervalMinutes: 5)
     )
@@ -431,7 +650,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testAutomaticRemoteArticleImportNeverDeletesLocalDraft() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -470,7 +691,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testAutomaticRemoteArticleImportRecordsAnAllFailedBatch() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let path = "content/posts/missing-snapshot.md"
 
@@ -495,7 +718,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
 
   func testAutomaticRemoteDeletionCompletesMatchingUnpublishRequest() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -543,7 +768,8 @@ final class RepositoryAutoSyncTests: XCTestCase {
   func testAutomaticRemoteArticleImportIncludesPrivateDirectory() throws {
     let persistenceURL = try temporaryPersistenceURL()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(persistenceURL.deletingLastPathComponent())
@@ -599,7 +825,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
         try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent())
       }
       let store = WorkbenchStore(
-        persistence: WorkbenchPersistence(fileURL: persistenceURL)
+        persistence: WorkbenchPersistence(fileURL: persistenceURL),
+        keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+        deploymentTokenStore: .inMemoryDeployment()
       )
       store.updateActiveProfile { profile in
         profile.localRepositoryRootPath = persistenceURL.deletingLastPathComponent().path
@@ -738,8 +966,11 @@ final class RepositoryAutoSyncTests: XCTestCase {
     try git(["push", "origin", "main"], rootURL: contributorURL)
 
     let persistenceURL = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.updateActiveProfile { profile in
+      profile.repositoryBaseURL = remoteURL.absoluteString
       profile.markdownPathPattern = "content/posts/{slug}.md"
     }
     await store.rememberRepositoryRootAsync(localURL)
@@ -831,7 +1062,9 @@ final class RepositoryAutoSyncTests: XCTestCase {
     XCTAssertTrue(store.repositoryAutoSyncState.message.contains("保留手动审阅"))
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.repositoryAutoSyncState.status, .scanned)
     XCTAssertEqual(reloaded.repositoryAutoSyncState.fetchSucceeded, true)
     XCTAssertEqual(reloaded.repositoryAutoSyncState.lastFetchAt, thirdRunAt)
@@ -863,7 +1096,12 @@ final class RepositoryAutoSyncTests: XCTestCase {
     try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
     try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    store.updateActiveProfile { profile in
+      profile.repositoryBaseURL = rootURL.appendingPathComponent("missing.git").absoluteString
+    }
     await store.rememberRepositoryRootAsync(rootURL)
     store.updateRepositoryAutoSyncSettings(
       RepositoryAutoSyncSettings(isEnabled: true, intervalMinutes: 5, fetchBeforeScan: true)
@@ -897,21 +1135,27 @@ final class RepositoryAutoSyncTests: XCTestCase {
   }
 }
 
-private actor RepositoryAutoSyncTestGate {
-  private var entered = false
-  private var continuation: CheckedContinuation<Void, Never>?
+#if DEBUG
+  @MainActor
+  private final class RepositoryAutoSyncTestGate {
+    let entered: XCTestExpectation
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
 
-  func wait() async {
-    entered = true
-    await withCheckedContinuation { continuation = $0 }
-  }
+    init(description: String) {
+      entered = XCTestExpectation(description: description)
+    }
 
-  func hasEntered() -> Bool {
-    entered
-  }
+    func wait() async {
+      entered.fulfill()
+      if released { return }
+      await withCheckedContinuation { continuation = $0 }
+    }
 
-  func release() {
-    continuation?.resume()
-    continuation = nil
+    func release() {
+      released = true
+      continuation?.resume()
+      continuation = nil
+    }
   }
-}
+#endif

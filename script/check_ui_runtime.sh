@@ -21,8 +21,17 @@ fi
 [[ -f "$APP_BUNDLE/Contents/Resources/en.lproj/Localizable.strings" ]] || fail "app English localization is missing"
 [[ -f "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj/Localizable.strings" ]] || fail "app Simplified Chinese localization is missing"
 [[ -d "$APP_BUNDLE/Contents/Resources/PersonalSitePublisherMac_PublishingCoreSupport.bundle" ]] || fail "core SwiftPM resource bundle is missing"
-[[ -f "$APP_BUNDLE/Contents/Resources/TreeSitterMarkdown_TreeSitterMarkdown.bundle/queries/highlights.scm" ]] || fail "Tree-sitter Markdown highlight queries are missing"
-[[ -f "$APP_BUNDLE/Contents/Resources/TreeSitterMarkdown_TreeSitterMarkdownInline.bundle/queries/highlights.scm" ]] || fail "Tree-sitter Markdown inline highlight queries are missing"
+for grammar in TreeSitterMarkdown TreeSitterMarkdownInline; do
+  query_bundle="$APP_BUNDLE/Contents/Resources/TreeSitterMarkdown_${grammar}.bundle"
+  # SwiftPM's native driver emits flat bundles; Swift Build emits macOS bundles.
+  # Follow the bundle's layout instead of accepting a misplaced fallback copy.
+  query_resources="$query_bundle"
+  if [[ -d "$query_bundle/Contents" ]]; then
+    query_resources="$query_bundle/Contents/Resources"
+  fi
+  [[ -s "$query_resources/queries/highlights.scm" ]] \
+    || fail "Tree-sitter $grammar highlight queries are missing or empty"
+done
 share_extension="$APP_BUNDLE/Contents/PlugIns/RepoPressShareExtension.appex"
 shortcut_extension="$APP_BUNDLE/Contents/Extensions/RepoPressShortcutExtension.appex"
 [[ -s "$shortcut_extension/Contents/Resources/Metadata.appintents/extract.actionsdata" ]] \
@@ -43,6 +52,31 @@ shortcut_extension_point="$(/usr/libexec/PlistBuddy -c 'Print :EXAppExtensionAtt
 [[ "$shortcut_extension_point" == "com.apple.appintents-extension" ]] \
   || fail "Shortcuts extension point is invalid: $shortcut_extension_point"
 plutil -lint "$INFO_PLIST" >/dev/null || fail "Info.plist is invalid"
+# A workspace backup is a package directory, so its type must be registered
+# both as an extension and as a selectable document in the packaged app.
+python3 - "$INFO_PLIST" <<'PY' || fail "workspace backup package registration is invalid"
+import plistlib
+import sys
+
+with open(sys.argv[1], 'rb') as handle:
+    info = plistlib.load(handle)
+identifier = 'com.jinfang.personalsitepublisher.workspace-backup'
+types = info.get('UTExportedTypeDeclarations', [])
+documents = info.get('CFBundleDocumentTypes', [])
+type_registered = any(
+    item.get('UTTypeIdentifier') == identifier
+    and 'com.apple.package' in item.get('UTTypeConformsTo', [])
+    and 'psworkspacebackup' in item.get('UTTypeTagSpecification', {}).get('public.filename-extension', [])
+    for item in types
+)
+document_registered = any(
+    identifier in item.get('LSItemContentTypes', []) and item.get('LSTypeIsPackage') is True
+    for item in documents
+)
+if not type_registered or not document_registered:
+    sys.exit(1)
+PY
+# End workspace backup package registration check.
 bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")"
 [[ "$bundle_id" == "com.jinfang.PersonalSitePublisherMac" ]] || fail "unexpected bundle identifier: $bundle_id"
 build_configuration="$(/usr/libexec/PlistBuddy -c 'Print :PersonalSitePublisherBuildConfiguration' "$INFO_PLIST")"

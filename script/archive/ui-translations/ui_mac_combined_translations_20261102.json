@@ -1,0 +1,221 @@
+{
+  "AI 连接测试失败（%@%@）：%@": {
+    "en": "AI connection test failed (%@%@): %@",
+    "zh-Hans": "AI 连接测试失败（%@%@）：%@"
+  },
+  "HTTP 请求失败": {
+    "en": "HTTP request failed",
+    "zh-Hans": "HTTP 请求失败"
+  },
+  "OpenAI 官方": {
+    "en": "OpenAI Official",
+    "zh-Hans": "OpenAI 官方"
+  },
+  "余额或配额": {
+    "en": "Balance or quota",
+    "zh-Hans": "余额或配额"
+  },
+  "使用 ChatGPT / Codex 套餐": {
+    "en": "Use a ChatGPT / Codex plan",
+    "zh-Hans": "使用 ChatGPT / Codex 套餐"
+  },
+  "使用预设模型": {
+    "en": "Use preset model",
+    "zh-Hans": "使用预设模型"
+  },
+  "保存配置和密钥不会发送测试。点击此按钮会向当前服务发送真实的最小生成请求，可能消耗 API 额度；不会发送站点文章或资料库内容。": {
+    "en": "Saving settings and keys does not run a test. Clicking this button sends a real, minimal generation request to the current service and may use API credits. Site articles and library content are not sent.",
+    "zh-Hans": "保存配置和密钥不会发送测试。点击此按钮会向当前服务发送真实的最小生成请求，可能消耗 API 额度；不会发送站点文章或资料库内容。"
+  },
+  "候选模型的文本接口能力未验证；请选择后主动测试。": {
+    "en": "Text API support for candidate models is unverified. Select a model, then run a test.",
+    "zh-Hans": "候选模型的文本接口能力未验证；请选择后主动测试。"
+  },
+  "共 %lld 个候选模型": {
+    "en": {
+      "one": "%lld candidate model",
+      "other": "%lld candidate models"
+    },
+    "zh-Hans": "共 %lld 个候选模型"
+  },
+  "凭据未就绪": {
+    "en": "Credentials are not ready",
+    "zh-Hans": "凭据未就绪"
+  },
+  "列表为服务返回的候选，文本接口能力尚未验证；刷新不会更换当前模型。": {
+    "en": "The list shows candidates returned by the service. Text API support has not been verified. Refreshing will not change the current model.",
+    "zh-Hans": "列表为服务返回的候选，文本接口能力尚未验证；刷新不会更换当前模型。"
+  },
+  "刷新模型列表": {
+    "en": "Refresh model list",
+    "zh-Hans": "刷新模型列表"
+  },
+  "发送测试请求": {
+    "en": "Send test request",
+    "zh-Hans": "发送测试请求"
+  },
+  "响应格式": {
+    "en": "Response format",
+    "zh-Hans": "响应格式"
+  },
+  "地址配置": {
+    "en": "Address settings",
+    "zh-Hans": "地址配置"
+  },
+  "尚未选择模型。请选择列表中的模型或手动填写；留空不会自动使用默认模型。": {
+    "en": "No model is selected. Choose one from the list or enter one manually. Leaving this blank will not select a default model.",
+    "zh-Hans": "尚未选择模型。请选择列表中的模型或手动填写；留空不会自动使用默认模型。"
+  },
+  "当前模型": {
+    "en": "Current model",
+    "zh-Hans": "当前模型"
+  },
+  "当前模型可能不支持此接口或参数。请核对模型的文本接口要求。": {
+    "en": "The current model may not support this API or its parameters. Check the model’s text API requirements.",
+    "zh-Hans": "当前模型可能不支持此接口或参数。请核对模型的文本接口要求。"
+  },
+  "当前模型未出现在本次候选列表中，原选择已保留。请核对账户权限与文本接口支持；列表缺失不代表模型已下线。": {
+    "en": "The current model was not in this candidate list, so your selection was kept. Check account access and text API support; absence from the list does not mean the model is retired.",
+    "zh-Hans": "当前模型未出现在本次候选列表中，原选择已保留。请核对账户权限与文本接口支持；列表缺失不代表模型已下线。"
+  },
+  "手动填写模型 ID": {
+    "en": "Enter model ID manually",
+    "zh-Hans": "手动填写模型 ID"
+  },
+  "撤销": {
+    "en": "Undo",
+    "zh-Hans": "撤销"
+  },
+  "撤销（⌘Z）": {
+    "en": "Undo (⌘Z)",
+    "zh-Hans": "撤销（⌘Z）"
+  },
+  "服务异常": {
+    "en": "Service error",
+    "zh-Hans": "服务异常"
+  },
+  "服务拒绝了请求。请核对地址、模型与账户权限。": {
+    "en": "The service rejected the request. Check the address, model, and account access.",
+    "zh-Hans": "服务拒绝了请求。请核对地址、模型与账户权限。"
+  },
+  "服务明确返回余额或配额不足。请到对应账户、项目检查额度与用量。": {
+    "en": "The service explicitly reported insufficient balance or quota. Check the limits and usage for the relevant account or project.",
+    "zh-Hans": "服务明确返回余额或配额不足。请到对应账户、项目检查额度与用量。"
+  },
+  "服务未返回可用的文本响应。请核对模型是否支持当前文本接口。": {
+    "en": "The service returned no usable text response. Check whether the model supports this text API.",
+    "zh-Hans": "服务未返回可用的文本响应。请核对模型是否支持当前文本接口。"
+  },
+  "服务端暂时异常，请查看服务状态后再决定是否重新测试。": {
+    "en": "The service is temporarily unavailable. Check its status before deciding whether to test again.",
+    "zh-Hans": "服务端暂时异常，请查看服务状态后再决定是否重新测试。"
+  },
+  "未取得可安全显示的详细原因。请核对地址、模型、凭据保存状态和网络；不要重复提交密钥。": {
+    "en": "No details could be shown safely. Check the address, model, saved credentials, and network. Do not submit the key again.",
+    "zh-Hans": "未取得可安全显示的详细原因。请核对地址、模型、凭据保存状态和网络；不要重复提交密钥。"
+  },
+  "未识别错误": {
+    "en": "Unrecognized error",
+    "zh-Hans": "未识别错误"
+  },
+  "本次测试已取消，未将它记为连接成功。": {
+    "en": "This test was canceled and was not recorded as a successful connection.",
+    "zh-Hans": "本次测试已取消，未将它记为连接成功。"
+  },
+  "查看连接测试": {
+    "en": "View connection test",
+    "zh-Hans": "查看连接测试"
+  },
+  "模型或请求参数": {
+    "en": "Model or request parameters",
+    "zh-Hans": "模型或请求参数"
+  },
+  "模型或路径": {
+    "en": "Model or path",
+    "zh-Hans": "模型或路径"
+  },
+  "模型未选择": {
+    "en": "No model selected",
+    "zh-Hans": "模型未选择"
+  },
+  "网络": {
+    "en": "Network",
+    "zh-Hans": "网络"
+  },
+  "网络连接失败。请检查网络、代理和服务地址。": {
+    "en": "Network connection failed. Check your network, proxy, and service address.",
+    "zh-Hans": "网络连接失败。请检查网络、代理和服务地址。"
+  },
+  "访问权限": {
+    "en": "Access permissions",
+    "zh-Hans": "访问权限"
+  },
+  "请先选择或填写模型；留空不会自动使用预设模型。": {
+    "en": "Select or enter a model first. Leaving this blank will not use a preset model automatically.",
+    "zh-Hans": "请先选择或填写模型；留空不会自动使用预设模型。"
+  },
+  "请先选择模型；留空不会自动使用默认模型。也可展开“手动填写模型 ID”输入。": {
+    "en": "Select a model first. Leaving this blank will not use a default model. You can also expand “Enter model ID manually.”",
+    "zh-Hans": "请先选择模型；留空不会自动使用默认模型。也可展开“手动填写模型 ID”输入。"
+  },
+  "请在当前连接保存 API Key，再发送测试请求。": {
+    "en": "Save an API key for the current connection before sending a test request.",
+    "zh-Hans": "请在当前连接保存 API Key，再发送测试请求。"
+  },
+  "请填写有效的 API 基础地址，不要附加聊天接口的完整路径。": {
+    "en": "Enter a valid API base URL without the full chat endpoint path.",
+    "zh-Hans": "请填写有效的 API 基础地址，不要附加聊天接口的完整路径。"
+  },
+  "请检查 API 基础地址和代理；携带密钥的远程服务必须使用 HTTPS。": {
+    "en": "Check the API base URL and proxy. Remote services handling keys must use HTTPS.",
+    "zh-Hans": "请检查 API 基础地址和代理；携带密钥的远程服务必须使用 HTTPS。"
+  },
+  "请检查 Key 是否有效、是否保存在当前连接，以及是否属于该服务。": {
+    "en": "Check that the key is valid, saved for the current connection, and belongs to this service.",
+    "zh-Hans": "请检查 Key 是否有效、是否保存在当前连接，以及是否属于该服务。"
+  },
+  "请检查模型 ID 和 API 基础地址；模型也可能对该项目不可用。": {
+    "en": "Check the model ID and API base URL. The model may also be unavailable to this project.",
+    "zh-Hans": "请检查模型 ID 和 API 基础地址；模型也可能对该项目不可用。"
+  },
+  "请检查账户、项目和模型权限，以及服务的地区限制。": {
+    "en": "Check account, project, and model permissions, as well as any regional restrictions.",
+    "zh-Hans": "请检查账户、项目和模型权限，以及服务的地区限制。"
+  },
+  "请求受到速率限制；不能据此判断余额不足。请检查并发及服务限流要求。": {
+    "en": "The request was rate limited; this does not indicate insufficient balance. Check concurrency and the service’s rate limits.",
+    "zh-Hans": "请求受到速率限制；不能据此判断余额不足。请检查并发及服务限流要求。"
+  },
+  "请求或授权状态已变化，或模型不支持当前请求。请核对连接配置后再决定是否重新测试。": {
+    "en": "The request or authorization state changed, or the model does not support this request. Check the connection settings before deciding whether to test again.",
+    "zh-Hans": "请求或授权状态已变化，或模型不支持当前请求。请核对连接配置后再决定是否重新测试。"
+  },
+  "请求未完成": {
+    "en": "Request incomplete",
+    "zh-Hans": "请求未完成"
+  },
+  "请求限流": {
+    "en": "Rate limited",
+    "zh-Hans": "请求限流"
+  },
+  "身份验证": {
+    "en": "Authentication",
+    "zh-Hans": "身份验证"
+  },
+  "连接中断或超时。请检查网络、代理及服务地址；本提示不包含请求地址或密钥。": {
+    "en": "The connection was interrupted or timed out. Check your network, proxy, and service address. This notice does not include the request URL or key.",
+    "zh-Hans": "连接中断或超时。请检查网络、代理及服务地址；本提示不包含请求地址或密钥。"
+  },
+  "重做": {
+    "en": "Redo",
+    "zh-Hans": "重做"
+  },
+  "重做（⇧⌘Z）": {
+    "en": "Redo (⇧⌘Z)",
+    "zh-Hans": "重做（⇧⌘Z）"
+  },
+  "高级连接方式": {
+    "en": "Advanced connection options",
+    "zh-Hans": "高级连接方式"
+  }
+}

@@ -6,6 +6,7 @@ import PublishingCoreSupport
 /// transport remains the enforcement boundary.
 public enum AIConnectionEndpointValidation: Equatable, Sendable {
   case ready
+  case retiredAccountConnection
   case invalidURL
   case insecureCredentialURL
   case unsafeHTTPURL
@@ -16,6 +17,8 @@ public enum AIConnectionEndpointValidation: Equatable, Sendable {
     switch self {
     case .ready:
       return nil
+    case .retiredAccountConnection:
+      return AIChatCompletionClientError.retiredAccountConnection.errorDescription
     case .invalidURL:
       return CoreL10n.text("AI 接口地址无效：请输入带主机名的 HTTP 或 HTTPS 地址。")
     case .insecureCredentialURL:
@@ -26,9 +29,7 @@ public enum AIConnectionEndpointValidation: Equatable, Sendable {
   }
 
   public static func validate(config: AIProviderConfig) -> Self {
-    // Codex app-server authenticates through its dedicated local transport,
-    // so it must not be evaluated as an ordinary API endpoint.
-    guard !config.usesCodexAppServer else { return .ready }
+    guard !config.isRetiredAccountConnection else { return .retiredAccountConnection }
 
     let baseURL = config.normalizedBaseURL
       .trimmingCharacters(in: CharacterSet(charactersIn: "/"))

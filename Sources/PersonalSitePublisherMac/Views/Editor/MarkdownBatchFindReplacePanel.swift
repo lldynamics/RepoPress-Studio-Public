@@ -28,7 +28,6 @@ struct MarkdownBatchFindReplacePanel: View {
   @FocusState private var isQueryFocused: Bool
 
   private let planningService = MarkdownBatchFindReplacePlanningService()
-
   init(store: WorkbenchStore, siteProfileID: UUID?) {
     self.store = store
     self.siteProfileID = siteProfileID
@@ -101,7 +100,6 @@ struct MarkdownBatchFindReplacePanel: View {
           .disabled(isBusy)
 
         Spacer()
-
         Label(
           siteProfileID == nil ? "全部站点" : "当前站点",
           systemImage: siteProfileID == nil ? "rectangle.3.group" : "doc.text"
@@ -208,7 +206,9 @@ struct MarkdownBatchFindReplacePanel: View {
           Spacer()
           Text(presentation.statusText)
             .font(.workbenchMetadata.monospacedDigit())
-            .foregroundStyle(preview.canApply ? WorkbenchTheme.success : Color.secondary)
+            .foregroundStyle(
+              preview.canApply ? WorkbenchTheme.success : WorkbenchTheme.secondaryText
+            )
         }
 
         if let sourceExcerpt = presentation.sourceExcerpt {

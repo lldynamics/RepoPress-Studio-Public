@@ -542,6 +542,8 @@ public struct MarkdownTextPresentationProjection: Hashable, Sendable {
       return "1:\(reference)\u{1F}\(altText)"
     case .formula(let source, let displayMode):
       return "2:\(displayMode.rawValue)\u{1F}\(source)"
+    case .liveBlock(let block):
+      return "3:\(block.kind.rawValue)\u{1F}\(block.source)"
     }
   }
 

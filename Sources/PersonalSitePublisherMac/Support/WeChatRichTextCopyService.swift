@@ -89,7 +89,8 @@ public struct WeChatRichTextCopyService: Sendable {
   // MARK: - Inlining Style Transformations
 
   private func inlineStyles(in rawHTML: String, theme: Theme) -> String {
-    var html = rawHTML
+    let extractedCodeBlocks = extractStyledCodeBlocks(in: rawHTML, theme: theme)
+    var html = extractedCodeBlocks.html
 
     let rules: [(pattern: String, replacement: String)] = [
       // H1
@@ -188,17 +189,81 @@ public struct WeChatRichTextCopyService: Sendable {
     ]
 
     for (pattern, replacement) in rules {
-      if let regex = try? NSRegularExpression(pattern: pattern) {
-        let ns = html as NSString
-        html = regex.stringByReplacingMatches(
-          in: html,
-          range: NSRange(location: 0, length: ns.length),
-          withTemplate: replacement
-        )
+      let regex: NSRegularExpression
+      do {
+        regex = try NSRegularExpression(pattern: pattern)
+      } catch {
+        continue
       }
+      let ns = html as NSString
+      html = regex.stringByReplacingMatches(
+        in: html,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: replacement
+      )
+    }
+
+    for entry in extractedCodeBlocks.replacements.reversed() {
+      html = html.replacingOccurrences(of: entry.token, with: entry.styledHTML)
     }
 
     return html
+  }
+
+  private func extractStyledCodeBlocks(
+    in rawHTML: String,
+    theme: Theme
+  ) -> (html: String, replacements: [(token: String, styledHTML: String)]) {
+    let regex: NSRegularExpression
+    do {
+      regex = try NSRegularExpression(
+        pattern:
+          #"(?i)<pre><code(?:\s+class="language-([^"]*)")?(?:\s+[^>]*)?>([\s\S]*?)</code></pre>"#
+      )
+    } catch {
+      return (rawHTML, [])
+    }
+    let ns = rawHTML as NSString
+    let matches = regex.matches(in: rawHTML, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return (rawHTML, []) }
+
+    var tokenPrefix = "___WECHAT_CODE_BLOCK_\(UUID().uuidString)_"
+    while rawHTML.contains(tokenPrefix) {
+      tokenPrefix = "___WECHAT_CODE_BLOCK_\(UUID().uuidString)_"
+    }
+    var working = rawHTML
+    var replacements: [(token: String, styledHTML: String)] = []
+    for (idx, match) in matches.enumerated().reversed() {
+      let langRange = match.range(at: 1)
+      let codeRange = match.range(at: 2)
+      let lang = langRange.location != NSNotFound ? ns.substring(with: langRange) : nil
+      let encodedCode = codeRange.location != NSNotFound ? ns.substring(with: codeRange) : ""
+      let rawCode = unescapeHTML(encodedCode)
+      let highlighted = MarkdownCodeSyntaxHighlighter.highlightedHTML(
+        for: rawCode,
+        language: lang,
+        mode: .inlineStyles(.atomOneDark)
+      )
+      let preStyle =
+        "background-color: \(theme.codeBackgroundColor); color: #abb2bf; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-family: Menlo, Monaco, Consolas, 'Courier New', monospace; font-size: 13px; line-height: 1.6; margin: 18px 0; white-space: pre-wrap; word-break: break-all;"
+      let codeStyle = "font-family: inherit; color: inherit; background: transparent; padding: 0;"
+      let styled =
+        "<pre style=\"\(preStyle)\"><code style=\"\(codeStyle)\">\(highlighted)</code></pre>"
+      let token = "\(tokenPrefix)\(idx)___"
+      replacements.append((token: token, styledHTML: styled))
+      working = (working as NSString).replacingCharacters(in: match.range, with: token)
+    }
+    return (working, replacements)
+  }
+
+  private func unescapeHTML(_ html: String) -> String {
+    html
+      .replacingOccurrences(of: "&lt;", with: "<")
+      .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&quot;", with: "\"")
+      .replacingOccurrences(of: "&#39;", with: "'")
+      .replacingOccurrences(of: "&#x27;", with: "'")
+      .replacingOccurrences(of: "&amp;", with: "&")
   }
 
   private func escapeHTML(_ text: String) -> String {

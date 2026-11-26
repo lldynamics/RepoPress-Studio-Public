@@ -46,10 +46,18 @@ extension KnowledgeLibraryService {
   ) throws -> KnowledgeLibraryBackupPreview {
     storageMutationLock.lock()
     defer { storageMutationLock.unlock() }
+    let sourceURL = rootURL.appendingPathComponent(KnowledgeLibraryBackupService.databaseFileName)
+    let source: KnowledgeDatabase
+    do {
+      source = try KnowledgeDatabase(readOnlyBackupURL: sourceURL)
+    } catch {
+      throw KnowledgeLibraryBackupError.sourceUnavailable(
+        sourceURL.path + "\n" + error.localizedDescription)
+    }
     return try KnowledgeLibraryBackupService(rootURL: rootURL, fileManager: fileManager)
       .createBackup(
         at: destinationURL,
-        database: try database(),
+        database: source,
         applicationVersion: applicationVersion
       )
   }
@@ -181,11 +189,40 @@ extension KnowledgeLibraryService {
 
     let candidateURL = rootURL.appendingPathComponent(reference).standardizedFileURL
     let resolvedRootURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
-    let resolvedCandidateURL = candidateURL.resolvingSymlinksInPath().standardizedFileURL
     let rootPathPrefix =
       resolvedRootURL.path.hasSuffix("/")
       ? resolvedRootURL.path
       : resolvedRootURL.path + "/"
+
+    // Resolve each existing component from the resolved root. Foundation may
+    // leave an entire path unresolved when its final components do not exist;
+    // that both rejects /private/tmp aliases and can miss an escaping symlink.
+    var resolvedCandidateURL = resolvedRootURL
+    var reachedMissingComponent = false
+    for component in components {
+      resolvedCandidateURL.appendPathComponent(String(component))
+      if !reachedMissingComponent {
+        do {
+          let attributes = try fileManager.attributesOfItem(atPath: resolvedCandidateURL.path)
+          if attributes[.type] as? FileAttributeType == .typeSymbolicLink {
+            // A dangling link cannot be safely resolved, even if its target
+            // might later be created inside the library.
+            guard fileManager.fileExists(atPath: resolvedCandidateURL.path) else { return nil }
+          }
+          resolvedCandidateURL = resolvedCandidateURL.resolvingSymlinksInPath().standardizedFileURL
+        } catch {
+          guard let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError,
+            underlying.domain == NSPOSIXErrorDomain,
+            underlying.code == Int(POSIXErrorCode.ENOENT.rawValue)
+          else { return nil }
+          reachedMissingComponent = true
+        }
+      }
+      guard
+        resolvedCandidateURL.path == resolvedRootURL.path
+          || resolvedCandidateURL.path.hasPrefix(rootPathPrefix)
+      else { return nil }
+    }
     guard resolvedCandidateURL.path.hasPrefix(rootPathPrefix) else { return nil }
     return candidateURL
   }

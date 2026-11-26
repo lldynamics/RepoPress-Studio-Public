@@ -12,7 +12,9 @@ final class DeploymentReadinessGuidanceTests: XCTestCase {
     profile.deploymentSiteURL = nil
     profile.deploymentStatusEndpointURL = nil
 
-    let readiness = DeploymentStore().deploymentStatusReadiness(
+    let readiness = DeploymentStore(
+      deploymentTokenStore: .inMemoryDeployment(), repositoryTokenStore: .inMemoryRepository()
+    ).deploymentStatusReadiness(
       for: profile,
       tokenAvailability: KeychainTokenAvailability(
         hasToken: false,
@@ -37,7 +39,9 @@ final class DeploymentReadinessGuidanceTests: XCTestCase {
     profile.deploymentStatusEndpointURL = "https://status.example.com/public"
     profile.deploymentStatusEndpointUsesToken = false
 
-    let readiness = DeploymentStore().deploymentStatusReadiness(
+    let readiness = DeploymentStore(
+      deploymentTokenStore: .inMemoryDeployment(), repositoryTokenStore: .inMemoryRepository()
+    ).deploymentStatusReadiness(
       for: profile,
       tokenAvailability: KeychainTokenAvailability(
         hasToken: false,
@@ -57,7 +61,9 @@ final class DeploymentReadinessGuidanceTests: XCTestCase {
     profile.deploymentStatusEndpointURL = "https://status.example.com/private"
     profile.deploymentStatusEndpointUsesToken = true
 
-    let readiness = DeploymentStore().deploymentStatusReadiness(
+    let readiness = DeploymentStore(
+      deploymentTokenStore: .inMemoryDeployment(), repositoryTokenStore: .inMemoryRepository()
+    ).deploymentStatusReadiness(
       for: profile,
       tokenAvailability: KeychainTokenAvailability(
         hasToken: false,
@@ -78,7 +84,9 @@ final class DeploymentReadinessGuidanceTests: XCTestCase {
     profile.deploymentProvider = .vercel
     profile.deploymentProjectID = "project"
 
-    let readiness = DeploymentStore().deploymentStatusReadiness(
+    let readiness = DeploymentStore(
+      deploymentTokenStore: .inMemoryDeployment(), repositoryTokenStore: .inMemoryRepository()
+    ).deploymentStatusReadiness(
       for: profile,
       tokenAvailability: KeychainTokenAvailability(
         hasToken: false,

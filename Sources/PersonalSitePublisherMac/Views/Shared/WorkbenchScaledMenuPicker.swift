@@ -27,10 +27,11 @@ struct WorkbenchScaledMenuPicker: NSViewRepresentable {
 
   func updateNSView(_ control: NSPopUpButton, context: Context) {
     context.coordinator.selection = $selection
-    configure(control, scale: WorkbenchTextScale.current)
+    configure(
+      control, scale: WorkbenchTextScale.current, isEnabled: context.environment.isEnabled)
   }
 
-  func configure(_ control: NSPopUpButton, scale: CGFloat) {
+  func configure(_ control: NSPopUpButton, scale: CGFloat, isEnabled: Bool = true) {
     let currentOptions = control.itemArray.map {
       Option(value: $0.representedObject as? String ?? "", title: $0.title)
     }
@@ -45,6 +46,7 @@ struct WorkbenchScaledMenuPicker: NSViewRepresentable {
     control.controlSize = .regular
     control.font = .systemFont(ofSize: (13 * scale).rounded())
     control.menu?.font = control.font
+    control.isEnabled = isEnabled
     control.setAccessibilityLabel(title)
     control.setAccessibilityIdentifier(accessibilityIdentifier)
     control.invalidateIntrinsicContentSize()
@@ -67,6 +69,13 @@ struct WorkbenchScaledMenuPicker: NSViewRepresentable {
     @objc func selectOption(_ sender: NSPopUpButton) {
       guard let value = sender.selectedItem?.representedObject as? String else { return }
       selection.wrappedValue = value
+      // A binding may defer a change for confirmation or reject it outright.
+      // Reflect its actual value until that decision has been applied.
+      if let index = sender.itemArray.firstIndex(where: {
+        ($0.representedObject as? String) == selection.wrappedValue
+      }) {
+        sender.selectItem(at: index)
+      }
     }
   }
 }

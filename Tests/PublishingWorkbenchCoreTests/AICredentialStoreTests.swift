@@ -1,12 +1,50 @@
 import Foundation
 import Security
 import XCTest
+import os
 
 @testable import PublishingAICore
-
 @testable import PublishingWorkbenchCore
 
 final class AICredentialStoreTests: XCTestCase {
+  func testLocalHTTPEndpointInvalidationStillRemovesSharedAndInactiveCredentials() throws {
+    let fixture = try makeFixture(defaultMode: .session)
+    defer { removeFixture(at: fixture.fileURL) }
+    let id = UUID()
+    try fixture.store.saveToken("synthetic-inactive", forConnectionProfileID: id)
+    fixture.store.setStorageMode(.keychain, forConnectionProfileID: id)
+    try fixture.store.saveToken("synthetic-shared", forConnectionProfileID: id)
+    let profile = SiteProfile(
+      name: "Local",
+      aiProviderConfig: AIProviderConfig(
+        preset: .local, baseURL: "http://127.0.0.1:11434/v1", model: "test", requiresAPIKey: false))
+    try fixture.store.invalidateTokenAcrossStorageModes(
+      forConnectionProfileID: id, legacyProfiles: [profile])
+    XCTAssertNil(try fixture.keychain.aiToken(forConnectionProfileID: id))
+    fixture.store.setStorageMode(.session, forConnectionProfileID: id)
+    XCTAssertNil(try fixture.store.token(forConnectionProfileID: id))
+  }
+
+  func testInvalidLegacyHTTPOriginsStillFailClosedAndPreserveSharedCredential() throws {
+    for (address, requiresKey) in [
+      ("http://remote.example/v1", false), ("http://127.0.0.1:11434/v1", true),
+      ("http://user:secret@127.0.0.1:11434/v1", false),
+    ] {
+      let fixture = try makeFixture()
+      defer { removeFixture(at: fixture.fileURL) }
+      let id = UUID()
+      try fixture.store.saveToken("synthetic-shared", forConnectionProfileID: id)
+      let profile = SiteProfile(
+        name: "Invalid",
+        aiProviderConfig: AIProviderConfig(
+          preset: .custom, baseURL: address, model: "test", requiresAPIKey: requiresKey))
+      XCTAssertThrowsError(
+        try fixture.store.invalidateTokenAcrossStorageModes(
+          forConnectionProfileID: id, legacyProfiles: [profile]))
+      XCTAssertEqual(try fixture.keychain.aiToken(forConnectionProfileID: id), "synthetic-shared")
+    }
+  }
+
   func testNewInstallDefaultsToKeychainWithoutCreatingCredentialsFile() throws {
     let fixture = try makeFixture()
     defer { removeFixture(at: fixture.fileURL) }
@@ -261,6 +299,115 @@ final class AICredentialStoreTests: XCTestCase {
     XCTAssertNil(try fixture.keychain.aiToken(forConnectionProfileID: replacementID))
   }
 
+  func testAvailabilityIgnoresMismatchedLegacyConnectionAndGettersDoNotMutateDefaults() throws {
+    let suiteName = "AICredentialStoreTests.ReadOnly.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let fixture = try makeFixture(defaultMode: .keychain, userDefaults: defaults)
+    defer { removeFixture(at: fixture.fileURL) }
+
+    let idA = UUID()
+    let idB = UUID()
+    try fixture.keychain.saveAIToken("sk-connection-b", forConnectionProfileID: idB)
+
+    var legacyProfile = SiteProfile(
+      name: "Shared B",
+      aiProviderConfig: AIProviderConfig(
+        preset: .custom,
+        baseURL: "https://legacy-only.example/v1",
+        model: "test-model",
+        requiresAPIKey: true
+      )
+    )
+    legacyProfile.aiConnectionProfileID = idB
+
+    XCTAssertNil(
+      try fixture.store.token(forConnectionProfileID: idA, legacyProfile: legacyProfile)
+    )
+    XCTAssertFalse(
+      try fixture.store.availability(
+        forConnectionProfileID: idA, legacyProfile: legacyProfile
+      ).hasToken
+    )
+
+    var originBoundProfile = legacyProfile
+    originBoundProfile.aiConnectionProfileID = nil
+    try fixture.keychain.saveAIToken("sk-origin-legacy", for: originBoundProfile)
+    XCTAssertTrue(
+      try fixture.store.availability(
+        forConnectionProfileID: idA, legacyProfile: legacyProfile
+      ).hasToken
+    )
+    XCTAssertEqual(
+      try fixture.store.token(forConnectionProfileID: idA, legacyProfile: legacyProfile),
+      "sk-origin-legacy"
+    )
+
+    let queriedID = UUID()
+    _ = fixture.store.storageMode(forConnectionProfileID: queriedID)
+    _ = try fixture.store.token(forConnectionProfileID: queriedID)
+    _ = try fixture.store.availability(forConnectionProfileID: queriedID)
+    let persistedModes = defaults.dictionary(
+      forKey: AICredentialStore.storageModePreferenceKey + ".connections"
+    )
+    XCTAssertNil(persistedModes?[queriedID.uuidString.lowercased()])
+    XCTAssertNil(persistedModes?[idA.uuidString.lowercased()])
+  }
+
+  func testLocalCredentialFileRejectsSymlinksAndUnwritableDirectories() throws {
+    let fixture = try makeFixture(defaultMode: .localFile)
+    defer { removeFixture(at: fixture.fileURL) }
+    let directoryURL = fixture.fileURL.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+
+    let outsideTarget = directoryURL.appendingPathComponent("outside.json")
+    try Data("{\"version\":1,\"credentials\":{}}".utf8).write(to: outsideTarget)
+    try FileManager.default.createSymbolicLink(
+      at: fixture.fileURL, withDestinationURL: outsideTarget)
+
+    let connectionID = UUID()
+    XCTAssertThrowsError(try fixture.store.token(forConnectionProfileID: connectionID)) { error in
+      guard case AICredentialStoreError.unreadableLocalFile = error else {
+        return XCTFail("Expected unreadableLocalFile for symlinked credential file, got \(error)")
+      }
+    }
+    XCTAssertThrowsError(
+      try fixture.store.saveToken("sk-symlink", forConnectionProfileID: connectionID)
+    ) { error in
+      guard case AICredentialStoreError.unreadableLocalFile = error else {
+        return XCTFail("Expected unreadableLocalFile when reading symlinked store, got \(error)")
+      }
+    }
+    XCTAssertThrowsError(
+      try AICredentialStore.writeRestrictedAtomicFile(
+        Data("{}".utf8),
+        to: fixture.fileURL,
+        beforeRename: { _ in }
+      )
+    ) { error in
+      guard case AICredentialStoreError.unwritableLocalFile = error else {
+        return XCTFail("Expected unwritableLocalFile for symlinked destination, got \(error)")
+      }
+    }
+
+    let readOnlyDir = directoryURL.appendingPathComponent("readonly", isDirectory: true)
+    try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path)
+    }
+    XCTAssertThrowsError(
+      try AICredentialStore.writeRestrictedAtomicFile(
+        Data("{}".utf8),
+        to: readOnlyDir.appendingPathComponent("creds.json"),
+        beforeRename: { _ in }
+      )
+    )
+  }
+
   func testConnectionModesKeepAllCredentialSourcesIndependent() throws {
     let fixture = try makeFixture()
     defer { removeFixture(at: fixture.fileURL) }
@@ -401,20 +548,15 @@ final class AICredentialStoreTests: XCTestCase {
   }
 }
 
-private final class BackupExclusionRecorder: @unchecked Sendable {
-  private let lock = NSLock()
-  private var paths: Set<String> = []
+private final class BackupExclusionRecorder: Sendable {
+  private let paths = OSAllocatedUnfairLock<Set<String>>(initialState: [])
 
   func record(_ url: URL) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    paths.insert(url.standardizedFileURL.path)
+    _ = paths.withLock { $0.insert(url.standardizedFileURL.path) }
   }
 
   func contains(_ url: URL) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return paths.contains(url.standardizedFileURL.path)
+    paths.withLock { $0.contains(url.standardizedFileURL.path) }
   }
 }
 
@@ -432,7 +574,8 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
       for id in originalIDs {
         XCTAssertEqual(fixture.credentials.storageMode(forConnectionProfileID: id), mode)
       }
-      let created = fixture.store.createAIConnectionProfile(named: "New default", preset: .custom)
+      let created = try XCTUnwrap(
+        fixture.store.createAIConnectionProfile(named: "New default", preset: .custom))
       XCTAssertEqual(
         fixture.store.ai.credentialStorageMode(forConnectionProfileID: created.id), .session)
 
@@ -731,6 +874,8 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
     await barrier.release()
     let models = try await request.value
     XCTAssertEqual(models.map(\.id), ["test-model"])
+    XCTAssertNotNil(
+      fixture.store.aiStore.modelBudgetForPreview(connectionID: a.id, config: a.config))
 
     let ownBarrier = StorageModeDiscoveryBarrier()
     let ownService = AIModelDiscoveryService(
@@ -744,6 +889,7 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
     await ownBarrier.waitUntilEntered()
     fixture.store.ai.setCredentialStorageMode(.localFile, connectionProfileID: a.id)
     XCTAssertNil(fixture.store.aiStore.currentAIRequestGeneration(.modelDiscovery(a.id)))
+    XCTAssertNil(fixture.store.aiStore.modelBudgetForPreview(connectionID: a.id, config: a.config))
     await ownBarrier.release()
     do {
       _ = try await ownRequest.value
@@ -824,6 +970,247 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
     }
   }
 
+  func testDiscoveredModelBudgetIsScopedToLegacySiteAndInvalidatedByKeyChanges() async throws {
+    let fixture = try makeFixture()
+    defer { fixture.remove() }
+    let ai = fixture.store.aiStore
+    let connection = fixture.store.activeAIConnectionProfile
+    var legacyProfile = fixture.store.activeProfile
+    legacyProfile.aiConnectionProfileID = nil
+    try fixture.keychain.saveAIToken("legacy-catalog-key", for: legacyProfile)
+    ai.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
+    let service = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil), cache: AIModelDiscoveryCache()
+    )
+
+    _ = try await ai.discoverAIModels(
+      forConnectionProfileID: connection.id, requestedConfig: connection.config, service: service
+    )
+    XCTAssertEqual(
+      ai.modelBudgetForPreview(
+        connectionID: connection.id, siteID: legacyProfile.id, config: connection.config
+      )?.limits(for: "test-model")?.maxOutputTokens,
+      1024
+    )
+    XCTAssertNil(
+      ai.modelBudgetForPreview(
+        connectionID: connection.id, siteID: UUID(), config: connection.config))
+    XCTAssertNil(ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+
+    XCTAssertTrue(ai.saveAIAPIKey("shared-catalog-key"))
+    XCTAssertNil(
+      ai.modelBudgetForPreview(
+        connectionID: connection.id, siteID: legacyProfile.id, config: connection.config))
+    _ = try await ai.discoverAIModels(
+      forConnectionProfileID: connection.id, requestedConfig: connection.config, service: service
+    )
+    let sharedBudget = try XCTUnwrap(
+      ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+    XCTAssertEqual(sharedBudget.limits(for: "test-model")?.maxOutputTokens, 1024)
+    XCTAssertNil(
+      ai.modelBudgetForPreview(
+        connectionID: connection.id, config: connection.config, now: sharedBudget.expiresAt))
+    XCTAssertNil(ai.modelBudgetForPreview(connectionID: UUID(), config: connection.config))
+
+    ai.deleteAIAPIKey()
+    XCTAssertNil(ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+  }
+
+  func testModelDiscoveryRejectsExternalCredentialRotationBeforePublishingBudget() async throws {
+    let fixture = try makeFixture()
+    defer { fixture.remove() }
+    let ai = fixture.store.aiStore
+    let connection = fixture.store.activeAIConnectionProfile
+    XCTAssertTrue(ai.saveAIAPIKey("original-catalog-key"))
+    ai.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
+    let barrier = StorageModeDiscoveryBarrier()
+    let service = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: barrier), cache: AIModelDiscoveryCache()
+    )
+    let request = Task {
+      try await ai.discoverAIModels(
+        forConnectionProfileID: connection.id, requestedConfig: connection.config, service: service
+      )
+    }
+    await barrier.waitUntilEntered()
+    try fixture.keychain.saveAIToken("external-rotation", forConnectionProfileID: connection.id)
+    await barrier.release()
+
+    do {
+      _ = try await request.value
+      XCTFail("Discovery must reject a credential that changed during the catalog request")
+    } catch let error as AIModelDiscoveryError {
+      XCTAssertEqual(error, .authorizationChanged)
+    }
+    XCTAssertNil(ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+  }
+
+  func testGeneralChatKeepsDiscoveredBudgetAcrossPrivacyApprovalRefresh() async throws {
+    let fixture = try makeFixture()
+    defer { fixture.remove() }
+    let ai = fixture.store.aiStore
+    let connection = fixture.store.activeAIConnectionProfile
+    XCTAssertTrue(ai.saveAIAPIKey("shared-catalog-key"))
+    ai.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
+    let firstService = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil), cache: AIModelDiscoveryCache()
+    )
+    _ = try await ai.discoverAIModels(
+      forConnectionProfileID: connection.id, requestedConfig: connection.config,
+      service: firstService
+    )
+    let created = try XCTUnwrap(ai.startNewGeneralAIChatConversation())
+    let conversation = try XCTUnwrap(
+      ai.updateGeneralConversation(created.id) {
+        $0.knowledgePolicy = .off
+        $0.modelGrade = .custom
+        $0.messages.append(AIPublishingChatMessage(role: .user, content: "Summarize this."))
+      })
+
+    // Delete the secret outside Workbench so the snapshot remains available.
+    // The preview must still be reached before any required credential read.
+    let keychain = fixture.keychain
+    try keychain.deleteAIToken(forConnectionProfileID: connection.id)
+    let broker = AIOutboundPayloadApprovalBroker.shared
+    defer { broker.testingDecisionProvider = nil }
+    let refreshedService = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil, maximumOutputTokens: 256),
+      cache: AIModelDiscoveryCache()
+    )
+    broker.testingDecisionProvider = { _ in
+      do {
+        try keychain.saveAIToken("shared-catalog-key", forConnectionProfileID: connection.id)
+        _ = try await ai.discoverAIModels(
+          forConnectionProfileID: connection.id, requestedConfig: connection.config,
+          service: refreshedService
+        )
+        return .confirm
+      } catch {
+        XCTFail("Could not refresh discovery during approval: \(error)")
+        return .cancel
+      }
+    }
+
+    let approved = try await ai.authorizedGeneralAIChatAttempt(
+      for: conversation, transportConfig: connection.config, transportVariant: .complete
+    )
+    let preview = try XCTUnwrap(broker.lastPreview(for: conversation.id))
+    XCTAssertEqual(approved.transport.payload.preview.fingerprint, preview.fingerprint)
+    XCTAssertEqual(approved.transport.preparedRequest.normalizedRequest.maximumOutputTokens, 1024)
+    XCTAssertEqual(
+      ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config)?
+        .limits(for: "test-model")?.maxOutputTokens,
+      256
+    )
+    XCTAssertThrowsError(
+      try ai.validateModelBudgetCredential(
+        for: approved.transport, connectionID: connection.id, apiKey: "rotated-key")
+    ) {
+      XCTAssertEqual($0 as? AIOutboundPayloadConfirmationError, .drifted)
+    }
+    XCTAssertNotNil(
+      ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+
+    broker.testingDecisionProvider = nil
+    let nextAttempt = try await ai.authorizedGeneralAIChatAttempt(
+      for: conversation, transportConfig: connection.config, transportVariant: .complete
+    )
+    XCTAssertEqual(nextAttempt.transport.preparedRequest.normalizedRequest.maximumOutputTokens, 256)
+    XCTAssertThrowsError(
+      try ai.validateModelBudgetCredential(
+        for: nextAttempt.transport, connectionID: connection.id, apiKey: "rotated-key")
+    ) {
+      XCTAssertEqual($0 as? AIOutboundPayloadConfirmationError, .drifted)
+    }
+    XCTAssertNil(ai.modelBudgetForPreview(connectionID: connection.id, config: connection.config))
+  }
+
+  func testWritingStyleUsesTheBudgetFromItsApprovedPayload() async throws {
+    let response = #"{"tone":"Clear"}"#
+    let completion = RecordingAIChatTransport(
+      data: try JSONSerialization.data(withJSONObject: [
+        "choices": [["message": ["role": "assistant", "content": response]]]
+      ]), statusCode: 200
+    )
+    let fixture = try makeFixture(
+      publishingAssistantService: AIPublishingAssistantService(
+        client: AIChatCompletionClient(transport: completion)
+      )
+    )
+    defer { fixture.remove() }
+    let ai = fixture.store.aiStore
+    let connection = fixture.store.activeAIConnectionProfile
+    XCTAssertTrue(ai.saveAIAPIKey("style-catalog-key"))
+    ai.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
+    let firstService = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil), cache: AIModelDiscoveryCache()
+    )
+    _ = try await ai.discoverAIModels(
+      forConnectionProfileID: connection.id, requestedConfig: connection.config,
+      service: firstService
+    )
+    let draft = ArticleDraft(
+      siteProfileID: fixture.store.activeProfileID, title: "Example", bodyMarkdown: "Example prose."
+    )
+    fixture.store.setDrafts([draft])
+
+    let broker = AIOutboundPayloadApprovalBroker.shared
+    defer { broker.testingDecisionProvider = nil }
+    let refreshedService = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil, maximumOutputTokens: 256),
+      cache: AIModelDiscoveryCache()
+    )
+    broker.testingDecisionProvider = { _ in
+      do {
+        _ = try await ai.discoverAIModels(
+          forConnectionProfileID: connection.id, requestedConfig: connection.config,
+          service: refreshedService
+        )
+        return .confirm
+      } catch {
+        XCTFail("Could not refresh discovery during approval: \(error)")
+        return .cancel
+      }
+    }
+
+    let style = await ai.generateAIWritingStyleProfile(exemplarArticleIDs: [draft.id])
+    let request = await completion.capturedRequest()
+    let body = try XCTUnwrap(request?.httpBody)
+    let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    XCTAssertEqual(sent["max_tokens"] as? Int, 1024)
+    XCTAssertNotNil(style, ai.aiActionMessage ?? "")
+  }
+
+  func testDirectAssistantReplyUsesCachedDiscoveredBudget() async throws {
+    let discovery = AIModelDiscoveryService(
+      transport: StorageModeDiscoveryTransport(barrier: nil, maximumOutputTokens: 333),
+      cache: AIModelDiscoveryCache()
+    )
+    let config = AIProviderConfig(
+      preset: .custom, baseURL: "https://catalog.example/v1", model: "test-model",
+      requiresAPIKey: true
+    )
+    let key = "direct-catalog-key"
+    _ = try await discovery.discoverModels(for: config, apiKey: key)
+    let transport = RecordingAIChatTransport(
+      data: Data(#"{"choices":[{"message":{"role":"assistant","content":"Hello"}}]}"#.utf8),
+      statusCode: 200
+    )
+    let assistant = AIPublishingAssistantService(
+      client: AIChatCompletionClient(transport: transport, modelDiscoveryService: discovery))
+    let reply = try await assistant.reply(
+      to: AIChatRequest(
+        messages: [AIPublishingChatMessage(role: .user, content: "Hello")],
+        context: .general()
+      ), config: config, apiKey: key
+    )
+    let request = await transport.capturedRequest()
+    let body = try XCTUnwrap(request?.httpBody)
+    let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    XCTAssertEqual(sent["max_tokens"] as? Int, 333)
+    XCTAssertEqual(reply.content, "Hello")
+  }
+
   private func makeFixture(
     legacyMode: AICredentialStorageMode = .keychain,
     connectionTestService: AIConnectionTestService = AIConnectionTestService(),
@@ -864,6 +1251,7 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
       safeMode: true,
       keychainTokenStore: keychain, aiCredentialStore: credentials,
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: publishingAssistantService,
       aiConnectionTestService: connectionTestService,
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: defaults)
@@ -904,6 +1292,7 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
         initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
         safeMode: true,
         keychainTokenStore: keychain, aiCredentialStore: credentials,
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
         aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: defaults)
       )
     }
@@ -939,15 +1328,18 @@ private actor StorageModeDiscoveryBarrier {
 }
 
 private struct StorageModeDiscoveryTransport: AIModelDiscoveryTransport {
-  let barrier: StorageModeDiscoveryBarrier
+  let barrier: StorageModeDiscoveryBarrier?
+  var maximumOutputTokens = 1024
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    await barrier.block()
+    await barrier?.block()
     let response = try XCTUnwrap(
       HTTPURLResponse(
         url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)
     )
-    return (Data(#"{"data":[{"id":"test-model"}]}"#.utf8), response)
+    let body =
+      #"{"data":[{"id":"test-model","context_length":50000,"max_tokens":\#(maximumOutputTokens)}]}"#
+    return (Data(body.utf8), response)
   }
 }
 

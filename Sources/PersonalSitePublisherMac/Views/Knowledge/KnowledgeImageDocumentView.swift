@@ -1,7 +1,8 @@
 import AppKit
 import CoreGraphics
 import ImageIO
-import PublishingWorkbenchCore
+import PublishingCoreSupport
+import PublishingKnowledgeCore
 import SwiftUI
 
 private struct KnowledgeDecodedImage: @unchecked Sendable {
@@ -66,6 +67,15 @@ struct KnowledgeImageDataThumbnailView: View {
   }
 }
 
+/// Constrain the rendered pixels after aspect-fill layout, not only its proposal.
+struct KnowledgeDocumentThumbnailFrame: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+      .frame(width: 38, height: 38)
+      .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous))
+  }
+}
+
 struct KnowledgeDocumentThumbnailView: View {
   let knowledge: KnowledgeStore
   let document: KnowledgeDocument
@@ -88,7 +98,7 @@ struct KnowledgeDocumentThumbnailView: View {
             .quaternary, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
       }
     }
-    .frame(width: 38, height: 38)
+    .modifier(KnowledgeDocumentThumbnailFrame())
     .accessibilityHidden(true)
     .task(id: ThumbnailRequestID(documentID: document.id, revisionID: document.currentRevisionID)) {
       fileURL = nil

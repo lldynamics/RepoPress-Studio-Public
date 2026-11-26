@@ -3,6 +3,48 @@ import XCTest
 
 @testable import PublishingWorkbenchCore
 
+private enum LocalPublishFixtureError: Error {
+  case interrupted
+  case timedOut
+}
+
+private final class LocalPublishAccessObserver: FileManager {
+  let rootOpened = DispatchSemaphore(value: 0)
+  let journalOpened = DispatchSemaphore(value: 0)
+  private let root: URL
+  private let journal: URL
+
+  init(root: URL, journal: URL) {
+    self.root = root
+    self.journal = journal
+    super.init()
+  }
+
+  override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+    if path == root.path { rootOpened.signal() }
+    return try super.attributesOfItem(atPath: path)
+  }
+
+  override func fileExists(atPath path: String) -> Bool {
+    if path == journal.path { journalOpened.signal() }
+    return super.fileExists(atPath: path)
+  }
+}
+
+private final class LocalPublishJournalRemovalFailure: FileManager {
+  private let journal: URL
+
+  init(journal: URL) {
+    self.journal = journal
+    super.init()
+  }
+
+  override func removeItem(at url: URL) throws {
+    if url.path == journal.path { throw LocalPublishFixtureError.interrupted }
+    try super.removeItem(at: url)
+  }
+}
+
 final class LocalPublishPreviewServiceTests: XCTestCase {
   func testStableFileResourceIdentifierDoesNotUseRandomizedHashing() {
     XCTAssertEqual(stableLocalPublishFileIdentifier(NSNumber(value: 42)), 42)
@@ -652,6 +694,134 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
   }
 
+  func testConcurrentWritesAndAutosaveWaitForRollbackAcrossRepositoryAliases() throws {
+    for usesAutosave in [false, true] {
+      try verifyConcurrentWriteWaitsForRollback(usesAutosave: usesAutosave)
+    }
+  }
+
+  private func verifyConcurrentWriteWaitsForRollback(usesAutosave: Bool) throws {
+    let root = try makeRepositoryFixture()
+    let otherRoot = try makeRepositoryFixture()
+    let aliases = try temporaryDirectoryURL(prefix: "RepoPressPublishAliases")
+    let parentAlias = aliases.appendingPathComponent("alias")
+    let aliasedRoot = parentAlias.appendingPathComponent(root.lastPathComponent, isDirectory: true)
+    try FileManager.default.createSymbolicLink(
+      at: parentAlias, withDestinationURL: root.deletingLastPathComponent())
+
+    let target = root.appendingPathComponent("content/posts/existing.md")
+    let first = publishPackage(files: [
+      .init(kind: .markdown, repositoryPath: "content/posts/existing.md", content: "interim bytes"),
+      .init(kind: .markdown, repositoryPath: "pause.md", content: "interrupted second write"),
+    ])
+    let second = publishPackage(files: [
+      .init(kind: .markdown, repositoryPath: "content/posts/existing.md", content: "final bytes")
+    ])
+    var profile = SiteProfile.defaultProfile
+    profile.localRepositoryRootPath = aliasedRoot.path
+    let aliasedProfile = profile
+    var draft = ArticleDraft.empty(profile: profile)
+    draft.title = "Autosave"
+    draft.slug = "autosave"
+    draft.bodyMarkdown = "Autosave content"
+    let autosaveDraft = draft
+    let service = LocalPublishPreviewService()
+    let secondPreview = service.preview(package: second, profile: profile)
+    let journal = service.localPublishTransactionURL(for: root)
+    let aliasedJournal = service.localPublishTransactionURL(for: aliasedRoot)
+    let observer = LocalPublishAccessObserver(root: aliasedRoot, journal: aliasedJournal)
+    let otherService = LocalPublishPreviewService(fileManager: observer)
+    let firstPaused = DispatchSemaphore(value: 0)
+    let releaseFirst = DispatchSemaphore(value: 0)
+    let otherRepositoryFinished = DispatchSemaphore(value: 0)
+    let group = DispatchGroup()
+    defer {
+      releaseFirst.signal()
+      if group.wait(timeout: .now() + 10) == .success {
+        for directory in [root, otherRoot, aliases] {
+          try? FileManager.default.removeItem(at: directory)
+        }
+      } else {
+        XCTFail("Repository writes did not finish")
+      }
+    }
+
+    group.enter()
+    DispatchQueue.global().async {
+      defer { group.leave() }
+      do {
+        _ = try service.writeWithEvidence(
+          package: first, rootURL: root,
+          beforeDestinationIsolation: { destination in
+            guard destination.lastPathComponent == "pause.md" else { return }
+            firstPaused.signal()
+            guard releaseFirst.wait(timeout: .now() + 8) == .success else {
+              throw LocalPublishFixtureError.timedOut
+            }
+            throw LocalPublishFixtureError.interrupted
+          })
+        XCTFail("First writer should roll back after the injected interruption")
+      } catch {
+        XCTAssertEqual(error as? LocalPublishFixtureError, .interrupted)
+      }
+    }
+    XCTAssertEqual(firstPaused.wait(timeout: .now() + 3), .success)
+    XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "interim bytes")
+    let applyingJournal = try Data(contentsOf: journal)
+
+    group.enter()
+    Task.detached {
+      defer { group.leave() }
+      do {
+        if usesAutosave {
+          let result = try SiteDraftFileStore(previewService: otherService)
+            .write(draft: autosaveDraft, profile: aliasedProfile)
+          XCTAssertEqual(result.writtenPaths, [aliasedProfile.markdownPath(for: autosaveDraft)])
+        } else {
+          let written = try await otherService.writeAsync(
+            preview: secondPreview, profile: aliasedProfile)
+          XCTAssertEqual(written, ["content/posts/existing.md"])
+        }
+      } catch {
+        XCTFail("Second writer should proceed after rollback: \(error)")
+      }
+    }
+
+    XCTAssertEqual(observer.rootOpened.wait(timeout: .now() + 3), .success)
+    group.enter()
+    DispatchQueue.global().async {
+      defer {
+        otherRepositoryFinished.signal()
+        group.leave()
+      }
+      do {
+        let written = try LocalPublishPreviewService().write(package: second, rootURL: otherRoot)
+        XCTAssertEqual(written, ["content/posts/existing.md"])
+      } catch {
+        XCTFail("Writing to the independent repository should succeed: \(error)")
+      }
+    }
+    XCTAssertEqual(otherRepositoryFinished.wait(timeout: .now() + 3), .success)
+    XCTAssertEqual(observer.journalOpened.wait(timeout: .now() + 0.25), .timedOut)
+    XCTAssertEqual(try Data(contentsOf: journal), applyingJournal)
+    XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "interim bytes")
+
+    releaseFirst.signal()
+    XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
+    XCTAssertEqual(
+      try String(contentsOf: target, encoding: .utf8),
+      usesAutosave ? "old content\n" : "final bytes"
+    )
+    XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: root.appendingPathComponent("pause.md").path))
+    if usesAutosave {
+      let autosaveURL = root.appendingPathComponent(profile.markdownPath(for: draft))
+      XCTAssertTrue(
+        try String(contentsOf: autosaveURL, encoding: .utf8).contains("Autosave content"))
+    }
+  }
+
   func testDeleteOperationRejectsRepositorySymlink() throws {
     let rootURL = try makeRepositoryFixture()
     let outsideURL = FileManager.default.temporaryDirectory
@@ -1009,6 +1179,47 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     XCTAssertFalse(FileManager.default.fileExists(atPath: transactionURL.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackDirectory.path))
+  }
+
+  func testTerminalJournalCleanupRetriesAfterBackupsAreGone() throws {
+    for rollsBack in [false, true] {
+      let root = try makeRepositoryFixture()
+      defer { try? FileManager.default.removeItem(at: root) }
+      let repositoryPath = "content/posts/existing.md"
+      let target = root.appendingPathComponent(repositoryPath)
+      let retryService = LocalPublishPreviewService()
+      let journal = retryService.localPublishTransactionURL(for: root)
+      let interruptedService = LocalPublishPreviewService(
+        fileManager: LocalPublishJournalRemovalFailure(journal: journal))
+      let package = publishPackage(files: [
+        .init(kind: .markdown, repositoryPath: repositoryPath, content: "published bytes"),
+        .init(kind: .markdown, repositoryPath: "pause.md", content: "second file"),
+      ])
+      XCTAssertThrowsError(
+        try interruptedService.writeWithEvidence(
+          package: package, rootURL: root,
+          beforeDestinationIsolation: { destination in
+            if rollsBack && destination.lastPathComponent == "pause.md" {
+              throw LocalPublishFixtureError.interrupted
+            }
+          })
+      )
+
+      let transaction = try JSONDecoder().decode(
+        LocalPublishTransaction.self, from: Data(contentsOf: journal))
+      XCTAssertEqual(transaction.phase, rollsBack ? .rolledBack : .committed)
+      XCTAssertEqual(transaction.entries.first?.backupFileName, "0-backup")
+      XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.rollbackDirectoryPath))
+      XCTAssertEqual(
+        try String(contentsOf: target, encoding: .utf8),
+        rollsBack ? "old content\n" : "published bytes"
+      )
+      try Data("later user edit".utf8).write(to: target)
+      try retryService.recoverInterruptedTransaction(at: root)
+      try retryService.recoverInterruptedTransaction(at: root)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+      XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "later user edit")
+    }
   }
 
   func testRecoveryPreservesSaveBetweenValidationAndIsolationOrRestore() throws {

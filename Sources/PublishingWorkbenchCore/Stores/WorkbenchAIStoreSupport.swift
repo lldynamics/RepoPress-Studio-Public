@@ -18,10 +18,6 @@ final class AIChatOperationCoordinator {
     cancellationRequested
   }
 
-  func setCancellationRequested(_ value: Bool) {
-    cancellationRequested = value
-  }
-
   func requestCancellation(
     whileRunning isRunning: Bool,
     expectedOwnerToken: UUID? = nil

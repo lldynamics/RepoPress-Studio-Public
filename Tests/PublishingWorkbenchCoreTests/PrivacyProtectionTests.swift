@@ -45,7 +45,9 @@ final class PrivacyProtectionTests: XCTestCase {
     let legacyData = try JSONSerialization.data(withJSONObject: object)
     try legacyData.write(to: url, options: .atomic)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     XCTAssertTrue(store.privacySettings.masksPrivateContent)
   }
@@ -79,7 +81,9 @@ final class PrivacyProtectionTests: XCTestCase {
         privacyProtectionEvents: [PrivacyProtectionEvent(kind: .manualLock, message: "Legacy")]
       )
     )
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.save()
     await store.waitForPendingSave()
 
@@ -114,7 +118,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testPrivacyProtectionStatusSummarizesEnabledProtections() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updatePrivacySettings(
       PrivacyProtectionSettings(
         masksPrivateContent: true
@@ -151,7 +157,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testPrivateContentDisplayMasksOnlyPrivateDraftsWhenEnabled() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var settings = store.privacySettings
     settings.masksPrivateContent = true
     store.updatePrivacySettings(settings)
@@ -182,7 +190,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testPrivacyProtectedDraftSearchMatchesTitleButNotHiddenPrivateMetadata() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updatePrivacySettings(
       PrivacyProtectionSettings(
         masksPrivateContent: true
@@ -234,7 +244,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testPrivacyProtectedDraftSearchUsesRawMetadataWhenMaskingDisabled() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updatePrivacySettings(
       PrivacyProtectionSettings(
         masksPrivateContent: false
@@ -267,7 +279,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testContentHealthSummariesShowPrivateDraftTitleButMaskPathWhenEnabled() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updatePrivacySettings(
       PrivacyProtectionSettings(
         masksPrivateContent: true
@@ -293,7 +307,9 @@ final class PrivacyProtectionTests: XCTestCase {
 
   func testContentHealthSummariesUseRawPrivateDraftMetadataWhenMaskingDisabled() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     store.updatePrivacySettings(
       PrivacyProtectionSettings(
         masksPrivateContent: false

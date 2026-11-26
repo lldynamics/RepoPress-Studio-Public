@@ -3,6 +3,144 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AssetResourceManagerServiceTests: XCTestCase {
+  func testLiteralReferencesInStylesTemplatesScriptsAndConfigurationProtectAssets() throws {
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    let assets = [
+      "css.png", "relative.png", "html.png", "script.png", "config.png", "template.png",
+      "astro.png",
+    ]
+    for name in assets + ["unknown.png"] {
+      try Data([1]).write(to: root.appendingPathComponent("static/images/" + name))
+    }
+    let css = root.appendingPathComponent("static/css", isDirectory: true)
+    let templates = root.appendingPathComponent("templates", isDirectory: true)
+    try FileManager.default.createDirectory(at: css, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: templates, withIntermediateDirectories: true)
+    try """
+    .hero { background: url(/images/css.png); }
+    .other { background: url('../images/relative.png'); }
+    .dynamic { background: url('/images/' + name); }
+    """.write(to: css.appendingPathComponent("theme.css"), atomically: true, encoding: .utf8)
+    try "<img src=\"/images/html.png\">".write(
+      to: templates.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
+    try "const hero = 'images/script.png';".write(
+      to: root.appendingPathComponent("site.js"), atomically: true, encoding: .utf8)
+    try "image: /images/config.png\n".write(
+      to: root.appendingPathComponent("site.yml"), atomically: true, encoding: .utf8)
+    try "{{ \"/images/template.png\" | relURL }}".write(
+      to: templates.appendingPathComponent("hero.tmpl"), atomically: true, encoding: .utf8)
+    try "---\nconst hero = '/images/astro.png';\n---\n".write(
+      to: templates.appendingPathComponent("hero.astro"), atomically: true, encoding: .utf8)
+
+    let report = try AssetResourceManagerService().scan(profile: profile(rootURL: root))
+    XCTAssertTrue(report.isComplete)
+    XCTAssertEqual(report.scannedSupplementalFileCount, 6)
+    XCTAssertEqual(report.referencedAssetCount, assets.count)
+    XCTAssertEqual(report.orphanedAssets.map(\.filename), ["unknown.png"])
+    let cssAsset = try XCTUnwrap(report.assets.first { $0.filename == "css.png" })
+    XCTAssertTrue(cssAsset.references.contains { $0.sourceMarkdownPath == "static/css/theme.css" })
+    let relative = try XCTUnwrap(report.assets.first { $0.filename == "relative.png" })
+    XCTAssertTrue(relative.references.contains { $0.lineNumber == 2 })
+  }
+
+  func testPublicAssetRootDoesNotHideStylesheetReferences() throws {
+    let root = try temporaryDirectory()
+    let images = root.appendingPathComponent("public/images", isDirectory: true)
+    let styles = root.appendingPathComponent("public/css", isDirectory: true)
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: styles, withIntermediateDirectories: true)
+    try Data([1]).write(to: images.appendingPathComponent("logo.png"))
+    try ".logo { background: url('../images/logo.png'); }".write(
+      to: styles.appendingPathComponent("site.css"), atomically: true, encoding: .utf8)
+    let report = try AssetResourceManagerService().scan(
+      repositoryRootURL: root, assetRoot: "public")
+    XCTAssertTrue(report.isComplete)
+    XCTAssertEqual(report.referencedAssetCount, 1)
+    XCTAssertTrue(report.orphanedAssets.isEmpty)
+  }
+
+  func testStyleReferenceAddedAfterReviewRejectsTheEntireCleanup() throws {
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    let first = root.appendingPathComponent("static/images/first.png")
+    let second = root.appendingPathComponent("static/images/second.png")
+    try Data([1]).write(to: first)
+    try Data([2]).write(to: second)
+    let profile = profile(rootURL: root)
+    let service = AssetResourceManagerService()
+    let reviewed = try service.scan(profile: profile)
+    try ".logo { background: url(/images/first.png); }".write(
+      to: root.appendingPathComponent("theme.css"), atomically: true, encoding: .utf8)
+    XCTAssertCleanupReviewChanged {
+      try service.validateOrphanedAssetsForCleanup(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
+        items: reviewed.orphanedAssets, reviewedReport: reviewed)
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+  }
+
+  func testUnreadableSiteSourcePreventsCleanup() throws {
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    try Data([1]).write(to: root.appendingPathComponent("static/images/example.png"))
+    let profile = profile(rootURL: root)
+    let service = AssetResourceManagerService()
+    let reviewed = try service.scan(profile: profile)
+    try Data([0xff, 0xfe, 0xff]).write(to: root.appendingPathComponent("site.css"))
+    let current = try service.scan(profile: profile)
+    XCTAssertFalse(current.isComplete)
+    XCTAssertEqual(current.skippedSupplementalFileCount, 1)
+    XCTAssertCleanupReviewChanged {
+      try service.validateOrphanedAssetsForCleanup(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
+        items: reviewed.orphanedAssets, reviewedReport: reviewed)
+    }
+  }
+
+  func testSupplementalReadBudgetStopsCleanupBeforeAnyFileIsMoved() throws {
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    let asset = root.appendingPathComponent("static/images/example.png")
+    try Data([1]).write(to: asset)
+    let profile = profile(rootURL: root)
+    let service = AssetResourceManagerService(maximumTotalSupplementalByteCount: 4)
+    let reviewed = try service.scan(profile: profile)
+    try ".banner { background: url(/images/example.png); }".write(
+      to: root.appendingPathComponent("site.css"), atomically: true, encoding: .utf8)
+    let current = try service.scan(profile: profile)
+    XCTAssertTrue(current.wasTruncated)
+    XCTAssertFalse(current.isComplete)
+    XCTAssertCleanupReviewChanged {
+      try service.validateOrphanedAssetsForCleanup(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
+        items: reviewed.orphanedAssets, reviewedReport: reviewed)
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: asset.path))
+  }
+
+  func testLegacyReportWithoutSupplementalScanCannotAuthorizeCleanup() throws {
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    try Data([1]).write(to: root.appendingPathComponent("static/images/example.png"))
+    let profile = profile(rootURL: root)
+    let service = AssetResourceManagerService()
+    let report = try service.scan(profile: profile)
+    var legacyJSON = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+    legacyJSON.removeValue(forKey: "scannedSupplementalFileCount")
+    legacyJSON.removeValue(forKey: "skippedSupplementalFileCount")
+    let legacy = try JSONDecoder().decode(
+      AssetResourceScanReport.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+    XCTAssertFalse(legacy.isComplete)
+    XCTAssertCleanupReviewChanged {
+      try service.validateOrphanedAssetsForCleanup(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
+        items: legacy.orphanedAssets, reviewedReport: legacy)
+    }
+  }
+
   func testFrontMatterCoversProtectAssetsAcrossFormatsAndFields() throws {
     let root = try temporaryDirectory()
     let posts = try makeAssetRepository(at: root)

@@ -9,7 +9,7 @@ private struct KnowledgeSemanticTopKCandidate {
 
 struct KnowledgeSemanticRepairScanPage {
   let records: [KnowledgeSemanticIndexRecord]
-  let nextOffset: Int?
+  let nextChunkID: UUID?
 }
 
 /// A bounded min-heap whose root is the worst retained candidate.  This keeps
@@ -108,6 +108,31 @@ private struct KnowledgeSemanticTopKHeap {
 }
 
 extension KnowledgeDatabase {
+  static let semanticIndexRepairScanPageSQL = """
+    SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
+           d.tags_json, d.source_url, d.source_name, d.folder_id,
+           d.source_byte_count, d.allows_ai_use, d.allows_local_semantic_index,
+           d.is_archived,
+           d.imported_at, d.updated_at, d.current_revision_id,
+           c.id, c.document_id, c.revision_id, c.ordinal, c.heading_path,
+           c.locator, c.content, c.token_estimate, c.content_hash, c.visual_anchor_json,
+           e.revision_id, e.dimension, e.vector, e.input_hash, e.encoding_version
+    FROM knowledge_chunks c
+    JOIN knowledge_documents d ON d.id = c.document_id
+    LEFT JOIN knowledge_chunk_embeddings e
+      ON e.chunk_id = c.id AND e.model_id = ?
+    WHERE c.revision_id = d.current_revision_id
+      AND c.id > ?
+      AND d.is_archived = 0
+      AND (d.kind <> 'note' OR NOT EXISTS (
+        SELECT 1 FROM knowledge_note_metadata m
+        WHERE m.document_id = d.id AND m.is_archived = 1
+      ))
+      AND d.allows_local_semantic_index = 1
+    ORDER BY c.id ASC
+    LIMIT ?;
+    """
+
   private func decodeRevision(
     _ statement: OpaquePointer?,
     offset: Int32
@@ -280,69 +305,46 @@ extension KnowledgeDatabase {
   ) throws -> [KnowledgeSemanticIndexRecord] {
     guard expectedDimension > 0 else { return [] }
     var output: [KnowledgeSemanticIndexRecord] = []
-    var offset = 0
+    var afterChunkID: UUID?
     while true {
       let page = try semanticIndexRepairScanPage(
         modelIdentifier: modelIdentifier,
         expectedDimension: expectedDimension,
         expectedEncodingVersion: expectedEncodingVersion,
-        offset: offset,
+        afterChunkID: afterChunkID,
         maximumScannedRecords: 512
       )
       output.append(contentsOf: page.records)
-      guard let nextOffset = page.nextOffset else { return output }
-      offset = nextOffset
+      guard let nextChunkID = page.nextChunkID else { return output }
+      afterChunkID = nextChunkID
     }
   }
 
-  /// Scans a bounded, stable slice of current chunks. `nextOffset` advances by
-  /// rows inspected rather than rows needing repair, so a background rebuild
-  /// visits a large library once instead of restarting at row zero per batch.
+  /// Scans current chunks by stable primary-key cursor, not mutable metadata.
   func semanticIndexRepairScanPage(
     modelIdentifier: String,
     expectedDimension: Int,
     expectedEncodingVersion: String,
-    offset: Int,
+    afterChunkID: UUID?,
     maximumScannedRecords: Int
   ) throws -> KnowledgeSemanticRepairScanPage {
-    guard expectedDimension > 0, offset >= 0, maximumScannedRecords > 0 else {
-      return KnowledgeSemanticRepairScanPage(records: [], nextOffset: nil)
+    guard expectedDimension > 0, maximumScannedRecords > 0 else {
+      return KnowledgeSemanticRepairScanPage(records: [], nextChunkID: nil)
     }
     return try withCancellableLock {
       try withCancellationProgressHandler {
-        let sql = """
-          SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
-                 d.tags_json, d.source_url, d.source_name, d.folder_id,
-                 d.source_byte_count, d.allows_ai_use, d.allows_local_semantic_index,
-                 d.is_archived,
-                 d.imported_at, d.updated_at, d.current_revision_id,
-                 c.id, c.document_id, c.revision_id, c.ordinal, c.heading_path,
-                 c.locator, c.content, c.token_estimate, c.content_hash, c.visual_anchor_json,
-                 e.revision_id, e.dimension, e.vector, e.input_hash, e.encoding_version
-          FROM knowledge_chunks c
-          JOIN knowledge_documents d ON d.id = c.document_id
-          LEFT JOIN knowledge_chunk_embeddings e
-            ON e.chunk_id = c.id AND e.model_id = ?
-          WHERE c.revision_id = d.current_revision_id
-            AND d.is_archived = 0
-            AND (d.kind <> 'note' OR NOT EXISTS (
-              SELECT 1 FROM knowledge_note_metadata m
-              WHERE m.document_id = d.id AND m.is_archived = 1
-            ))
-            AND d.allows_local_semantic_index = 1
-          ORDER BY d.updated_at DESC, c.ordinal ASC, c.id ASC
-          LIMIT ? OFFSET ?;
-          """
-        return try withCachedStatementUnlocked(sql) { statement in
+        return try withCachedStatementUnlocked(Self.semanticIndexRepairScanPageSQL) { statement in
           bind(modelIdentifier, at: 1, to: statement)
-          sqlite3_bind_int64(statement, 2, sqlite3_int64(maximumScannedRecords))
-          sqlite3_bind_int64(statement, 3, sqlite3_int64(offset))
+          bind(afterChunkID?.uuidString ?? "", at: 2, to: statement)
+          sqlite3_bind_int64(statement, 3, sqlite3_int64(maximumScannedRecords))
           var output: [KnowledgeSemanticIndexRecord] = []
           var scannedCount = 0
+          var lastScannedChunkID: UUID?
           while sqlite3_step(statement) == SQLITE_ROW {
             try Task.checkCancellation()
             scannedCount += 1
             let chunk = try decodeChunk(statement, offset: 17)
+            lastScannedChunkID = chunk.id
             let storedRevisionID = try optionalUUID(
               statement,
               27,
@@ -370,9 +372,7 @@ extension KnowledgeDatabase {
           try checkStatementCompletion(statement)
           return KnowledgeSemanticRepairScanPage(
             records: output,
-            nextOffset: scannedCount == maximumScannedRecords
-              ? offset + scannedCount
-              : nil
+            nextChunkID: scannedCount == maximumScannedRecords ? lastScannedChunkID : nil
           )
         }
       }
@@ -530,28 +530,6 @@ extension KnowledgeDatabase {
     }
   }
 
-  /// Builds one immutable flat vector snapshot on demand.  Only compact
-  /// metadata is read here; complete documents/chunks are fetched after Top-K
-  /// selection in `fetchSemanticSearchResults`.
-  func invalidateSemanticFlatVectorIndexesUnlocked() {
-    semanticFlatVectorIndexes.removeAll()
-    semanticFlatVectorIndexChangeToken = Int64(sqlite3_total_changes(handle))
-  }
-
-  /// Only wrap writes confined to folder labels. Advance a *current* cache
-  /// token past those writes without hiding an earlier document/vector change.
-  /// All callers hold the database lock; failures retain conservative invalidation.
-  func preservingSemanticIndexForFolderLabelWriteUnlocked<Value>(
-    _ operation: () throws -> Value
-  ) rethrows -> Value {
-    let wasCurrent = semanticFlatVectorIndexChangeToken == Int64(sqlite3_total_changes(handle))
-    let result = try operation()
-    if wasCurrent {
-      semanticFlatVectorIndexChangeToken = Int64(sqlite3_total_changes(handle))
-    }
-    return result
-  }
-
   private func semanticFlatVectorIndex(
     modelIdentifier: String,
     dimension: Int,
@@ -562,11 +540,7 @@ extension KnowledgeDatabase {
       dimension: dimension,
       encodingVersion: encodingVersion
     )
-    let currentChangeToken = Int64(sqlite3_total_changes(handle))
-    if currentChangeToken != semanticFlatVectorIndexChangeToken {
-      semanticFlatVectorIndexes.removeAll()
-      semanticFlatVectorIndexChangeToken = currentChangeToken
-    }
+    try refreshSemanticFlatVectorIndexChangesUnlocked()
     if let cached = semanticFlatVectorIndexes.value(for: key) {
       return cached
     }

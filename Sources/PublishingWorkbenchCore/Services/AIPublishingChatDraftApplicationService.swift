@@ -64,6 +64,20 @@ public struct AIPublishingChatDraftApplicationResult: Sendable {
 }
 
 public enum AIPublishingChatDraftApplicationService {
+  public static func applyAssistantMessage(
+    _ message: AIPublishingChatMessage,
+    content: String? = nil,
+    to draft: ArticleDraft,
+    mode: AIPublishingChatDraftApplicationMode = .appendToBody,
+    selectionRange: NSRange? = nil
+  ) -> AIPublishingChatDraftApplicationResult? {
+    guard message.role == .assistant, message.allowsDraftAppend, !message.isTruncated else {
+      return nil
+    }
+    return applyAssistantContent(
+      content ?? message.content, to: draft, mode: mode, selectionRange: selectionRange)
+  }
+
   public static func applyAssistantContent(
     _ content: String,
     to draft: ArticleDraft,
@@ -95,6 +109,9 @@ public enum AIPublishingChatDraftApplicationService {
       updatedDraft.bodyMarkdown = appending(replacement, to: updatedDraft.bodyMarkdown)
       action = .appendedToBody
     }
+    // Match the editor mutation policy before timestamps or citation writes.
+    guard updatedDraft.bodyMarkdown != draft.bodyMarkdown else { return nil }
+
     // Chat application changes the document body only. Keep the editor's
     // metadata lock and the sidebar's ordering timestamp stable.
     updatedDraft.markBodyUpdated()

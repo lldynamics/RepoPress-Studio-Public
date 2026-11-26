@@ -137,7 +137,8 @@ public struct DraftRepositoryBinding: Codable, Hashable, Sendable {
     self.remoteRevision = remoteRevision?.trimmedForPublishing.nilIfEmpty
     self.renderedContentDigest = renderedContentDigest?.trimmedForPublishing.nilIfEmpty
     self.projectFileContentDigest = projectFileContentDigest?.trimmedForPublishing.nilIfEmpty
-    self.projectFileRenderedContentDigest = projectFileRenderedContentDigest?
+    self.projectFileRenderedContentDigest =
+      projectFileRenderedContentDigest?
       .trimmedForPublishing.nilIfEmpty
     self.pendingReviewContentDigest = pendingReviewContentDigest?.trimmedForPublishing.nilIfEmpty
     self.verification = verification

@@ -9,7 +9,8 @@ extension WorkbenchAIStore {
     contextReferences: [AIContextReference] = [],
     ownerToken: UUID? = nil,
     expectedContextMode: AIPublishingChatContextMode? = nil,
-    expectedDraftConversation: AIChatDraftConversationExpectation? = nil
+    expectedDraftConversation: AIChatDraftConversationExpectation? = nil,
+    originatingWindowID: UUID? = nil
   ) async -> AIPublishingChatMessage? {
 
     let trimmed = text.trimmedForPublishing
@@ -128,7 +129,8 @@ extension WorkbenchAIStore {
       return await self.generateAIChatReply(
         for: chatDraft,
         conversationIdentity: conversationIdentity,
-        operationID: operationID
+        operationID: operationID,
+        originatingWindowID: originatingWindowID
       )
     }
   }
@@ -137,7 +139,8 @@ extension WorkbenchAIStore {
   func generateAIChatReply(
     for chatDraft: ArticleDraft,
     conversationIdentity: AIChatConversationIdentity,
-    operationID: UUID
+    operationID: UUID,
+    originatingWindowID: UUID? = nil
   ) async -> AIPublishingChatMessage? {
     defer { finishAIChatOperation(operationID) }
     let profile = store.profile(for: chatDraft)
@@ -162,7 +165,8 @@ extension WorkbenchAIStore {
     let writingRequest = await assembledAIChatRequest(
       for: chatDraft,
       conversationIdentity: conversationIdentity,
-      privacyService: AIOutboundPayloadPrivacyService()
+      privacyService: AIOutboundPayloadPrivacyService(),
+      originatingWindowID: originatingWindowID
     )
 
     let attempt: AIAuthorizedPublishingChatAttempt
@@ -171,7 +175,8 @@ extension WorkbenchAIStore {
         for: chatDraft,
         conversationIdentity: conversationIdentity,
         transportConfig: config,
-        initialRequest: writingRequest
+        initialRequest: writingRequest,
+        originatingWindowID: originatingWindowID
       )
     } catch is CancellationError {
       store.setAIChatMessage("AI 回复已停止。")
@@ -213,6 +218,9 @@ extension WorkbenchAIStore {
         connectionProfileID: attempt.connectionProfileID
       )
       try checkAIChatOperation(operationID)
+      try validateModelBudgetCredential(
+        for: attempt.transport, connectionID: attempt.connectionProfileID, apiKey: token
+      )
       try attempt.authorization.consume()
       switch attempt.transport.preparedRequest.mode {
       case .streaming:
@@ -355,10 +363,8 @@ extension WorkbenchAIStore {
         if let tokenUsage = update.tokenUsage {
           pendingTokenUsage = tokenUsage
         }
+        if update.isTruncated { assistantMessage.isTruncated = true }
         flushPendingStreamUpdate(force: update.isFinished)
-        if update.isFinished {
-          break
-        }
       }
 
       try checkAIChatOperation(operationID)
@@ -366,15 +372,14 @@ extension WorkbenchAIStore {
       flushPendingStreamUpdate(force: true)
       let finalContent = assistantMessage.content.trimmedForPublishing
       guard !finalContent.isEmpty else {
-        throw AIChatCompletionClientError.emptyContent
+        throw assistantMessage.isTruncated
+          ? AIChatCompletionClientError.outputLimitReachedBeforeContent
+          : AIChatCompletionClientError.emptyContent
       }
-      let extraction = AIChatFollowUpSuggestionService.extractOrInferSuggestions(
-        content: finalContent,
-        draft: request.draft,
-        hasAutomationPlan: assistantMessage.automationPlan != nil
-      )
-      assistantMessage.content = extraction.displayContent
-      assistantMessage.followUpSuggestions = extraction.suggestions
+      assistantMessage.content = finalContent
+      assistantMessage.allowsDraftAppend = !assistantMessage.isTruncated
+      assistantMessage = preparingTruncationAwareChatContent(
+        assistantMessage, draft: request.draft)
       assistantMessage = aiPublishingAssistantService.preparingProtectedEdit(
         in: assistantMessage,
         request: request
@@ -385,7 +390,8 @@ extension WorkbenchAIStore {
         }
       }
       await recordAIResponseBacklinks(message: assistantMessage, request: request)
-      store.setAIChatMessage("AI 已回复。")
+      store.setAIChatMessage(
+        assistantMessage.isTruncated ? AIPublishingTruncationNotice.marker : "AI 已回复。")
       return assistantMessage
     } catch is CancellationError {
       flushPendingStreamUpdate(force: true)
@@ -457,13 +463,8 @@ extension WorkbenchAIStore {
       apiKey: apiKey
     )
     try checkAIChatOperation(operationID)
-    let extraction = AIChatFollowUpSuggestionService.extractOrInferSuggestions(
-      content: assistantMessage.content,
-      draft: request.draft,
-      hasAutomationPlan: assistantMessage.automationPlan != nil
-    )
-    assistantMessage.content = extraction.displayContent
-    assistantMessage.followUpSuggestions = extraction.suggestions
+    assistantMessage = preparingTruncationAwareChatContent(
+      assistantMessage, draft: request.draft)
     assistantMessage = aiPublishingAssistantService.preparingProtectedEdit(
       in: assistantMessage,
       request: request
@@ -472,8 +473,22 @@ extension WorkbenchAIStore {
       messages.append(assistantMessage)
     }
     await recordAIResponseBacklinks(message: assistantMessage, request: request)
-    store.setAIChatMessage("AI 已回复。")
+    store.setAIChatMessage(
+      assistantMessage.isTruncated ? AIPublishingTruncationNotice.marker : "AI 已回复。")
     return assistantMessage
+  }
+
+  private func preparingTruncationAwareChatContent(
+    _ message: AIPublishingChatMessage,
+    draft: ArticleDraft
+  ) -> AIPublishingChatMessage {
+    guard !message.isTruncated else { return message.blockingTruncatedApplications }
+    let extraction = AIChatFollowUpSuggestionService.extractOrInferSuggestions(
+      content: message.content, draft: draft, hasAutomationPlan: message.automationPlan != nil)
+    var prepared = message
+    prepared.content = extraction.displayContent
+    prepared.followUpSuggestions = extraction.suggestions
+    return prepared
   }
 
   func recordAIResponseBacklinks(

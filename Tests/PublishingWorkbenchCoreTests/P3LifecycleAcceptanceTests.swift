@@ -22,7 +22,9 @@ final class P3LifecycleAcceptanceTests: XCTestCase {
         isDirectory: true
       )
     )
-    let firstLaunchStore = WorkbenchStore(persistence: persistence)
+    let firstLaunchStore = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var draft = try XCTUnwrap(firstLaunchStore.selectedDraft)
 
     let attachment = try await firstLaunchStore.makeAttachment(
@@ -35,7 +37,9 @@ final class P3LifecycleAcceptanceTests: XCTestCase {
     XCTAssertTrue(firstLaunchStore.flushPendingChanges())
     try FileManager.default.removeItem(at: sourceURL)
 
-    let relaunchedStore = WorkbenchStore(persistence: persistence)
+    let relaunchedStore = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let restoredDraft = try XCTUnwrap(
       relaunchedStore.drafts.first(where: { $0.id == draft.id })
     )

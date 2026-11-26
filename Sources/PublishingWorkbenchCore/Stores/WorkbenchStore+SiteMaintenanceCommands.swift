@@ -1,6 +1,23 @@
 import Foundation
 
 extension WorkbenchStore {
+  func isSiteMaintenanceSnapshotStaleState() -> Bool {
+    siteMaintenanceStore.isStale()
+  }
+
+  func replaceSiteMaintenanceSnapshot(
+    report: SiteMaintenanceReport,
+    inputSignature: SiteMaintenanceReportInputSignature
+  ) {
+    siteMaintenanceStore.replaceSnapshot(
+      report: report,
+      profileID: activeProfileID,
+      profileName: activeProfile.name,
+      draftCount: visibleDrafts.count,
+      inputSignature: inputSignature
+    )
+  }
+
   public var isSiteMaintenanceSnapshotStale: Bool {
     isSiteMaintenanceSnapshotStaleState()
   }
@@ -107,12 +124,15 @@ extension WorkbenchStore {
     for item: MaintenanceActionItem,
     summary: String? = nil
   ) -> MaintenanceOperationRecord {
-    let record = publishingStore.recordMaintenanceOperation(for: item, summary: summary, store: self)
+    let record = publishingStore.recordMaintenanceOperation(
+      for: item, summary: summary, store: self)
     invalidateSiteMaintenanceSnapshot()
     return record
   }
 
-  public func relatedArticleSuggestions(for draft: ArticleDraft, limit: Int = 5) -> [SiteRelationSuggestion] {
+  public func relatedArticleSuggestions(for draft: ArticleDraft, limit: Int = 5)
+    -> [SiteRelationSuggestion]
+  {
     siteMaintenanceStore.relatedArticleSuggestions(
       for: draft.id,
       profileID: profile(for: draft).id,

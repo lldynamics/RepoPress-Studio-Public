@@ -13,7 +13,9 @@ public enum DraftPreviewBranchPolicy {
   public static func branchName(slug: String) -> String {
     let folded = slug
       .precomposedStringWithCanonicalMapping
-      .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+      .folding(
+        options: [.diacriticInsensitive, .caseInsensitive],
+        locale: Locale(identifier: "en_US_POSIX"))
 
     var slugCharacters: [Character] = []
     var needsSeparator = false
@@ -43,7 +45,8 @@ public enum DraftPreviewBranchPolicy {
   }
 
   public static func branchName(for package: PublishPackage) -> String {
-    let reviewStem = package.reviewBranchName
+    let reviewStem =
+      package.reviewBranchName
       .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: true)
       .last
       .map(String.init)
@@ -63,9 +66,9 @@ public enum DraftPreviewBranchPolicy {
   }
 }
 
-public extension PublishPackage {
+extension PublishPackage {
   /// Stable `draft/<slug>` branch used by the single-draft preview action.
-  var draftPreviewBranchName: String {
+  public var draftPreviewBranchName: String {
     DraftPreviewBranchPolicy.branchName(for: self)
   }
 }

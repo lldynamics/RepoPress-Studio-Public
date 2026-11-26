@@ -1,8 +1,8 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingCoreSupport
-@testable import PublishingWorkbenchCore
 
 final class ManagedURLSessionTests: XCTestCase {
   func testSessionIsLazyAndSharedByOwnerCopies() {
@@ -44,17 +44,6 @@ final class ManagedURLSessionTests: XCTestCase {
     session.invalidateAndCancel()
   }
 
-  func testURLOnlyDeploymentCalculationsNeverCreateNetworkSessions() throws {
-    let service = DeploymentStatusService()
-    let transport = try XCTUnwrap(service.transport as? URLSessionRemoteRepositoryHTTPTransport)
-    var profile = SiteProfile.defaultProfile
-    profile.deploymentSiteURL = "https://example.com"
-    for index in 0..<500 {
-      XCTAssertNotNil(service.publicArticleURL(profile: profile, publicPath: "posts/\(index)/"))
-    }
-    XCTAssertFalse(transport.hasCreatedSession)
-  }
-
   func testRealSessionDelegateReceivesInvalidationWhenOwnerEnds() async {
     let invalidated = expectation(description: "Owned session invalidated")
     autoreleasepool {
@@ -67,12 +56,11 @@ final class ManagedURLSessionTests: XCTestCase {
   }
 }
 
-private final class SessionFactoryProbe: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
-  var creationCount: Int { lock.withLock { count } }
+private final class SessionFactoryProbe: Sendable {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
+  var creationCount: Int { count.withLock { $0 } }
   func makeSession() -> URLSession {
-    lock.withLock { count += 1 }
+    count.withLock { $0 += 1 }
     return URLSession(configuration: .ephemeral)
   }
 }

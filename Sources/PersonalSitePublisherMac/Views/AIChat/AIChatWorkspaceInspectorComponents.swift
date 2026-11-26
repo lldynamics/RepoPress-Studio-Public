@@ -56,12 +56,6 @@ enum AIChatImageAttachmentSelectionPolicy {
   }
 }
 
-struct AIChatGeneralKeyAvailabilityRefreshKey: Equatable {
-  let connectionProfileID: UUID?
-  let providerConfig: AIProviderConfig?
-  let activeTokenAvailability: KeychainTokenAvailability
-}
-
 enum AIChatQuickPromptDeliveryPolicy {
   static func isArticleComposerReady(
     contextMode: AIPublishingChatContextMode,
@@ -82,7 +76,6 @@ struct AIChatContextInspectorView: View {
   let selectedDraftID: UUID?
   let usesWindowDraftSelection: Bool
   @StateObject var chatState: WorkbenchAIChatFeatureFacade
-  @ObservedObject var codexConnection = CodexConnectionController.shared
   @StateObject var staticProjectionCache = AIChatInspectorStaticProjectionCache()
   @ObservedObject var operationSession: AIChatSurfaceOperationSession
   @Binding var surfaceState: AIChatSurfaceState
@@ -103,7 +96,6 @@ struct AIChatContextInspectorView: View {
   @State var isConversationPopoverPresented = false
   @State var isModelQuickSwitchPresented = false
   @State var isConnectionPopoverPresented = false
-  @State var generalKeyAvailabilityByConnectionID: [UUID: KeychainTokenAvailability] = [:]
   @FocusState var isComposerFocused: Bool
   @State var isHeaderTitleHovered = false
 
@@ -158,15 +150,17 @@ struct AIChatContextInspectorView: View {
       ScrollViewReader { proxy in
         ZStack(alignment: .bottomTrailing) {
           ScrollView {
-            AIChatContextInspectorContent(
-              state: state,
-              actions: actions,
-              // The model control exposes connection blockers and recovery.
-              // Keep the conversation surface focused on the empty/chat state
-              // so a missing key is not announced twice.
-              isAIKeyMissing: false,
-              configureAIConnection: openAISettings
-            )
+            VStack(alignment: .leading, spacing: 12) {
+              if shouldShowConnectionBlocker, !isAIKeyMissing {
+                connectionBlockerBanner
+              }
+              AIChatContextInspectorContent(
+                state: state,
+                actions: actions,
+                isAIKeyMissing: isAIKeyMissing,
+                configureAIConnection: openAICredentialsSettings
+              )
+            }
             .padding(WorkbenchSpacing.content)
           }
           .defaultScrollAnchor(.bottom)
@@ -232,7 +226,7 @@ struct AIChatContextInspectorView: View {
       .onAppear {
         ensureInspectorSurfaceConversationSelection()
         pruneInvalidChatImageAttachmentSelection()
-        refreshDisplayedGeneralKeyAvailability()
+        refreshCurrentChatKeyAvailability()
         synchronizeChatDraftWithSelection()
         applyPendingQuickPrompt()
         focusComposerIfAvailable()
@@ -275,6 +269,9 @@ struct AIChatContextInspectorView: View {
 
   private var inspectorConnectionContent: some View {
     inspectorSelectionContent
+      .onChange(of: currentChatConnectionProfile?.id) { _, _ in
+        refreshCurrentChatKeyAvailability()
+      }
       .onChange(of: isAIKeyMissing) { _, isMissing in
         if !isMissing {
           focusComposerIfAvailable()
@@ -287,26 +284,14 @@ struct AIChatContextInspectorView: View {
       .onChange(of: ai.chatContextMode) { _, mode in
         synchronizeInspectorConversationForContextMode(mode)
         pruneInvalidChatImageAttachmentSelection()
-        refreshDisplayedGeneralKeyAvailability()
         applyPendingQuickPrompt()
-      }
-      .onChange(of: generalKeyAvailabilityRefreshKey) { _, _ in
-        refreshDisplayedGeneralKeyAvailability()
-      }
-      .onChange(of: ai.chatManualRetryState) { _, retryState in
-        guard retryState != nil, currentAIProviderConfig.usesCodexAppServer else { return }
-        Task { await codexConnection.refresh() }
-      }
-      .onChange(of: ai.generalChatManualRetryState) { _, retryState in
-        guard retryState != nil, currentAIProviderConfig.usesCodexAppServer else { return }
-        Task { await codexConnection.refresh() }
       }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-      ) { _ in
-        guard currentAIProviderConfig.usesCodexAppServer else { return }
-        Task { await codexConnection.refresh() }
+      ) {
+        _ in refreshCurrentChatKeyAvailability()
       }
+
   }
 
   private var inspectorLifecycleContent: some View {
@@ -334,10 +319,6 @@ struct AIChatContextInspectorView: View {
 
   var body: some View {
     inspectorLifecycleContent
-      .task(id: currentAIProviderConfig.usesCodexAppServer) {
-        guard currentAIProviderConfig.usesCodexAppServer else { return }
-        await codexConnection.refresh()
-      }
       .sheet(item: $draftDiffPreview) { preview in
         AIChatDraftDiffPreviewSheet(preview: preview) {
           applyDraftDiffPreview(preview)
@@ -347,7 +328,8 @@ struct AIChatContextInspectorView: View {
         AIChatModelQuickSwitchSheet(
           ai: ai,
           chatState: chatState,
-          draft: inspectorDraft
+          draft: inspectorDraft,
+          generalConversationID: displayedGeneralConversation?.id
         )
       }
       .confirmationDialog(
@@ -367,27 +349,17 @@ struct AIChatContextInspectorView: View {
         isPresented: $isDataSharingConsentConfirmationPresented,
         titleVisibility: .visible
       ) {
-        if pendingDataSharingConsentConfig?.usesCodexAppServer == true {
-          Button(String(localized: "前往 ChatGPT 账户设置")) {
-            openCodexAccountSettingsForConsent()
-          }
-        } else {
-          Button(String(localized: "同意并发送")) {
-            grantPendingDataSharingConsentAndSubmit()
-          }
+        Button(String(localized: "同意并发送")) {
+          grantPendingDataSharingConsentAndSubmit()
         }
         Button("取消", role: .cancel) {
           clearPendingDataSharingConsent()
         }
       } message: {
         if let presentation = pendingDataSharingConsentPresentation {
-          if pendingDataSharingConsentConfig?.usesCodexAppServer == true {
-            Text("ChatGPT 需要先在 AI 设置中完成当前账户登录和内容发送授权；完成后返回此处再发送。")
-          } else {
-            Text(
-              "将把本次消息及所选上下文发送到 \(presentation.providerName)（\(presentation.destination)）。同意后，该目的地后续可直接使用；你可随时在设置中撤销。"
-            )
-          }
+          Text(
+            "将把本次消息及所选上下文发送到 \(presentation.providerName)（\(presentation.destination)）。同意后，该目的地后续可直接使用；你可随时在设置中撤销。"
+          )
         }
       }
   }

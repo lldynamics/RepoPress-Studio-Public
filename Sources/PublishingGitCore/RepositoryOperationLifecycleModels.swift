@@ -87,7 +87,8 @@ public enum RepositoryOperationLifecycleError: Error, LocalizedError, Hashable, 
   case notRepositoryRoot
   case invalidRepository(String)
   case noOperationInProgress
-  case unexpectedOperation(expected: RepositoryOperationLifecycleKind, actual: RepositoryOperationLifecycleKind)
+  case unexpectedOperation(
+    expected: RepositoryOperationLifecycleKind, actual: RepositoryOperationLifecycleKind)
   case ambiguousOperation
   case unresolvedConflicts(Int)
   case invalidCommitMessage
@@ -103,11 +104,11 @@ public enum RepositoryOperationLifecycleError: Error, LocalizedError, Hashable, 
       return CoreL10n.text("所选目录不是 Git 工作树。")
     case .notRepositoryRoot:
       return CoreL10n.text("所选目录不是 Git 工作树根目录。")
-    case let .invalidRepository(message):
+    case .invalidRepository(let message):
       return CoreL10n.format("Git 仓库状态无效：%@", message)
     case .noOperationInProgress:
       return CoreL10n.text("当前没有需要完成或放弃的 Git 合并/变基操作。")
-    case let .unexpectedOperation(expected, actual):
+    case .unexpectedOperation(let expected, let actual):
       return CoreL10n.format(
         "当前正在进行%@，不能执行%@操作。",
         Self.localizedOperationName(actual),
@@ -115,13 +116,13 @@ public enum RepositoryOperationLifecycleError: Error, LocalizedError, Hashable, 
       )
     case .ambiguousOperation:
       return CoreL10n.text("检测到多个 Git 操作状态，无法安全继续。请在终端检查仓库后重试。")
-    case let .unresolvedConflicts(count):
+    case .unresolvedConflicts(let count):
       return CoreL10n.format("仍有 %d 个未解决冲突。请先逐个确认最终内容并暂存。", count)
     case .invalidCommitMessage:
       return CoreL10n.text("合并提交说明不能为空或超过安全长度。")
     case .repositoryChanged:
       return CoreL10n.text("仓库在操作期间发生变化，请重新扫描后再处理。")
-    case let .commandFailed(operation, terminated, output):
+    case .commandFailed(let operation, let terminated, let output):
       let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
       return CoreL10n.format(
         "%@失败（退出码：%d）：%@",
@@ -129,7 +130,7 @@ public enum RepositoryOperationLifecycleError: Error, LocalizedError, Hashable, 
         terminated,
         detail.isEmpty ? CoreL10n.text("请检查 Git 工作区状态。") : detail
       )
-    case let .operationDidNotFinish(kind):
+    case .operationDidNotFinish(let kind):
       return CoreL10n.format(
         "%@命令已返回，但 Git 操作状态尚未结束。请重新扫描后再处理。",
         Self.localizedOperationName(kind)

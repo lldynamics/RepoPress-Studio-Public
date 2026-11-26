@@ -7,7 +7,10 @@ import XCTest
 @MainActor
 final class ContentHealthSummaryTests: XCTestCase {
   func testStoreSeparatesSiteIssuesFromDraftHealthSummaries() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
 
     XCTAssertTrue(store.sitePreflightIssues.contains { $0.title == CoreL10n.text("未选择本地仓库") })
     XCTAssertEqual(store.contentHealthSummaries.count, store.visibleDrafts.count)
@@ -19,7 +22,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testRepositoryBackupSiteIssuesSkipDeploymentReadinessButKeepRepositorySafety() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.purpose = .repositoryBackup
     profile.localRepositoryRootPath = "/tmp/site-backup"
@@ -35,7 +41,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testGeneralDraftSiteIssuesDoNotRequireRepositoryReadiness() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.purpose = .generalDraftBackup
     store.updateActiveProfile(profile)
@@ -45,7 +54,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testContentHealthSummariesCoverEveryVisibleDraft() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let profileID = store.activeProfileID
     let brokenDraft = ArticleDraft(
       siteProfileID: profileID,
@@ -65,7 +77,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testImageResourceProblemsAreIncludedInArticleChecks() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "hero.jpg",
       relativePublishPath: "/images/hero.jpg",
@@ -92,7 +107,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testContentHealthReportDerivesRiskAndAIFixQueuesFromOneSummarySet() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "Needs review",
@@ -105,14 +123,20 @@ final class ContentHealthSummaryTests: XCTestCase {
     let summary = try XCTUnwrap(report.draftSummaries.first { $0.draftID == draft.id })
 
     XCTAssertEqual(report.draftSummaries.count, store.visibleDrafts.count)
-    XCTAssertEqual(report.publicRiskSummary, PublicRiskSummary(issues: report.draftSummaries.flatMap(\.issues)))
-    XCTAssertEqual(report.publicRiskDraftSummaries.map(\.draftID), report.draftSummaries.filter { !$0.publicRiskIssues.isEmpty }.map(\.draftID))
+    XCTAssertEqual(
+      report.publicRiskSummary, PublicRiskSummary(issues: report.draftSummaries.flatMap(\.issues)))
+    XCTAssertEqual(
+      report.publicRiskDraftSummaries.map(\.draftID),
+      report.draftSummaries.filter { !$0.publicRiskIssues.isEmpty }.map(\.draftID))
     XCTAssertTrue(report.aiFixQueueItems.contains { $0.draftID == draft.id })
     XCTAssertFalse(summary.issues.isEmpty)
   }
 
   func testContentHealthReportAsyncMatchesCurrentProfileSnapshot() async throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "Async health",
@@ -124,7 +148,8 @@ final class ContentHealthSummaryTests: XCTestCase {
     let report = try await store.contentHealthReportAsync()
 
     XCTAssertEqual(Set(report.draftSummaries.map(\.draftID)), Set(store.visibleDrafts.map(\.id)))
-    XCTAssertEqual(report.publicRiskSummary, PublicRiskSummary(issues: report.draftSummaries.flatMap(\.issues)))
+    XCTAssertEqual(
+      report.publicRiskSummary, PublicRiskSummary(issues: report.draftSummaries.flatMap(\.issues)))
   }
 
   func testContentHealthAsyncProjectsInternalExternalAndSlugLinkIssues() async throws {
@@ -226,15 +251,17 @@ final class ContentHealthSummaryTests: XCTestCase {
   func testDraftPreflightSummaryAggregatesPublicRiskIssues() throws {
     let profile = SiteProfile.defaultProfile
     let secret = "sk-12345678901234567890abcd"
+    let syntheticPath = ["", "Users", "example", "site", "content", "posts", "risk.md"]
+      .joined(separator: "/")
     let draft = ArticleDraft(
       siteProfileID: profile.id,
       title: "Risk",
       slug: "risk",
       bodyMarkdown: """
-      This article is intentionally long enough for preflight.
-      api_key = "\(secret)"
-      Local preview was http://127.0.0.1:4321 from /Users/example/site/content/posts/risk.md.
-      """
+        This article is intentionally long enough for preflight.
+        api_key = "\(secret)"
+        Local preview was http://127.0.0.1:4321 from \(syntheticPath).
+        """
     )
 
     let issues = PreflightCheckService().run(
@@ -257,22 +284,26 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testStoreExposesPublicRiskDraftSummaries() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let secret = "github_pat_123456789012345678901234567890"
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "Risky Draft",
       slug: "risky-draft",
       bodyMarkdown: """
-      This article is intentionally long enough for the body length preflight rule.
-      token = "\(secret)"
-      """
+        This article is intentionally long enough for the body length preflight rule.
+        token = "\(secret)"
+        """
     )
 
     store.updateDraft(draft)
 
     let riskSummary = store.publicRiskSummary
-    let draftSummary = try XCTUnwrap(store.publicRiskDraftSummaries.first { $0.draftID == draft.id })
+    let draftSummary = try XCTUnwrap(
+      store.publicRiskDraftSummaries.first { $0.draftID == draft.id })
     XCTAssertEqual(riskSummary.errorCount, 1)
     XCTAssertEqual(draftSummary.publicRiskErrorCount, 1)
     XCTAssertFalse(draftSummary.publicRiskIssues.contains { $0.message.contains(secret) })
@@ -318,7 +349,7 @@ final class ContentHealthSummaryTests: XCTestCase {
             title: "Slug 为空",
             message: "发布路径需要稳定 slug。",
             field: "slug"
-          ),
+          )
         ]
       ),
       DraftPreflightSummary(
@@ -331,7 +362,7 @@ final class ContentHealthSummaryTests: XCTestCase {
             title: "摘要为空",
             message: "列表页和社交分享会缺少说明。",
             field: "summary"
-          ),
+          )
         ]
       ),
     ]
@@ -353,7 +384,10 @@ final class ContentHealthSummaryTests: XCTestCase {
   }
 
   func testStoreExposesAIFixQueueItemsFromCurrentContentHealth() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "Needs AI Metadata",
@@ -373,7 +407,8 @@ final class ContentHealthSummaryTests: XCTestCase {
 
   private func temporaryPersistenceURL() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PersonalSitePublisherMacContentHealthTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "PersonalSitePublisherMacContentHealthTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory.appendingPathComponent("workbench.json")
   }
@@ -390,8 +425,10 @@ final class ContentHealthSummaryTests: XCTestCase {
       imageFileCount: 0,
       changedFiles: [],
       preflightIssues: [
-        .init(severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
-        .init(severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
+        .init(
+          severity: .warning, title: "站点类型可能不一致", message: "配置为 Zola，扫描到 Hugo。", field: "siteKind"),
+        .init(
+          severity: .warning, title: "未发现 .git", message: "当前目录不是 Git 工作树。", field: "repository"),
         .init(severity: .error, title: "内容目录不存在", message: "content", field: "contentRoot"),
         .init(severity: .warning, title: "图片目录不存在", message: "static", field: "assetRoot"),
       ]
@@ -658,7 +695,9 @@ final class ContentHealthSuppressionTests: XCTestCase {
 
   func testStorePersistsIgnoresRestoresAndRejectsStaleSnapshot() throws {
     let url = try persistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = shortDraft(profileID: store.activeProfileID)
     store.updateDraft(draft)
     let version = store.contentHealthSnapshotVersion
@@ -675,7 +714,9 @@ final class ContentHealthSuppressionTests: XCTestCase {
       store.suppressContentHealthIssue(
         issue, draftID: draft.id, profileID: store.activeProfileID, mode: .siteRule,
         expectedVersion: version))
-    let restoredStore = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let restoredStore = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(restoredStore.contentHealthSuppressions, store.contentHealthSuppressions)
     XCTAssertTrue(
       store.restoreContentHealthSuppression(try XCTUnwrap(store.contentHealthSuppressions.first)))
@@ -687,7 +728,10 @@ final class ContentHealthSuppressionTests: XCTestCase {
   }
 
   func testPublishChecklistRecognizesFindingIgnoredInSiteChecks() async throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try persistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try persistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = shortDraft(profileID: store.activeProfileID)
     store.updateDraft(draft)
     let current = try XCTUnwrap(store.draft(for: draft.id))
@@ -718,7 +762,10 @@ final class ContentHealthSuppressionTests: XCTestCase {
   }
 
   func testSaveCurrentBaselineAndRestoreAllPersistWithoutChangingArticle() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try persistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try persistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = shortDraft(profileID: store.activeProfileID)
     store.updateDraft(draft)
     let before = try XCTUnwrap(store.draft(for: draft.id))
@@ -742,7 +789,9 @@ final class ContentHealthSuppressionTests: XCTestCase {
     let blocker = directory.appendingPathComponent("parent-is-a-file")
     try Data("Not a directory".utf8).write(to: blocker)
     let url = blocker.appendingPathComponent("workbench.json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = shortDraft(profileID: store.activeProfileID)
     store.updateDraft(draft)
     let issue = try XCTUnwrap(

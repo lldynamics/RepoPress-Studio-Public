@@ -1,8 +1,15 @@
 import AppKit
+import PublishingMarkdownCore
 import PublishingWorkbenchCore
 import SwiftUI
 
 extension MacMarkdownComposerView {
+  var previewDraft: ArticleDraft {
+    var updated = draft
+    updated.bodyMarkdown = editorBody
+    return updated
+  }
+
   var editorBufferRevision: UInt64 {
     editorState.draftBodyEditorBuffer(for: draft.id).revision
   }
@@ -20,20 +27,29 @@ extension MacMarkdownComposerView {
         for: draft.id,
         baseRevision: editorBodyRevision,
         replacingBaseBody: baseBodyMarkdown,
-        notifyEditorObservers: false
+        notifyEditorObservers: false,
+        preserveRejectedBody: true
       )
     else {
       return
     }
 
+    if !result.wasAccepted {
+      preserveRejectedEditorBody(
+        editorBody, baseRevision: editorBodyRevision,
+        currentRevision: result.buffer.revision, recovery: result.conflictRecovery
+      )
+    }
     editorBodyRevision = result.buffer.revision
     editorSessionState.liveBodyMarkdown = result.buffer.bodyMarkdown
     editorSessionState.liveBodyRevision = result.buffer.revision
-    guard !result.wasAccepted else { return }
+    if result.wasAccepted {
+      workspaceWindowSession?.writingTabsState.promotePreviewTabIfNeeded(draft.id)
+      return
+    }
 
     editorSessionState.markdownCursorContextService.invalidateCache()
     editorBody = result.buffer.bodyMarkdown
-    selectionActionMessage = "另一窗口已更新正文，刚才的陈旧修改未写入；已同步到最新版本。"
   }
 
   /// Stages the NSTextView's body immediately while leaving the published
@@ -51,12 +67,19 @@ extension MacMarkdownComposerView {
         for: draft.id,
         baseRevision: editorSessionState.liveBodyRevision,
         replacingBaseBody: previousBody,
-        notifyEditorObservers: false
+        notifyEditorObservers: false,
+        preserveRejectedBody: true
       )
     else {
       return
     }
 
+    if !result.wasAccepted {
+      preserveRejectedEditorBody(
+        updatedBody, baseRevision: editorSessionState.liveBodyRevision,
+        currentRevision: result.buffer.revision, recovery: result.conflictRecovery
+      )
+    }
     editorSessionState.liveBodyRevision = result.buffer.revision
     guard result.wasAccepted else {
       editorSessionState.liveBodyMarkdown = result.buffer.bodyMarkdown
@@ -64,10 +87,12 @@ extension MacMarkdownComposerView {
       editorBody = result.buffer.bodyMarkdown
       editorBodyRevision = result.buffer.revision
       synchronizeDocumentBodyFromBuffer(previousBody: previousBody)
-      selectionActionMessage = "另一窗口已更新正文，刚才的陈旧修改未写入；已同步到最新版本。"
       return
     }
 
+    if previousBody != updatedBody {
+      workspaceWindowSession?.writingTabsState.promotePreviewTabIfNeeded(draft.id)
+    }
     editorSessionState.liveBodyMarkdown = updatedBody
   }
 
@@ -79,6 +104,14 @@ extension MacMarkdownComposerView {
     // has moved on. Rebuilding the document from that snapshot would pair an
     // old body with the current document and feed stale text back to AppKit.
     guard frontMatterIssue == nil, updatedBody == editorBody else { return }
+    if !foldedBodyHeadingLocations.isEmpty {
+      foldedBodyHeadingLocations =
+        MarkdownBodySectionFoldingService.remappedFoldedHeadingLocations(
+          previousMarkdown: previousBody,
+          updatedMarkdown: updatedBody,
+          foldedHeadingLocations: foldedBodyHeadingLocations
+        )
+    }
     syncActiveEditorSelection()
     stageEditorBody(replacingBaseBody: previousBody)
     refreshFindMatchSnapshot()
@@ -113,11 +146,16 @@ extension MacMarkdownComposerView {
     else {
       return
     }
+    let previousBody = editorBody
     editorSessionState.markdownCursorContextService.invalidateCache()
     editorBody = buffer.bodyMarkdown
     editorBodyRevision = buffer.revision
     editorSessionState.liveBodyMarkdown = buffer.bodyMarkdown
     editorSessionState.liveBodyRevision = buffer.revision
+    // A file conversion can replace both the body image URL and its cover
+    // metadata. Keep the document at this same revision before the queued
+    // front-matter observer can combine new metadata with the previous body.
+    synchronizeDocumentBodyFromBuffer(previousBody: previousBody)
     refreshFindMatchSnapshot()
     refreshMarkdownCursorContextSnapshot()
   }
@@ -369,7 +407,7 @@ extension MacMarkdownComposerView {
     editorSessionState.liveBodyRevision = result.buffer.revision
     refreshMarkdownCursorContextSnapshot()
     guard result.wasAccepted else {
-      selectionActionMessage = "另一窗口已更新正文，刚才的编辑命令未应用；已同步到最新版本。"
+      selectionActionMessage = String(localized: "另一窗口已更新正文，刚才的编辑命令未应用；已同步到最新版本。")
       return false
     }
     draft = updated
@@ -449,7 +487,7 @@ extension MacMarkdownComposerView {
         )
       }
     }
-    selectionActionMessage = "已从资料库插入引用块。"
+    selectionActionMessage = String(localized: "已从资料库插入引用块。")
     return true
   }
 
@@ -466,7 +504,8 @@ extension MacMarkdownComposerView {
     }
 
     guard request.field == nil || request.field == "body" else {
-      selectionActionMessage = "问题在 \(request.field ?? "元数据") 字段，右侧可直接处理。"
+      let field = request.field ?? String(localized: "元数据")
+      selectionActionMessage = String(localized: "问题在 \(field) 字段，右侧可直接处理。")
       return
     }
 
@@ -486,7 +525,7 @@ extension MacMarkdownComposerView {
         focusMarkdownText(
           for: request.id,
           selectedRange: requestedRange,
-          message: "已定位到正文匹配内容。"
+          message: String(localized: "已定位到正文匹配内容。")
         )
         return
       }
@@ -501,7 +540,7 @@ extension MacMarkdownComposerView {
         focusMarkdownText(
           for: request.id,
           selectedRange: range,
-          message: "已定位到正文匹配内容。"
+          message: String(localized: "已定位到正文匹配内容。")
         )
         return
       }
@@ -510,7 +549,7 @@ extension MacMarkdownComposerView {
     focusMarkdownText(
       for: request.id,
       selectedRange: NSRange(location: 0, length: 0),
-      message: "已定位到正文。"
+      message: String(localized: "已定位到正文。")
     )
   }
 

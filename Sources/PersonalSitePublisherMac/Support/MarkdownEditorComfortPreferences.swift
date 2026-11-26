@@ -11,6 +11,7 @@ enum MarkdownEditorComfortPreferences {
   static let automaticPairingEnabledKey = "markdownEditorAutomaticPairingEnabled"
   static let realtimeAnalysisEnabledKey = "markdownEditorRealtimeAnalysisEnabled"
   static let bodyFontStyleKey = "markdownEditorBodyFontStyle"
+  static let liveBlockPreviewsEnabledKey = "markdownEditorLiveBlockPreviewsEnabled"
 
   static let defaultRealtimeAnalysisEnabled = true
 
@@ -87,7 +88,9 @@ struct MarkdownEditorComfortConfiguration: Equatable {
 
   static let defaultFontSize = 16.0
   static let defaultLineSpacing = 4.0
-  static let defaultBodyWidth = 720.0
+  // This is the default cap, not a fixed canvas width. Existing values under
+  // bodyWidthKey still override it, including an explicitly chosen 720 pt.
+  static let defaultBodyWidth = 1_080.0
   static let defaultSpellCheckEnabled = false
   static let defaultParagraphFocusEnabled = false
   static let defaultWarmPaperBackgroundEnabled = false

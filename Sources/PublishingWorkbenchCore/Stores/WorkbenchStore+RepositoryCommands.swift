@@ -158,18 +158,21 @@ extension WorkbenchStore {
 
   /// Prepares a read-only confirmation covering every pending worktree change.
   public func prepareRepositoryWorktreePublish(
-    commitMessage: String = "Publish all site changes"
+    commitMessage: String = "Publish all site changes",
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishConfirmation? {
     await repositoryStore.prepareRepositoryWorktreePublish(
       store: self,
-      commitMessage: commitMessage
+      commitMessage: commitMessage, buildConsent: buildConsent
     )
   }
 
   /// 发布全部: writes every finished article of the active site into the local
   /// repository, then freezes a review of all worktree changes, including
   /// themes, configuration and deletions. Website drafts are not written.
-  public func prepareAllChangesRepositoryPublish() async -> RepositoryPublishPreparation {
+  public func prepareAllChangesRepositoryPublish(
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
+  ) async -> RepositoryPublishPreparation {
     let profileID = activeProfileID
     guard activeProfile.localRepositoryRootURL != nil else {
       return .unavailable(message: CoreL10n.text("请先在站点设置中选择本地仓库，并确认已配置 origin。"))
@@ -187,7 +190,7 @@ extension WorkbenchStore {
     }
     guard
       let confirmation = await repositoryStore.prepareRepositoryWorktreePublish(
-        store: self, commitMessage: "Publish all site changes")
+        store: self, commitMessage: "Publish all site changes", buildConsent: buildConsent)
     else {
       return .unavailable(
         message: publishActionMessage ?? CoreL10n.text("无法准备发布，请稍后重试。"))
@@ -198,7 +201,9 @@ extension WorkbenchStore {
   /// 发布这篇: writes the selected article and its images into the local
   /// repository, then freezes a review of only those files. Other worktree
   /// changes are neither reviewed nor committed.
-  public func prepareArticleRepositoryPublish(draftID: UUID) async -> RepositoryPublishPreparation {
+  public func prepareArticleRepositoryPublish(
+    draftID: UUID, buildConsent: RepositoryPublishBuildConsentHandler? = nil
+  ) async -> RepositoryPublishPreparation {
     let profile = activeProfile
     guard selectedDraftID == draftID, let draft = draft(for: draftID),
       !draft.isGeneralDraft, draft.belongs(toSiteProfileID: profile.id)
@@ -256,7 +261,7 @@ extension WorkbenchStore {
         store: self,
         commitMessage: title.map { "Publish \($0)" } ?? "Publish article",
         pathScope: paths,
-        articleDraftID: draftID)
+        articleDraftID: draftID, buildConsent: buildConsent)
     else {
       return .unavailable(
         message: publishActionMessage ?? CoreL10n.text("无法准备发布，请稍后重试。"))
@@ -303,8 +308,10 @@ extension WorkbenchStore {
 
   /// Publishes only the previously frozen complete-worktree confirmation.
   public func publishRepositoryWorktree(
-    _ confirmation: RepositoryWorktreePublishConfirmation
+    _ confirmation: RepositoryWorktreePublishConfirmation,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishResult? {
-    await repositoryStore.publishRepositoryWorktree(confirmation, store: self)
+    await repositoryStore.publishRepositoryWorktree(
+      confirmation, store: self, buildConsent: buildConsent)
   }
 }

@@ -29,7 +29,8 @@ public enum VideoFileSupport {
   }
 
   public static func accessibleTitle(for url: URL) -> String {
-    let title = url
+    let title =
+      url
       .deletingPathExtension()
       .lastPathComponent
       .replacingOccurrences(of: "-", with: " ")
@@ -58,7 +59,8 @@ public enum VideoFileSupport {
     publicPath: String,
     accessibleTitle: String
   ) -> String {
-    let normalizedTitle = accessibleTitle
+    let normalizedTitle =
+      accessibleTitle
       .split(whereSeparator: \.isWhitespace)
       .joined(separator: " ")
       .nilIfEmpty
@@ -67,11 +69,11 @@ public enum VideoFileSupport {
     let escapedTitle = escapedHTMLAttribute(normalizedTitle)
     let escapedMIMEType = escapedHTMLAttribute(mimeType(for: publicPath))
     return """
-    <video controls preload="metadata" playsinline aria-label="\(escapedTitle)" style="max-width: 100%; height: auto;">
-      <source src="\(escapedPath)" type="\(escapedMIMEType)">
-      您的浏览器不支持视频播放。<a href="\(escapedPath)">下载视频</a>
-    </video>
-    """
+      <video controls preload="metadata" playsinline aria-label="\(escapedTitle)" style="max-width: 100%; height: auto;">
+        <source src="\(escapedPath)" type="\(escapedMIMEType)">
+        您的浏览器不支持视频播放。<a href="\(escapedPath)">下载视频</a>
+      </video>
+      """
   }
 
   private static func escapedHTMLAttribute(_ value: String) -> String {
@@ -79,11 +81,12 @@ public enum VideoFileSupport {
   }
 }
 
-public extension DraftAttachment {
-  var mediaKind: DraftAttachmentMediaKind {
+extension DraftAttachment {
+  public var mediaKind: DraftAttachmentMediaKind {
     if VideoFileSupport.isSupportedVideoPath(originalFilename)
       || VideoFileSupport.isSupportedVideoPath(repositoryPath)
-      || sourceFilePath.map(VideoFileSupport.isSupportedVideoPath) == true {
+      || sourceFilePath.map(VideoFileSupport.isSupportedVideoPath) == true
+    {
       return .video
     }
     return .image

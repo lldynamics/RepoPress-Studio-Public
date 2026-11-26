@@ -2,19 +2,6 @@ import Combine
 import Foundation
 import PublishingDomainContracts
 
-/// Immutable routing ownership for the latest image batch. This survives
-/// completion or failure so task-center navigation never follows a later
-/// active-profile selection.
-public struct ImageBatchTaskOwner: Equatable, Sendable {
-  public let profileID: UUID?
-  public let draftID: UUID?
-
-  public init(profileID: UUID?, draftID: UUID?) {
-    self.profileID = profileID
-    self.draftID = draftID
-  }
-}
-
 @MainActor
 public final class ImageWorkbenchStore: ObservableObject {
   private unowned let store: WorkbenchStore
@@ -35,6 +22,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   private var siteSummaryTask: Task<ImageWorkbenchSiteSummary, Error>?
   private var siteSummaryGeneration: UInt64 = 0
   private var siteSummaryBaseline: ImageWorkbenchSiteSummaryInputSignature?
+  let memoryInputCache = ImageWorkbenchMemoryInputCache()
 
   @Published public private(set) var imageBatchProgress: ImageBatchProgress?
   @Published public private(set) var isImageBatchProcessing = false
@@ -58,31 +46,14 @@ public final class ImageWorkbenchStore: ObservableObject {
     self.batchProcessor = ImageBatchProcessingActor(service: imageWorkbenchService)
   }
 
-  private var selectedDraft: ArticleDraft? {
-    store.selectedDraft
-  }
-
-  private var visibleDrafts: [ArticleDraft] {
-    store.visibleDrafts
-  }
-
   private var drafts: [ArticleDraft] {
     get { store.drafts }
     set { store.setDrafts(newValue) }
   }
 
-  private var imageWorkbenchReport: ImageWorkbenchReport? {
-    get { store.imageWorkbenchReport }
-    set { store.setImageWorkbenchReport(newValue) }
-  }
-
   private var imageActionMessage: String? {
     get { store.imageActionMessage }
     set { store.setImageActionMessage(newValue) }
-  }
-
-  private func profile(for draft: ArticleDraft) -> SiteProfile {
-    store.profile(for: draft)
   }
 
   private func updateDraft(_ draft: ArticleDraft) {
@@ -104,7 +75,7 @@ public final class ImageWorkbenchStore: ObservableObject {
     imageBatchTask?.cancel()
   }
 
-  private func startImageBatch(
+  func startImageBatch(
     _ operation: ImageBatchOperation,
     drafts: [ArticleDraft],
     includedAttachmentIDsByDraftID: [UUID: Set<UUID>] = [:]
@@ -129,6 +100,7 @@ public final class ImageWorkbenchStore: ObservableObject {
     let operationID = UUID()
     let cancellationToken = ImageProcessingCancellationToken()
     let batchProcessor = batchProcessor
+    let pathReservationDrafts = store.imagePathReservationDrafts(for: currentDrafts)
     let destinationRoot = persistence.imageOptimizationDirectoryURL
     imageBatchOperationID = operationID
     let profileIDs = Set(currentDrafts.map(\.siteProfileID))
@@ -157,6 +129,7 @@ public final class ImageWorkbenchStore: ObservableObject {
           operation: operation,
           drafts: currentDrafts,
           includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID,
+          reservingPathsIn: pathReservationDrafts,
           destinationRoot: destinationRoot,
           cancellationToken: cancellationToken,
           progress: { [weak self] progress in
@@ -223,6 +196,24 @@ public final class ImageWorkbenchStore: ObservableObject {
         failure: "有文章在图片处理期间被修改，请确认编辑内容后重新运行。"
       )
       return
+    }
+
+    if operation == .convertWebP {
+      do {
+        try WebPConversionPathPlanner.validateApplication(
+          updates: result.updatedDraftsByID,
+          currentDrafts: store.imagePathReservationDrafts(
+            for: Array(result.updatedDraftsByID.values)))
+      } catch {
+        try? FileManager.default.removeItem(at: result.outputDirectory)
+        recordImageBatchEvent(operation: operation, outcome: .failed)
+        finishImageBatch(
+          operationID: operationID,
+          message: CoreL10n.format("%@失败：%@", operation.progressTitle, error.localizedDescription),
+          failure: error.localizedDescription
+        )
+        return
+      }
     }
 
     if !result.updatedDraftsByID.isEmpty {
@@ -320,22 +311,12 @@ public final class ImageWorkbenchStore: ObservableObject {
     )
   }
 
-  private func currentImageReportSignature(for draftID: UUID) -> ImageWorkbenchReportInputSignature? {
-    guard let currentDraft = store.drafts.first(where: { $0.id == draftID }) else {
-      return nil
-    }
-    return ImageWorkbenchReportInputSignature(
-      draft: currentDraft,
-      profile: profile(for: currentDraft)
-    )
-  }
-
   private func cachedImageWorkbenchReport(for draftID: UUID) -> ImageWorkbenchReport? {
     guard let baseline = imageReportBaselines[draftID],
-          let report = backgroundImageReports[draftID],
-          report.draftID == draftID,
-          let currentSignature = currentImageReportSignature(for: draftID),
-          baseline == currentSignature else {
+      let report = backgroundImageReports[draftID],
+      report.draftID == draftID,
+      memoryInputCache.reportMatches(baseline, store: store)
+    else {
       return nil
     }
     return report
@@ -346,14 +327,14 @@ public final class ImageWorkbenchStore: ObservableObject {
   /// explicit draft-scoped APIs without changing the existing facade surface.
   private func projectSelectedImageReport() {
     guard let selectedDraftID = store.selectedDraftID else {
-      imageWorkbenchReport = nil
+      store.setImageWorkbenchReport(nil)
       backgroundImageReport = nil
       imageReportLoadingDraftID = nil
       return
     }
 
     backgroundImageReport = cachedImageWorkbenchReport(for: selectedDraftID)
-    imageWorkbenchReport = backgroundImageReport
+    store.setImageWorkbenchReport(backgroundImageReport)
     imageReportLoadingDraftID = imageReportLoadingDraftIDs.contains(selectedDraftID)
       ? selectedDraftID
       : nil
@@ -406,7 +387,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func refreshImageWorkbenchReport() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       projectSelectedImageReport()
       return
     }
@@ -416,21 +397,20 @@ public final class ImageWorkbenchStore: ObservableObject {
     imageReportTasks[draftID] = nil
     imageReportGenerations[draftID, default: 0] &+= 1
     imageReportLoadingDraftIDs.remove(draftID)
-    let profile = profile(for: selectedDraft)
+    let profile = store.profile(for: selectedDraft)
     let report = imageWorkbenchService.report(
       draft: selectedDraft,
       profile: profile
     )
     backgroundImageReports[draftID] = report
     imageReportBaselines[draftID] = ImageWorkbenchReportInputSignature(
-      draft: selectedDraft,
-      profile: profile
-    )
+      draft: selectedDraft, profile: profile)
+    memoryInputCache.didInstallReport(for: draftID)
     projectSelectedImageReport()
   }
 
   public func imageWorkbenchReport(for draft: ArticleDraft) -> ImageWorkbenchReport {
-    imageWorkbenchService.report(draft: draft, profile: profile(for: draft))
+    imageWorkbenchService.report(draft: draft, profile: store.profile(for: draft))
   }
 
   public func cachedImageWorkbenchReport(for draft: ArticleDraft) -> ImageWorkbenchReport? {
@@ -466,6 +446,11 @@ public final class ImageWorkbenchStore: ObservableObject {
       return
     }
     guard imageReportGenerations[draftID] == generation else { return }
+    if let baseline = imageReportBaselines[draftID], baseline != signature {
+      imageReportBaselines[draftID] = nil
+      backgroundImageReports[draftID] = nil
+      projectSelectedImageReport()
+    }
     if !force,
       imageReportBaselines[draftID] == signature,
       backgroundImageReports[draftID]?.draftID == draftID
@@ -486,34 +471,30 @@ public final class ImageWorkbenchStore: ObservableObject {
     }
 
     guard imageReportGenerations[draftID] == generation else { return }
-    imageReportTasks[draftID] = nil
-    imageReportLoadingDraftIDs.remove(draftID)
+    let inputsAreCurrent = await memoryInputCache.validateFiles(for: signature, store: owningStore)
+    guard imageReportGenerations[draftID] == generation else { return }
+    defer { _ = finishImageReportGeneration(for: draftID, generation: generation) }
+    if !inputsAreCurrent, !Task.isCancelled {
+      imageReportBaselines[draftID] = nil
+      backgroundImageReports[draftID] = nil
+    }
 
-    guard let currentDraft = owningStore.drafts.first(where: { $0.id == draft.id }),
-          ImageWorkbenchReportInputSignature(
-            draft: currentDraft,
-            profile: owningStore.profile(for: currentDraft)
-          ) == signature,
+    guard inputsAreCurrent,
           case .success(let report) = result,
           report.draftID == draftID else {
-      projectSelectedImageReport()
-      owningStore.imageWorkbenchBackgroundStateDidChange()
       return
     }
 
     imageReportBaselines[draftID] = signature
+    memoryInputCache.didInstallReport(for: draftID)
     backgroundImageReports[draftID] = report
-    projectSelectedImageReport()
-    owningStore.imageWorkbenchBackgroundStateDidChange()
   }
 
   public func cachedImageWorkbenchSiteSummary() -> ImageWorkbenchSiteSummary? {
     guard let baseline = siteSummaryBaseline,
-          let summary = backgroundSiteSummary,
-          baseline == ImageWorkbenchSiteSummaryInputSignature(
-            drafts: visibleDrafts,
-            profile: store.activeProfile
-          ) else {
+      let summary = backgroundSiteSummary,
+      memoryInputCache.siteMatches(baseline, store: store)
+    else {
       return nil
     }
     return summary
@@ -543,6 +524,10 @@ public final class ImageWorkbenchStore: ObservableObject {
       return
     }
     guard generation == siteSummaryGeneration else { return }
+    if let baseline = siteSummaryBaseline, baseline != signature {
+      siteSummaryBaseline = nil
+      backgroundSiteSummary = nil
+    }
     if !force,
        siteSummaryBaseline == signature,
        backgroundSiteSummary != nil {
@@ -563,13 +548,16 @@ public final class ImageWorkbenchStore: ObservableObject {
     }
 
     guard generation == siteSummaryGeneration else { return }
+    let inputsAreCurrent = await memoryInputCache.validateFiles(for: signature, store: owningStore)
+    guard generation == siteSummaryGeneration else { return }
     siteSummaryTask = nil
     isSiteSummaryLoading = false
 
-    guard ImageWorkbenchSiteSummaryInputSignature(
-      drafts: owningStore.visibleDrafts,
-      profile: owningStore.activeProfile
-    ) == signature else {
+    guard inputsAreCurrent else {
+      if !Task.isCancelled {
+        siteSummaryBaseline = nil
+        backgroundSiteSummary = nil
+      }
       owningStore.imageWorkbenchBackgroundStateDidChange()
       return
     }
@@ -577,6 +565,7 @@ public final class ImageWorkbenchStore: ObservableObject {
     switch result {
     case .success(let summary):
       siteSummaryBaseline = signature
+      memoryInputCache.didInstallSiteSummary()
       backgroundSiteSummary = summary
       siteSummaryErrorMessage = nil
     case .failure(let error):
@@ -607,7 +596,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   private func scheduleImageWorkbenchCachesRefresh(force: Bool = false) {
-    let draft = selectedDraft
+    let draft = store.selectedDraft
     Task { @MainActor [weak self] in
       guard let self else { return }
       if let draft {
@@ -619,7 +608,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func fillMissingImageMetadataForSelectedDraft() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -648,7 +637,7 @@ public final class ImageWorkbenchStore: ObservableObject {
 
   public func fillMissingImageMetadataForVisibleDrafts() {
     let selection = Dictionary(
-      uniqueKeysWithValues: visibleDrafts.map { draft in
+      uniqueKeysWithValues: store.visibleDrafts.map { draft in
         (draft.id, Set(draft.attachments.map(\.id)))
       }
     )
@@ -663,7 +652,7 @@ public final class ImageWorkbenchStore: ObservableObject {
     var filledCaptionCount = 0
     var updatedMarkdownReferenceCount = 0
 
-    for draft in visibleDrafts {
+    for draft in store.visibleDrafts {
       guard let includedAttachmentIDs = includedAttachmentIDsByDraftID[draft.id],
             !includedAttachmentIDs.isEmpty else { continue }
       let result = imageWorkbenchService.fillMissingMetadata(
@@ -701,7 +690,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func optimizeSelectedDraftJPEGImages() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -709,7 +698,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func sanitizeSelectedDraftImagePrivacy() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -717,7 +706,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func sanitizeVisibleDraftImagePrivacy() {
-    startImageBatch(.removePrivacyMetadata, drafts: visibleDrafts)
+    startImageBatch(.removePrivacyMetadata, drafts: store.visibleDrafts)
   }
 
   public func sanitizeVisibleDraftImagePrivacy(
@@ -725,13 +714,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   ) {
     startImageBatch(
       .removePrivacyMetadata,
-      drafts: visibleDrafts.filter { includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false },
+      drafts: store.visibleDrafts.filter {
+        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
+      },
       includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
     )
   }
 
   public func optimizeVisibleDraftJPEGImages() {
-    startImageBatch(.optimizeJPEG, drafts: visibleDrafts)
+    startImageBatch(.optimizeJPEG, drafts: store.visibleDrafts)
   }
 
   public func optimizeVisibleDraftJPEGImages(
@@ -739,13 +730,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   ) {
     startImageBatch(
       .optimizeJPEG,
-      drafts: visibleDrafts.filter { includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false },
+      drafts: store.visibleDrafts.filter {
+        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
+      },
       includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
     )
   }
 
   public func convertSelectedDraftImagesToWebP() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -754,7 +747,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func convertVisibleDraftImagesToWebP() {
-    startImageBatch(.convertWebP, drafts: visibleDrafts)
+    startImageBatch(.convertWebP, drafts: store.visibleDrafts)
   }
 
   public func convertVisibleDraftImagesToWebP(
@@ -762,13 +755,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   ) {
     startImageBatch(
       .convertWebP,
-      drafts: visibleDrafts.filter { includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false },
+      drafts: store.visibleDrafts.filter {
+        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
+      },
       includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
     )
   }
 
   public func optimizeSelectedDraftSVGImages() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -777,7 +772,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func optimizeVisibleDraftSVGImages() {
-    startImageBatch(.optimizeSVG, drafts: visibleDrafts)
+    startImageBatch(.optimizeSVG, drafts: store.visibleDrafts)
   }
 
   public func optimizeVisibleDraftSVGImages(
@@ -785,13 +780,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   ) {
     startImageBatch(
       .optimizeSVG,
-      drafts: visibleDrafts.filter { includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false },
+      drafts: store.visibleDrafts.filter {
+        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
+      },
       includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
     )
   }
 
   public func resizeSelectedDraftLargeImages() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -800,7 +797,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func resizeVisibleDraftLargeImages() {
-    startImageBatch(.resizeLargeImages, drafts: visibleDrafts)
+    startImageBatch(.resizeLargeImages, drafts: store.visibleDrafts)
   }
 
   public func resizeVisibleDraftLargeImages(
@@ -808,13 +805,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   ) {
     startImageBatch(
       .resizeLargeImages,
-      drafts: visibleDrafts.filter { includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false },
+      drafts: store.visibleDrafts.filter {
+        includedAttachmentIDsByDraftID[$0.id]?.isEmpty == false
+      },
       includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
     )
   }
 
   public func cropSelectedDraftCoverImageForSocialPreview() {
-    guard let selectedDraft else {
+    guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
@@ -847,7 +846,7 @@ public final class ImageWorkbenchStore: ObservableObject {
       (try? managedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         .map(Int64.init)
     ) ?? 0
-    let profile = profile(for: draft)
+    let profile = store.profile(for: draft)
     let repositoryPath = profile.imageRepositoryPath(filename: filename, draft: draft)
     return DraftAttachment(
       id: attachmentID,
@@ -860,7 +859,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func setSelectedDraftCoverAttachment(_ attachmentID: UUID?) {
-    guard var draft = selectedDraft else { return }
+    guard var draft = store.selectedDraft else { return }
     if let attachmentID, !draft.attachments.contains(where: { $0.id == attachmentID }) {
       imageActionMessage = CoreL10n.text("找不到要设为封面的图片。")
       return
@@ -874,7 +873,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func attachRepositoryImageToSelectedDraft(repositoryPath: String) {
-    guard let draftID = selectedDraft?.id else {
+    guard let draftID = store.selectedDraft?.id else {
       imageActionMessage = CoreL10n.text("请先选择文章。")
       return
     }
@@ -882,12 +881,12 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func attachRepositoryImage(repositoryPath: String, toDraftID draftID: UUID) {
-    guard var draft = visibleDrafts.first(where: { $0.id == draftID }) else {
+    guard var draft = store.visibleDrafts.first(where: { $0.id == draftID }) else {
       imageActionMessage = CoreL10n.text("请选择当前站点中的目标文章。")
       return
     }
 
-    let profile = profile(for: draft)
+    let profile = store.profile(for: draft)
     let location: RepositoryImageAssetLocation
     do {
       location = try RepositoryImageInventoryService().validatedAssetLocation(

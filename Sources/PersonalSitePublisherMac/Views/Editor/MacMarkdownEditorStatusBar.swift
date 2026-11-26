@@ -3,8 +3,8 @@ import PublishingMarkdownCore
 import PublishingWorkbenchCore
 import SwiftUI
 
-/// Save state and writing progress stay visible. Pointer hover reveals the
-/// secondary cursor, branch, and diagnostic controls without removing their shortcuts.
+/// Save state, statistics and cursor workflows adapt without hidden horizontal
+/// overflow. Completion controls remain available to pointer and keyboard users.
 struct MacMarkdownEditorStatusBar: View {
   @Binding var draft: ArticleDraft
   let store: WorkbenchStore
@@ -20,58 +20,32 @@ struct MacMarkdownEditorStatusBar: View {
   let onInsertCompletionTrigger: (MarkdownCompletionTrigger) -> Void
   var onFormatChineseTypography: (() -> Void)? = nil
   var onCopyForWeChatAndZhihu: (() -> Void)? = nil
-  @State private var showsContextDetails = false
-
   var body: some View {
-    GeometryReader { geometry in
-      // Keep every workflow reachable even when a fence, completion, or long
-      // localized status makes the row wider than the writing column.
-      ScrollView(.horizontal) {
-        HStack(spacing: WorkbenchSpacing.content) {
-          MacMarkdownEditorSaveStatusIcon(
-            store: store,
-            draftID: draft.id,
-            isCompact: false
-          )
-          .id(draft.id)
-          .fixedSize(horizontal: true, vertical: false)
-
-          Spacer(minLength: WorkbenchSpacing.content)
-
-          HStack(spacing: WorkbenchSpacing.card) {
-            contextDetails
-              // Keep the controls mounted so ⌘L works before the first hover.
-              .opacity(showsContextDetails ? 1 : 0)
-              .frame(width: showsContextDetails ? nil : 0)
-              .clipped()
-              .allowsHitTesting(showsContextDetails)
-              .accessibilityHidden(!showsContextDetails)
-
-            MarkdownEditorStatisticsControl(
-              draft: $draft,
-              statisticsState: statisticsState,
-              onFormatChineseTypography: onFormatChineseTypography,
-              onCopyForWeChatAndZhihu: onCopyForWeChatAndZhihu
-            )
-
-          }
-          .fixedSize(horizontal: true, vertical: false)
-        }
-        .frame(
-          minWidth: max(0, geometry.size.width - WorkbenchSpacing.content * 2),
-          minHeight: WorkbenchSpacing.page + WorkbenchSpacing.control
-        )
-        .padding(.horizontal, WorkbenchSpacing.content)
-      }
-    }
+    MarkdownEditorAdaptiveStatusLayout(
+      saveStatus: saveStatus(isCompact: false),
+      compactSaveStatus: saveStatus(isCompact: true),
+      workflow: contextDetails,
+      statistics: MarkdownEditorStatisticsControl(
+        draft: $draft,
+        statisticsState: statisticsState,
+        onFormatChineseTypography: onFormatChineseTypography,
+        onCopyForWeChatAndZhihu: onCopyForWeChatAndZhihu
+      )
+    )
+    .padding(.horizontal, WorkbenchSpacing.content)
+    .padding(.vertical, WorkbenchSpacing.tight)
     .controlSize(.small)
-    .frame(height: WorkbenchSpacing.page + WorkbenchSpacing.control)
     .background(.bar)
-    .onHover { showsContextDetails = $0 }
-    .onChange(of: draft.id) { _, _ in showsContextDetails = false }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("编辑器状态栏")
     .accessibilityIdentifier("markdown-editor-status-bar")
+  }
+
+  private func saveStatus(isCompact: Bool) -> some View {
+    MacMarkdownEditorSaveStatusIcon(
+      store: store, draftID: draft.id, isCompact: isCompact
+    )
+    .id(draft.id)
   }
 
   private var contextDetails: some View {
@@ -82,6 +56,7 @@ struct MacMarkdownEditorStatusBar: View {
         lineCount: statisticsState.value.lineCount,
         fenceMatch: fenceMatch,
         completion: completion,
+        showsCompletionMenu: true,
         showsTitle: false,
         onJumpToLine: onJumpToLine,
         onJumpToCounterpartFence: onJumpToCounterpartFence,
@@ -101,11 +76,48 @@ struct MacMarkdownEditorStatusBar: View {
       .font(.workbenchMetadata)
       .foregroundStyle(WorkbenchTheme.warning)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
     .help(String(localized: "查看正文诊断"))
     .accessibilityLabel("正文诊断")
     .accessibilityValue(String(localized: "\(diagnosticCount) 项"))
     .accessibilityIdentifier("markdown-editor-diagnostics")
+  }
+}
+
+/// Native intrinsic measurement includes localized text and the selected UI
+/// font size. Narrow columns gain a second row instead of scrolling controls
+/// outside the visible editor. Keep the save icon and statistics on the first
+/// row, with the cursor, completion, diagnostics and fence controls below.
+struct MarkdownEditorAdaptiveStatusLayout<
+  SaveStatus: View, CompactSaveStatus: View, Workflow: View, Statistics: View
+>: View {
+  let saveStatus: SaveStatus
+  let compactSaveStatus: CompactSaveStatus
+  let workflow: Workflow
+  let statistics: Statistics
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.content) {
+        saveStatus.fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: WorkbenchSpacing.content)
+        workflow.fixedSize(horizontal: true, vertical: false)
+        statistics.fixedSize(horizontal: true, vertical: false)
+      }
+
+      VStack(spacing: WorkbenchSpacing.tight) {
+        HStack(spacing: WorkbenchSpacing.content) {
+          compactSaveStatus
+          Spacer(minLength: WorkbenchSpacing.content)
+          statistics
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        workflow
+          .labelStyle(.iconOnly)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+      }
+    }
+    .frame(maxWidth: .infinity)
   }
 }
 
@@ -179,12 +191,13 @@ private struct MarkdownEditorStatisticsControl: View {
         .padding(.vertical, 2)
         .background(
           RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(isStatsPopoverPresented ? Color.secondary.opacity(0.12) : Color.clear)
+            .fill(isStatsPopoverPresented ? Color.primary.opacity(0.07) : Color.clear)
         )
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
     .help("点击查看详细统计与设定目标字数")
     .accessibilityLabel("文章统计与目标")
+    .accessibilityIdentifier("markdown-editor-statistics")
     .accessibilityValue(statisticsAccessibilityValue)
     .popover(isPresented: $isStatsPopoverPresented, arrowEdge: .top) {
       statisticsDetailPopover
@@ -218,7 +231,10 @@ private struct MarkdownEditorStatisticsControl: View {
         }
         GridRow {
           statCard(title: "正文行数", value: "\(lineCount)")
-          statCard(title: "预估阅读", value: "\(readingMinutes) 分钟")
+          statCard(
+            title: "预估阅读",
+            value: String(format: String(localized: "%lld 分钟"), Int64(readingMinutes))
+          )
         }
       }
 
@@ -233,7 +249,7 @@ private struct MarkdownEditorStatisticsControl: View {
           Label("目标字数", systemImage: "target")
             .font(.workbenchMetadata.weight(.medium))
           Spacer()
-          if targetWordCount > 0 {
+          if targetWordCount > 0 && !statisticsState.isPending {
             let ratio = Double(writingUnitCount) / Double(targetWordCount)
             let percent = Int(ratio * 100)
             Text("\(percent)%")
@@ -242,7 +258,7 @@ private struct MarkdownEditorStatisticsControl: View {
           }
         }
 
-        if targetWordCount > 0 {
+        if targetWordCount > 0 && !statisticsState.isPending {
           let ratio = min(1.0, Double(writingUnitCount) / Double(targetWordCount))
           ProgressView(value: ratio)
             .progressViewStyle(.linear)
@@ -272,11 +288,11 @@ private struct MarkdownEditorStatisticsControl: View {
                   RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
                     .fill(
                       targetWordCount == goal
-                        ? workbenchAccentColor.opacity(0.18) : Color.secondary.opacity(0.08))
+                        ? workbenchAccentColor.opacity(0.18) : Color.primary.opacity(0.05))
                 )
                 .foregroundStyle(targetWordCount == goal ? workbenchAccentColor : Color.primary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           }
         }
 
@@ -292,43 +308,17 @@ private struct MarkdownEditorStatisticsControl: View {
           .disabled(customGoal == nil)
         }
       }
-
-      if onFormatChineseTypography != nil || onCopyForWeChatAndZhihu != nil {
-        Divider()
-
-        HStack(spacing: 8) {
-          if let onFormatChineseTypography {
-            Button {
-              isStatsPopoverPresented = false
-              onFormatChineseTypography()
-            } label: {
-              Label("中英文排版", systemImage: "character.textbox")
-                .font(.workbenchMetadata)
-            }
-          }
-
-          if let onCopyForWeChatAndZhihu {
-            Button {
-              isStatsPopoverPresented = false
-              onCopyForWeChatAndZhihu()
-            } label: {
-              Label("复制公众号", systemImage: "doc.on.doc")
-                .font(.workbenchMetadata)
-            }
-          }
-        }
-      }
     }
     .padding(WorkbenchSpacing.content)
     .frame(width: 270)
   }
 
-  private func statCard(title: String, value: String) -> some View {
+  private func statCard(title: LocalizedStringKey, value: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(title)
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-      Text(value)
+      Text(statisticsState.isPending ? "—" : value)
         .font(.workbenchBody.monospacedDigit().weight(.semibold))
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -347,17 +337,19 @@ private struct MarkdownEditorStatisticsControl: View {
   // Explicit %lld templates keep the catalog key identical to the runtime
   // key; interpolating an Int extracted as %@ and never matched in English.
   private var statisticsSummary: String {
-    MarkdownEditorStatusBarPresentation.writingProgressSummary(
+    guard !statisticsState.isPending else { return String(localized: "统计中…") }
+    return MarkdownEditorStatusBarPresentation.writingProgressSummary(
       writingUnitCount: writingUnitCount, targetWordCount: targetWordCount
     )
   }
 
   private var readingTimeSummary: String {
-    String(format: String(localized: "约 %lld 分钟"), locale: .current, Int64(readingMinutes))
+    guard !statisticsState.isPending else { return String(localized: "统计中…") }
+    return String(format: String(localized: "约 %lld 分钟"), locale: .current, Int64(readingMinutes))
   }
 
   private var statisticsAccessibilityValue: String {
-    "\(statisticsSummary) · \(readingTimeSummary)"
+    statisticsState.isPending ? statisticsSummary : "\(statisticsSummary) · \(readingTimeSummary)"
   }
 }
 
@@ -409,7 +401,8 @@ struct MacMarkdownEditorSaveStatusIcon: View {
       .foregroundStyle(
         saveStatus.saveFailure != nil
           ? WorkbenchTheme.warning
-          : (saveStatus.hasUnsavedChanges ? Color.secondary : WorkbenchTheme.success)
+          : (saveStatus.hasUnsavedChanges
+            ? WorkbenchTheme.secondaryText : WorkbenchTheme.success)
       )
     }
     .buttonStyle(.borderless)

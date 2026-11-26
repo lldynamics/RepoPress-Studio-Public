@@ -26,16 +26,18 @@ final class RepositoryDeploymentCoordinator {
       // a non-importing background path for non-active profiles, while the
       // deployment store resolves credentials and release records from the
       // frozen profile without selecting it in the UI.
-      didRun = await repositoryStore.tickRepositoryAutoSync(
-        for: profile.id,
-        store: store,
-        now: now
-      ) || didRun
-      didRun = await deploymentStore.tickDeploymentPolling(
-        for: profile.id,
-        store: store,
-        now: now
-      ) || didRun
+      didRun =
+        await repositoryStore.tickRepositoryAutoSync(
+          for: profile.id,
+          store: store,
+          now: now
+        ) || didRun
+      didRun =
+        await deploymentStore.tickDeploymentPolling(
+          for: profile.id,
+          store: store,
+          now: now
+        ) || didRun
     }
     return didRun
   }

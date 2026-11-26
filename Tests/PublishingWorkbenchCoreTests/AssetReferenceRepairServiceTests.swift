@@ -30,7 +30,8 @@ final class AssetReferenceRepairServiceTests: XCTestCase {
         profile: profile, repositoryPath: "content/post.md",
         renderedContentDigest: ArticleDraft.repositoryDocumentDigest(source))
       let scanner = AssetResourceManagerService()
-      let report = try scanner.scan(repositoryRootURL: root, assetRoot: "static", profileID: profile.id)
+      let report = try scanner.scan(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id)
       let reference = try XCTUnwrap(report.brokenReferences.first)
       let replacement = try XCTUnwrap(report.assets.first)
       let service = AssetReferenceRepairService()
@@ -40,7 +41,8 @@ final class AssetReferenceRepairServiceTests: XCTestCase {
       XCTAssertTrue(updated.bodyMarkdown.hasSuffix(urlSuffix + suffix))
       try updated.bodyMarkdown.write(to: sourceURL, atomically: true, encoding: .utf8)
 
-      let repaired = try scanner.scan(repositoryRootURL: root, assetRoot: "static", profileID: profile.id)
+      let repaired = try scanner.scan(
+        repositoryRootURL: root, assetRoot: "static", profileID: profile.id)
       XCTAssertTrue(repaired.brokenReferences.isEmpty, updated.bodyMarkdown)
       XCTAssertEqual(repaired.assets.first?.references.count, 1, updated.bodyMarkdown)
       XCTAssertTrue(repaired.orphanedAssets.isEmpty)

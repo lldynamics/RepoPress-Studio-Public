@@ -15,6 +15,15 @@ enum PublishDrawerConnectionPresentation {
 /// Status of the publishing connection shown beside an article's checks.
 enum PublishConnectionStatus: Equatable { case pending, passed, warning, blocked, running }
 
+extension PublishReadinessTarget {
+  /// Metadata fields the article-info assistant can generate and send to review.
+  /// Keep this policy shared by publish-check presentation and its action route.
+  var aiFixField: AIPublishingMetadataField? {
+    guard case .metadata(let rawField) = self, let rawField else { return nil }
+    return AIPublishingMetadataField(rawValue: rawField)
+  }
+}
+
 enum PublishReadinessIssueGrouping {
   /// Coalesce the same actionable cause, retaining all distinct explanations
   /// and the strongest severity. Different paths and unclassified findings
@@ -71,13 +80,9 @@ struct PublishDrawerReadinessIssue: Identifiable {
     return target.title
   }
 
-  var supportsAIFix: Bool {
-    switch target {
-    case .body, .seo: return true
-    case .metadata(let field): return ["title", "slug", "summary", "tags"].contains(field ?? "")
-    case .images, .repository: return false
-    }
-  }
+  var aiFixField: AIPublishingMetadataField? { target.aiFixField }
+
+  var supportsAIFix: Bool { aiFixField != nil }
 
   static func preflight(_ issue: PreflightIssue, draftID: UUID?, prefix: String) -> Self {
     Self(

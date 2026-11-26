@@ -2,142 +2,8 @@ import Foundation
 import XCTest
 
 @testable import PublishingAICore
-@testable import PublishingWorkbenchCore
 
 final class AIModelDiscoveryServiceTests: XCTestCase {
-  @MainActor
-  func testStoreRejectsUnappliedEndpointBeforeReadingCredentialOrTransport() async throws {
-    let store = try makeStore(prefix: "AIModelDiscoveryIdentityTests")
-    let connection = store.activeAIConnectionProfile
-    var requestedConfig = connection.config
-    requestedConfig.baseURL = "https://different.example/v1"
-    let endpoint = URL(string: "https://different.example/v1/models")!
-    let transport = ModelDiscoveryStubTransport(
-      data: Data(#"{"data":[]}"#.utf8),
-      response: httpResponse(url: endpoint)
-    )
-    let service = AIModelDiscoveryService(transport: transport)
-
-    do {
-      _ = try await store.aiStore.discoverAIModels(
-        forConnectionProfileID: connection.id,
-        requestedConfig: requestedConfig,
-        service: service
-      )
-      XCTFail("Expected credential destination mismatch")
-    } catch let error as AIModelDiscoveryError {
-      XCTAssertEqual(error, .configurationChanged)
-      XCTAssertNil(transport.lastRequest)
-    } catch {
-      XCTFail("Unexpected error: \(error)")
-    }
-  }
-
-  @MainActor
-  func testStoreUsesAppliedProxyWhenRequestedConfigOmitsAdvancedSettings() async throws {
-    let store = try makeStore(prefix: "AIModelDiscoveryProxyBindingTests")
-    var connection = store.activeAIConnectionProfile
-    let expectedProxy = "socks5://127.0.0.1:1080"
-    connection.config = AIProviderConfig(
-      preset: .local,
-      baseURL: "http://127.0.0.1:11434/v1",
-      model: "llama3.2",
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(proxyURL: expectedProxy)
-    )
-    guard store.updateAIConnectionProfile(connection) else {
-      XCTFail("The isolated fixture must apply the proxy configuration")
-      return
-    }
-
-    var requestedConfig = connection.config
-    requestedConfig.advancedSettings = nil
-    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
-    let transport = ModelDiscoveryStubTransport(
-      data: Data(#"{"models":[{"name":"proxy-model"}]}"#.utf8),
-      response: httpResponse(url: endpoint)
-    )
-    let service = AIModelDiscoveryService(
-      cache: AIModelDiscoveryCache(),
-      defaultTransportFactory: { proxyURL in
-        guard proxyURL == expectedProxy else {
-          throw ModelDiscoveryStubError.invalidProxyConfiguration
-        }
-        return transport
-      }
-    )
-
-    let models = try await store.aiStore.discoverAIModels(
-      forConnectionProfileID: connection.id,
-      requestedConfig: requestedConfig,
-      service: service
-    )
-
-    XCTAssertEqual(models.map(\.id), ["proxy-model"])
-    XCTAssertNotNil(transport.lastRequest)
-  }
-
-  @MainActor
-  func testStoreRejectsResultWhenAppliedProxyChangesDuringRequest() async throws {
-    let store = try makeStore(prefix: "AIModelDiscoveryProxyDriftTests")
-    var connection = store.activeAIConnectionProfile
-    let initialProxy = "socks5://127.0.0.1:1080"
-    connection.config = AIProviderConfig(
-      preset: .local,
-      baseURL: "http://127.0.0.1:11434/v1",
-      model: "llama3.2",
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(proxyURL: initialProxy)
-    )
-    guard store.updateAIConnectionProfile(connection) else {
-      XCTFail("The isolated fixture must apply the initial proxy configuration")
-      return
-    }
-
-    var requestedConfig = connection.config
-    requestedConfig.advancedSettings = nil
-    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
-    let barrier = ModelDiscoveryRequestBarrier()
-    let transport = BlockingModelDiscoveryStubTransport(
-      barrier: barrier,
-      data: Data(#"{"models":[{"name":"stale-proxy-result"}]}"#.utf8),
-      response: httpResponse(url: endpoint)
-    )
-    let service = AIModelDiscoveryService(
-      transport: transport,
-      cache: AIModelDiscoveryCache()
-    )
-
-    let requestTask = Task {
-      try await store.aiStore.discoverAIModels(
-        forConnectionProfileID: connection.id,
-        requestedConfig: requestedConfig,
-        service: service
-      )
-    }
-    await barrier.waitUntilEntered()
-
-    var changedConnection = store.activeAIConnectionProfile
-    changedConnection.config.advancedSettings = AIProviderAdvancedSettings(
-      proxyURL: "socks5://127.0.0.1:1081"
-    )
-    guard store.updateAIConnectionProfile(changedConnection) else {
-      await barrier.release()
-      XCTFail("The isolated fixture must apply the changed proxy configuration")
-      return
-    }
-    await barrier.release()
-
-    do {
-      _ = try await requestTask.value
-      XCTFail("Expected applied proxy drift rejection")
-    } catch let error as AIModelDiscoveryError {
-      XCTAssertEqual(error, .configurationChanged)
-    } catch {
-      XCTFail("Unexpected error: \(error)")
-    }
-  }
-
   func testOpenAIUsesBearerHeaderAndParsesModels() async throws {
     let endpoint = URL(string: "https://api.openai.com/v1/models")!
     let transport = ModelDiscoveryStubTransport(
@@ -856,22 +722,7 @@ final class AIModelDiscoveryServiceTests: XCTestCase {
     XCTAssertEqual(transport.requests.count, 2)
   }
 
-  @MainActor
-  private func makeStore(prefix: String) throws -> WorkbenchStore {
-    let tokenStore = KeychainTokenStore(
-      service: "PersonalSitePublisherMac.Tests.\(prefix).\(UUID().uuidString)",
-      accountPrefix: "ai-model-discovery-tests",
-      inMemory: true
-    )
-    let credentialStore = AICredentialStore(keychainTokenStore: tokenStore)
-    return WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(prefix: prefix),
-      keychainTokenStore: tokenStore,
-      aiCredentialStore: credentialStore
-    )
-  }
-
-  private func httpResponse(
+  func httpResponse(
     url: URL,
     statusCode: Int = 200,
     contentLength: Int? = nil,
@@ -901,11 +752,16 @@ final class AIModelDiscoveryServiceTests: XCTestCase {
     if let lastID {
       payload["last_id"] = lastID
     }
-    return try! JSONSerialization.data(withJSONObject: payload)
+    do {
+      return try JSONSerialization.data(withJSONObject: payload)
+    } catch {
+      XCTFail("Failed to serialize OpenAI fixture payload: \(error)")
+      return Data()
+    }
   }
 }
 
-private final class ModelDiscoveryStubTransport: @unchecked Sendable, AIModelDiscoveryTransport {
+final class ModelDiscoveryStubTransport: @unchecked Sendable, AIModelDiscoveryTransport {
   private var results: [Result<(Data, URLResponse), Error>]
   private(set) var lastRequest: URLRequest?
   private(set) var requests: [URLRequest] = []
@@ -936,59 +792,10 @@ private final class ModelDiscoveryStubTransport: @unchecked Sendable, AIModelDis
   }
 }
 
-private final class BlockingModelDiscoveryStubTransport: @unchecked Sendable,
-  AIModelDiscoveryTransport
-{
-  private let barrier: ModelDiscoveryRequestBarrier
-  private let dataValue: Data
-  private let response: URLResponse
-
-  init(barrier: ModelDiscoveryRequestBarrier, data: Data, response: URLResponse) {
-    self.barrier = barrier
-    dataValue = data
-    self.response = response
-  }
-
-  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    await barrier.waitForRelease()
-    return (dataValue, response)
-  }
-}
-
-private enum ModelDiscoveryStubError: Error {
+enum ModelDiscoveryStubError: Error {
   case failed
   case unexpectedRequest
   case invalidProxyConfiguration
-}
-
-private actor ModelDiscoveryRequestBarrier {
-  private var hasEntered = false
-  private var isReleased = false
-  private var enteredContinuation: CheckedContinuation<Void, Never>?
-  private var releaseContinuation: CheckedContinuation<Void, Never>?
-
-  func waitForRelease() async {
-    hasEntered = true
-    enteredContinuation?.resume()
-    enteredContinuation = nil
-    guard !isReleased else { return }
-    await withCheckedContinuation { continuation in
-      releaseContinuation = continuation
-    }
-  }
-
-  func waitUntilEntered() async {
-    guard !hasEntered else { return }
-    await withCheckedContinuation { continuation in
-      enteredContinuation = continuation
-    }
-  }
-
-  func release() {
-    isReleased = true
-    releaseContinuation?.resume()
-    releaseContinuation = nil
-  }
 }
 
 private actor CacheInsertionBarrier {

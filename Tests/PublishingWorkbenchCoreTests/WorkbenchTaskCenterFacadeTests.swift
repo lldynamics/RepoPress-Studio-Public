@@ -8,7 +8,28 @@ final class WorkbenchTaskCenterFacadeTests: XCTestCase {
   private func makeStore() -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("task-center-followup-" + UUID().uuidString + ".json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+  }
+
+  func testCurrentSessionFailureSurvivesLazyFacadeInitialization() {
+    let store = makeStore()
+    let record = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Current", summary: "Synthetic failure",
+      siteProfileID: store.activeProfileID)
+    store.setReleaseRecords([record])
+    XCTAssertTrue(store.activityStatus.taskCenterItems.contains { $0.kind == .gitPush })
+  }
+
+  func testHistoricalPublishFailureDoesNotBecomeCurrentTask() {
+    let store = makeStore()
+    var record = ReleaseRecord(
+      kind: .remotePublishFailure, title: "Historical", summary: "Synthetic failure",
+      siteProfileID: store.activeProfileID)
+    record.createdAt = store.sessionStartedAt.addingTimeInterval(-60)
+    store.setReleaseRecords([record])
+    XCTAssertFalse(store.activityStatus.taskCenterItems.contains { $0.kind == .gitPush })
   }
 
   func testResourceNavigationCanOnlyBeConsumedByRequestingWindow() throws {
@@ -451,6 +472,48 @@ final class WorkbenchTaskCenterFacadeTests: XCTestCase {
 
     XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, changedRetryState)
     XCTAssertFalse(store.isAIChatRunning)
+  }
+
+  func testArchivedOrDeletedGeneralConversationRemovesItsFailedTask() throws {
+    for archive in [true, false] {
+      let store = makeStore()
+      let conversation = try XCTUnwrap(store.aiStore.startNewGeneralAIChatConversation())
+      let unrelated = try XCTUnwrap(store.aiStore.startNewGeneralAIChatConversation())
+      let retryState = AIGeneralChatManualRetryState(
+        conversationID: conversation.id, operationID: UUID(),
+        requiresDuplicateChargeConfirmation: true
+      )
+      store.aiStore.aiGeneralChatManualRetryState = retryState
+      store.setAIChatFailureMessage("AI 通用对话失败：网络超时")
+      let activity = store.activityStatus
+      XCTAssertEqual(
+        activity.taskCenterItems.first { $0.kind == .aiRequest }?.target,
+        .generalAIConversation(conversation.id)
+      )
+
+      XCTAssertTrue(store.aiStore.deleteAIChatConversation(unrelated.id))
+      XCTAssertEqual(store.aiStore.aiGeneralChatManualRetryState, retryState)
+      XCTAssertEqual(
+        activity.taskCenterItems.first { $0.kind == .aiRequest }?.target,
+        .generalAIConversation(conversation.id)
+      )
+
+      if archive {
+        XCTAssertTrue(store.aiStore.archiveAIChatConversation(conversation.id))
+        XCTAssertTrue(
+          store.aiStore.generalAIChatConversation(withID: conversation.id)?.isArchived == true)
+      } else {
+        XCTAssertTrue(store.aiStore.deleteAIChatConversation(conversation.id))
+        XCTAssertNil(store.aiStore.generalAIChatConversation(withID: conversation.id))
+      }
+      XCTAssertNil(store.aiStore.aiGeneralChatManualRetryState)
+      XCTAssertFalse(activity.taskCenterItems.contains { $0.kind == .aiRequest })
+      if archive {
+        XCTAssertTrue(store.aiStore.restoreAIChatConversation(conversation.id))
+        XCTAssertNil(store.aiStore.aiGeneralChatManualRetryState)
+        XCTAssertFalse(activity.taskCenterItems.contains { $0.kind == .aiRequest })
+      }
+    }
   }
 
   func testImageSummaryRetryFailsClosedForAnotherProfile() async throws {

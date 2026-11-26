@@ -41,7 +41,8 @@ struct MarkdownListMenuItems: View {
 
 struct MarkdownFloatingBubbleToolbar: View {
   let isSelectionAIActionRunning: Bool
-  let selectionAIActionAvailability: (AIPublishingActionKind) -> AIPublishingActionAvailabilityPresentation
+  let selectionAIActionAvailability:
+    (AIPublishingActionKind) -> AIPublishingActionAvailabilityPresentation
   let onApplyFormatting: (MarkdownFormattingCommand) -> Void
   let onApplyAdvancedFormatting: (MarkdownAdvancedFormattingCommand) -> Void
   let onPerformSelectionAIAction: (AIPublishingActionKind) -> Void
@@ -50,31 +51,7 @@ struct MarkdownFloatingBubbleToolbar: View {
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
   var body: some View {
-    HStack(spacing: 4) {
-      Menu {
-        MarkdownHeadingMenuItems { level in
-          onApplyFormatting(.heading(level: level))
-        }
-      } label: {
-        HStack(spacing: 2) {
-          Text("H")
-            .font(.workbenchMetadata.weight(.semibold))
-            .monospaced()
-          Image(systemName: "chevron.down")
-            .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-            .foregroundStyle(.workbenchSecondary)
-        }
-        .frame(minHeight: 24)
-        .padding(.horizontal, WorkbenchSpacing.tight)
-      }
-      .menuIndicator(.hidden)
-      .buttonStyle(.plain)
-      .foregroundStyle(.primary)
-      .help("插入或切换标题 (H1-H6)")
-      .accessibilityLabel("标题层级")
-
-      divider
-
+    HStack(spacing: WorkbenchSpacing.tight) {
       iconButton("bold", title: "粗体") {
         onApplyFormatting(.bold)
       }
@@ -84,31 +61,6 @@ struct MarkdownFloatingBubbleToolbar: View {
       iconButton("chevron.left.forwardslash.chevron.right", title: "行内代码") {
         onApplyAdvancedFormatting(.inlineCode)
       }
-
-      divider
-
-      Menu {
-        MarkdownListMenuItems(
-          onSelectUnorderedList: { onApplyAdvancedFormatting(.unorderedList) },
-          onSelectOrderedList: { onApplyAdvancedFormatting(.orderedList) },
-          onSelectTaskList: { onApplyAdvancedFormatting(.taskList) }
-        )
-      } label: {
-        HStack(spacing: 2) {
-          Image(systemName: "list.bullet")
-            .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
-          Image(systemName: "chevron.down")
-            .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-            .foregroundStyle(.workbenchSecondary)
-        }
-        .frame(minHeight: 24)
-        .padding(.horizontal, WorkbenchSpacing.tight)
-      }
-      .menuIndicator(.hidden)
-      .buttonStyle(.plain)
-      .foregroundStyle(.primary)
-      .help("转换为列表（无序、有序、任务列表）")
-      .accessibilityLabel("列表格式")
 
       divider
 
@@ -142,7 +94,10 @@ struct MarkdownFloatingBubbleToolbar: View {
       .menuIndicator(.hidden)
       .foregroundStyle(WorkbenchTheme.progress)
       .disabled(!selectionAIActionAvailability(.rewriteSelection).isEnabled)
-      .help(selectionAIActionAvailability(.rewriteSelection).unavailableReason ?? "润色与改写选区")
+      .help(
+        selectionAIActionAvailability(.rewriteSelection).unavailableReason
+          ?? String(localized: "润色与改写选区")
+      )
       .accessibilityLabel("AI 操作")
 
       Menu {
@@ -167,7 +122,7 @@ struct MarkdownFloatingBubbleToolbar: View {
       .accessibilityLabel("AI 翻译")
 
       iconButton(
-        "ellipsis", title: String(localized: "更多选区操作"), action: onShowSelectionTools
+        "ellipsis", title: "更多选区操作", action: onShowSelectionTools
       )
       .accessibilityIdentifier("markdown-selection-more-actions")
 
@@ -202,9 +157,11 @@ struct MarkdownFloatingBubbleToolbar: View {
       .frame(height: 14)
   }
 
-  private func iconButton(_ systemName: String, title: String, action: @escaping () -> Void)
-    -> some View
-  {
+  private func iconButton(
+    _ systemName: String,
+    title: LocalizedStringKey,
+    action: @escaping () -> Void
+  ) -> some View {
     Button(action: action) {
       Image(systemName: systemName)
         .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
@@ -215,5 +172,74 @@ struct MarkdownFloatingBubbleToolbar: View {
     .foregroundStyle(.primary)
     .help(title)
     .accessibilityLabel(title)
+  }
+}
+
+struct MarkdownSelectionBubblePresentationState: Equatable {
+  static let presentationDelay: Duration = .milliseconds(200)
+
+  private(set) var activeSelection: NSRange?
+  private(set) var isVisible = false
+  private(set) var selectionGeneration: UInt64 = 0
+
+  @discardableResult
+  mutating func selectionDidChange(to selection: NSRange) -> UInt64? {
+    guard selection.length > 0 else {
+      reset()
+      return nil
+    }
+    if let activeSelection, NSEqualRanges(activeSelection, selection) {
+      return selectionGeneration
+    }
+    selectionGeneration &+= 1
+    activeSelection = selection
+    isVisible = false
+    return selectionGeneration
+  }
+
+  mutating func reset() {
+    selectionGeneration &+= 1
+    activeSelection = nil
+    isVisible = false
+  }
+
+  @discardableResult
+  mutating func revealIfCurrentSelection(
+    _ selection: NSRange,
+    generation: UInt64? = nil
+  ) -> Bool {
+    guard
+      selection.length > 0,
+      generation == nil || generation == selectionGeneration,
+      let activeSelection,
+      NSEqualRanges(activeSelection, selection)
+    else {
+      return false
+    }
+    isVisible = true
+    return true
+  }
+
+  func shouldRender(for selection: NSRange) -> Bool {
+    guard
+      isVisible,
+      selection.length > 0,
+      let activeSelection
+    else {
+      return false
+    }
+    return NSEqualRanges(activeSelection, selection)
+  }
+}
+
+struct MarkdownSelectionBubbleTaskID: Equatable {
+  let draftID: UUID
+  let location: Int
+  let length: Int
+
+  init(draftID: UUID, selectedRange: NSRange) {
+    self.draftID = draftID
+    location = selectedRange.location
+    length = selectedRange.length
   }
 }

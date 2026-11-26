@@ -82,7 +82,7 @@ public enum RepositoryPublishingRuleValidation {
       !path.hasPrefix("/"),
       !path.hasPrefix("~"),
       !path.contains("\\"),
-      !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+      !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
       path.range(
         of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#,
         options: .regularExpression

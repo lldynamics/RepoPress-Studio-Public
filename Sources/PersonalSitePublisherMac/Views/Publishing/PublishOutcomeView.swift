@@ -72,6 +72,7 @@ struct PublishOutcomeView: View {
         Button(record?.articlePublishTrackingRequest == nil ? "完成" : "继续写作", action: dismissAction)
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
+          .keyboardShortcut(.cancelAction)
           .accessibilityIdentifier("publish-outcome-done")
       }
       .padding(WorkbenchSpacing.spacious)
@@ -117,14 +118,14 @@ struct PublishOutcomeView: View {
   private var color: Color {
     if let phase = trackingProgress?.phase {
       switch phase {
-      case .waitingForDeployment, .verifyingArticle: return .secondary
+      case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.secondaryText
       case .online: return WorkbenchTheme.success
       case .needsAttention: return WorkbenchTheme.warning
       }
     }
     switch outcome.status {
     case .success: return WorkbenchTheme.success
-    case .information, .inProgress: return .secondary
+    case .information, .inProgress: return WorkbenchTheme.secondaryText
     case .warning: return WorkbenchTheme.warning
     case .failure: return WorkbenchTheme.risk
     }
@@ -234,14 +235,11 @@ struct ArticlePublishProgressView: View {
           .accessibilityIdentifier("\(identifier)-message")
         if progress.phase == .needsAttention {
           Button("重新检查上线") {
-            isRechecking = true
-            Task { @MainActor in
-              await store.recheckArticlePublication(record)
-              isRechecking = false
-            }
+            recheckPublication(record)
           }
           .disabled(isRechecking || !store.canRecheckArticlePublication(record))
           .accessibilityIdentifier("\(identifier)-recheck")
+
         }
         if progress.phase == .online, let articleURL = verifiedArticleURL(for: record) {
           Button {
@@ -267,6 +265,14 @@ struct ArticlePublishProgressView: View {
     }
   }
 
+  private func recheckPublication(_ record: ReleaseRecord) {
+    isRechecking = true
+    Task { @MainActor in
+      await store.recheckArticlePublication(record)
+      isRechecking = false
+    }
+  }
+
   private func progressSymbol(for phase: ArticlePublishProgress.Phase) -> String {
     switch phase {
     case .waitingForDeployment: return "hourglass"
@@ -278,7 +284,7 @@ struct ArticlePublishProgressView: View {
 
   private func progressColor(for phase: ArticlePublishProgress.Phase) -> Color {
     switch phase {
-    case .waitingForDeployment, .verifyingArticle: return .secondary
+    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.secondaryText
     case .online: return WorkbenchTheme.success
     case .needsAttention: return WorkbenchTheme.warning
     }
@@ -295,6 +301,19 @@ struct ArticlePublishProgressView: View {
   }
 }
 
+struct PublishBlockersPresentation {
+  let title: String
+  let items: [PublishDrawerReadinessIssue]
+
+  init(issues: [PreflightIssue], draftID: UUID) {
+    let grouped = PublishReadinessIssueGrouping.coalesced(issues)
+    items = grouped.map {
+      PublishDrawerReadinessIssue.preflight($0, draftID: draftID, prefix: "blocker")
+    }
+    title = String(format: String(localized: "发布前需要处理 %d 个问题"), items.count)
+  }
+}
+
 /// Article checks that stop "发布这篇" before anything is written. Each issue
 /// jumps to where it can be fixed; nothing here publishes.
 struct PublishBlockersView: View {
@@ -303,17 +322,16 @@ struct PublishBlockersView: View {
   let dismissAction: () -> Void
 
   var body: some View {
+    let presentation = PublishBlockersPresentation(
+      issues: blockers.issues, draftID: blockers.draftID)
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 12) {
         Image(systemName: "xmark.octagon.fill")
           .font(.workbenchTitle2)
           .foregroundStyle(WorkbenchTheme.risk)
         VStack(alignment: .leading, spacing: 4) {
-          Text(
-            String(
-              format: String(localized: "发布前需要处理 %d 个问题"), blockers.issues.count)
-          )
-          .font(.workbenchHeadline)
+          Text(presentation.title)
+            .font(.workbenchHeadline)
           Text(blockers.title)
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
@@ -324,7 +342,7 @@ struct PublishBlockersView: View {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          ForEach(items) { item in
+          ForEach(presentation.items) { item in
             HStack(alignment: .top, spacing: 10) {
               VStack(alignment: .leading, spacing: 3) {
                 Text(item.title)
@@ -360,9 +378,4 @@ struct PublishBlockersView: View {
     .accessibilityIdentifier("publish-blockers")
   }
 
-  private var items: [PublishDrawerReadinessIssue] {
-    PublishReadinessIssueGrouping.coalesced(blockers.issues).map {
-      PublishDrawerReadinessIssue.preflight($0, draftID: blockers.draftID, prefix: "blocker")
-    }
-  }
 }

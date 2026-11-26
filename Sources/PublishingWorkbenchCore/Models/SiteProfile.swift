@@ -189,9 +189,9 @@ public struct SiteProfile: Codable, Hashable, Identifiable, Sendable {
 
   public static func defaultPublishingDefaults(for siteKind: SiteKind) -> SitePublishingDefaults {
     switch siteKind {
-    case .zola:
+    case .zola, .jinfang:
       return SitePublishingDefaults(
-        siteKind: .zola,
+        siteKind: siteKind,
         frontMatterStyle: .toml,
         contentRoot: "content",
         assetRoot: "static",

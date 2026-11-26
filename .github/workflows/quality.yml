@@ -22,10 +22,11 @@ jobs:
       SWIFT_TEST_WARNINGS_AS_ERRORS: "1"
       # Cold strict test discovery compiles the full package on hosted runners.
       SWIFT_TEST_LIST_TIMEOUT_SECONDS: "900"
-      QUALITY_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || '' }}
+      SWIFT_TEST_ENABLE_COVERAGE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+      QUALITY_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || 'HEAD^' }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Install public gate dependencies
@@ -46,4 +47,41 @@ jobs:
             --check swift-module-boundaries \
             --result-json .build/public-quality.json
       - name: Build strictly and run complete test inventory
-        run: python3 script/run_swift_test_process.py
+        run: |
+          ./script/check_release_gate.sh \
+            --check swift-tests \
+            --result-json .build/behavior-gate-result.json \
+            --summary-markdown .build/behavior-gate-summary.md
+      - name: Enforce PR Swift coverage from the completed test run
+        if: github.event_name == 'pull_request'
+        env:
+          SWIFT_COVERAGE_TEST_RESULT: .build/swift-test-shards/result.json
+          SWIFT_COVERAGE_REQUIRE_DIFF_BASE: "1"
+        run: |
+          ./script/check_release_gate.sh \
+            --check swift-coverage \
+            --result-json .build/pr-coverage-gate-result.json \
+            --summary-markdown .build/pr-coverage-gate-summary.md
+      - name: Publish public quality summary
+        if: always()
+        run: |
+          if [[ -f .build/behavior-gate-summary.md ]]; then
+            cat .build/behavior-gate-summary.md >>"$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f .build/pr-coverage-gate-summary.md ]]; then
+            cat .build/pr-coverage-gate-summary.md >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload public quality result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-quality-result
+          path: |
+            .build/public-quality.json
+            .build/behavior-gate-result.json
+            .build/behavior-gate-summary.md
+            .build/swift-test-shards/
+            .build/pr-coverage-gate-result.json
+            .build/pr-coverage-gate-summary.md
+            .build/swift-coverage-result.json
+            .build/*.diagnostics/

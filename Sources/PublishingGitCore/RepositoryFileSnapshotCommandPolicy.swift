@@ -6,6 +6,7 @@ public struct RepositoryFileSnapshotCommandInput: Hashable, Sendable {
   public var provider: RepositoryProvider
   public var upstreamName: String
   public var repositoryPath: String
+  fileprivate var commitSHA: String? = nil
   fileprivate var pathInterpretation: RepositoryFileSnapshotPathInterpretation
 
   public init(
@@ -31,6 +32,12 @@ public struct RepositoryFileSnapshotCommandInput: Hashable, Sendable {
     self.upstreamName = upstreamName
     self.repositoryPath = exactRepositoryPath
     self.pathInterpretation = .exact
+  }
+
+  /// Uses one previously resolved commit for every content/version read.
+  public init(provider: RepositoryProvider, commitSHA: String, exactRepositoryPath: String) {
+    self.init(provider: provider, upstreamName: "", exactRepositoryPath: exactRepositoryPath)
+    self.commitSHA = commitSHA
   }
 
   /// Creates an exact snapshot input from a structured Git change path.
@@ -81,11 +88,27 @@ public struct RepositoryFileSnapshotCommandPolicy: Sendable {
   public func plan(
     for input: RepositoryFileSnapshotCommandInput
   ) -> RepositoryFileSnapshotCommandPlan? {
-    guard let fullRef = GitRemoteTrackingReferencePolicy().fullReference(for: input.upstreamName),
-          let normalizedPath = normalizedRepositoryPath(
-            input.repositoryPath,
-            interpretation: input.pathInterpretation
-          ) else {
+    let fullRef: String
+    if let commitSHA = input.commitSHA {
+      guard [40, 64].contains(commitSHA.utf8.count),
+        commitSHA.utf8.allSatisfy({
+          (48...57).contains($0) || (65...70).contains($0)
+            || (97...102).contains($0)
+        })
+      else { return nil }
+      fullRef = commitSHA
+    } else {
+      guard
+        let reference = GitRemoteTrackingReferencePolicy().fullReference(for: input.upstreamName)
+      else { return nil }
+      fullRef = reference
+    }
+    guard
+      let normalizedPath = normalizedRepositoryPath(
+        input.repositoryPath,
+        interpretation: input.pathInterpretation
+      )
+    else {
       return nil
     }
 
@@ -151,9 +174,10 @@ public struct RepositoryFileSnapshotCommandPolicy: Sendable {
     let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
 
     guard !trimmed.isEmpty,
-          !trimmed.hasPrefix("/"),
-          !trimmed.contains("\\"),
-          !trimmed.contains("://") else {
+      !trimmed.hasPrefix("/"),
+      !trimmed.contains("\\"),
+      !trimmed.contains("://")
+    else {
       return nil
     }
 
@@ -162,13 +186,15 @@ public struct RepositoryFileSnapshotCommandPolicy: Sendable {
       return nil
     }
 
-    let normalized = components
+    let normalized =
+      components
       .filter { !$0.isEmpty && $0 != "." }
       .map(String.init)
       .joined(separator: "/")
 
     guard !normalized.isEmpty,
-          !normalized.hasPrefix(":") else {
+      !normalized.hasPrefix(":")
+    else {
       return nil
     }
 
@@ -200,8 +226,9 @@ public struct RepositoryFileSnapshotCommandPolicy: Sendable {
 
     let prefix = value[..<colonIndex]
     guard let first = prefix.unicodeScalars.first,
-          isASCIIAlphabetic(first),
-          prefix.unicodeScalars.dropFirst().allSatisfy(isASCIIReferenceSchemeCharacter) else {
+      isASCIIAlphabetic(first),
+      prefix.unicodeScalars.dropFirst().allSatisfy(isASCIIReferenceSchemeCharacter)
+    else {
       return false
     }
 
@@ -209,15 +236,11 @@ public struct RepositoryFileSnapshotCommandPolicy: Sendable {
   }
 
   private func isASCIIAlphabetic(_ scalar: Unicode.Scalar) -> Bool {
-    (scalar.value >= 0x41 && scalar.value <= 0x5A) ||
-      (scalar.value >= 0x61 && scalar.value <= 0x7A)
+    (scalar.value >= 0x41 && scalar.value <= 0x5A) || (scalar.value >= 0x61 && scalar.value <= 0x7A)
   }
 
   private func isASCIIReferenceSchemeCharacter(_ scalar: Unicode.Scalar) -> Bool {
-    isASCIIAlphabetic(scalar) ||
-      (scalar.value >= 0x30 && scalar.value <= 0x39) ||
-      scalar.value == 0x2B ||
-      scalar.value == 0x2D ||
-      scalar.value == 0x2E
+    isASCIIAlphabetic(scalar) || (scalar.value >= 0x30 && scalar.value <= 0x39)
+      || scalar.value == 0x2B || scalar.value == 0x2D || scalar.value == 0x2E
   }
 }

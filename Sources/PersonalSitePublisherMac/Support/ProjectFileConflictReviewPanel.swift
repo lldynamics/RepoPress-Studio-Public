@@ -208,7 +208,7 @@ private struct ProjectFileConflictReviewView: View {
       if let resolutionError {
         Label(resolutionError, systemImage: "exclamationmark.triangle")
           .font(.workbenchMetadata)
-          .foregroundStyle(.orange)
+          .foregroundStyle(WorkbenchTheme.warning)
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityIdentifier("project-file-conflict-resolution-error")
       }

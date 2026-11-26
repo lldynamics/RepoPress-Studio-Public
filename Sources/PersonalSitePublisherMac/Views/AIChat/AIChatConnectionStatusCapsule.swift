@@ -29,7 +29,7 @@ struct AIChatConnectionStatusCapsule: View {
       .background(statusColor.opacity(0.08), in: Capsule())
       .contentShape(Capsule())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
     .disabled(!isEnabled)
     .help(statusDetail)
     .accessibilityLabel(String(localized: "AI 连接与模型"))

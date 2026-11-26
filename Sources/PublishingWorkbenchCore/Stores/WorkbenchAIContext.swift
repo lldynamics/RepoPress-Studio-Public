@@ -14,6 +14,7 @@ protocol WorkbenchAIDocumentCapability: AnyObject {
   var selectedDraft: ArticleDraft? { get }
   var selectedDraftID: UUID? { get }
   var activeEditorSelection: ActiveEditorSelection? { get }
+  var rssReaderFileURL: URL? { get }
 
   func draft(for draftID: UUID) -> ArticleDraft?
   func profile(for draft: ArticleDraft) -> SiteProfile
@@ -51,6 +52,10 @@ protocol WorkbenchAIKnowledgeCapability: AnyObject {
   func imageWorkbenchReport(for draft: ArticleDraft) -> ImageWorkbenchReport
   func relatedArticleSuggestions(for draft: ArticleDraft, limit: Int) -> [SiteRelationSuggestion]
   func refreshSiteMaintenanceSnapshot(force: Bool) async
+}
+
+extension WorkbenchAIDocumentCapability {
+  var rssReaderFileURL: URL? { nil }
 }
 
 extension WorkbenchAIKnowledgeCapability {
@@ -101,11 +106,16 @@ protocol WorkbenchAIStateCapability: AnyObject {
   func focusDraft(_ id: UUID, section: WorkspaceSection?) -> Bool
   func selectSection(_ section: WorkspaceSection)
   func setInspectorPresented(_ isPresented: Bool)
+  var aiUsageLedgerFileURL: URL? { get }
   func executeAutomationPlan(
     _ plan: WorkbenchAutomationPlan,
     onlyStepID: UUID?,
     shouldCancel: @escaping () -> Bool
   ) async -> WorkbenchAutomationExecutionResult
+}
+
+extension WorkbenchAIStateCapability {
+  var aiUsageLedgerFileURL: URL? { nil }
 }
 
 /// The complete but intentionally scoped capability surface used by
@@ -138,6 +148,8 @@ final class WorkbenchAIContextAdapter: WorkbenchAIContext {
   var selectedDraft: ArticleDraft? { root.selectedDraft }
   var selectedDraftID: UUID? { root.selectedDraftID }
   var activeEditorSelection: ActiveEditorSelection? { root.activeEditorSelection }
+  var rssReaderFileURL: URL? { root.rssReaderFileURL }
+  var aiUsageLedgerFileURL: URL? { root.aiUsageLedgerFileURL }
   func draft(for draftID: UUID) -> ArticleDraft? { root.draft(for: draftID) }
   func profile(for draft: ArticleDraft) -> SiteProfile { root.profile(for: draft) }
   func draftOperationBaseline(for draftID: UUID) -> DraftOperationBaseline? {

@@ -100,6 +100,8 @@ public enum RepositoryPublishPreflightFailure: String, Codable, Hashable, Sendab
   case toolUnavailable
   case dependencyUnavailable
   case unsafeRepositoryLink
+  case buildAuthorizationRequired
+  case buildInputsUnavailable
 }
 
 public enum RepositoryPublishPreflightOutcome: Hashable, Sendable {
@@ -114,15 +116,18 @@ public struct RepositoryPublishPreflightResult: Hashable, Sendable {
   public let outcome: RepositoryPublishPreflightOutcome
   public let message: String
   public let diagnostics: [String]
+  public let authorizationRequest: RepositoryPublishBuildAuthorizationRequest?
 
   public init(
     outcome: RepositoryPublishPreflightOutcome,
     message: String,
-    diagnostics: [String] = []
+    diagnostics: [String] = [],
+    authorizationRequest: RepositoryPublishBuildAuthorizationRequest? = nil
   ) {
     self.outcome = outcome
     self.message = message
     self.diagnostics = diagnostics
+    self.authorizationRequest = authorizationRequest
   }
 
   public var blocksPublication: Bool {

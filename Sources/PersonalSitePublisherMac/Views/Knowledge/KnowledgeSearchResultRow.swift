@@ -103,10 +103,12 @@ struct KnowledgeHighlightedText: View {
       if cursor < match.lowerBound {
         output = output + Text(verbatim: String(source[cursor..<match.lowerBound]))
       }
-      output = output + Text(verbatim: String(source[match]))
+      output =
+        output
+        + Text(verbatim: String(source[match]))
         .bold()
-        .foregroundColor(accentColor)
-        .underline(true, color: .yellow)
+        .foregroundStyle(accentColor)
+        .underline(true, color: WorkbenchTheme.star)
       cursor = match.upperBound
     }
     if cursor < source.endIndex {
@@ -131,9 +133,9 @@ extension KnowledgeRetrievalSignal {
 
   var foregroundStyle: Color {
     switch self {
-    case .title: .blue
-    case .fullText: .green
-    case .semantic: .purple
+    case .title: WorkbenchTheme.info
+    case .fullText: WorkbenchTheme.success
+    case .semantic: WorkbenchTheme.inventoryForeground
     }
   }
 

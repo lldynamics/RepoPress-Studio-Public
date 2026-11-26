@@ -1,3 +1,4 @@
+import PublishingDomainContracts
 import XCTest
 @testable import PersonalSitePublisherMac
 
@@ -5,12 +6,10 @@ final class DefaultRuleExpansionStateTests: XCTestCase {
   func testOptionalRuleSectionsStartCollapsed() {
     let state = DefaultRuleExpansionState()
 
-    XCTAssertFalse(state.advancedFrontMatter)
-    XCTAssertFalse(state.frontMatterPreview)
     XCTAssertFalse(state.pathRules)
   }
 
-  func testStructuredPathDestinationRevealsOnlyPathRules() {
+  func testStructuredPathDestinationRevealsPathRules() {
     var state = DefaultRuleExpansionState()
 
     state.revealPathRules(
@@ -19,8 +18,6 @@ final class DefaultRuleExpansionStateTests: XCTestCase {
     )
 
     XCTAssertTrue(state.pathRules)
-    XCTAssertFalse(state.advancedFrontMatter)
-    XCTAssertFalse(state.frontMatterPreview)
   }
 
   func testLegacyHealthDestinationStillRevealsPathRules() {
@@ -42,8 +39,17 @@ final class DefaultRuleExpansionStateTests: XCTestCase {
       legacyHealthDestination: nil
     )
 
-    XCTAssertFalse(state.advancedFrontMatter)
-    XCTAssertFalse(state.frontMatterPreview)
     XCTAssertFalse(state.pathRules)
+  }
+
+  @MainActor
+  func testMultilingualDirectoryHintAppearsOnlyForHugoAndZola() {
+    for siteKind in SiteKind.allCases {
+      XCTAssertEqual(
+        DefaultRulePathSection.showsTranslationLanguageDirectoryHint(for: siteKind),
+        siteKind == .hugo || siteKind == .zola,
+        "Unexpected multilingual directory hint visibility for \(siteKind)"
+      )
+    }
   }
 }

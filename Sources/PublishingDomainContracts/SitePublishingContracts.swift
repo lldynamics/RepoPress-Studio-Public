@@ -3,6 +3,7 @@ import Foundation
 /// The static-site generator used by a publishing profile.
 public enum SiteKind: String, Codable, CaseIterable, Identifiable, Sendable {
   case zola
+  case jinfang
   case astro
   case hugo
   case vitePress

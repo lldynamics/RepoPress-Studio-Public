@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import PublishingCoreSupport
 import zlib
@@ -22,14 +21,12 @@ package enum RSSNetworkURLPolicy {
   static func validatedURL(
     _ url: URL,
     allowsPrivateNetworkAccess: Bool = false,
-    resolver: Resolver = defaultResolver,
-    proxySyntheticNetworkIsActive: Bool? = nil
+    resolver: Resolver = defaultResolver
   ) throws -> URL {
     try validatedEndpoint(
       url,
       allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
-      resolver: resolver,
-      proxySyntheticNetworkIsActive: proxySyntheticNetworkIsActive
+      resolver: resolver
     ).url
   }
 
@@ -39,8 +36,7 @@ package enum RSSNetworkURLPolicy {
   static func validatedEndpoint(
     _ url: URL,
     allowsPrivateNetworkAccess: Bool = false,
-    resolver: Resolver = defaultResolver,
-    proxySyntheticNetworkIsActive: Bool? = nil
+    resolver: Resolver = defaultResolver
   ) throws -> ValidatedEndpoint {
     let candidate = try syntacticallyValidatedURL(
       url,
@@ -62,26 +58,9 @@ package enum RSSNetworkURLPolicy {
     guard !addresses.isEmpty else {
       throw RSSReaderError.network(CoreL10n.text("无法安全解析订阅地址。"))
     }
-    // Packet-tunnel proxies such as Shadowrocket commonly synthesize
-    // 198.18.0.0/15 DNS answers for otherwise public hostnames. Permit that
-    // mapping only when it came from resolving a hostname. A URL whose host
-    // is itself an IP literal still has to pass the ordinary public-address
-    // check, so this does not turn benchmark/private literals into an SSRF
-    // escape hatch.
-    let containsProxySyntheticAddress = addresses.contains(
-      where: \.isProxySyntheticBenchmarkAddress
-    )
-    let permitsProxySyntheticAddress =
-      literalAddress == nil
-      && containsProxySyntheticAddress
-      && (proxySyntheticNetworkIsActive ?? hasActiveProxySyntheticNetwork())
-    guard
-      allowsPrivateNetworkAccess
-        || addresses.allSatisfy({ address in
-          address.isPubliclyRoutable
-            || (permitsProxySyntheticAddress && address.isProxySyntheticBenchmarkAddress)
-        })
-    else {
+    // A tunnel's presence cannot authenticate a synthetic DNS mapping. Apply
+    // the same public-address rule to every answer before selecting any of them.
+    guard allowsPrivateNetworkAccess || addresses.allSatisfy(\.isPubliclyRoutable) else {
       throw RSSReaderError.privateNetworkAccessDenied
     }
     return ValidatedEndpoint(
@@ -151,74 +130,6 @@ package enum RSSNetworkURLPolicy {
       || host.hasSuffix(".internal")
       || host == "home.arpa"
       || host.hasSuffix(".home.arpa")
-  }
-
-  private static func hasActiveProxySyntheticNetwork() -> Bool {
-    var firstAddress: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&firstAddress) == 0, let firstAddress else { return false }
-    defer { freeifaddrs(firstAddress) }
-
-    let requiredFlags = UInt32(IFF_UP | IFF_RUNNING | IFF_POINTOPOINT)
-    var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddress
-    while let current = cursor {
-      cursor = current.pointee.ifa_next
-      let interface = current.pointee
-      guard interface.ifa_flags & requiredFlags == requiredFlags,
-        let namePointer = interface.ifa_name,
-        String(cString: namePointer).hasPrefix("utun"),
-        let socketAddress = interface.ifa_addr,
-        socketAddress.pointee.sa_family == sa_family_t(AF_INET)
-      else {
-        continue
-      }
-
-      var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-      guard
-        getnameinfo(
-          socketAddress,
-          socklen_t(socketAddress.pointee.sa_len),
-          &buffer,
-          socklen_t(buffer.count),
-          nil,
-          0,
-          NI_NUMERICHOST
-        ) == 0,
-        let address = KnowledgeResolvedAddress(
-          presentation: String(
-            decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) },
-            as: UTF8.self
-          )
-        ),
-        address.isProxySyntheticBenchmarkAddress
-      else {
-        continue
-      }
-      return true
-    }
-    return false
-  }
-}
-
-extension KnowledgeResolvedAddress {
-  /// RFC 2544 benchmarking addresses are used as synthetic DNS answers by
-  /// common macOS packet-tunnel proxies. This includes the IPv4-mapped IPv6
-  /// representation returned by some resolvers.
-  fileprivate var isProxySyntheticBenchmarkAddress: Bool {
-    switch self {
-    case .ipv4(let bytes):
-      return bytes.count == 4
-        && bytes[0] == 198
-        && (18...19).contains(bytes[1])
-    case .ipv6(let bytes):
-      guard bytes.count == 16,
-        bytes.prefix(10).allSatisfy({ $0 == 0 }),
-        bytes[10] == 0xff,
-        bytes[11] == 0xff
-      else {
-        return false
-      }
-      return bytes[12] == 198 && (18...19).contains(bytes[13])
-    }
   }
 }
 
@@ -346,7 +257,22 @@ enum RSSHTTPContentDecoder {
 /// It deliberately forwards only the safe request-header allowlist owned by
 /// `KnowledgePinnedHTTPSClient`; cookies, credentials and Referer never cross
 /// the RSS network boundary.
+package struct RSSNetworkHTTPResponseMetadata: Sendable {
+  package let data: Data
+  package let response: HTTPURLResponse
+  package let permanentRedirectURL: URL?
+}
+
 package enum RSSNetworkHTTPClient {
+  package typealias Transport =
+    @Sendable (URLRequest, [KnowledgeResolvedAddress], Int) async throws ->
+    KnowledgePinnedHTTPResponse
+
+  package static let defaultTransport: Transport = { request, addresses, maximumByteCount in
+    try await KnowledgePinnedHTTPSClient.fetch(
+      request: request, addresses: addresses, maximumByteCount: maximumByteCount)
+  }
+
   static let maximumRedirectCount = 5
 
   package static func data(
@@ -354,8 +280,28 @@ package enum RSSNetworkHTTPClient {
     maximumByteCount: Int,
     allowsPrivateNetworkAccess: Bool,
     resolver: @escaping RSSNetworkURLPolicy.Resolver = RSSNetworkURLPolicy.defaultResolver,
+    transport: Transport = defaultTransport,
     additionalURLValidation: (@Sendable (URL) throws -> Void)? = nil
   ) async throws -> (Data, HTTPURLResponse) {
+    let result = try await dataWithMetadata(
+      for: originalRequest,
+      maximumByteCount: maximumByteCount,
+      allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+      resolver: resolver,
+      transport: transport,
+      additionalURLValidation: additionalURLValidation
+    )
+    return (result.data, result.response)
+  }
+
+  package static func dataWithMetadata(
+    for originalRequest: URLRequest,
+    maximumByteCount: Int,
+    allowsPrivateNetworkAccess: Bool,
+    resolver: @escaping RSSNetworkURLPolicy.Resolver = RSSNetworkURLPolicy.defaultResolver,
+    transport: Transport = defaultTransport,
+    additionalURLValidation: (@Sendable (URL) throws -> Void)? = nil
+  ) async throws -> RSSNetworkHTTPResponseMetadata {
     guard maximumByteCount > 0,
       let originalURL = originalRequest.url,
       (originalRequest.httpMethod?.uppercased() ?? "GET") == "GET",
@@ -367,6 +313,8 @@ package enum RSSNetworkHTTPClient {
 
     var request = originalRequest
     var currentURL = originalURL
+    var trackingPermanentRedirectChain = true
+    var permanentRedirectURL: URL?
     for redirectCount in 0...Self.maximumRedirectCount {
       try Task.checkCancellation()
       // Optional caller scope applies BEFORE connecting, including redirects.
@@ -380,11 +328,7 @@ package enum RSSNetworkHTTPClient {
       request.url = endpoint.url
       let received: KnowledgePinnedHTTPResponse
       do {
-        received = try await KnowledgePinnedHTTPSClient.fetch(
-          request: request,
-          addresses: endpoint.addresses,
-          maximumByteCount: maximumByteCount
-        )
+        received = try await transport(request, endpoint.addresses, maximumByteCount)
       } catch KnowledgeWebDownloadError.byteLimitExceeded {
         throw HTTPResponseLimitError.responseTooLarge(maximumByteCount: maximumByteCount)
       }
@@ -409,7 +353,11 @@ package enum RSSNetworkHTTPClient {
         else {
           throw RSSReaderError.invalidHTTPResponse
         }
-        return (decodedData, response)
+        return RSSNetworkHTTPResponseMetadata(
+          data: decodedData,
+          response: response,
+          permanentRedirectURL: permanentRedirectURL
+        )
       }
       guard redirectCount < Self.maximumRedirectCount,
         let location = received.header("location"),
@@ -418,6 +366,14 @@ package enum RSSNetworkHTTPClient {
         throw RSSReaderError.network(CoreL10n.text("网页重定向地址无法安全验证。"))
       }
 
+      if trackingPermanentRedirectChain
+        && (received.statusCode == 301 || received.statusCode == 308)
+      {
+        permanentRedirectURL = destination
+      } else {
+        trackingPermanentRedirectChain = false
+        permanentRedirectURL = nil
+      }
       currentURL = destination
       request = originalRequest
       request.url = destination

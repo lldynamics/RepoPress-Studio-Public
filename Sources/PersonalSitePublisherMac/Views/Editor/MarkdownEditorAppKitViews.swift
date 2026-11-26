@@ -3,11 +3,22 @@ import OSLog
 import PublishingCoreSupport
 import PublishingKnowledgeCore
 import PublishingMarkdownCore
+import SwiftUI
 
 final class MarkdownEditorScrollView: NSScrollView {
   /// Paint-only geometry is cached in view coordinates; inset changes must recompute it.
   var onTextContainerInsetChange: (() -> Void)?
   private var textContainerInsetNotificationScheduled = false
+  var onColumnGeometryChange: ((MarkdownEditorColumnGeometry) -> Void)? {
+    didSet {
+      // A representable may now belong to a different document even when its
+      // dimensions have not changed. Publish through its current callback.
+      if let currentColumnGeometry { publishColumnGeometry(currentColumnGeometry, force: true) }
+    }
+  }
+  private var currentColumnGeometry: MarkdownEditorColumnGeometry?
+  private var deliveredColumnGeometry: MarkdownEditorColumnGeometry?
+  private var columnGeometryNotificationScheduled = false
 
   var foldedFrontMatterBodyOffset = 0 {
     didSet {
@@ -257,6 +268,24 @@ final class MarkdownEditorScrollView: NSScrollView {
     }
   }
 
+  private func publishColumnGeometry(
+    _ geometry: MarkdownEditorColumnGeometry, force: Bool = false
+  ) {
+    currentColumnGeometry = geometry
+    guard onColumnGeometryChange != nil,
+      force || deliveredColumnGeometry != geometry,
+      !columnGeometryNotificationScheduled
+    else { return }
+    columnGeometryNotificationScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.columnGeometryNotificationScheduled = false
+      guard let geometry = self.currentColumnGeometry else { return }
+      self.deliveredColumnGeometry = geometry
+      self.onColumnGeometryChange?(geometry)
+    }
+  }
+
   func cancelPendingSelectionReveal() {
     selectionToKeepVisible = nil
     selectionRevealUsesCachedLayout = false
@@ -283,8 +312,12 @@ final class MarkdownEditorScrollView: NSScrollView {
     {
       cancelPendingSelectionReveal()
     }
-    let nextBodyWidth = min(preferredBodyWidth, max(contentSize.width - 32, 1))
-    let defersWidthChangeForLiveResize = liveResizeSession != nil
+    let nextBodyWidth = MarkdownEditorColumnGeometry.containerWidth(
+      viewportWidth: contentSize.width, preferredBodyWidth: preferredBodyWidth)
+    // Keep the current TextKit container while an input method owns marked
+    // text. The ordinary text-commit invalidation applies the final width.
+    let defersWidthChangeForLiveResize =
+      liveResizeSession != nil || textViewForSelection?.hasMarkedText() == true
     let normalViewportAnchor =
       !defersWidthChangeForLiveResize
         && !isApplyingDeferredFrameReflow
@@ -311,9 +344,9 @@ final class MarkdownEditorScrollView: NSScrollView {
       && (cachedTextHeight == nil || viewportSizeChanged || selectionRevealUsesCachedLayout)
     let contentHeight = contentSize.height
     let contentWidth = max(contentSize.width, 1)
-    let availableBodyWidth = max(contentWidth - 32, 1)
-    let bodyWidth = min(preferredBodyWidth, availableBodyWidth)
-    let horizontalInset: CGFloat = 16
+    let bodyWidth = MarkdownEditorColumnGeometry.containerWidth(
+      viewportWidth: contentWidth, preferredBodyWidth: preferredBodyWidth)
+    let horizontalInset = MarkdownEditorColumnGeometry.horizontalInset
     let layoutWidth = bodyWidth
     let widthChanged = abs(cachedLayoutWidth - layoutWidth) > 0.5
     if let deferredFrameReflow,
@@ -378,6 +411,16 @@ final class MarkdownEditorScrollView: NSScrollView {
       textView.textContainerInset = textContainerInset
       scheduleTextContainerInsetNotification()
     }
+    let fragmentPadding =
+      textView.textContainer?.lineFragmentPadding
+      ?? MarkdownEditorColumnGeometry.lineFragmentPadding
+    publishColumnGeometry(
+      MarkdownEditorColumnGeometry(
+        paneWidth: bounds.width,
+        leading: contentView.frame.minX + centeredInset + fragmentPadding,
+        width: max(containerWidth - fragmentPadding * 2, 1)
+      )
+    )
     // Resolving the visible text after reflow refreshes TextKit's lazy height
     // estimate before the document frame can clamp the viewport back to zero.
     let restoredOrigin =
@@ -505,6 +548,11 @@ final class MarkdownEditorScrollView: NSScrollView {
   /// timing delay. Production calls it from the coalesced main-queue work item.
   func completeDeferredFrameReflow() {
     guard let deferredFrameReflow else { return }
+    if (documentView as? NSTextView)?.hasMarkedText() == true {
+      cancelDeferredFrameReflow()
+      needsLayout = true
+      return
+    }
     deferredFrameReflowWorkItem?.cancel()
     deferredFrameReflowWorkItem = nil
     self.deferredFrameReflow = nil
@@ -982,6 +1030,8 @@ final class DroppableMarkdownTextView: NSTextView {
   }
 
   var fileDropTargetChangedHandler: ((Bool) -> Void)?
+  var inlineImageToolsProvider: ((NSRange) -> AnyView?)?
+  var inlineImagePopover: NSPopover?
   var fileDropHandler: (([URL], NSRange) -> Void)?
   var knowledgeMarkdownDropHandler: ((String, NSRange, KnowledgeCitation?) -> Void)?
   var smartPasteHandler: ((NSTextView, any MarkdownPasteboardSource) -> Bool)?
@@ -1026,6 +1076,13 @@ final class DroppableMarkdownTextView: NSTextView {
     [MarkdownTaskCheckboxAccessibilityElement] = []
   var markdownBlockMarkerFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
   var markdownBlockMarkerTaskToggleHandler: ((NSRange, Bool) -> Void)?
+  var markdownFoldedSectionDrawings: [MarkdownFoldedSectionDrawing] = [] {
+    didSet {
+      guard oldValue != markdownFoldedSectionDrawings else { return }
+      needsDisplay = true
+    }
+  }
+  var markdownFoldedSectionUnfoldHandler: ((Int) -> Void)?
   /// Paint-only image and formula cards keyed by their source location.
   /// Updating this value invalidates only changed frames and keeps the
   /// NSTextView hierarchy constant while scrolling or editing.
@@ -1184,89 +1241,12 @@ final class DroppableMarkdownTextView: NSTextView {
       NSBezierPath(roundedRect: decorationRect, xRadius: 4, yRadius: 4).fill()
     }
     drawMarkdownBlockMarkers(in: dirtyRect)
+    drawMarkdownFoldedSectionPills(in: dirtyRect)
   }
 
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
     drawMarkdownInlineAttachments(in: dirtyRect)
-  }
-
-  private func drawMarkdownInlineAttachments(in dirtyRect: NSRect) {
-    for drawing in markdownInlineAttachmentDrawings.values
-    where drawing.frame.intersects(dirtyRect) {
-      NSGraphicsContext.saveGraphicsState()
-      let displayMode: MarkdownFormulaDisplayMode? = {
-        guard case .formula(_, let mode, _) = drawing.content else { return nil }
-        return mode
-      }()
-      let cornerRadius = MarkdownInlineAttachmentPresentationStyle.cornerRadius(for: displayMode)
-      let cardPath = NSBezierPath(
-        roundedRect: drawing.frame,
-        xRadius: cornerRadius,
-        yRadius: cornerRadius
-      )
-      MarkdownInlineAttachmentPresentationStyle.backgroundColor.setFill()
-      cardPath.fill()
-
-      switch drawing.content {
-      case .image:
-        let inset = MarkdownInlineAttachmentPresentationStyle.imageInset
-        let contentRect = drawing.frame.insetBy(dx: inset, dy: inset)
-        if let image = drawing.image, image.size.width > 0, image.size.height > 0 {
-          let scale = min(
-            contentRect.width / image.size.width,
-            contentRect.height / image.size.height
-          )
-          let size = NSSize(
-            width: image.size.width * scale,
-            height: image.size.height * scale
-          )
-          let imageRect = NSRect(
-            x: contentRect.midX - size.width / 2,
-            y: contentRect.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-          )
-          image.draw(
-            in: imageRect,
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
-          )
-        } else if let placeholder = NSImage(
-          systemSymbolName: "photo",
-          accessibilityDescription: nil
-        )?.withSymbolConfiguration(
-          NSImage.SymbolConfiguration(pointSize: 28, weight: .regular)
-        ) {
-          let placeholderRect = NSRect(
-            x: contentRect.midX - placeholder.size.width / 2,
-            y: contentRect.midY - placeholder.size.height / 2,
-            width: placeholder.size.width,
-            height: placeholder.size.height
-          )
-          placeholder.draw(in: placeholderRect)
-        }
-      case .formula(let source, _, let fontSize):
-        let contentRect = drawing.frame.insetBy(
-          dx: MarkdownInlineAttachmentPresentationStyle.formulaHorizontalInset,
-          dy: MarkdownInlineAttachmentPresentationStyle.formulaVerticalInset
-        )
-        MarkdownInlineFormulaPresentation.attributedString(
-          for: source,
-          fontSize: fontSize
-        ).draw(
-          with: contentRect,
-          options: [
-            .usesLineFragmentOrigin,
-            .usesFontLeading,
-          ]
-        )
-      }
-      NSGraphicsContext.restoreGraphicsState()
-    }
   }
 
   override func becomeFirstResponder() -> Bool {
@@ -1325,7 +1305,9 @@ final class DroppableMarkdownTextView: NSTextView {
 
   override func mouseDown(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
-    if handleMarkdownBlockMarkerClick(at: point) { return }
+    if showInlineImageTools(at: point) { return }
+    if handleMarkdownFoldedSectionClick(at: point) { return }
+    if revealLiveBlockSource(at: point) || handleMarkdownBlockMarkerClick(at: point) { return }
     super.mouseDown(with: event)
     if window?.firstResponder !== self {
       window?.makeFirstResponder(self)
@@ -1337,17 +1319,17 @@ final class DroppableMarkdownTextView: NSTextView {
     let shortcutModifiers = event.modifierFlags.intersection([
       .command, .control, .option, .shift,
     ])
-    if let slashCommandKey = MarkdownSlashCommandKey.from(
-      keyCode: event.keyCode,
-      modifiers: event.modifierFlags
-    ), slashCommandKeyHandler?(slashCommandKey) == true {
+    if !hasMarkedText(),
+      let slashCommandKey = MarkdownSlashCommandKey.from(
+        keyCode: event.keyCode,
+        modifiers: event.modifierFlags
+      ), slashCommandKeyHandler?(slashCommandKey) == true
+    {
       return
     }
 
-    // Keep modified arrow navigation and Shift-Command-K in AppKit. They are
-    // native text navigation and the workspace command palette shortcut;
-    // intercepting them here breaks paragraph movement/selection and causes
-    // destructive edits in draft windows.
+    // Keep modified arrow navigation and Shift-Command-K in AppKit so native
+    // paragraph movement/selection and the command palette shortcut work.
     if event.keyCode == 44 || event.characters == "/" {  // '/' key
       if modifiers == .command {
         if markdownLineEditingHandler?(self, .toggleComment) == true { return }
@@ -1396,6 +1378,7 @@ final class DroppableMarkdownTextView: NSTextView {
   }
 
   override func menu(for event: NSEvent) -> NSMenu? {
+    if let imageMenu = inlineImageContextMenu(for: event) { return imageMenu }
     guard let context = markdownTableContextProvider?(self) else {
       return super.menu(for: event)
     }
@@ -1405,136 +1388,14 @@ final class DroppableMarkdownTextView: NSTextView {
       menu.addItem(.separator())
     }
 
-    let tableMenu = NSMenu(title: String(localized: "Markdown 表格"))
-    tableMenu.autoenablesItems = false
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "格式化表格"),
-        action: #selector(formatMarkdownTable(_:))
-      ))
-    tableMenu.addItem(.separator())
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "在上方插入行"),
-        action: #selector(insertMarkdownTableRowAbove(_:))
-      ))
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "在下方插入行"),
-        action: #selector(insertMarkdownTableRowBelow(_:))
-      ))
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "删除当前行"),
-        action: #selector(deleteMarkdownTableRow(_:)),
-        isEnabled: context.canDeleteRow
-      ))
-    tableMenu.addItem(.separator())
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "在左侧插入列"),
-        action: #selector(insertMarkdownTableColumnBefore(_:))
-      ))
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "在右侧插入列"),
-        action: #selector(insertMarkdownTableColumnAfter(_:))
-      ))
-    tableMenu.addItem(
-      tableMenuItem(
-        title: String(localized: "删除当前列"),
-        action: #selector(deleteMarkdownTableColumn(_:)),
-        isEnabled: context.canDeleteColumn
-      ))
-
     let tableMenuItem = NSMenuItem(
       title: String(localized: "Markdown 表格"),
       action: nil,
       keyEquivalent: ""
     )
-    tableMenuItem.submenu = tableMenu
+    tableMenuItem.submenu = buildMarkdownTableSubmenu(context: context)
     menu.addItem(tableMenuItem)
     return menu
-  }
-
-  private func tableMenuItem(
-    title: String,
-    action: Selector,
-    isEnabled: Bool = true
-  ) -> NSMenuItem {
-    let item = NSMenuItem(
-      title: title,
-      action: action,
-      keyEquivalent: ""
-    )
-    item.target = self
-    item.isEnabled = isEnabled
-    return item
-  }
-
-  @objc(formatMarkdownTable:)
-  private func formatMarkdownTable(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .format)
-  }
-
-  @objc(insertMarkdownTableRowAbove:)
-  private func insertMarkdownTableRowAbove(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .insertRowAbove)
-  }
-
-  @objc(insertMarkdownTableRowBelow:)
-  private func insertMarkdownTableRowBelow(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .insertRowBelow)
-  }
-
-  @objc(deleteMarkdownTableRow:)
-  private func deleteMarkdownTableRow(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .deleteRow)
-  }
-
-  @objc(insertMarkdownTableColumnBefore:)
-  private func insertMarkdownTableColumnBefore(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .insertColumnBefore)
-  }
-
-  @objc(insertMarkdownTableColumnAfter:)
-  private func insertMarkdownTableColumnAfter(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .insertColumnAfter)
-  }
-
-  @objc(deleteMarkdownTableColumn:)
-  private func deleteMarkdownTableColumn(_ sender: Any?) {
-    _ = markdownTableEditingHandler?(self, .deleteColumn)
-  }
-
-  @objc(applyMarkdownBold:)
-  private func applyMarkdownBold(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .bold)
-  }
-
-  @objc(applyMarkdownItalic:)
-  private func applyMarkdownItalic(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .italic)
-  }
-
-  @objc(applyMarkdownLink:)
-  private func applyMarkdownLink(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .link)
-  }
-
-  @objc(applyMarkdownHeading1:)
-  private func applyMarkdownHeading1(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .heading(level: 1))
-  }
-
-  @objc(applyMarkdownHeading2:)
-  private func applyMarkdownHeading2(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .heading(level: 2))
-  }
-
-  @objc(applyMarkdownHeading3:)
-  private func applyMarkdownHeading3(_ sender: Any?) {
-    _ = markdownFormattingHandler?(self, .heading(level: 3))
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -1550,13 +1411,13 @@ final class DroppableMarkdownTextView: NSTextView {
   }
 
   override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-    !imageFileURLs(from: sender.draggingPasteboard).isEmpty
-      || knowledgeMarkdown(from: sender.draggingPasteboard) != nil
+    !fileDropImageURLsProvider(sender.draggingPasteboard).isEmpty
+      || knowledgeMarkdownProvider(sender.draggingPasteboard) != nil
   }
 
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
     defer { setFileDropTargeted(false) }
-    let urls = imageFileURLs(from: sender.draggingPasteboard)
+    let urls = fileDropImageURLsProvider(sender.draggingPasteboard)
     if !urls.isEmpty {
       let dropRange = insertionRange(for: sender)
       setSelectedRange(dropRange)
@@ -1564,7 +1425,7 @@ final class DroppableMarkdownTextView: NSTextView {
       return true
     }
 
-    guard let markdown = knowledgeMarkdown(from: sender.draggingPasteboard) else {
+    guard let markdown = knowledgeMarkdownProvider(sender.draggingPasteboard) else {
       return false
     }
     let dropRange = insertionRange(for: sender)
@@ -1589,8 +1450,8 @@ final class DroppableMarkdownTextView: NSTextView {
   }
 
   private func updateFileDropTarget(using sender: NSDraggingInfo) -> NSDragOperation {
-    let acceptsImages = !imageFileURLs(from: sender.draggingPasteboard).isEmpty
-    let acceptsKnowledgeMarkdown = knowledgeMarkdown(from: sender.draggingPasteboard) != nil
+    let acceptsImages = !fileDropImageURLsProvider(sender.draggingPasteboard).isEmpty
+    let acceptsKnowledgeMarkdown = knowledgeMarkdownProvider(sender.draggingPasteboard) != nil
     let acceptsDrop = acceptsImages || acceptsKnowledgeMarkdown
     setFileDropTargeted(acceptsDrop)
     return acceptsDrop ? .copy : []
@@ -1602,11 +1463,4 @@ final class DroppableMarkdownTextView: NSTextView {
     fileDropTargetChangedHandler?(isTargeted)
   }
 
-  private func imageFileURLs(from pasteboard: NSPasteboard) -> [URL] {
-    fileDropImageURLsProvider(pasteboard)
-  }
-
-  private func knowledgeMarkdown(from pasteboard: NSPasteboard) -> String? {
-    knowledgeMarkdownProvider(pasteboard)
-  }
 }

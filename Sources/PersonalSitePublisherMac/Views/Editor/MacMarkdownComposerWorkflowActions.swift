@@ -43,7 +43,12 @@ extension MacMarkdownComposerView {
       onFormatChineseTypography: formatChineseTypography,
       onCopyForWeChatAndZhihu: copyForWeChatAndZhihu,
       onShowImageInfo: activeInsertedImageMetadataBinding == nil
-        ? nil : { showWritingContextPanel(.imageInfo) }
+        ? nil : { showWritingContextPanel(.imageInfo) },
+      onToggleLiveEditing: toggleLiveEditing,
+      onShowLiveEditingHistory: showLiveEditingHistory,
+      isSplitPreviewPresented: isSplitPreviewPresented,
+      isActiveEditorPane: isActiveEditorPane,
+      onToggleSplitPreview: toggleSplitPreview
     )
   }
 
@@ -78,7 +83,7 @@ extension MacMarkdownComposerView {
     markdownCursorContextSnapshot = snapshot
     markdownCursorCompletionSnapshot = nil
 
-    let completionService = MarkdownCursorCompletionService()
+    let completionService = editorSessionState.markdownCursorCompletionService
     guard
       completionService.shouldBuildCompletion(
         in: editorBody,
@@ -88,34 +93,72 @@ extension MacMarkdownComposerView {
       return
     }
 
-    let profile = activeProfile
-    let articles = editorState.drafts.compactMap { candidate -> MarkdownCompletionArticle? in
-      guard candidate.id != draft.id,
-        !candidate.isGeneralDraft,
-        candidate.belongs(toSiteProfileID: draft.siteProfileID)
-      else {
-        return nil
-      }
-      let title = candidate.title.trimmedForPublishing
-      let slug = candidate.slug.trimmedForPublishing
-      guard !title.isEmpty || !slug.isEmpty else { return nil }
-      return MarkdownCompletionArticle(
-        id: candidate.id,
-        title: title.nilIfEmpty ?? slug,
-        slug: slug,
-        destination: MarkdownInternalLinkService.destination(
-          for: candidate,
-          profile: profile
-        )
-      )
-    }
+    let source = editorBody as NSString
+    let lineRange = source.lineRange(for: selectedRange)
+    let linePrefix = source.substring(
+      with: NSRange(
+        location: lineRange.location, length: selectedRange.location - lineRange.location))
+    let articles =
+      linePrefix.contains("[[")
+      ? editorSessionState.markdownCompletionArticleCatalog.articles(
+        among: editorState.drafts, currentDraft: draft, profile: activeProfile)
+      : []
+    let assets =
+      linePrefix.contains("](")
+      ? buildCompletionAssets()
+      : []
     markdownCursorCompletionSnapshot = completionService.completion(
       in: editorBody,
       selectedRange: selectedRange,
       context: snapshot,
       articles: articles,
-      snippets: markdownSSGSnippets
+      snippets: markdownSSGSnippets,
+      knowledgeLookup: completionKnowledgeMatches,
+      assets: assets,
+      internalLinkCandidateLimit: 12,
+      documentVersion: MarkdownCompletionDocumentVersion(
+        documentID: draft.id,
+        revision: editorSessionState.markdownCompletionBodyVersion
+      )
     )
+  }
+
+  private func completionKnowledgeMatches(
+    query: String, limit: Int
+  ) -> MarkdownCompletionKnowledgeMatches {
+    MarkdownCompletionKnowledgeMatches(
+      in: store.knowledge.documents, query: query, limit: limit,
+      title: { $0.isArchived ? nil : $0.title.nilIfEmpty },
+      source: MarkdownKnowledgeCompletionCitation.sourceLabel,
+      isMoreRecent: { $0.importedAt > $1.importedAt },
+      makeItem: { doc in
+        let title = doc.title.trimmedForPublishing
+        let citation = MarkdownKnowledgeCompletionCitation(
+          title: title, summary: doc.summary.trimmedForPublishing, sourceURL: doc.sourceURL)
+        return MarkdownCompletionKnowledgeItem(
+          id: doc.id, title: title,
+          subtitle: MarkdownKnowledgeCompletionCitation.sourceLabel(for: doc),
+          replacement: citation.markdown, revisionID: doc.currentRevisionID,
+          quotedExcerpt: citation.quotedExcerpt)
+      })
+  }
+
+  private func buildCompletionAssets() -> [MarkdownCompletionAsset] {
+    var seenPaths = Set<String>()
+    return draft.attachments.compactMap { attachment in
+      let rawPath = attachment.relativePublishPath.trimmedForPublishing
+      let path = rawPath.isEmpty ? attachment.repositoryPath.trimmedForPublishing : rawPath
+      guard !path.isEmpty, seenPaths.insert(path).inserted else { return nil }
+      let name =
+        attachment.originalFilename.trimmedForPublishing.isEmpty
+        ? (path as NSString).lastPathComponent
+        : attachment.originalFilename.trimmedForPublishing
+      return MarkdownCompletionAsset(
+        path: path,
+        displayName: name,
+        altText: attachment.altText.trimmedForPublishing
+      )
+    }
   }
 
   func jumpToMarkdownLine(_ line: Int) {
@@ -126,10 +169,13 @@ extension MacMarkdownComposerView {
         line: line
       )
     else {
-      selectionActionMessage = "行号超出正文范围。"
+      selectionActionMessage = String(localized: "行号超出正文范围。")
       return
     }
-    focusBodyRange(range, message: "已跳转到第 \(line) 行。")
+    focusBodyRange(
+      range,
+      message: String(format: String(localized: "已跳转到第 %lld 行。"), Int64(line))
+    )
   }
 
   func jumpToCounterpartFence() {
@@ -139,7 +185,7 @@ extension MacMarkdownComposerView {
     guard let closingRange = match.closingMarkerRange else {
       focusBodyRange(
         match.openingMarkerRange,
-        message: "这个代码围栏尚未闭合，已定位到起始标记。"
+        message: String(localized: "这个代码围栏尚未闭合，已定位到起始标记。")
       )
       return
     }
@@ -149,8 +195,44 @@ extension MacMarkdownComposerView {
       : match.openingMarkerRange
     focusBodyRange(
       target,
-      message: "已定位到匹配的代码围栏标记。"
+      message: String(localized: "已定位到匹配的代码围栏标记。")
     )
+  }
+
+  func handleEditorEditRequestOutcome(_ outcome: MarkdownTextEditRequestOutcome) {
+    guard editorEditRequest?.id == outcome.id else { return }
+    editorEditRequest = nil
+    if let pending = editorSessionState.completionInsertionState.pending,
+      pending.requestID == outcome.id
+    {
+      if let candidate = editorSessionState.completionInsertionState.consume(
+        outcome, currentDraftID: draft.id)
+      {
+        recordKnowledgeCompletionBacklinkIfNeeded(for: candidate)
+        selectionActionMessage = String(localized: "已插入\(candidate.title)。")
+      } else if pending.draftID == draft.id {
+        selectionActionMessage = String(localized: "补全上下文已经变化，请重新输入触发词。")
+      }
+    }
+    handleAttachmentInsertionOutcome(outcome)
+    handleFindReplacementOutcome(outcome)
+    handleDuplicateTitleRemovalOutcome(outcome)
+    handleOutlineEditOutcome(outcome)
+    if let pending = pendingSlashAIRequest, pending.requestID == outcome.id {
+      pendingSlashAIRequest = nil
+      if outcome.wasApplied, pending.draftID == draft.id {
+        performArticleAIAction(.continueArticle)
+      }
+    }
+    guard pendingInlineStructuredEditApplyRequestID == outcome.id else { return }
+    pendingInlineStructuredEditApplyRequestID = nil
+    if outcome.wasApplied {
+      aiActions.endInlineStructuredEditReview(for: draft.id)
+      selectionActionMessage = String(localized: "已应用接受的 AI 修改；可用撤销恢复。")
+    } else {
+      selectionActionMessage = String(localized: "文章已变化，AI 修改未应用；审阅内容仍保留。")
+    }
+    EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
   }
 
   func applyMarkdownCompletion(_ candidate: MarkdownCompletionCandidate) {
@@ -161,14 +243,26 @@ extension MacMarkdownComposerView {
         in: editorBody
       )
     else {
-      selectionActionMessage = "补全上下文已经变化，请重新输入触发词。"
+      selectionActionMessage = String(localized: "补全上下文已经变化，请重新输入触发词。")
       return
     }
-    editorEditRequest = MarkdownTextEditRequest(
-      expectedText: editorBody,
-      edit: edit
-    )
-    selectionActionMessage = "已插入\(candidate.title)。"
+    let request = MarkdownTextEditRequest(expectedText: editorBody, edit: edit)
+    editorSessionState.completionInsertionState.pending = (request.id, draft.id, candidate)
+    editorEditRequest = request
+  }
+
+  func recordKnowledgeCompletionBacklinkIfNeeded(for candidate: MarkdownCompletionCandidate) {
+    guard candidate.kind == .knowledgeReference, let reference = candidate.knowledgeReference
+    else { return }
+    let knowledge = store.knowledge
+    let target = KnowledgeBacklinkTarget(
+      kind: .articleDraft, id: draft.id.uuidString,
+      title: draft.title.nilIfEmpty ?? "当前文章", location: "正文")
+    Task {
+      await knowledge.recordDocumentBacklink(
+        documentID: reference.documentID, revisionID: reference.revisionID,
+        quotedExcerpt: reference.quotedExcerpt, target: target)
+    }
   }
 
   func insertMarkdownCompletionTrigger(_ trigger: MarkdownCompletionTrigger) {
@@ -220,7 +314,10 @@ extension MacMarkdownComposerView {
         selectionActionMessage = result.userMessage
         EditorAccessibilityAnnouncementCenter.announce(result.userMessage)
       } catch {
-        let message = "导出失败：\(error.localizedDescription)"
+        let message = String(
+          format: String(localized: "导出失败：%@"),
+          error.localizedDescription
+        )
         selectionActionMessage = message
         EditorAccessibilityAnnouncementCenter.announce(message)
       }
@@ -289,11 +386,11 @@ enum MarkdownCompletionTrigger: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .slash:
-      "块命令（/表格、/代码、/图片、/脚注）"
+      String(localized: "块命令（/表格、/代码、/图片、/脚注）")
     case .internalLink:
-      "文章链接（[[文章]]）"
+      String(localized: "文章链接（[[文章]]）")
     case .codeLanguage:
-      "代码语言（```swift）"
+      String(localized: "代码语言（```swift）")
     }
   }
 
@@ -311,11 +408,90 @@ enum MarkdownCompletionTrigger: String, CaseIterable, Identifiable {
   var feedbackMessage: String {
     switch self {
     case .slash:
-      "已输入 /；继续输入表格、代码、图片或脚注，然后从工具栏选择补全。"
+      String(localized: "已输入 /；继续输入表格、代码、图片或脚注，然后从工具栏选择补全。")
     case .internalLink:
-      "已输入 [[；继续输入文章名，然后从工具栏选择补全。"
+      String(localized: "已输入 [[；继续输入文章名，然后从工具栏选择补全。")
     case .codeLanguage:
-      "已输入代码围栏；继续输入语言名，然后从工具栏选择补全。"
+      String(localized: "已输入代码围栏；继续输入语言名，然后从工具栏选择补全。")
+    }
+  }
+}
+
+/// Keeps destination resolution out of repeated cursor-only completion work.
+/// Full draft/profile equality deliberately covers routing inputs (including
+/// translation and imported paths) without a second manually maintained list.
+@MainActor
+final class MarkdownCompletionArticleCatalog {
+  private var profile: SiteProfile?
+  private var entries: [UUID: (draft: ArticleDraft, article: MarkdownCompletionArticle)] = [:]
+  private(set) var destinationBuildCount = 0
+
+  func articles(
+    among drafts: [ArticleDraft], currentDraft: ArticleDraft, profile: SiteProfile
+  ) -> [MarkdownCompletionArticle] {
+    if self.profile != profile {
+      entries.removeAll(keepingCapacity: true)
+      self.profile = profile
+    }
+    var retained: [UUID: (draft: ArticleDraft, article: MarkdownCompletionArticle)] = [:]
+    let articles = drafts.compactMap { candidate -> MarkdownCompletionArticle? in
+      guard candidate.id != currentDraft.id, !candidate.isGeneralDraft,
+        !candidate.isPrivate || currentDraft.isPrivate,
+        candidate.belongs(toSiteProfileID: currentDraft.siteProfileID)
+      else { return nil }
+      if let entry = entries[candidate.id], entry.draft == candidate,
+        entry.draft.title.utf8.elementsEqual(candidate.title.utf8),
+        entry.draft.slug.utf8.elementsEqual(candidate.slug.utf8)
+      {
+        retained[candidate.id] = entry
+        return entry.article
+      }
+      let title = candidate.title.trimmedForPublishing
+      let slug = candidate.slug.trimmedForPublishing
+      guard !title.isEmpty || !slug.isEmpty else { return nil }
+      let article = MarkdownCompletionArticle(
+        id: candidate.id,
+        title: title.nilIfEmpty ?? slug,
+        slug: slug,
+        destination: MarkdownInternalLinkService.destination(for: candidate, profile: profile),
+        sourceReference: MarkdownInternalLinkService.sourceReference(
+          for: candidate, profile: profile),
+        headings: MarkdownCursorCompletionService.extractHeadings(in: candidate.bodyMarkdown)
+      )
+      destinationBuildCount += 1
+      retained[candidate.id] = (candidate, article)
+      return article
+    }
+    entries = retained
+    return articles
+  }
+}
+
+struct MarkdownKnowledgeCompletionCitation {
+  let markdown: String
+  let quotedExcerpt: String?
+
+  static func sourceLabel(for document: KnowledgeDocument) -> String {
+    if let name = document.sourceName.nilIfEmpty { return name }
+    guard let summary = document.summary.nilIfEmpty else { return String(localized: "本地资料库") }
+    return String(summary.prefix(40))
+  }
+
+  init(title: String, summary: String, sourceURL: URL?, locale: Locale = .current) {
+    if let url = sourceURL.flatMap(RSSCitationURLPrivacy.safeCitationURL) {
+      let label = title.replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "[", with: "\\[")
+        .replacingOccurrences(of: "]", with: "\\]")
+      markdown = "[\(label)](\(url.absoluteString))"
+      quotedExcerpt = nil
+      return
+    }
+    quotedExcerpt = summary.isEmpty ? nil : String(summary.prefix(120))
+    let text = quotedExcerpt.map { "> \($0) —— 《\(title)》" } ?? "《\(title)》"
+    if let sourceURL, RSSCitationURLPrivacy.containsCredentials(sourceURL) {
+      markdown = text + "\n> " + RSSCitationURLPrivacy.omissionNotice(locale: locale)
+    } else {
+      markdown = text
     }
   }
 }

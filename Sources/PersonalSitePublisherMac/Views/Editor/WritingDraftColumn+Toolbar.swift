@@ -1,7 +1,25 @@
-import PublishingWorkbenchCore
 import SwiftUI
 
 extension WritingDraftColumn {
+  @ViewBuilder
+  var sitePagesEntry: some View {
+    if let pagesRoot {
+      Button {
+        guard store.activeProfile.localRepositoryRootURL == pagesRoot else { return }
+        pagesProfile = store.activeProfile
+      } label: {
+        Label("站点页面", systemImage: "doc.on.doc")
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
+      .padding(.vertical, WorkspaceSidebarMetrics.toolbarVerticalPadding)
+      .accessibilityIdentifier("writing-site-pages")
+      Divider()
+    }
+  }
+
   var writingHeader: some View {
     WorkspaceContextListHeader(title: "文章") {
       HStack(spacing: 6) {
@@ -35,14 +53,26 @@ extension WritingDraftColumn {
           .help(String(localized: "加载草稿中…"))
       }
 
+      draftListArrangementMenus
+
       // Creation is a compact icon so the only filled primary action on screen
       // stays "准备发布"; ⌘N creates an article from anywhere.
+      Button {
+        isWritingCalendarPresented = true
+      } label: {
+        WorkspaceSidebarHeaderIcon("calendar")
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .help(String(localized: "写作日历"))
+      .accessibilityLabel("写作日历")
+      .accessibilityIdentifier("writing-open-calendar")
+
       Button {
         store.createDraft()
       } label: {
         WorkspaceSidebarHeaderIcon("square.and.pencil")
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .help(String(localized: "新建站点文章（⌘N）"))
       .accessibilityLabel("新建站点文章")
       .accessibilityIdentifier("writing-create-article")
@@ -82,12 +112,18 @@ extension WritingDraftColumn {
   }
 
   var draftListToolbar: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: WorkbenchSpacing.control) {
       if selectedDraftIDs.count > 1 {
         bulkSelectionBar
       }
 
-      HStack(spacing: 8) {
+      HStack(spacing: WorkbenchSpacing.tight) {
+        contentScopePicker
+        draftListFilterMenu
+        draftListSortMenu
+      }
+
+      HStack(spacing: WorkbenchSpacing.control) {
         Image(systemName: "magnifyingglass")
           .foregroundStyle(.workbenchSecondary)
           .font(.workbenchMetadata)
@@ -110,7 +146,7 @@ extension WritingDraftColumn {
           } label: {
             Image(systemName: "xmark.circle.fill")
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .foregroundStyle(.workbenchSecondary)
           .help(String(localized: "清除搜索"))
           .accessibilityLabel("清除草稿搜索")
@@ -128,7 +164,7 @@ extension WritingDraftColumn {
         } label: {
           Image(systemName: "doc.text.magnifyingglass")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .foregroundStyle(.workbenchSecondary)
         .help("在命令面板中搜索文章正文")
         .accessibilityLabel("在命令面板中搜索文章正文")
@@ -140,25 +176,24 @@ extension WritingDraftColumn {
         WorkbenchBackgroundStyle.control,
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
 
-      if filter != .all || !searchText.isEmpty {
-        HStack(spacing: 6) {
+      quickFilterBar
+
+      // Quick filters and the search field already display their active state.
+      // Only show this banner when an overflow menu filter is active.
+      if filter != .all && !DraftListFilter.primaryFilters.contains(filter) {
+        HStack(spacing: WorkbenchSpacing.icon) {
           Image(systemName: "line.3.horizontal.decrease.circle.fill")
             .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.info)
-          Text(
-            filter != .all
-              ? String(format: String(localized: "已筛选：%@"), filter.localizedDisplayName)
-              : String(format: String(localized: "搜索：“%@”"), searchText)
-          )
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(1)
+            .foregroundStyle(workbenchAccentColor)
+          Text(String(format: String(localized: "已筛选：%@"), filter.localizedDisplayName))
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(1)
 
           Spacer(minLength: 0)
 
           Button {
             filter = .all
-            searchText = ""
           } label: {
             HStack(spacing: 2) {
               Text(String(localized: "清除筛选"))
@@ -166,41 +201,78 @@ extension WritingDraftColumn {
                 .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
             }
             .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.info)
+            .foregroundStyle(workbenchAccentColor)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .help(String(localized: "重置所有筛选与搜索条件"))
         }
         .padding(.horizontal, WorkbenchSpacing.control)
         .padding(.vertical, WorkbenchSpacing.tight)
         .background(
-          WorkbenchTheme.info.opacity(0.08),
+          workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground),
           in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
         )
-      }
-
-      HStack(spacing: WorkbenchSpacing.tight) {
-        contentScopePicker
-        Spacer(minLength: 0)
-        draftListArrangementMenus
-      }
-
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: WorkbenchSpacing.control) {
-          draftListFilterMenu.fixedSize()
-          Spacer(minLength: 0)
-          draftListSortMenu.fixedSize()
-        }
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-          draftListFilterMenu
-          draftListSortMenu
-        }
       }
     }
   }
 
+  private var quickFilterBar: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.tight) {
+        ForEach(DraftListFilter.primaryFilters) { candidate in
+          quickFilterChip(candidate)
+        }
+      }
+
+      VStack(spacing: WorkbenchSpacing.tight) {
+        HStack(spacing: WorkbenchSpacing.tight) {
+          ForEach(DraftListFilter.primaryFilters.prefix(2)) { candidate in
+            quickFilterChip(candidate)
+          }
+        }
+        HStack(spacing: WorkbenchSpacing.tight) {
+          ForEach(DraftListFilter.primaryFilters.dropFirst(2)) { candidate in
+            quickFilterChip(candidate)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("writing-draft-quick-filters")
+  }
+
+  private func quickFilterChip(_ candidate: DraftListFilter) -> some View {
+    let isSelected = filter == candidate
+    return Button {
+      filter = candidate
+    } label: {
+      Text(candidate.quickFilterTitle)
+        .font(.workbenchSupporting)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, WorkbenchSpacing.tight)
+        .padding(.vertical, WorkbenchSpacing.tight)
+        .foregroundStyle(
+          isSelected ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
+        )
+        .background(
+          (isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
+            .opacity(isSelected ? WorkbenchOpacity.selectionBackground : 0.08),
+          in: Capsule()
+        )
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
+    .help(candidate.quickFilterTitle)
+    .accessibilityLabel(candidate.quickFilterTitle)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityIdentifier("writing-draft-quick-filter-\(candidate.rawValue)")
+  }
+
   private var draftListFilterMenu: some View {
-    Menu {
+    let hasActiveFilter = filter != .all
+    return Menu {
       ForEach(DraftListFilter.primaryFilters) { candidate in
         filterButton(candidate)
       }
@@ -209,11 +281,18 @@ extension WritingDraftColumn {
         filterButton(candidate)
       }
     } label: {
-      Label(filter.localizedDisplayName, systemImage: "line.3.horizontal.decrease")
-        .font(.workbenchSupporting)
-        .lineLimit(1)
+      WorkspaceSidebarHeaderIcon(
+        hasActiveFilter
+          ? "line.3.horizontal.decrease.circle.fill"
+          : "line.3.horizontal.decrease"
+      )
+      .foregroundStyle(
+        hasActiveFilter ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
+      )
     }
     .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
     .help(filter.localizedDisplayName)
     .accessibilityLabel("筛选")
     .accessibilityValue(filter.localizedDisplayName)
@@ -221,18 +300,22 @@ extension WritingDraftColumn {
   }
 
   private var draftListSortMenu: some View {
-    Menu {
+    let hasCustomSort = sortOrder != .updatedNewest
+    return Menu {
       Picker("排序", selection: $sortOrderRawValue) {
         ForEach(WritingDraftSortOrder.allCases) { option in
           Text(option.localizedDisplayName).tag(option.rawValue)
         }
       }
     } label: {
-      Label(sortOrder.localizedDisplayName, systemImage: "arrow.up.arrow.down")
-        .font(.workbenchSupporting)
-        .lineLimit(1)
+      WorkspaceSidebarHeaderIcon("arrow.up.arrow.down")
+        .foregroundStyle(
+          hasCustomSort ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
+        )
     }
     .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
     .help(sortOrder.localizedDisplayName)
     .accessibilityLabel("排序")
     .accessibilityValue(sortOrder.localizedDisplayName)
@@ -256,7 +339,7 @@ extension WritingDraftColumn {
         .disabled(selectedDraftIDs.isEmpty)
       }
     } label: {
-      Image(systemName: effectiveDisplayMode == .folders ? "folder" : "list.bullet")
+      WorkspaceSidebarHeaderIcon(writingDraftDisplayModeIcon(effectiveDisplayMode))
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
@@ -267,25 +350,22 @@ extension WritingDraftColumn {
     .accessibilityIdentifier("writing-draft-display-mode")
   }
 
-  private var contentScopePicker: some View {
-    Picker("内容范围", selection: contentScopeSelection) {
-      Text("当前站点").tag(DraftListContentScope.currentSite)
-      Text(String(localized: "仅本地草稿", comment: "草稿范围：仅本地草稿")).tag(DraftListContentScope.general)
-    }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-    .controlSize(.regular)
-    .font(.workbenchButtonLabel)
-    .frame(minWidth: 150, idealWidth: 150, maxWidth: 200)
-    .accessibilityLabel("内容范围")
-  }
-
   private func writingDraftDisplayModeName(_ mode: WritingDraftListDisplayMode) -> String {
     switch mode {
     case .flat:
       return String(localized: "列表")
     case .folders:
       return String(localized: "文件夹")
+    case .publicationDate:
+      return String(localized: "按发布日期")
+    }
+  }
+
+  private func writingDraftDisplayModeIcon(_ mode: WritingDraftListDisplayMode) -> String {
+    switch mode {
+    case .flat: return "list.bullet"
+    case .folders: return "folder"
+    case .publicationDate: return "calendar"
     }
   }
 

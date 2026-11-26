@@ -1,6 +1,7 @@
 import Foundation
-import PublishingCoreSupport
 import PublishingAICore
+import PublishingCoreSupport
+
 /// A task-resolved, privacy-bound transport. The request and its prepared
 /// client seal are intentionally exposed to Core callers so an authorization gate
 /// and a later agent round can reuse the exact normalized body without a
@@ -46,10 +47,10 @@ public struct AIPublishingAssistantService: Sendable {
   /// The transport message scan is stateless. Keep this adapter capture-free so
   /// the provider's `@Sendable` transform does not carry a privacy-service
   /// instance across the concurrency boundary.
-  private static let transportMessageSanitizer:
-    @Sendable ([AIChatMessage]) throws -> [AIChatMessage] = { messages in
-      AIOutboundPayloadPrivacyService().sanitizedMessagesForTransport(messages)
-    }
+  static let transportMessageSanitizer: @Sendable ([AIChatMessage]) throws -> [AIChatMessage] = {
+    messages in
+    AIOutboundPayloadPrivacyService().sanitizedMessagesForTransport(messages)
+  }
 
   public init(client: AIChatCompletionClient = AIChatCompletionClient()) {
     self.client = client
@@ -63,29 +64,44 @@ public struct AIPublishingAssistantService: Sendable {
     if config.requiresAPIKey && apiKey?.nilIfEmpty == nil {
       throw AIPublishingAssistantError.missingAPIKey
     }
-    let taskConfig = AIChatModelCatalog.config(
-      for: request.kind.aiModelTaskKind, baseConfig: config)
+    let kind = request.convergence?.canonicalActionKind ?? request.kind
+    let taskConfig = AIChatModelCatalog.config(for: kind.aiModelTaskKind, baseConfig: config)
+    let modelBudget = await client.cachedModelBudgetSnapshot(for: taskConfig, apiKey: apiKey)
+    let budget = AIPublishingPromptBudget(
+      client: client, config: taskConfig, purpose: .utilityTask, modelBudget: modelBudget)
 
     let completion = AIChatCompletionRequest(
       model: taskConfig.normalizedModel,
       messages: [
-        AIChatMessage(role: "system", content: systemPrompt),
-        AIChatMessage(role: "user", content: prompt(for: request)),
+        AIChatMessage(role: "system", content: actionSystemPrompt),
+        AIChatMessage(role: "user", content: prompt(for: request, budget: budget)),
       ],
       temperature: 0.3
     )
-    let result = try await client.complete(
-      request: completion,
+    let prepared = try client.prepareRequest(
+      completion,
       config: taskConfig,
-      apiKey: apiKey,
-      purpose: .utilityTask
+      purpose: .utilityTask,
+      mode: .nonStreaming,
+      modelBudget: modelBudget,
+      transformMessages: Self.transportMessageSanitizer
     )
+    try verifyRequiredArticleContext(
+      request.usesArticleBodyInPrompt ? completion.messages.last : nil,
+      in: prepared,
+      config: taskConfig,
+      modelBudget: modelBudget
+    )
+    let result = try await client.completePrepared(prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingActionResult(
-      kind: request.kind,
+      kind: kind,
       content: result.content,
       providerName: taskConfig.normalizedDisplayName,
       model: result.rawModel?.nilIfEmpty ?? taskConfig.normalizedModel,
-      knowledgeCitations: request.knowledgeContext?.citations ?? []
+      tokenUsage: result.tokenUsage,
+      knowledgeCitations: request.sendsKnowledgeContext
+        ? request.knowledgeContext?.citations ?? [] : [],
+      isTruncated: result.isTruncated
     )
   }
 
@@ -94,21 +110,10 @@ public struct AIPublishingAssistantService: Sendable {
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatMessage {
-    let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let reasoningOptions = request.reasoningLevel.requestOptions(for: taskConfig)
-    let completion = AIChatCompletionRequest(
-      model: taskConfig.normalizedModel,
-      messages: chatMessages(for: request),
-      temperature: 0.4,
-      thinking: reasoningOptions?.thinking,
-      reasoningEffort: reasoningOptions?.reasoningEffort
-    )
-    let prepared = try client.prepareRequest(
-      completion,
-      config: taskConfig,
-      purpose: .interactiveChat,
-      mode: .nonStreaming
-    )
+    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+      try chatTaskConfig(for: request, config: config, apiKey: apiKey))
+    let prepared = try await prepareDirectArticleChatRequest(
+      request, config: taskConfig, apiKey: apiKey, mode: .nonStreaming)
     let result = try await client.completePrepared(prepared, config: taskConfig, apiKey: apiKey)
     let message = AIPublishingChatMessage(
       role: .assistant,
@@ -116,7 +121,8 @@ public struct AIPublishingAssistantService: Sendable {
       model: result.rawModel?.nilIfEmpty ?? taskConfig.normalizedModel,
       tokenUsage: result.tokenUsage,
       contextMode: request.contextMode,
-      knowledgeCitations: request.knowledgeContext?.citations ?? []
+      knowledgeCitations: request.knowledgeContext?.citations ?? [],
+      isTruncated: result.isTruncated
     )
     return preparingProtectedEdit(in: message, request: request)
   }
@@ -126,29 +132,20 @@ public struct AIPublishingAssistantService: Sendable {
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatReplyStream {
-    let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let reasoningOptions = request.reasoningLevel.requestOptions(for: taskConfig)
-    let completion = AIChatCompletionRequest(
-      model: taskConfig.normalizedModel,
-      messages: chatMessages(for: request),
-      temperature: 0.4,
-      thinking: reasoningOptions?.thinking,
-      reasoningEffort: reasoningOptions?.reasoningEffort
-    )
-    let prepared = try client.prepareRequest(
-      completion,
-      config: taskConfig,
-      purpose: .interactiveChat,
-      mode: .streaming
-    )
-    let updates = try await client.streamPrepared(prepared, config: taskConfig, apiKey: apiKey)
+    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+      try chatTaskConfig(for: request, config: config, apiKey: apiKey))
+    let prepared = try await prepareDirectArticleChatRequest(
+      request, config: taskConfig, apiKey: apiKey, mode: .streaming)
+    let updates = try await streamingClient(for: request).streamPrepared(
+      prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingChatReplyStream(
       initialMessage: AIPublishingChatMessage(
         role: .assistant,
         content: "",
         model: taskConfig.normalizedModel,
         contextMode: request.contextMode,
-        knowledgeCitations: request.knowledgeContext?.citations ?? []
+        knowledgeCitations: request.knowledgeContext?.citations ?? [],
+        allowsDraftAppend: false
       ),
       updates: updates
     )
@@ -163,28 +160,20 @@ public struct AIPublishingAssistantService: Sendable {
     apiKey: String?
   ) async throws -> AIPublishingChatMessage {
     let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let reasoningOptions = request.reasoningLevel.requestOptions(for: taskConfig)
-    let completion = AIChatCompletionRequest(
-      model: taskConfig.normalizedModel,
-      messages: chatMessages(for: request),
-      temperature: 0.4,
-      thinking: reasoningOptions?.thinking,
-      reasoningEffort: reasoningOptions?.reasoningEffort
-    )
-    let prepared = try client.prepareRequest(
-      completion,
+    let result = try await client.complete(
+      request: chatCompletionRequest(for: request, taskConfig: taskConfig),
       config: taskConfig,
-      purpose: .interactiveChat,
-      mode: .nonStreaming
+      apiKey: apiKey,
+      purpose: .interactiveChat
     )
-    let result = try await client.completePrepared(prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingChatMessage(
       role: .assistant,
       content: result.content,
       model: result.rawModel?.nilIfEmpty ?? taskConfig.normalizedModel,
       tokenUsage: result.tokenUsage,
       contextMode: request.context.mode,
-      knowledgeCitations: request.context.knowledgeContext?.citations ?? []
+      knowledgeCitations: request.context.knowledgeContext?.citations ?? [],
+      isTruncated: result.isTruncated
     )
   }
 
@@ -194,178 +183,22 @@ public struct AIPublishingAssistantService: Sendable {
     apiKey: String?
   ) async throws -> AIPublishingChatReplyStream {
     let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let reasoningOptions = request.reasoningLevel.requestOptions(for: taskConfig)
-    let completion = AIChatCompletionRequest(
-      model: taskConfig.normalizedModel,
-      messages: chatMessages(for: request),
-      temperature: 0.4,
-      thinking: reasoningOptions?.thinking,
-      reasoningEffort: reasoningOptions?.reasoningEffort
-    )
-    let prepared = try client.prepareRequest(
-      completion,
+    let updates = try await client.stream(
+      request: chatCompletionRequest(for: request, taskConfig: taskConfig),
       config: taskConfig,
-      purpose: .interactiveChat,
-      mode: .streaming
+      apiKey: apiKey,
+      purpose: .interactiveChat
     )
-    let updates = try await client.streamPrepared(prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingChatReplyStream(
       initialMessage: AIPublishingChatMessage(
         role: .assistant,
         content: "",
         model: taskConfig.normalizedModel,
         contextMode: request.context.mode,
-        knowledgeCitations: request.context.knowledgeContext?.citations ?? []
+        knowledgeCitations: request.context.knowledgeContext?.citations ?? [],
+        allowsDraftAppend: false
       ),
       updates: updates
-    )
-  }
-
-  /// Builds and privacy-binds the final article chat transport. The client
-  /// performs provider normalization first, then the privacy transform
-  /// redacts normalized messages before canonical encoding.
-  func prepareTransport(
-    for request: AIPublishingChatRequest,
-    config: AIProviderConfig,
-    privacyService: AIOutboundPayloadPrivacyService,
-    transportVariant: AIOutboundPayloadTransportVariant? = nil,
-    contextCounts: [AIOutboundPayloadContextCount] = [],
-    contextBindingValues: [String] = [],
-    now: Date = Date(),
-    nonce: UUID = UUID()
-  ) throws -> AIPreparedPublishingChatTransport {
-    let taskConfig = try resolvedChatTaskConfig(
-      for: request, config: privacyService.sanitizedProviderConfig(config))
-    let variant = transportVariant ?? preferredTransportVariant(for: taskConfig)
-    let completion = chatCompletionRequest(for: request, taskConfig: taskConfig)
-    let preparedRequest = try client.prepareRequest(
-      completion,
-      config: taskConfig,
-      purpose: .interactiveChat,
-      mode: variant == .stream ? .streaming : .nonStreaming,
-      transformMessages: Self.transportMessageSanitizer
-    )
-    let payload = privacyService.prepare(
-      preparedRequest: preparedRequest,
-      taskConfig: taskConfig,
-      contextCounts: contextCounts.isEmpty
-        ? outboundContextCounts(
-          references: request.explicitContextReferences,
-          hasAutomaticKnowledge: request.knowledgeContext?.citations.isEmpty == false,
-          includesImplicitArticleContext: request.contextMode == .site,
-          conversationMessageCount: request.messages.suffix(12).count
-        )
-        : contextCounts,
-      contextBindingValues: contextBindingValues.isEmpty
-        ? outboundContextBindingValues(
-          references: request.explicitContextReferences,
-          contextMode: request.contextMode,
-          knowledgePolicy: request.knowledgePolicy,
-          reasoningLevel: request.reasoningLevel,
-          modelGrade: request.modelGrade,
-          includesImplicitArticleContext: request.contextMode == .site,
-          transportVariant: variant,
-          config: taskConfig
-        )
-        : contextBindingValues,
-      now: now,
-      nonce: nonce
-    )
-    return AIPreparedPublishingChatTransport(
-      taskConfig: taskConfig,
-      preparedRequest: preparedRequest,
-      payload: payload,
-      publishingRequest: request
-    )
-  }
-
-  /// Builds a general-chat transport using the same exact preparation path.
-  func prepareTransport(
-    for request: AIChatRequest,
-    config: AIProviderConfig,
-    privacyService: AIOutboundPayloadPrivacyService,
-    transportVariant: AIOutboundPayloadTransportVariant? = nil,
-    contextCounts: [AIOutboundPayloadContextCount] = [],
-    contextBindingValues: [String] = [],
-    now: Date = Date(),
-    nonce: UUID = UUID()
-  ) throws -> AIPreparedPublishingChatTransport {
-    let taskConfig = try resolvedChatTaskConfig(
-      for: request, config: privacyService.sanitizedProviderConfig(config))
-    let variant = transportVariant ?? preferredTransportVariant(for: taskConfig)
-    let completion = chatCompletionRequest(for: request, taskConfig: taskConfig)
-    let preparedRequest = try client.prepareRequest(
-      completion,
-      config: taskConfig,
-      purpose: .interactiveChat,
-      mode: variant == .stream ? .streaming : .nonStreaming,
-      transformMessages: Self.transportMessageSanitizer
-    )
-    let payload = privacyService.prepare(
-      preparedRequest: preparedRequest,
-      taskConfig: taskConfig,
-      contextCounts: contextCounts.isEmpty
-        ? outboundContextCounts(
-          references: request.context.explicitContextReferences,
-          hasAutomaticKnowledge: request.context.knowledgeContext?.citations.isEmpty == false,
-          includesImplicitArticleContext: false,
-          conversationMessageCount: request.messages.suffix(12).count
-        )
-        : contextCounts,
-      contextBindingValues: contextBindingValues.isEmpty
-        ? outboundContextBindingValues(
-          references: request.context.explicitContextReferences,
-          contextMode: request.context.mode,
-          knowledgePolicy: request.context.knowledgePolicy,
-          reasoningLevel: request.reasoningLevel,
-          modelGrade: request.modelGrade,
-          includesImplicitArticleContext: false,
-          transportVariant: variant,
-          config: taskConfig
-        )
-        : contextBindingValues,
-      now: now,
-      nonce: nonce
-    )
-    return AIPreparedPublishingChatTransport(
-      taskConfig: taskConfig,
-      preparedRequest: preparedRequest,
-      payload: payload,
-      generalRequest: request
-    )
-  }
-
-  /// Prepares an already-assembled native agent round. This exact-body path
-  /// never rebuilds high-level article context or normalizes messages twice.
-  func prepareTransport(
-    completion: AIChatCompletionRequest,
-    taskConfig: AIProviderConfig,
-    privacyService: AIOutboundPayloadPrivacyService,
-    contextCounts: [AIOutboundPayloadContextCount] = [],
-    contextBindingValues: [String] = [],
-    now: Date = Date(),
-    nonce: UUID = UUID()
-  ) throws -> AIPreparedPublishingChatTransport {
-    let sanitizedTaskConfig = privacyService.sanitizedProviderConfig(taskConfig)
-    let preparedRequest = try client.prepareRequest(
-      completion,
-      config: sanitizedTaskConfig,
-      purpose: .interactiveChat,
-      mode: .nonStreaming,
-      transformMessages: Self.transportMessageSanitizer
-    )
-    let payload = privacyService.prepare(
-      preparedRequest: preparedRequest,
-      taskConfig: sanitizedTaskConfig,
-      contextCounts: contextCounts,
-      contextBindingValues: contextBindingValues,
-      now: now,
-      nonce: nonce
-    )
-    return AIPreparedPublishingChatTransport(
-      taskConfig: sanitizedTaskConfig,
-      preparedRequest: preparedRequest,
-      payload: payload
     )
   }
 
@@ -386,7 +219,8 @@ public struct AIPublishingAssistantService: Sendable {
       contextMode: contextMode,
       knowledgeCitations: transport.publishingRequest?.knowledgeContext?.citations
         ?? transport.generalRequest?.context.knowledgeContext?.citations
-        ?? []
+        ?? [],
+      isTruncated: result.isTruncated
     )
   }
 
@@ -408,7 +242,7 @@ public struct AIPublishingAssistantService: Sendable {
     _ transport: AIPreparedPublishingChatTransport,
     apiKey: String?
   ) async throws -> AIPublishingChatReplyStream {
-    let updates = try await client.streamPrepared(
+    let updates = try await streamingClient(for: transport.publishingRequest).streamPrepared(
       transport.preparedRequest,
       config: transport.taskConfig,
       apiKey: apiKey
@@ -425,45 +259,11 @@ public struct AIPublishingAssistantService: Sendable {
         contextMode: contextMode,
         knowledgeCitations: transport.publishingRequest?.knowledgeContext?.citations
           ?? transport.generalRequest?.context.knowledgeContext?.citations
-          ?? []
+          ?? [],
+        allowsDraftAppend: false
       ),
       updates: updates
     )
-  }
-
-  /// Applies only the protected edit post-processors used by the article
-  /// editor. Marker-based automation plans are intentionally left to the
-  /// native tool-calling agent path and are never parsed on ordinary replies.
-  func preparingProtectedEdit(
-    in message: AIPublishingChatMessage,
-    request: AIPublishingChatRequest
-  ) -> AIPublishingChatMessage {
-    guard request.contextMode == .site else { return message }
-    if let reformatReply = AIPublishingChatReformatService.prepareReply(
-      message,
-      request: request
-    ) {
-      return reformatReply
-    }
-    if let structuredEditReply = AIPublishingChatStructuredEditService.prepareReply(
-      message,
-      request: request
-    ) {
-      return structuredEditReply
-    }
-    if let translationDraftReply = AIPublishingChatTranslationDraftService.prepareReply(
-      message,
-      request: request
-    ) {
-      return translationDraftReply
-    }
-    if let directEditReply = AIPublishingChatDirectEditService.prepareReply(
-      message,
-      request: request
-    ) {
-      return directEditReply
-    }
-    return message
   }
 
   private func chatTaskConfig(
@@ -554,16 +354,21 @@ public struct AIPublishingAssistantService: Sendable {
 
   func chatCompletionRequest(
     for request: AIPublishingChatRequest,
-    taskConfig: AIProviderConfig
-  ) -> AIChatCompletionRequest {
+    taskConfig: AIProviderConfig,
+    modelBudget: AIModelBudgetSnapshot?
+  ) -> (request: AIChatCompletionRequest, requiredArticleContext: AIChatMessage?) {
     let reasoningOptions = request.reasoningLevel.requestOptions(for: taskConfig)
-    return AIChatCompletionRequest(
+    let budget = AIPublishingPromptBudget(
+      client: client, config: taskConfig, purpose: .interactiveChat, modelBudget: modelBudget)
+    let rendered = renderedChatMessages(for: request, budget: budget)
+    let completion = AIChatCompletionRequest(
       model: taskConfig.normalizedModel,
-      messages: chatMessages(for: request),
+      messages: rendered.messages,
       temperature: 0.4,
       thinking: reasoningOptions?.thinking,
       reasoningEffort: reasoningOptions?.reasoningEffort
     )
+    return (completion, rendered.requiredArticleContext)
   }
 
   func chatCompletionRequest(
@@ -609,7 +414,7 @@ public struct AIPublishingAssistantService: Sendable {
     return taskConfig
   }
 
-  private var systemPrompt: String {
+  var actionSystemPrompt: String {
     "你是 RepoPress Studio 的发布上下文助手。你不做泛聊天，只围绕当前文章、站点结构、front matter、SEO、公开风险、图片和发布说明给建议。只输出给用户的最终答复，不得展示思考、推理、权衡、草稿或内部决策过程；信息不足时直接、简短地说明。"
   }
 

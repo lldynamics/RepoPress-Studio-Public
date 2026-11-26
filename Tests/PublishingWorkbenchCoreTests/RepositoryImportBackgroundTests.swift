@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -21,6 +22,9 @@ import XCTest
       let store = try makeStore(importService: importService)
       var profile = store.activeProfile
       profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.contentRoot = "content"
       profile.markdownPathPattern = "content/posts/{slug}.md"
       _ = profile.rememberLocalRepositoryRoot(fixture.rootURL)
@@ -87,6 +91,9 @@ import XCTest
         importService: LocalContentImportService(isContentIndexEnabled: false))
       var profile = store.activeProfile
       profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.contentRoot = "content"
       profile.markdownPathPattern = "content/posts/{slug}.md"
       _ = profile.rememberLocalRepositoryRoot(fixture.rootURL)
@@ -109,6 +116,9 @@ import XCTest
         importService: LocalContentImportService(isContentIndexEnabled: false))
       var profile = store.activeProfile
       profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.contentRoot = "content"
       profile.markdownPathPattern = "content/posts/{slug}.md"
       _ = profile.rememberLocalRepositoryRoot(fixture.rootURL)
@@ -160,6 +170,9 @@ import XCTest
         importService: LocalContentImportService(isContentIndexEnabled: false))
       var profile = store.activeProfile
       profile.repositoryProvider = .github
+      profile.repositoryBaseURL = "https://api.github.com"
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
       profile.contentRoot = "content"
       profile.markdownPathPattern = "content/posts/{slug}.md"
       _ = profile.rememberLocalRepositoryRoot(fixture.rootURL)
@@ -201,6 +214,9 @@ import XCTest
           importService: LocalContentImportService(isContentIndexEnabled: false))
         var profile = store.activeProfile
         profile.repositoryProvider = .github
+        profile.repositoryBaseURL = "https://api.github.com"
+        profile.repoOwner = "owner"
+        profile.repoName = "site"
         profile.contentRoot = "content"
         profile.markdownPathPattern = "content/posts/{slug}.md"
         _ = profile.rememberLocalRepositoryRoot(fixture.rootURL)
@@ -246,7 +262,8 @@ import XCTest
       return WorkbenchStore(
         persistence: WorkbenchPersistence(fileURL: persistenceURL),
         safeMode: true,
-        localContentImportService: importService
+        localContentImportService: importService, keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
       )
     }
 
@@ -294,7 +311,7 @@ import XCTest
 
       _ = try git(["switch", "main"], rootURL: rootURL)
       _ = try git(
-        ["remote", "add", "origin", "https://example.invalid/site.git"], rootURL: rootURL)
+        ["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
       _ = try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
       _ = try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
       _ = try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
@@ -338,30 +355,29 @@ import XCTest
     let remoteBlobSHA: String
   }
 
-  private final class ImportThreadProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var total = 0
-    private var main = 0
+  private final class ImportThreadProbe: Sendable {
+    private struct State: Sendable {
+      var total = 0
+      var main = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func record() {
-      lock.lock()
-      total += 1
-      if Thread.isMainThread {
-        main += 1
+      state.withLock { current in
+        current.total += 1
+        if Thread.isMainThread {
+          current.main += 1
+        }
       }
-      lock.unlock()
     }
 
     var totalCount: Int {
-      lock.lock()
-      defer { lock.unlock() }
-      return total
+      state.withLock { $0.total }
     }
 
     var mainThreadCount: Int {
-      lock.lock()
-      defer { lock.unlock() }
-      return main
+      state.withLock { $0.main }
     }
   }
 

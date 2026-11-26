@@ -15,6 +15,7 @@ public enum DraftVersionEditableField: String, CaseIterable, Sendable {
   case summary
   case cover
   case attachments
+  case customFrontMatter
 }
 
 public struct DraftVersionFieldChange: Hashable, Sendable {
@@ -122,6 +123,20 @@ public struct DraftVersionComparisonService: Sendable {
     )
   }
 
+  static func canRestoreExchangeMetadata(from snapshot: ArticleDraft, into current: ArticleDraft)
+    -> Bool
+  {
+    !hasExchangeVersionMetadata(current) || hasExchangeVersionMetadata(snapshot)
+  }
+
+  private static func hasExchangeVersionMetadata(_ draft: ArticleDraft) -> Bool {
+    guard let metadata = draft.workspaceExchangeMetadata else { return false }
+    // A native privacy marker classifies the editing ledger. It does not establish
+    // that an older version has a complete record of exchanged content fields.
+    return draft.importedFrontMatter != nil
+      || metadata != .init(editingActivity: .init(privateHistory: true))
+  }
+
   /// Restores only author-controlled article content. Repository identity and
   /// publication bookkeeping stay on the current draft so an old snapshot
   /// cannot silently weaken the next optimistic-concurrency publish check.
@@ -130,9 +145,27 @@ public struct DraftVersionComparisonService: Sendable {
     into current: ArticleDraft,
     restoredAt: Date = Date()
   ) -> ArticleDraft {
+    guard Self.canRestoreExchangeMetadata(from: snapshot, into: current) else { return current }
     var restored = current
+    if snapshot.customFrontMatterPresetFields != nil || current.customFrontMatterPresetFields != nil
+    {
+      // A preset snapshot and an edited source envelope are alternative owners
+      // of these fields. Restore them together; never combine a newer source
+      // with an older portable dictionary. Legacy imported-only restores keep
+      // their established source ownership behavior.
+      restored.customFrontMatterPresetFields = snapshot.customFrontMatterPresetFields
+      restored.importedFrontMatter = snapshot.importedFrontMatter
+    }
+    if Self.hasExchangeVersionMetadata(snapshot) {
+      // Reliable v2 snapshots own all exchanged metadata as one recorded state.
+      restored.workspaceExchangeMetadata = snapshot.workspaceExchangeMetadata
+      restored.customFrontMatterPresetFields = snapshot.customFrontMatterPresetFields
+      restored.importedFrontMatter = snapshot.importedFrontMatter
+      restored.targetWordCount = snapshot.targetWordCount
+    }
     restored.title = snapshot.title
     restored.date = snapshot.date
+    restored.articleDateIsTrusted = snapshot.articleDateIsTrusted
     restored.slug = snapshot.slug
     restored.tags = snapshot.tags
     restored.categories = snapshot.categories
@@ -159,6 +192,15 @@ public struct DraftVersionComparisonService: Sendable {
     current: ArticleDraft
   ) -> [DraftVersionFieldChange] {
     var changes: [DraftVersionFieldChange] = []
+    if previous.customFrontMatterPresetFields != nil || current.customFrontMatterPresetFields != nil
+    {
+      func value(_ draft: ArticleDraft) -> String {
+        draft.importedFrontMatter?.rawBlock
+          ?? (draft.customFrontMatterPresetFields ?? [:]).sorted { $0.key < $1.key }
+          .map { $0.key + ": " + $0.value }.joined(separator: "\n")
+      }
+      appendChange(.customFrontMatter, value(previous), value(current), to: &changes)
+    }
 
     appendChange(.title, previous.title, current.title, to: &changes)
     appendChange(

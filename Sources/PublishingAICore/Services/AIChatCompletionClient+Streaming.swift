@@ -24,39 +24,14 @@ private enum AIChatPartialRecoveryStartResult {
 private let maximumAIChatPartialRecoveryRequestByteCount = 2 * 1_024 * 1_024
 
 extension AIChatCompletionClient {
-  public func stream(
-    request completionRequest: AIChatCompletionRequest,
-    config: AIProviderConfig,
-    apiKey: String?,
-    purpose: AIProviderRequestPurpose = .interactiveChat
-  ) async throws -> AsyncThrowingStream<AIChatStreamUpdate, Error> {
-    // Validate endpoint policy first so an insecure credential URL is rejected
-    // consistently even when the capability gate would also fail closed.
-    _ = try validatedRequestURL(config: config, apiKey: apiKey)
-    guard
-      purpose == .capabilityProbe
-        || config.capabilitySupport(for: .streamingResponse) == .supported
-    else {
-      throw AIChatCompletionClientError.streamingUnsupported
-    }
-    let prepared = try prepareRequest(
-      completionRequest,
-      config: config,
-      purpose: purpose,
-      mode: .streaming
-    )
-    return try await streamPrepared(
-      prepared,
-      config: config,
-      apiKey: apiKey
-    )
-  }
-
   public func streamPrepared(
     _ prepared: AIPreparedAIChatCompletionRequest,
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AsyncThrowingStream<AIChatStreamUpdate, Error> {
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
     guard prepared.mode == .streaming else {
       throw AIChatCompletionClientError.preparedRequestModeMismatch
     }
@@ -68,10 +43,6 @@ extension AIChatCompletionClient {
     }
     try validatePrepared(prepared, against: config, apiKey: apiKey)
     try prepared.consume()
-
-    if config.usesCodexAppServer {
-      return codexAppServerStream(prepared: prepared, config: config)
-    }
 
     let selectedTransport = try transport(for: config)
     guard let streamingTransport = selectedTransport as? AIChatStreamingTransport else {
@@ -117,6 +88,7 @@ extension AIChatCompletionClient {
         while !Task.isCancelled {
           var responseStarted = false
           var receivedHTTP2xx = false
+          var finishReason: AIChatFinishReason?
           do {
             let attemptPrepared = activePrepared
             try validatePrepared(attemptPrepared, against: config, apiKey: apiKey)
@@ -142,7 +114,7 @@ extension AIChatCompletionClient {
               throw AIChatCompletionClientError.invalidResponse
             }
 
-            let boundedLines = timedLines(
+            let (boundedLines, cancelLineReading) = timedLines(
               from: lines,
               firstByteTimeout: remainingTimeout(
                 networkRecoveryPolicy.firstByteTimeout,
@@ -153,6 +125,7 @@ extension AIChatCompletionClient {
                 since: attemptStartedAt
               )
             )
+            defer { cancelLineReading() }
             guard (200..<300).contains(httpResponse.statusCode) else {
               let body = HTTPErrorResponseSanitizer.sanitize(
                 text: try await responseBody(from: boundedLines),
@@ -179,6 +152,10 @@ extension AIChatCompletionClient {
               }
 
               var visibleUpdate = update
+              if let reason = update.finishReason, finishReason?.isTruncated != true {
+                finishReason = reason
+              }
+              visibleUpdate.finishReason = finishReason
               if var reconciler = continuationReconciler {
                 visibleUpdate.contentDelta = reconciler.reconcile(update.contentDelta)
                 continuationReconciler = reconciler
@@ -193,6 +170,7 @@ extension AIChatCompletionClient {
                 || !visibleUpdate.toolCalls.isEmpty
                 || visibleUpdate.tokenUsage != nil
                 || visibleUpdate.isFinished
+                || update.finishReason != nil
               {
                 continuation.yield(visibleUpdate)
               }
@@ -205,7 +183,9 @@ extension AIChatCompletionClient {
               continuationReconciler = reconciler
               if !trailing.isEmpty {
                 generatedContent.append(trailing)
-                continuation.yield(AIChatStreamUpdate(contentDelta: trailing))
+                continuation.yield(
+                  AIChatStreamUpdate(contentDelta: trailing, finishReason: finishReason)
+                )
               }
             }
             continuation.finish()
@@ -219,11 +199,14 @@ extension AIChatCompletionClient {
               return
             }
             let normalizedError = Self.normalizedTransportError(
-              error,
-              policy: networkRecoveryPolicy
+              error, policy: networkRecoveryPolicy
             )
-            if isPartialTextRecoveryEligible(normalizedError),
-              !generatedContent.isEmpty,
+            let hasMeaningfulPartialContent = !generatedContent.trimmedForPublishing.isEmpty
+            // An explicit finish reason ends generation even if the line
+            // reader fails before the transport's final marker.
+            if finishReason == nil,
+              isPartialTextRecoveryEligible(normalizedError),
+              hasMeaningfulPartialContent,
               !sawToolCall
             {
               switch startPartialTextRecovery(
@@ -252,7 +235,7 @@ extension AIChatCompletionClient {
               }
             }
 
-            if !generatedContent.isEmpty {
+            if hasMeaningfulPartialContent {
               // Keep the final cause (including HTTP/Retry-After and expired
               // authorization) together with the already-generated body.
               continuation.finish(
@@ -305,7 +288,8 @@ extension AIChatCompletionClient {
                     contentDelta: fallbackResult.content,
                     toolCalls: fallbackResult.toolCalls,
                     tokenUsage: fallbackResult.tokenUsage,
-                    isFinished: true
+                    isFinished: true,
+                    finishReason: fallbackResult.finishReason
                   )
                 )
                 continuation.finish()
@@ -466,106 +450,106 @@ extension AIChatCompletionClient {
     from lines: AsyncThrowingStream<String, Error>,
     firstByteTimeout: TimeInterval,
     resourceTimeout: TimeInterval
-  ) -> AsyncThrowingStream<String, Error> {
+  ) -> (AsyncThrowingStream<String, Error>, @Sendable () -> Void) {
     let recoveryPolicy = networkRecoveryPolicy
-    return AsyncThrowingStream { continuation in
-      let (events, eventContinuation) = AsyncStream<AIChatLineEvent>.makeStream()
-      let sourceTask = Task(priority: .userInitiated) {
-        do {
-          var cumulativeByteCount = 0
-          for try await line in lines {
-            try Task.checkCancellation()
-            let lineByteCount = line.utf8.count
-            guard lineByteCount <= URLSessionAIChatTransport.maximumStreamingLineByteCount,
-              cumulativeByteCount <= URLSessionAIChatTransport.maximumStreamingResponseByteCount
-                - lineByteCount
-            else {
-              throw AIChatCompletionClientError.responseTooLarge(
-                maximumBytes: URLSessionAIChatTransport.maximumStreamingResponseByteCount
-              )
-            }
-            cumulativeByteCount += lineByteCount
-            eventContinuation.yield(.line(line))
+    let (boundedLines, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+    let (events, eventContinuation) = AsyncStream<AIChatLineEvent>.makeStream()
+    let sourceTask = Task(priority: .userInitiated) {
+      do {
+        var cumulativeByteCount = 0
+        for try await line in lines {
+          try Task.checkCancellation()
+          let lineByteCount = line.utf8.count
+          guard lineByteCount <= URLSessionAIChatTransport.maximumStreamingLineByteCount,
+            cumulativeByteCount <= URLSessionAIChatTransport.maximumStreamingResponseByteCount
+              - lineByteCount
+          else {
+            throw AIChatCompletionClientError.responseTooLarge(
+              maximumBytes: URLSessionAIChatTransport.maximumStreamingResponseByteCount
+            )
           }
-          eventContinuation.yield(.finished)
-        } catch is CancellationError {
-          eventContinuation.yield(.cancelled)
-        } catch {
-          eventContinuation.yield(
-            .failed(
-              AIChatSendableError(
-                value: Self.normalizedTransportError(error, policy: recoveryPolicy)
-              )
+          cumulativeByteCount += lineByteCount
+          eventContinuation.yield(.line(line))
+        }
+        eventContinuation.yield(.finished)
+      } catch is CancellationError {
+        eventContinuation.yield(.cancelled)
+      } catch {
+        eventContinuation.yield(
+          .failed(
+            AIChatSendableError(
+              value: Self.normalizedTransportError(error, policy: recoveryPolicy)
             )
           )
-        }
+        )
       }
-      let firstByteTimeoutTask = Task {
-        do {
-          try await sleep(seconds: firstByteTimeout)
-          eventContinuation.yield(.firstByteTimedOut)
-        } catch {
-          // Cancellation means a line or terminal event won the race.
-        }
+    }
+    let firstByteTimeoutTask = Task {
+      do {
+        try await sleep(seconds: firstByteTimeout)
+        eventContinuation.yield(.firstByteTimedOut)
+      } catch {
+        // Cancellation means a line or terminal event won the race.
       }
-      let resourceTimeoutTask = Task {
-        do {
-          try await sleep(seconds: resourceTimeout)
-          eventContinuation.yield(.resourceTimedOut)
-        } catch {
-          // Cancellation means the stream completed before its resource limit.
-        }
+    }
+    let resourceTimeoutTask = Task {
+      do {
+        try await sleep(seconds: resourceTimeout)
+        eventContinuation.yield(.resourceTimedOut)
+      } catch {
+        // Cancellation means the stream completed before its resource limit.
       }
-      let coordinatorTask = Task(priority: .userInitiated) {
-        var receivedFirstDataLine = false
-        defer {
-          sourceTask.cancel()
-          firstByteTimeoutTask.cancel()
-          resourceTimeoutTask.cancel()
-          eventContinuation.finish()
-        }
-
-        for await event in events {
-          guard !Task.isCancelled else { break }
-          switch event {
-          case .line(let line):
-            if !receivedFirstDataLine, Self.isSSEDataBearingLine(line) {
-              receivedFirstDataLine = true
-              firstByteTimeoutTask.cancel()
-            }
-            continuation.yield(line)
-          case .finished:
-            continuation.finish()
-            return
-          case .cancelled:
-            continuation.finish(throwing: CancellationError())
-            return
-          case .failed(let error):
-            continuation.finish(throwing: error.value)
-            return
-          case .firstByteTimedOut:
-            guard !receivedFirstDataLine else { continue }
-            continuation.finish(
-              throwing: AIChatCompletionClientError.firstByteTimedOut(firstByteTimeout)
-            )
-            return
-          case .resourceTimedOut:
-            continuation.finish(
-              throwing: AIChatCompletionClientError.resourceTimedOut(resourceTimeout)
-            )
-            return
-          }
-        }
-      }
-
-      continuation.onTermination = { _ in
-        coordinatorTask.cancel()
+    }
+    let coordinatorTask = Task(priority: .userInitiated) {
+      var receivedFirstDataLine = false
+      defer {
         sourceTask.cancel()
         firstByteTimeoutTask.cancel()
         resourceTimeoutTask.cancel()
         eventContinuation.finish()
       }
+
+      for await event in events {
+        guard !Task.isCancelled else { break }
+        switch event {
+        case .line(let line):
+          if !receivedFirstDataLine, Self.isSSEDataBearingLine(line) {
+            receivedFirstDataLine = true
+            firstByteTimeoutTask.cancel()
+          }
+          continuation.yield(line)
+        case .finished:
+          continuation.finish()
+          return
+        case .cancelled:
+          continuation.finish(throwing: CancellationError())
+          return
+        case .failed(let error):
+          continuation.finish(throwing: error.value)
+          return
+        case .firstByteTimedOut:
+          guard !receivedFirstDataLine else { continue }
+          continuation.finish(
+            throwing: AIChatCompletionClientError.firstByteTimedOut(firstByteTimeout)
+          )
+          return
+        case .resourceTimedOut:
+          continuation.finish(
+            throwing: AIChatCompletionClientError.resourceTimedOut(resourceTimeout)
+          )
+          return
+        }
+      }
     }
+
+    continuation.onTermination = { _ in
+      coordinatorTask.cancel()
+      sourceTask.cancel()
+      firstByteTimeoutTask.cancel()
+      resourceTimeoutTask.cancel()
+      eventContinuation.finish()
+    }
+    return (boundedLines, { continuation.finish() })
   }
 
   private static func isSSEDataBearingLine(_ line: String) -> Bool {
@@ -664,31 +648,5 @@ extension AIChatCompletionClient {
       body,
       capability: .streamingResponse
     )
-  }
-
-  func shouldAutomaticallyRetry(
-    _ error: AIChatCompletionClientError,
-    completedRetryCount: Int
-  ) -> Bool {
-    guard completedRetryCount < networkRecoveryPolicy.maximumAutomaticRetryCount,
-      error.isAutomaticallyRetryable
-    else {
-      return false
-    }
-    if let retryAfter = error.retryAfterSeconds {
-      return retryAfter <= networkRecoveryPolicy.maximumAutomaticRetryAfterDelay
-    }
-    return true
-  }
-
-  func automaticRetryDelay(
-    for error: AIChatCompletionClientError,
-    completedRetryCount: Int
-  ) -> TimeInterval {
-    if let retryAfter = error.retryAfterSeconds {
-      return retryAfter
-    }
-    return networkRecoveryPolicy.automaticRetryBaseDelay
-      * pow(2, Double(completedRetryCount))
   }
 }

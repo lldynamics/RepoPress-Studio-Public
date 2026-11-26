@@ -29,7 +29,8 @@ final class TestWorkbenchFixture {
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
       freshWorkspaceSeedPolicy: .blank,
-      keychainTokenStore: tokenStore,
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: consentStore
     )
     // The blank preloaded snapshot intentionally has no selected document;

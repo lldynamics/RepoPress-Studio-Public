@@ -64,9 +64,8 @@ public struct RepositoryReleaseHistoryRequest: Codable, Hashable, Sendable {
     let length = value.utf8.count
     guard length == 40 || length == 64 else { return false }
     return value.utf8.allSatisfy { byte in
-      (byte >= 0x30 && byte <= 0x39) ||
-        (byte >= 0x41 && byte <= 0x46) ||
-        (byte >= 0x61 && byte <= 0x66)
+      (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46)
+        || (byte >= 0x61 && byte <= 0x66)
     }
   }
 }

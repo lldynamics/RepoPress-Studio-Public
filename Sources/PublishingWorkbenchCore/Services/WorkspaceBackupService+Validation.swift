@@ -1,6 +1,6 @@
 import CryptoKit
-import PublishingBackupCore
 import Foundation
+import PublishingBackupCore
 import PublishingKnowledgeCore
 
 extension WorkspaceBackupService {
@@ -11,7 +11,8 @@ extension WorkspaceBackupService {
     WorkspaceBackupCategory.allCases.filter { selectedCategories.contains($0) }.map { category in
       let matching = records.filter { record in
         switch category {
-        case .workbench: return record.component == .workbenchState || record.component == .draftAttachments
+        case .workbench:
+          return record.component == .workbenchState || record.component == .draftAttachments
         case .knowledgeLibrary: return record.component == .knowledgeLibrary
         case .rssReader: return record.component == .rssReader
         case .operationHistory: return record.component == .operationHistory
@@ -29,28 +30,35 @@ extension WorkspaceBackupService {
     selectedCategories: Set<WorkspaceBackupCategory>
   ) throws {
     let records = manifest.files
-    func has(_ component: WorkspaceBackupComponent) -> Bool { records.contains { $0.component == component } }
+    func has(_ component: WorkspaceBackupComponent) -> Bool {
+      records.contains { $0.component == component }
+    }
     guard has(.workbenchState) == selectedCategories.contains(.workbench),
-          (!has(.draftAttachments) || selectedCategories.contains(.workbench)),
-          has(.knowledgeLibrary) == selectedCategories.contains(.knowledgeLibrary),
-          has(.rssReader) == selectedCategories.contains(.rssReader),
-          has(.operationHistory) == selectedCategories.contains(.operationHistory) else {
+      !has(.draftAttachments) || selectedCategories.contains(.workbench),
+      has(.knowledgeLibrary) == selectedCategories.contains(.knowledgeLibrary),
+      has(.rssReader) == selectedCategories.contains(.rssReader),
+      has(.operationHistory) == selectedCategories.contains(.operationHistory)
+    else {
       throw WorkspaceBackupError.invalidManifest(CoreL10n.text("备份类别与文件依赖不一致"))
     }
     if selectedCategories.contains(.workbench),
-       records.first(where: { $0.relativePath == Self.workbenchRelativePath }) == nil {
+      records.first(where: { $0.relativePath == Self.workbenchRelativePath }) == nil
+    {
       throw WorkspaceBackupError.missingFile(Self.workbenchRelativePath)
     }
     if selectedCategories.contains(.knowledgeLibrary),
-       !records.contains(where: { $0.relativePath.hasPrefix(Self.knowledgePackageName + "/") }) {
+      !records.contains(where: { $0.relativePath.hasPrefix(Self.knowledgePackageName + "/") })
+    {
       throw WorkspaceBackupError.missingFile(Self.knowledgePackageName)
     }
     if selectedCategories.contains(.rssReader),
-       !records.contains(where: { $0.relativePath == Self.rssDatabaseRelativePath }) {
+      !records.contains(where: { $0.relativePath == Self.rssDatabaseRelativePath })
+    {
       throw WorkspaceBackupError.missingFile(Self.rssDatabaseRelativePath)
     }
     if selectedCategories.contains(.operationHistory),
-       !records.contains(where: { $0.relativePath == Self.operationHistoryRelativePath }) {
+      !records.contains(where: { $0.relativePath == Self.operationHistoryRelativePath })
+    {
       throw WorkspaceBackupError.missingFile(Self.operationHistoryRelativePath)
     }
   }
@@ -62,7 +70,8 @@ extension WorkspaceBackupService {
     try Task.checkCancellation()
     var isDirectory: ObjCBool = false
     guard fileManager.fileExists(atPath: packageURL.path, isDirectory: &isDirectory),
-          isDirectory.boolValue else {
+      isDirectory.boolValue
+    else {
       throw WorkspaceBackupError.sourceUnavailable(packageURL.path)
     }
     let packageValues = try packageURL.resourceValues(forKeys: [.isSymbolicLinkKey])
@@ -85,7 +94,8 @@ extension WorkspaceBackupService {
       throw WorkspaceBackupError.invalidManifest(error.localizedDescription)
     }
     guard manifest.formatVersion >= WorkspaceBackupManifest.minimumSupportedFormatVersion,
-          manifest.formatVersion <= WorkspaceBackupManifest.currentFormatVersion else {
+      manifest.formatVersion <= WorkspaceBackupManifest.currentFormatVersion
+    else {
       throw WorkspaceBackupError.unsupportedFormat(manifest.formatVersion)
     }
     guard !manifest.includesAPIKeys else {
@@ -99,16 +109,24 @@ extension WorkspaceBackupService {
         CoreL10n.text("附件引用数量与清单不一致")
       )
     }
+    // Check all declared budgets before summary arithmetic or payload access.
+    let declaredTotalByteCount = try validateFileLimits(manifest.files)
+    guard declaredTotalByteCount == manifest.totalByteCount else {
+      throw WorkspaceBackupError.invalidManifest(CoreL10n.text("总大小与文件清单不一致"))
+    }
     let selectedCategories: Set<WorkspaceBackupCategory>
     if manifest.formatVersion >= 4 {
       guard let declared = manifest.selectedCategories,
-            !declared.isEmpty,
-            Set(declared).count == declared.count,
-            let summaries = manifest.categorySummaries else {
+        !declared.isEmpty,
+        Set(declared).count == declared.count,
+        let summaries = manifest.categorySummaries
+      else {
         throw WorkspaceBackupError.invalidManifest(CoreL10n.text("备份类别清单无效"))
       }
       selectedCategories = Set(declared)
-      guard summaries == categorySummaries(for: manifest.files, selectedCategories: selectedCategories) else {
+      guard
+        summaries == categorySummaries(for: manifest.files, selectedCategories: selectedCategories)
+      else {
         throw WorkspaceBackupError.invalidManifest(CoreL10n.text("备份类别统计与文件清单不一致"))
       }
       try validateCategoryClosure(manifest: manifest, selectedCategories: selectedCategories)
@@ -131,27 +149,19 @@ extension WorkspaceBackupService {
         )
       }
       if record.relativePath.hasPrefix(Self.retiredFeatureArchivesRelativePrefix + "/"),
-        manifest.formatVersion < WorkspaceBackupManifest.currentFormatVersion
+        manifest.formatVersion < WorkspaceBackupManifest.retiredArchivesFormatVersion
       {
         throw WorkspaceBackupError.invalidManifest(
           CoreL10n.text("退役归档要求 v5 备份格式")
         )
       }
-      let actual = try fileRecord(
-        relativePath: record.relativePath,
-        component: record.component,
-        under: packageURL
-      )
-      guard actual.sha256 == record.sha256.lowercased() else {
-        throw WorkspaceBackupError.checksumMismatch(record.relativePath)
-      }
-      guard actual.byteCount == record.byteCount else {
-        throw WorkspaceBackupError.fileSizeMismatch(record.relativePath)
-      }
     }
-    let declaredTotalByteCount = try validateFileLimits(manifest.files)
-    guard declaredTotalByteCount == manifest.totalByteCount else {
-      throw WorkspaceBackupError.invalidManifest(CoreL10n.text("总大小与文件清单不一致"))
+    let fileSystem = try WorkspaceRestoreFileSystem(rootURL: packageURL)
+    var remainingByteCount = declaredTotalByteCount
+    for record in manifest.files {
+      try validateBackupPayload(
+        record, under: packageURL, fileSystem: fileSystem,
+        remainingByteCount: &remainingByteCount)
     }
     let actualPaths = try regularFilePaths(in: packageURL).filter {
       $0 != Self.manifestFileName
@@ -169,10 +179,13 @@ extension WorkspaceBackupService {
         )
       )
     }
-    guard manifest.components == componentSummaries(
-      for: manifest.files,
-      formatVersion: manifest.formatVersion
-    ) else {
+    guard
+      manifest.components
+        == componentSummaries(
+          for: manifest.files,
+          formatVersion: manifest.formatVersion
+        )
+    else {
       throw WorkspaceBackupError.invalidManifest(
         CoreL10n.text("组件统计与文件清单不一致")
       )
@@ -188,6 +201,14 @@ extension WorkspaceBackupService {
       do {
         let decoded = try JSONDecoder.workbench.decode(WorkbenchSnapshot.self, from: workbenchData)
         try WorkbenchSnapshotSemanticValidator.validate(decoded)
+        try DraftEditingActivityTransport.validateCompatibility(
+          DraftEditingActivityTransport.allDrafts(in: decoded))
+        guard
+          manifest.formatVersion >= 6
+            || !DraftEditingActivityTransport.containsActivity(in: decoded)
+        else {
+          throw WorkspaceBackupError.invalidWorkbenchSnapshot("Editing activity requires backup v6")
+        }
         snapshot = decoded
       } catch {
         throw WorkspaceBackupError.invalidWorkbenchSnapshot(error.localizedDescription)
@@ -204,16 +225,18 @@ extension WorkspaceBackupService {
         throw WorkspaceBackupError.invalidManifest(CoreL10n.text("工作区数据统计与快照不一致"))
       }
     } else if manifest.attachmentReferences.isEmpty,
-              manifest.profileCount == 0, manifest.draftCount == 0,
-              manifest.draftVersionCount == 0, manifest.releaseRecordCount == 0,
-              manifest.attachmentReferenceCount == 0, manifest.unresolvedAttachmentCount == 0 {
+      manifest.profileCount == 0, manifest.draftCount == 0,
+      manifest.draftVersionCount == 0, manifest.releaseRecordCount == 0,
+      manifest.attachmentReferenceCount == 0, manifest.unresolvedAttachmentCount == 0
+    {
       snapshot = nil
     } else {
       throw WorkspaceBackupError.invalidManifest(CoreL10n.text("未选择工作台却包含工作台数据"))
     }
 
     if manifest.formatVersion >= 3,
-       manifest.formatVersion < 4 || selectedCategories.contains(.operationHistory) {
+      manifest.formatVersion < 4 || selectedCategories.contains(.operationHistory)
+    {
       try Task.checkCancellation()
       guard
         manifest.files.contains(where: {
@@ -250,7 +273,9 @@ extension WorkspaceBackupService {
     let includesRSS = manifest.files.contains {
       $0.relativePath == Self.rssDatabaseRelativePath && $0.component == .rssReader
     }
-    if manifest.formatVersion == 2 || includesRSS || (manifest.formatVersion >= 4 && selectedCategories.contains(.rssReader)) {
+    if manifest.formatVersion == 2 || includesRSS
+      || (manifest.formatVersion >= 4 && selectedCategories.contains(.rssReader))
+    {
       guard includesRSS else {
         throw WorkspaceBackupError.missingFile(Self.rssDatabaseRelativePath)
       }
@@ -291,8 +316,9 @@ extension WorkspaceBackupService {
     currentApplicationVersion: String?
   ) -> WorkspaceBackupCompatibility {
     guard let currentApplicationVersion,
-          let backupComponents = versionComponents(backupApplicationVersion),
-          let currentComponents = versionComponents(currentApplicationVersion) else {
+      let backupComponents = versionComponents(backupApplicationVersion),
+      let currentComponents = versionComponents(currentApplicationVersion)
+    else {
       return .unknownApplicationVersion
     }
     if backupComponents == currentComponents {
@@ -329,27 +355,31 @@ extension WorkspaceBackupService {
     let filesByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0) })
     for reference in references {
       guard reference.marker.hasPrefix(Self.attachmentMarkerPrefix),
-            reference.marker.dropFirst(Self.attachmentMarkerPrefix.count).isEmpty == false,
-            markers.insert(reference.marker).inserted else {
+        reference.marker.dropFirst(Self.attachmentMarkerPrefix.count).isEmpty == false,
+        markers.insert(reference.marker).inserted
+      else {
         throw WorkspaceBackupError.invalidAttachmentReference(reference.marker)
       }
       try validateRelativePath(reference.archiveRelativePath)
       try validateRelativePath(reference.restoredRelativePath)
       guard reference.archiveRelativePath.hasPrefix(Self.attachmentsDirectoryName + "/"),
-            reference.restoredRelativePath.hasPrefix("WorkspaceBackup/"),
-            filesByPath[reference.archiveRelativePath]?.component == .draftAttachments,
-            archivePaths.insert(reference.archiveRelativePath).inserted,
-            restoredPaths.insert(reference.restoredRelativePath).inserted else {
+        reference.restoredRelativePath.hasPrefix("WorkspaceBackup/"),
+        filesByPath[reference.archiveRelativePath]?.component == .draftAttachments,
+        archivePaths.insert(reference.archiveRelativePath).inserted,
+        restoredPaths.insert(reference.restoredRelativePath).inserted
+      else {
         throw WorkspaceBackupError.invalidAttachmentReference(reference.marker)
       }
     }
     for attachment in allAttachments(in: snapshot) {
       guard let sourcePath = attachment.sourceFilePath,
-            !sourcePath.isEmpty else {
+        !sourcePath.isEmpty
+      else {
         continue
       }
       guard sourcePath.hasPrefix(Self.attachmentMarkerPrefix),
-            markers.contains(sourcePath) else {
+        markers.contains(sourcePath)
+      else {
         throw WorkspaceBackupError.invalidAttachmentReference(sourcePath)
       }
     }
@@ -357,8 +387,10 @@ extension WorkspaceBackupService {
 
   func unresolvedAttachmentCount(in snapshot: WorkbenchSnapshot) -> Int {
     allAttachments(in: snapshot).reduce(into: 0) { count, attachment in
-      guard let sourcePath = attachment.sourceFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !sourcePath.isEmpty else {
+      guard
+        let sourcePath = attachment.sourceFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !sourcePath.isEmpty
+      else {
         count += 1
         return
       }
@@ -378,7 +410,8 @@ extension WorkspaceBackupService {
       return .knowledgeLibrary
     }
     if relativePath == Self.rssDatabaseRelativePath
-      || relativePath.hasPrefix(Self.rssMediaRelativePrefix + "/") {
+      || relativePath.hasPrefix(Self.rssMediaRelativePrefix + "/")
+    {
       return .rssReader
     }
     return nil
@@ -485,10 +518,11 @@ extension WorkspaceBackupService {
   func validateRelativePath(_ path: String) throws {
     let components = path.split(separator: "/", omittingEmptySubsequences: false)
     guard !path.isEmpty,
-          !path.hasPrefix("/"),
-          !path.contains("\\"),
-          !path.contains("\0"),
-          components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+      !path.hasPrefix("/"),
+      !path.contains("\\"),
+      !path.contains("\0"),
+      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+    else {
       throw WorkspaceBackupError.invalidPath(path)
     }
   }

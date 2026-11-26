@@ -55,7 +55,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draftID = try XCTUnwrap(store.drafts.first?.id)
     store.selectDraft(draftID)
@@ -133,7 +134,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     var draftA = try XCTUnwrap(store.drafts.first)
@@ -181,7 +183,9 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
   @MainActor
   func testSelectingDraftImmediatelyRestoresItsCachedReportProjection() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     var draftA = try XCTUnwrap(store.drafts.first)
@@ -223,7 +227,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
 
     var store: WorkbenchStore? = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let weakStore = WeakReference(store)
     let draft = try XCTUnwrap(store?.selectedDraft)
@@ -239,7 +244,7 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
 
     await gate.releaseAll()
-    for _ in 0 ..< 100 where weakStore.value != nil {
+    for _ in 0..<100 where weakStore.value != nil {
       await Task.yield()
     }
     XCTAssertNil(weakStore.value)
@@ -332,7 +337,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draftID = try XCTUnwrap(store.drafts.first?.id)
     store.setSelectedDraftID(draftID)
@@ -385,7 +391,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draftID = try XCTUnwrap(store.drafts.first?.id)
     store.setSelectedDraftID(draftID)
@@ -440,7 +447,9 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
   @MainActor
   func testReconcileRemovesDeletedDraftReportStateAndKeepsSelectedProjection() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     var draftA = try XCTUnwrap(store.drafts.first)
@@ -493,7 +502,8 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      imageWorkbenchService: service
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let draftA = try XCTUnwrap(store.drafts.first)
@@ -526,7 +536,9 @@ final class ImageWorkbenchBackgroundRefreshTests: XCTestCase {
 
   private func temporaryPersistenceURL() -> URL {
     FileManager.default.temporaryDirectory
-      .appendingPathComponent("image-workbench-background-tests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "image-workbench-background-tests-\(UUID().uuidString)", isDirectory: true
+      )
       .appendingPathComponent("workbench.json")
   }
 
@@ -668,5 +680,233 @@ private actor ImageRefreshLifetimeGate {
     let pending = continuations
     continuations.removeAll()
     pending.forEach { $0.resume() }
+  }
+}
+
+@MainActor
+final class ImageWorkbenchCacheReadTests: XCTestCase {
+  func testRepeatedReadsReuseProjectionAndValidationAcrossTheWholeSite() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = makeStore(root: root)
+    let drafts = (0..<12).map { index in
+      ArticleDraft(
+        siteProfileID: store.activeProfileID, title: "Article \(index)",
+        bodyMarkdown: String(repeating: "Ordinary prose.\n", count: 1_000)
+      )
+    }
+    store.setDrafts(drafts)
+    store.setSelectedDraftID(drafts[0].id)
+    await store.refreshImageWorkbenchCachesInBackground(for: drafts[0])
+    XCTAssertNotNil(store.cachedImageWorkbenchReport(for: drafts[0]))
+    XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+    let cache = store.imageStore.memoryInputCache
+    let builds = cache.projectionBuildCount
+    let scans = cache.markdownScanCount
+    let validations = cache.validationCount
+
+    for _ in 0..<100 {
+      XCTAssertNotNil(store.cachedImageWorkbenchReport(for: drafts[0]))
+      XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+    }
+    XCTAssertEqual(cache.projectionBuildCount, builds)
+    XCTAssertEqual(cache.markdownScanCount, scans)
+    XCTAssertEqual(cache.validationCount, validations)
+
+    var renamed = drafts[0]
+    renamed.title = "Renamed"
+    store.updateDraft(renamed)
+    XCTAssertNotNil(store.cachedImageWorkbenchReport(for: renamed))
+    XCTAssertNil(store.cachedImageWorkbenchSiteSummary)
+    XCTAssertEqual(cache.markdownScanCount, scans, "Metadata edits reuse body reference scans")
+    await store.refreshImageWorkbenchSiteSummaryInBackground()
+    XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+
+    var proseEdit = try XCTUnwrap(store.selectedDraft)
+    proseEdit.bodyMarkdown += "More prose."
+    store.updateDraft(proseEdit)
+    XCTAssertNotNil(store.cachedImageWorkbenchReport(for: proseEdit))
+    XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+    XCTAssertEqual(
+      cache.markdownScanCount, scans, "Prose-only updates keep the image revision warm")
+    proseEdit.bodyMarkdown += "\n![New image](/images/new.png)"
+    store.updateDraft(proseEdit)
+    XCTAssertNil(store.cachedImageWorkbenchReport(for: proseEdit))
+    XCTAssertNil(store.cachedImageWorkbenchSiteSummary)
+    XCTAssertEqual(
+      cache.markdownScanCount, scans + 1, "Only the changed image-bearing body is rescanned")
+    await store.waitForPendingSave()
+  }
+
+  func testBackgroundRefreshDetectsExternalFileChangesWithoutFilesystemReadsInGetter() async throws
+  {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let (store, draft, source) = try makeFileFixture(root: root)
+    await store.refreshImageWorkbenchCachesInBackground(for: draft)
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft)?.totalByteSize, 1)
+    XCTAssertEqual(store.cachedImageWorkbenchSiteSummary?.totalByteSize, 1)
+
+    try Data([1, 2, 3]).write(to: source)
+    // Getters return the last validated snapshot. File freshness is checked
+    // by refresh, including its cache-hit path, rather than during UI reads.
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft)?.totalByteSize, 1)
+    await store.refreshImageWorkbenchCachesInBackground(for: draft)
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft)?.totalByteSize, 3)
+    XCTAssertEqual(store.cachedImageWorkbenchSiteSummary?.totalByteSize, 3)
+
+    try FileManager.default.removeItem(at: source)
+    await store.refreshImageWorkbenchCachesInBackground(for: draft)
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft)?.missingSourceCount, 1)
+    XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+    await store.waitForPendingSave()
+  }
+
+  func testFileChangeDuringRefreshRejectsResultAndEvictsPreviouslyCachedReport() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let gate = ImageCacheRefreshGate()
+    let base = SiteImageWorkbenchService()
+    let service = SiteImageWorkbenchService(asyncReportOperation: { draft, profile in
+      let report = base.report(draft: draft, profile: profile)
+      await gate.pauseIfArmed()
+      return report
+    })
+    let (store, draft, source) = try makeFileFixture(root: root, service: service)
+    await store.refreshImageWorkbenchReportInBackground(for: draft)
+    XCTAssertNotNil(store.cachedImageWorkbenchReport(for: draft))
+    await gate.arm()
+    let refresh = Task {
+      await store.refreshImageWorkbenchReportInBackground(for: draft, force: true)
+    }
+    await gate.waitUntilPaused()
+    try Data([1, 2, 3]).write(to: source)
+    await gate.release()
+    await refresh.value
+
+    XCTAssertNil(store.cachedImageWorkbenchReport(for: draft))
+    XCTAssertNil(store.imageWorkbenchReport)
+    XCTAssertFalse(store.isImageWorkbenchReportLoading(for: draft))
+    await store.refreshImageWorkbenchReportInBackground(for: draft)
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft)?.totalByteSize, 3)
+    await store.waitForPendingSave()
+  }
+
+  func testFileChangeDuringSiteRefreshEvictsPreviousSummary() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let gate = ImageCacheRefreshGate()
+    let base = SiteImageWorkbenchService()
+    let service = SiteImageWorkbenchService(asyncSiteSummaryOperation: { drafts, profile in
+      let summary = base.siteSummary(drafts: drafts, profile: profile)
+      await gate.pauseIfArmed()
+      return summary
+    })
+    let (store, _, source) = try makeFileFixture(root: root, service: service)
+    await store.refreshImageWorkbenchSiteSummaryInBackground()
+    XCTAssertNotNil(store.cachedImageWorkbenchSiteSummary)
+    await gate.arm()
+    let refresh = Task { await store.refreshImageWorkbenchSiteSummaryInBackground(force: true) }
+    await gate.waitUntilPaused()
+    try Data([1, 2, 3]).write(to: source)
+    await gate.release()
+    await refresh.value
+
+    XCTAssertNil(store.cachedImageWorkbenchSiteSummary)
+    XCTAssertNil(store.imageStore.backgroundSiteSummary)
+    XCTAssertFalse(store.imageStore.isSiteSummaryLoading)
+    await store.waitForPendingSave()
+  }
+
+  func testCancellationKeepsPreviouslyValidatedReport() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let gate = ImageCacheRefreshGate()
+    let base = SiteImageWorkbenchService()
+    let service = SiteImageWorkbenchService(asyncReportOperation: { draft, profile in
+      let report = base.report(draft: draft, profile: profile)
+      await gate.pauseIfArmed()
+      return report
+    })
+    let (store, draft, _) = try makeFileFixture(root: root, service: service)
+    await store.refreshImageWorkbenchReportInBackground(for: draft)
+    let cached = try XCTUnwrap(store.cachedImageWorkbenchReport(for: draft))
+    await gate.arm()
+    let refresh = Task {
+      await store.refreshImageWorkbenchReportInBackground(for: draft, force: true)
+    }
+    await gate.waitUntilPaused()
+    refresh.cancel()
+    await gate.release()
+    await refresh.value
+
+    XCTAssertEqual(store.cachedImageWorkbenchReport(for: draft), cached)
+    XCTAssertFalse(store.isImageWorkbenchReportLoading(for: draft))
+    await store.waitForPendingSave()
+  }
+
+  private func temporaryRoot() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent(
+      "image-cache-read-\(UUID().uuidString)")
+  }
+
+  private func makeStore(
+    root: URL, service: SiteImageWorkbenchService = SiteImageWorkbenchService()
+  ) -> WorkbenchStore {
+    WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      imageWorkbenchService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
+    )
+  }
+
+  private func makeFileFixture(
+    root: URL, service: SiteImageWorkbenchService = SiteImageWorkbenchService()
+  ) throws -> (WorkbenchStore, ArticleDraft, URL) {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let source = root.appendingPathComponent("source.jpg")
+    try Data([1]).write(to: source)
+    let store = makeStore(root: root, service: service)
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Image cache",
+      bodyMarkdown: "![Source](/images/source.jpg)",
+      attachments: [
+        DraftAttachment(
+          originalFilename: "source.jpg", relativePublishPath: "/images/source.jpg",
+          repositoryPath: "static/images/source.jpg", sourceFilePath: source.path
+        )
+      ]
+    )
+    store.setDrafts([draft])
+    store.setSelectedDraftID(draft.id)
+    return (store, draft, source)
+  }
+}
+
+private actor ImageCacheRefreshGate {
+  private var armed = false
+  private var paused: CheckedContinuation<Void, Never>?
+  private var observer: CheckedContinuation<Void, Never>?
+
+  func arm() { armed = true }
+
+  func pauseIfArmed() async {
+    guard armed else { return }
+    armed = false
+    await withCheckedContinuation { continuation in
+      paused = continuation
+      observer?.resume()
+      observer = nil
+    }
+  }
+
+  func waitUntilPaused() async {
+    guard paused == nil else { return }
+    await withCheckedContinuation { observer = $0 }
+  }
+
+  func release() {
+    paused?.resume()
+    paused = nil
   }
 }

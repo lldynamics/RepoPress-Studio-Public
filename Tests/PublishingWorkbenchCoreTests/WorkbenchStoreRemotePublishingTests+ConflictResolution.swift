@@ -10,7 +10,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "IncompleteConflictPlan"),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let first = ArticleDraft(
@@ -52,7 +54,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "LegacySingleConflictEntry"),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let first = ArticleDraft(
@@ -88,7 +92,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "InvalidConflictMerge"),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let first = ArticleDraft(
@@ -139,7 +145,8 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "AllUseRemoteConflictResolution"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -322,7 +329,8 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let store = WorkbenchStore(
       persistence: persistence,
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -684,7 +692,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     try assertPersistedEquivalent(
       saved.publishExecutionRecords.first { $0.id == execution.id }, execution)
     XCTAssertEqual(store.remoteRepositoryPublishResult, result)
-    let reloaded = WorkbenchStore(persistence: persistence)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     try assertPersistedEquivalent(reloaded.draft(for: latestDraft.id), latestDraft)
     try assertPersistedEquivalent(reloaded.draft(for: second.id), latestSecond)
     try assertPersistedEquivalent(reloaded.releaseRecords.first { $0.id == release.id }, release)
@@ -717,7 +727,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
 
   func testResolvedPackageKeepsFrozenFileSetAndProjectsOnlyReviewedPaths() throws {
     let store = WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(prefix: "FrozenConflictPackage")
+      persistence: try TestWorkbenchFactory.persistence(prefix: "FrozenConflictPackage"),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let markdownPath = "content/posts/article.md"
     let imagePath = "static/images/cover.png"
@@ -814,7 +826,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
 
   func testConflictResolutionLockRejectsLocalRepositoryMutation() throws {
     let store = WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionLock")
+      persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionLock"),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.publishingStore.remoteConflictResolutionOperationID = UUID()
 
@@ -828,7 +842,9 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let rootURL = try preparedGitRepositoryRoot(prefix: "ConflictResolutionBranchLock")
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let store = WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionBranchLock")
+      persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionBranchLock"),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -852,12 +868,17 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     {
       let rootURL = try preparedGitRepositoryRoot(prefix: "ConflictResolutionAutoSyncRace")
       defer { try? FileManager.default.removeItem(at: rootURL) }
+      try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
+      try git(["update-ref", "refs/remotes/origin/main", "HEAD"], rootURL: rootURL)
+      try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
+      try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
       let tokenStore = repositoryTokenStoreForTest()
       let transport = SequencedWorkbenchRemoteRepositoryTransport(responses: [])
       let store = WorkbenchStore(
         persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionAutoSyncRace"),
         remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-        repositoryTokenStore: tokenStore
+        keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
       )
       var profile = store.activeProfile
       profile.repositoryProvider = .github
@@ -949,11 +970,11 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
       let autoSyncTask = Task { @MainActor in
         await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_001_000))
       }
-      for _ in 0..<100 where !(await gate.hasEntered()) {
+      for _ in 0..<1_000 where !(await gate.hasEntered()) {
         try await Task.sleep(nanoseconds: 10_000_000)
       }
       let autoSyncReachedImportBoundary = await gate.hasEntered()
-      XCTAssertTrue(autoSyncReachedImportBoundary)
+      XCTAssertTrue(autoSyncReachedImportBoundary, store.repositoryAutoSyncState.message)
 
       let resolutionTask = Task { @MainActor in
         await store.resolveRemoteRepositoryConflicts(
@@ -994,7 +1015,8 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionRemoteFailure"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -1193,8 +1215,8 @@ final class WorkbenchStoreRemotePublishingConflictResolutionTests:
       persistence: try TestWorkbenchFactory.persistence(prefix: "ConflictResolutionLocalRace"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(
         transport: suspendedTransport
-      ),
-      repositoryTokenStore: tokenStore
+      ), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github

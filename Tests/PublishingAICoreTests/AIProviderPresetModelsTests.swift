@@ -7,7 +7,7 @@ final class AIProviderPresetModelsTests: XCTestCase {
   func testProviderCategoriesPreserveRawValuesOrderIdentityAndDisplayNames() {
     XCTAssertEqual(
       AIProviderCategory.allCases.map(\.rawValue),
-      ["chatGPTAccount", "apiService"]
+      ["apiService"]
     )
 
     for category in AIProviderCategory.allCases {
@@ -18,7 +18,6 @@ final class AIProviderPresetModelsTests: XCTestCase {
 
   func testProviderPresetsPreserveCaseOrderIdentityCategoriesAndProtocolRouting() {
     let expectedPresets: [AIProviderPreset] = [
-      .codexAppServer,
       .openAICompatible,
       .deepSeek,
       .anthropic,
@@ -31,7 +30,6 @@ final class AIProviderPresetModelsTests: XCTestCase {
       .custom,
     ]
     let expectedRawValues = [
-      "codexAppServer",
       "openAICompatible",
       "deepSeek",
       "anthropic",
@@ -49,13 +47,8 @@ final class AIProviderPresetModelsTests: XCTestCase {
 
     for preset in AIProviderPreset.allCases {
       XCTAssertEqual(preset.id, preset.rawValue)
-      if preset == .codexAppServer {
-        XCTAssertEqual(preset.category, .chatGPTAccount)
-        XCTAssertFalse(preset.usesOpenAICompatibleProtocol)
-      } else {
-        XCTAssertEqual(preset.category, .apiService)
-        XCTAssertTrue(preset.usesOpenAICompatibleProtocol)
-      }
+      XCTAssertEqual(preset.category, .apiService)
+      XCTAssertTrue(preset.usesOpenAICompatibleProtocol)
     }
 
     XCTAssertEqual(AIProviderPreset.deepSeekHighQualityModel, "deepseek-v4-pro")

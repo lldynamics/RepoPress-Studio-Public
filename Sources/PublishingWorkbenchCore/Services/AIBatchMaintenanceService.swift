@@ -3,7 +3,7 @@ import Foundation
 
 /// Bounded input and preview parsing shared by the batch runner and its UI.
 public struct AIBatchMaintenanceService: Sendable {
-  public static let maximumBodyCharacters = 24_000
+  public static let maximumBodyCharacters = 48_000
   public init() {}
 
   public func fingerprint(draft: ArticleDraft, profile: SiteProfile, config: AIProviderConfig)
@@ -79,8 +79,10 @@ public struct AIBatchMaintenanceService: Sendable {
         .joined(separator: "\n")
       : ""
     let body = String(draft.bodyMarkdown.prefix(Self.maximumBodyCharacters))
+    let language = AIOutputLanguage.detect(body, draft.title).promptInstruction
     let prompt = """
       任务：\(instruction)
+      \(language)
       站点写作规则：
       \(profile.aiWritingStylePromptInstructions)
       默认标签：\(profile.defaultTags.joined(separator: "、"))
@@ -91,7 +93,7 @@ public struct AIBatchMaintenanceService: Sendable {
       正文：
       \(body)
       </article>
-      \(draft.bodyMarkdown.count > Self.maximumBodyCharacters ? "正文已截取前 24000 字；只评价已提供的部分。" : "")
+      \(draft.bodyMarkdown.count > Self.maximumBodyCharacters ? "正文已截取前 \(Self.maximumBodyCharacters) 字；只评价已提供的部分。" : "")
       可参考的站内文章：
       \(related)
       """
@@ -106,22 +108,59 @@ public struct AIBatchMaintenanceService: Sendable {
 extension WorkbenchAIStore {
   func generateBatchMaintenance(
     operation: AIBatchMaintenanceOperation, draft: ArticleDraft, profile: SiteProfile
-  ) async throws -> String {
+  ) async throws -> AIChatCompletionResult {
     guard !draft.isPrivate, draft.scope == .site(profile.id) else {
       throw AIBatchMaintenanceError.unavailable
     }
-    let token = try aiChatAvailableAPIKey(for: profile)
-    let config = store.aiProviderConfig(for: profile)
-    let operationID = beginAIActionOperation()
-    defer { finishAIActionOperation(operationID) }
-    let request = AIChatCompletionRequest(
-      model: config.normalizedModel,
-      messages: AIBatchMaintenanceService().messages(
-        operation: operation, draft: draft, profile: profile, relatedDrafts: store.drafts),
-      temperature: 0.2)
-    let result = try await aiPublishingAssistantService.client.complete(
-      request: request, config: config, apiKey: token, purpose: .utilityTask)
-    return result.content
+    try Task.checkCancellation()
+    let lane = AIGenerationLane.batchMaintenance(draft.id)
+    let generation = beginAIRequest(lane, showsActionLoading: true, updatesPresentation: false)
+    let authorization = bindNonStreamingAuthorization(lane, profile: profile)
+    defer { finishAIRequest(lane, generation: generation) }
+    let service = AIBatchMaintenanceService()
+    let fingerprint = service.fingerprint(
+      draft: draft, profile: profile, config: authorization.config)
+    let messages = service.messages(
+      operation: operation, draft: draft, profile: profile, relatedDrafts: store.drafts)
+    // Include the actual related-article inputs: making an internal-link
+    // candidate private must also invalidate the already prepared payload.
+    aiRequests[lane]?.contextCheck = { [weak self] in
+      guard let self, let currentDraft = self.store.draft(for: draft.id),
+        !currentDraft.isPrivate, currentDraft.scope == .site(profile.id),
+        !self.store.draftBodyEditorBuffer(for: draft.id).isDirty,
+        let currentProfile = self.store.profiles.first(where: { $0.id == profile.id })
+      else { return false }
+      return service.fingerprint(
+        draft: currentDraft, profile: currentProfile,
+        config: self.store.aiProviderConfig(for: currentProfile)
+      ) == fingerprint
+        && service.messages(
+          operation: operation, draft: currentDraft, profile: currentProfile,
+          relatedDrafts: self.store.drafts
+        ) == messages
+    }
+    return try await awaitAIRequest(lane, generation: generation) { [self] in
+      let token = try aiChatAvailableAPIKey(for: profile)
+      let client = aiPublishingAssistantService.client.authorizingNonStreamingRequests {
+        @MainActor [weak self] in
+        guard let self else { throw CancellationError() }
+        try self.checkNonStreamingAuthorization(
+          authorization, apiKey: token, lane: lane, generation: generation
+        )
+      }
+      let request = AIChatCompletionRequest(
+        model: authorization.config.normalizedModel, messages: messages, temperature: 0.2)
+      let result = try await client.complete(
+        request: request, config: authorization.config, apiKey: token, purpose: .utilityTask)
+      recordNonChatUsage(
+        modelID: result.rawModel?.nilIfEmpty ?? authorization.config.normalizedModel,
+        operationKind: .batchMaintenance,
+        tokenUsage: result.tokenUsage,
+        fallbackPromptMessages: messages,
+        fallbackCompletionText: result.content
+      )
+      return result
+    }
   }
 }
 
@@ -129,12 +168,14 @@ enum AIBatchMaintenanceError: LocalizedError {
   case unavailable
   case changed
   case invalidResult
+  case unsupportedOnDeviceOperation
 
   var errorDescription: String? {
     switch self {
     case .unavailable: CoreL10n.text("文章已删除、设为私密或不再属于当前站点。")
     case .changed: CoreL10n.text("文章、站点规则或模型配置已变化，请重新建立批次。")
     case .invalidResult: CoreL10n.text("AI 未返回可用建议；可重试此项。")
+    case .unsupportedOnDeviceOperation: CoreL10n.text("当前维护项暂不支持 Apple 本机基础模型，请切换回当前 AI 配置。")
     }
   }
 }

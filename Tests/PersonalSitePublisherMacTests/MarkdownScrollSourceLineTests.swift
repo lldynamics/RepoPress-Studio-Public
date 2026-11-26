@@ -33,6 +33,12 @@ final class MarkdownScrollSourceLineTests: XCTestCase {
 
     bridge.restore(MarkdownScrollSyncUpdate(source: .editor, progress: 0.8, sourceLine: 2))
     XCTAssertTrue(appliedSourceLines.isEmpty, "Restoration remains progress-based.")
+
+    bridge.apply(
+      MarkdownScrollSyncUpdate(source: .editor, progress: 0.8, sourceLine: 2),
+      includingOwnSource: true
+    )
+    XCTAssertEqual(appliedSourceLines, [2])
   }
 
   @MainActor
@@ -66,6 +72,81 @@ final class MarkdownScrollSourceLineTests: XCTestCase {
     XCTAssertEqual(insertionLookupCount, 1)
     XCTAssertEqual(position.sourceLine, 2)
     XCTAssertEqual(position.progress, 0.63, accuracy: 0.0001)
+  }
+
+  @MainActor
+  func testFoldingFrontMatterDoesNotScrollEmptyOrShortBody() {
+    for body in ["", "短正文😀"] {
+      let (window, scrollView, clipView, bodyOffset) = makeFoldableFixture(body: body)
+      defer { window.orderOut(nil) }
+      let bridge = MarkdownScrollViewSyncBridge(source: .editor, onPositionChanged: { _ in })
+      bridge.observe(scrollView)
+      defer { bridge.invalidate() }
+
+      for offset in [0, bodyOffset, 0, bodyOffset] {
+        scrollView.foldedFrontMatterBodyOffset = offset
+        scrollView.layoutSubtreeIfNeeded()
+        if offset > 0 {
+          XCTAssertGreaterThan(clipView.hiddenPrefixHeight, 20)
+          XCTAssertEqual(clipView.bounds.minY, clipView.hiddenPrefixHeight, accuracy: 1)
+        }
+        XCTAssertEqual(bridge.normalizedProgress(in: clipView), 0, accuracy: 0.0001)
+      }
+    }
+  }
+
+  @MainActor
+  func testFoldedLongDocumentRestoresAndReportsItsBodyScrollProgress() {
+    let body = (1...100).map { "第 \($0) 段正文。" }.joined(separator: "\n\n")
+    let (window, scrollView, clipView, bodyOffset) = makeFoldableFixture(body: body)
+    defer { window.orderOut(nil) }
+    scrollView.foldedFrontMatterBodyOffset = bodyOffset
+    scrollView.layoutSubtreeIfNeeded()
+    let textView = scrollView.documentView as? NSTextView
+    if let layoutManager = textView?.textLayoutManager {
+      layoutManager.ensureLayout(for: layoutManager.documentRange)
+    }
+    scrollView.invalidateDocumentHeight(immediately: true)
+    scrollView.layoutSubtreeIfNeeded()
+    XCTAssertGreaterThan(clipView.hiddenPrefixHeight, 20)
+
+    let bridge = MarkdownScrollViewSyncBridge(source: .editor, onPositionChanged: { _ in })
+    bridge.observe(scrollView)
+    defer { bridge.invalidate() }
+
+    XCTAssertEqual(bridge.normalizedProgress(in: clipView), 0, accuracy: 0.0001)
+    for progress in [0.25, 0.5, 1.0, 0.0] {
+      bridge.restore(MarkdownScrollSyncUpdate(source: .editor, progress: progress))
+      let documentHeight = scrollView.documentView?.frame.height ?? 0
+      let bodyScrollableHeight =
+        documentHeight - clipView.bounds.height - clipView.hiddenPrefixHeight
+      XCTAssertGreaterThan(bodyScrollableHeight, 200)
+      let targetY = clipView.hiddenPrefixHeight + bodyScrollableHeight * progress
+      XCTAssertEqual(clipView.bounds.minY, targetY, accuracy: 1)
+      XCTAssertEqual(bridge.normalizedProgress(in: clipView), progress, accuracy: 0.002)
+    }
+  }
+
+  @MainActor
+  private func makeFoldableFixture(body: String) -> (
+    window: NSWindow,
+    scrollView: MarkdownEditorScrollView,
+    clipView: MarkdownFrontMatterClipView,
+    bodyOffset: Int
+  ) {
+    let prefix = "+++\ntitle = \"标题\"\ncustom = [1, 2]\n+++\n\n"
+    let scrollView = MarkdownEditorScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    let clipView = MarkdownFrontMatterClipView()
+    scrollView.contentView = clipView
+    let textView = DroppableMarkdownTextView.makeTextKit2(
+      containerSize: NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude)
+    )
+    textView.string = prefix + body
+    scrollView.documentView = textView
+    let window = NSWindow(
+      contentRect: scrollView.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = scrollView
+    return (window, scrollView, clipView, (prefix as NSString).length)
   }
 
   @MainActor

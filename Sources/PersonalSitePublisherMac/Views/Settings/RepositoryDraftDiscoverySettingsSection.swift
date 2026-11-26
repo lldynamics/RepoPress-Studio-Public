@@ -78,8 +78,6 @@ struct RepositoryDraftDiscoverySettingsSection: View {
     } header: {
       Text("本地文章发现")
         .settingsSubsectionAnchor(subsectionAnchor)
-    } footer: {
-      Text("关闭自动发现后，“立即扫描新文章”和仓库工作区里的手动扫描仍可使用。")
     }
     .onDisappear {
       scanTask?.cancel()

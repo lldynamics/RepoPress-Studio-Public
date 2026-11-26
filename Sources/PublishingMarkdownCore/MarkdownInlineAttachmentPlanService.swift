@@ -2,6 +2,11 @@ import Foundation
 
 public struct MarkdownInlineAttachmentPlan: Hashable, Sendable {
   public var items: [MarkdownInlineAttachmentItem]
+  fileprivate var supportsLineUpdates = false
+
+  public static func == (lhs: Self, rhs: Self) -> Bool { lhs.items == rhs.items }
+
+  public func hash(into hasher: inout Hasher) { hasher.combine(items) }
 
   public init(items: [MarkdownInlineAttachmentItem]) {
     self.items = items
@@ -12,6 +17,7 @@ public struct MarkdownInlineAttachmentItem: Hashable, Sendable {
   public enum Kind: Hashable, Sendable {
     case image(reference: String, altText: String)
     case formula(source: String, displayMode: MarkdownFormulaDisplayMode)
+    case liveBlock(MarkdownLiveBlock)
   }
 
   public var range: NSRange
@@ -31,7 +37,7 @@ public enum MarkdownFormulaDisplayMode: String, Hashable, Sendable {
 public enum MarkdownInlineAttachmentPlanService {
   private static let incrementalMaximumEditLength = 4_096
   private static let attachmentSyntaxCharacters = CharacterSet(
-    charactersIn: "\r\n$\\`~![]()<>"
+    charactersIn: "\r\n$\\`~![]()<>|:{}%"
   )
   private static let imageExpression = try? NSRegularExpression(
     pattern:
@@ -48,7 +54,11 @@ public enum MarkdownInlineAttachmentPlanService {
 
   public static func plan(in markdown: String) -> MarkdownInlineAttachmentPlan {
     let source = markdown as NSString
-    guard source.length > 0 else { return MarkdownInlineAttachmentPlan(items: []) }
+    guard source.length > 0 else {
+      var result = MarkdownInlineAttachmentPlan(items: [])
+      result.supportsLineUpdates = true
+      return result
+    }
     let fullRange = NSRange(location: 0, length: source.length)
     let protectedRanges = MarkdownCodeRangeScanner.scan(markdown).allRanges
     var items: [MarkdownInlineAttachmentItem] = []
@@ -74,6 +84,14 @@ public enum MarkdownInlineAttachmentPlanService {
           )
         )
       }
+    }
+
+    for occurrence in MarkdownImageSource.occurrences(in: markdown)
+    where occurrence.image.widthPercent != nil {
+      items.append(
+        MarkdownInlineAttachmentItem(
+          range: occurrence.range,
+          kind: .image(reference: occurrence.image.reference, altText: occurrence.image.altText)))
     }
 
     for expression in formulaExpressions {
@@ -125,17 +143,20 @@ public enum MarkdownInlineAttachmentPlanService {
       }
       selected.append(item)
     }
-    return MarkdownInlineAttachmentPlan(items: selected)
+    var result = MarkdownInlineAttachmentPlan(items: selected)
+    result.supportsLineUpdates = isLineLocal(markdown)
+    return result
   }
 
-  /// Reuses an existing attachment plan for an ordinary text edit that cannot
-  /// create, remove, or change Markdown attachment syntax. Structural edits
-  /// return `nil` so the caller can conservatively rebuild the complete plan.
+  /// Reuses ordinary text edits, or replans one bounded line when the cached
+  /// document has no syntax that can connect that line to another paragraph.
+  /// Cross-line syntax keeps the conservative full-plan fallback.
   public static func incrementallyUpdatedPlan(
     _ previousPlan: MarkdownInlineAttachmentPlan,
     previousMarkdown: String,
     currentMarkdown: String,
-    replacedRange: NSRange
+    replacedRange: NSRange,
+    allowStructuralLineUpdates: Bool = true
   ) -> MarkdownInlineAttachmentPlan? {
     let previousSource = previousMarkdown as NSString
     let currentSource = currentMarkdown as NSString
@@ -157,23 +178,92 @@ public enum MarkdownInlineAttachmentPlanService {
     let insertedText = currentSource.substring(with: insertedRange)
     guard !containsAttachmentSyntax(removedText),
       !containsAttachmentSyntax(insertedText),
-      !editTouchesAttachmentLine(
-        replacedRange,
-        items: previousPlan.items,
-        source: previousSource
-      )
-    else { return nil }
+      !editedLineContainsAttachmentSyntax(replacedRange, source: previousSource),
+      !editTouchesAttachmentLine(replacedRange, items: previousPlan.items, source: previousSource)
+    else {
+      guard allowStructuralLineUpdates else { return nil }
+      return replanningEditedLine(
+        previousPlan, previous: previousSource, current: currentSource,
+        replacedRange: replacedRange, insertedRange: insertedRange,
+        removedText: removedText, insertedText: insertedText)
+    }
 
     let delta = insertedLength - replacedRange.length
     let replacedEnd = NSMaxRange(replacedRange)
     let updatedItems = previousPlan.items.map { item -> MarkdownInlineAttachmentItem in
       guard item.range.location >= replacedEnd else { return item }
+      let range = NSRange(location: item.range.location + delta, length: item.range.length)
+      let kind: MarkdownInlineAttachmentItem.Kind
+      if case .liveBlock(let block) = item.kind {
+        kind = .liveBlock(.init(range: range, kind: block.kind, source: block.source))
+      } else {
+        kind = item.kind
+      }
+      return MarkdownInlineAttachmentItem(range: range, kind: kind)
+    }
+    var result = previousPlan
+    result.items = updatedItems
+    return result
+  }
+
+  private static func isLineLocal(_ markdown: String) -> Bool {
+    // Backtick spans can cross paragraphs; fences and display math can change
+    // the interpretation of any later line. Reference definitions are kept on
+    // the full path even though the currently supported image dialect is inline.
+    guard !markdown.contains("`"), !markdown.contains("~"), !markdown.contains("\\"),
+      !markdown.contains("$$"), !markdown.contains("]:")
+    else { return false }
+    // The legacy standalone-image expression permits line breaks inside alt,
+    // angle destinations, and titles. An incomplete image on *any* line could
+    // therefore be completed by editing a different line. Only complete,
+    // self-contained image lines are eligible; malformed HTML is conservative too.
+    for line in markdown.split(whereSeparator: { $0.isNewline })
+    where line.contains("![") || line.contains("<") || line.contains(">") {
+      guard MarkdownImageSource.parse(String(line)) != nil else { return false }
+    }
+    return true
+  }
+
+  private static func replanningEditedLine(
+    _ previousPlan: MarkdownInlineAttachmentPlan,
+    previous: NSString, current: NSString,
+    replacedRange: NSRange, insertedRange: NSRange,
+    removedText: String, insertedText: String
+  ) -> MarkdownInlineAttachmentPlan? {
+    guard previousPlan.supportsLineUpdates,
+      !removedText.contains(where: { $0.isNewline }),
+      !insertedText.contains(where: { $0.isNewline }),
+      !previousPlan.items.contains(where: {
+        if case .liveBlock = $0.kind { return true }
+        return false
+      })
+    else { return nil }
+    let oldLine = previous.lineRange(for: replacedRange)
+    let newLine = current.lineRange(for: insertedRange)
+    guard oldLine.location == newLine.location,
+      oldLine.length <= incrementalMaximumEditLength,
+      newLine.length <= incrementalMaximumEditLength
+    else { return nil }
+    let text = current.substring(with: newLine)
+    guard isLineLocal(text) else { return nil }
+    let delta = insertedRange.length - replacedRange.length
+    var items = previousPlan.items.compactMap { item -> MarkdownInlineAttachmentItem? in
+      if NSIntersectionRange(item.range, oldLine).length > 0 { return nil }
+      guard item.range.location >= NSMaxRange(oldLine) else { return item }
       return MarkdownInlineAttachmentItem(
         range: NSRange(location: item.range.location + delta, length: item.range.length),
-        kind: item.kind
-      )
+        kind: item.kind)
     }
-    return MarkdownInlineAttachmentPlan(items: updatedItems)
+    items.append(
+      contentsOf: plan(in: text).items.map {
+        MarkdownInlineAttachmentItem(
+          range: NSRange(location: newLine.location + $0.range.location, length: $0.range.length),
+          kind: $0.kind)
+      })
+    items.sort { $0.range.location < $1.range.location }
+    var result = previousPlan
+    result.items = items
+    return result
   }
 
   private static func occupiesWholeLines(_ range: NSRange, in source: NSString) -> Bool {
@@ -198,6 +288,13 @@ public enum MarkdownInlineAttachmentPlanService {
 
   private static func containsAttachmentSyntax(_ text: String) -> Bool {
     text.rangeOfCharacter(from: attachmentSyntaxCharacters) != nil
+  }
+
+  private static func editedLineContainsAttachmentSyntax(_ range: NSRange, source: NSString) -> Bool
+  {
+    let line = source.lineRange(for: range)
+    guard line.length <= incrementalMaximumEditLength else { return true }
+    return containsAttachmentSyntax(source.substring(with: line).trimmingCharacters(in: .newlines))
   }
 
   private static func editTouchesAttachmentLine(

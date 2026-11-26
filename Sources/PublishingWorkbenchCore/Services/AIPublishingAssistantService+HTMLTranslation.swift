@@ -11,7 +11,8 @@ extension AIPublishingAssistantService {
     apiKey: String?
   ) async throws -> RSSArticleTranslationResult {
     let title = article.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let sourceHTML = article.contentHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let sourceHTML =
+      article.contentHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? article.summaryHTML
       : article.contentHTML
     let body = sourceHTML.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,17 +46,20 @@ extension AIPublishingAssistantService {
       apiKey: apiKey,
       purpose: .utilityTask
     )
+    guard !response.isTruncated else { throw AIPublishingTruncatedResultError.incomplete }
     let providerName = taskConfig.normalizedDisplayName
     let model = response.rawModel?.nilIfEmpty ?? taskConfig.normalizedModel
-    guard let result = RSSArticleTranslationResponseParser.parse(
-      response.content,
-      articleID: article.id,
-      target: target,
-      providerName: providerName,
-      model: model,
-      sourceCharacterCount: source.characterCount,
-      wasInputTruncated: source.wasTruncated
-    ) else {
+    guard
+      let result = RSSArticleTranslationResponseParser.parse(
+        response.content,
+        articleID: article.id,
+        target: target,
+        providerName: providerName,
+        model: model,
+        sourceCharacterCount: source.characterCount,
+        wasInputTruncated: source.wasTruncated
+      )
+    else {
       throw RSSArticleTranslationError.invalidResponse
     }
     return result
@@ -75,7 +79,8 @@ extension AIPublishingAssistantService {
     let wasTruncated = body.count > availableBodyCount
     let normalizedBody: String
     if wasTruncated {
-      normalizedBody = String(body.prefix(availableBodyCount))
+      normalizedBody =
+        String(body.prefix(availableBodyCount))
         + "\n<!-- Source content truncated by the reader safety limit. -->"
     } else {
       normalizedBody = body

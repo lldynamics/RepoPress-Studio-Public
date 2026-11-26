@@ -6,6 +6,7 @@ public enum MarkdownAdvancedFormattingCommand: Equatable, Sendable {
   case strikethrough
   case inlineCode
   case blockquote
+  case callout(MarkdownCalloutKind)
   case unorderedList
   case orderedList
   case taskList
@@ -33,7 +34,7 @@ public struct MarkdownAdvancedEditingService: Sendable {
   /// this inexpensive gate before materializing their document body.
   public static func isAutomaticPairingCandidate(_ typedText: String) -> Bool {
     switch typedText {
-    case "(", "[", "{", "（", "【", "《", "\"", "'", "“", "‘", "`",
+    case "(", "[", "{", "（", "【", "《", "\"", "'", "“", "‘", "`", "$",
       ")", "]", "}", "）", "】", "》", "”", "’", "```", "~~~":
       true
     default:
@@ -62,6 +63,19 @@ public struct MarkdownAdvancedEditingService: Sendable {
       return inlineFormattingEdit(in: source, selection: selection, style: .inlineCode)
     case .blockquote:
       return blockFormattingEdit(in: source, selection: selection, style: .blockquote)
+    case .callout(let kind):
+      guard let affectedRange = affectedLineRange(in: source, selection: selection),
+        !intersectsFencedCode(in: source, range: affectedRange)
+      else {
+        return nil
+      }
+      return MarkdownCalloutAndPairingSupport.calloutEdit(
+        in: source,
+        selection: selection,
+        affectedRange: affectedRange,
+        kind: kind,
+        newline: preferredNewline(in: markdown)
+      )
     case .unorderedList:
       return blockFormattingEdit(in: source, selection: selection, style: .unorderedList)
     case .orderedList:
@@ -80,10 +94,17 @@ public struct MarkdownAdvancedEditingService: Sendable {
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
     guard let selection = clamped(selectedRange, length: source.length),
-      let affectedRange = affectedLineRange(in: source, selection: selection),
-      !intersectsFencedCode(in: source, range: affectedRange)
+      let affectedRange = affectedLineRange(in: source, selection: selection)
     else {
       return nil
+    }
+    if intersectsFencedCode(in: source, range: affectedRange) {
+      return MarkdownCodeBlockEditingService().lineEdit(
+        in: source,
+        selection: selection,
+        affectedRange: affectedRange,
+        command: command
+      )
     }
 
     switch command {
@@ -144,7 +165,19 @@ public struct MarkdownAdvancedEditingService: Sendable {
     }
 
     if typedText == "```" || typedText == "~~~" {
-      return fencePairingEdit(in: source, selection: selection, fence: typedText)
+      return MarkdownCalloutAndPairingSupport.fencePairingEdit(
+        in: source,
+        selection: selection,
+        fence: typedText,
+        newline: preferredNewline(in: markdown)
+      )
+    }
+    if typedText == "$" {
+      return MarkdownCalloutAndPairingSupport.dollarPairingEdit(
+        in: markdown,
+        source: source,
+        selection: selection
+      )
     }
 
     let pairs: [String: String] = [
@@ -592,7 +625,8 @@ public struct MarkdownAdvancedEditingService: Sendable {
       let prevCharRange = NSRange(location: rangeToDelete.location - 1, length: 1)
       let prevChar = source.substring(with: prevCharRange)
       if prevChar == "\n" || prevChar == "\r" {
-        rangeToDelete = NSRange(location: rangeToDelete.location - 1, length: rangeToDelete.length + 1)
+        rangeToDelete = NSRange(
+          location: rangeToDelete.location - 1, length: rangeToDelete.length + 1)
       }
     }
     let remainingLength = max(0, source.length - rangeToDelete.length)
@@ -609,86 +643,25 @@ public struct MarkdownAdvancedEditingService: Sendable {
     selection: NSRange,
     affectedRange: NSRange
   ) -> MarkdownSmartEdit? {
-    let block = source.substring(with: affectedRange) as NSString
-    let segments = lineSegments(in: block)
-    guard !segments.isEmpty else { return nil }
-
-    let commentPrefix = "<!-- "
-    let commentSuffix = " -->"
-    let compactPrefix = "<!--"
-    let compactSuffix = "-->"
-
-    let isCommented: (String) -> Bool = { content in
-      let trimmed = content.trimmingCharacters(in: .whitespaces)
-      guard !trimmed.isEmpty else { return true }
-      return trimmed.hasPrefix(compactPrefix) && trimmed.hasSuffix(compactSuffix)
-    }
-
-    let nonWhitespaceSegments = segments.filter { !$0.content.trimmingCharacters(in: .whitespaces).isEmpty }
-    let allCommented = !nonWhitespaceSegments.isEmpty && nonWhitespaceSegments.allSatisfy { isCommented($0.content) }
-
-    let replacement = segments.map { segment -> String in
-      let content = segment.content
-      let trimmed = content.trimmingCharacters(in: .whitespaces)
-      guard !trimmed.isEmpty else { return segment.fullText }
-
-      if allCommented {
-        var unwrapped = trimmed
-        if unwrapped.hasPrefix(commentPrefix) {
-          unwrapped = String(unwrapped.dropFirst(commentPrefix.count))
-        } else if unwrapped.hasPrefix(compactPrefix) {
-          unwrapped = String(unwrapped.dropFirst(compactPrefix.count))
-        }
-        if unwrapped.hasSuffix(commentSuffix) {
-          unwrapped = String(unwrapped.dropLast(commentSuffix.count))
-        } else if unwrapped.hasSuffix(compactSuffix) {
-          unwrapped = String(unwrapped.dropLast(compactSuffix.count))
-        }
-        let parsed = parsedBlockLine(content)
-        return parsed.indentation + unwrapped + segment.ending
-      } else {
-        let parsed = parsedBlockLine(content)
-        return parsed.indentation + commentPrefix + parsed.content + commentSuffix + segment.ending
+    MarkdownCalloutAndPairingSupport.proseToggleCommentEdit(
+      in: source,
+      selection: selection,
+      affectedRange: affectedRange,
+      parsedIndentationAndContent: { line in
+        let parsed = parsedBlockLine(line)
+        return (parsed.indentation, parsed.content)
       }
-    }.joined()
-
-    return MarkdownSmartEdit(
-      replacedRange: affectedRange,
-      replacement: replacement,
-      selectedRange: selection.length == 0
-        ? NSRange(location: min(selection.location, affectedRange.location + replacement.utf16.count), length: 0)
-        : NSRange(location: affectedRange.location, length: replacement.utf16.count)
     )
   }
 
-  private func fencePairingEdit(
-    in source: NSString,
-    selection: NSRange,
-    fence: String
-  ) -> MarkdownSmartEdit {
-    let selectedText = source.substring(with: selection)
-    let newline = preferredNewline(in: source as String)
-    if selection.length == 0 {
-      let replacement = fence + newline + newline + fence
-      return MarkdownSmartEdit(
-        replacedRange: selection,
-        replacement: replacement,
-        selectedRange: NSRange(
-          location: selection.location + fence.utf16.count + newline.utf16.count,
-          length: 0
-        )
-      )
-    }
-
-    let suffix = selectedText.last?.isNewline == true ? fence : newline + fence
-    let prefix = fence + newline
-    return MarkdownSmartEdit(
-      replacedRange: selection,
-      replacement: prefix + selectedText + suffix,
-      selectedRange: NSRange(
-        location: selection.location + prefix.utf16.count,
-        length: selection.length
-      )
+  /// Deletes both characters of an empty delimiter pair when Backspace is pressed between them.
+  public func backspacePairEdit(
+    in markdown: String,
+    selectedRange: NSRange
+  ) -> MarkdownSmartEdit? {
+    MarkdownCalloutAndPairingSupport.backspacePairEdit(
+      in: markdown,
+      selectedRange: selectedRange
     )
   }
 

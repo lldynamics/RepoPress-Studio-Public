@@ -183,7 +183,8 @@ final class WorkbenchProjectFileSaveRecoveryTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: base.appendingPathComponent("app-data/workbench.json")),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile {
       $0.localRepositoryRootPath = repository.path

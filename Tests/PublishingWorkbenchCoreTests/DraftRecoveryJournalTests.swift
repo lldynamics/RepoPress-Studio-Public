@@ -97,7 +97,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
     try Data("not-json".utf8).write(to: persistence.draftRecoveryJournalURL)
 
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     XCTAssertTrue(store.draftRecoveryJournalErrorMessage?.contains("原文件已隔离") == true)
     XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.draftRecoveryJournalURL.path))
@@ -111,7 +113,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
       prefix: "DraftRecoveryStore")
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     store.save()
     await store.waitForPendingSave()
@@ -123,7 +127,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     )
     store.flushDraftRecoveryJournal()
 
-    let reloaded = WorkbenchStore(persistence: persistence, safeMode: true)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let recovery = try XCTUnwrap(reloaded.pendingDraftRecoveries.first)
     XCTAssertEqual(recovery.draftID, draft.id)
     XCTAssertEqual(recovery.recoveredBodyMarkdown, "这段正文尚未进入主工作台快照。")
@@ -146,7 +152,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     )
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let originalStore = WorkbenchStore(persistence: persistence, safeMode: true)
+    let originalStore = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(originalStore.selectedDraft)
     originalStore.save()
     await originalStore.waitForPendingSave()
@@ -158,7 +166,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     )
     XCTAssertTrue(originalStore.flushDraftRecoveryJournal())
 
-    let resumedStore = WorkbenchStore(persistence: persistence, safeMode: true)
+    let resumedStore = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let staleInputRevision = resumedStore.draftBodyEditorBuffer(for: draft.id).revision
     XCTAssertEqual(staleInputRevision, 0)
     let recovery = try XCTUnwrap(resumedStore.pendingDraftRecoveries.first)
@@ -197,7 +207,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
     let journalURL = persistence.draftRecoveryJournalURL
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     let editorState = WorkbenchMarkdownEditorFeatureFacade(store: store, draftID: draft.id)
     // Create the obstacle after launch. Startup intentionally quarantines an
@@ -239,7 +251,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let directoryURL = persistenceURL.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
 
     _ = store.stageDraftBody(
@@ -267,7 +281,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let directoryURL = persistenceURL.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     store.persistenceStore.protectWritesForUnrecoverableSnapshot(
       message: "测试中的损坏主快照"
@@ -317,7 +333,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let directoryURL = persistenceURL.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
 
     let firstStage = store.stageDraftBody(
@@ -349,14 +367,18 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let directoryURL = persistenceURL.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let initialStore = WorkbenchStore(persistence: persistence, safeMode: true)
+    let initialStore = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(initialStore.selectedDraft)
     initialStore.save()
     await initialStore.waitForPendingSave()
     _ = initialStore.stageDraftBody("上次崩溃留下的正文。", for: draft.id, baseRevision: 0)
     XCTAssertTrue(initialStore.flushDraftRecoveryJournal())
 
-    let resumedStore = WorkbenchStore(persistence: persistence, safeMode: true)
+    let resumedStore = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(resumedStore.pendingDraftRecoveries.first?.recoveredBodyMarkdown, "上次崩溃留下的正文。")
     _ = resumedStore.stageDraftBody("本次继续输入的新正文。", for: draft.id, baseRevision: 0)
     await resumedStore.waitForPendingDraftRecoveryJournalWrite()
@@ -365,7 +387,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
       resumedStore.drafts.contains {
         $0.id != draft.id && $0.bodyMarkdown == "上次崩溃留下的正文。"
       })
-    let reloaded = WorkbenchStore(persistence: persistence, safeMode: true)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(
       reloaded.drafts.contains {
         $0.id != draft.id && $0.bodyMarkdown == "上次崩溃留下的正文。"
@@ -587,7 +611,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     let directoryURL = persistenceURL.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     _ = store.createProfile(named: "待删除站点")
     store.createDraft()
     let draft = try XCTUnwrap(store.selectedDraft)
@@ -600,7 +626,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
       store.lastSaveError ?? "restoreDraftRecovery failed without a persistence error"
     )
     let restoredID = try XCTUnwrap(store.selectedDraft?.id)
-    let reloaded = WorkbenchStore(persistence: persistence, safeMode: true)
+    let reloaded = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let durableDraft = try XCTUnwrap(reloaded.drafts.first { $0.id == restoredID })
     XCTAssertTrue(durableDraft.isGeneralDraft)
     XCTAssertEqual(durableDraft.bodyMarkdown, "必须先持久化再删除恢复记录。")

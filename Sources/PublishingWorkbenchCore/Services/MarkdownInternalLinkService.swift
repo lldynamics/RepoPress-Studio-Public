@@ -46,10 +46,12 @@ public enum MarkdownInternalLinkService {
     let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
       .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
 
-    return drafts
+    return
+      drafts
       .filter {
         $0.id != currentDraft.id
           && !currentDraft.isGeneralDraft
+          && (!$0.isPrivate || currentDraft.isPrivate)
           && $0.belongs(toSiteProfileID: currentDraft.siteProfileID)
       }
       .compactMap { draft in
@@ -59,7 +61,8 @@ public enum MarkdownInternalLinkService {
         let searchable = [title, slug, draft.summary, draft.tags.joined(separator: " ")]
           .joined(separator: " ")
           .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        guard normalizedQuery.isEmpty || searchable.localizedStandardContains(normalizedQuery) else {
+        guard normalizedQuery.isEmpty || searchable.localizedStandardContains(normalizedQuery)
+        else {
           return nil
         }
         return MarkdownInternalLinkSuggestion(
@@ -89,6 +92,22 @@ public enum MarkdownInternalLinkService {
     )
   }
 
+  public static func sourceReference(for draft: ArticleDraft, profile: SiteProfile) -> String? {
+    guard !draft.isPrivate else { return nil }
+    let repositoryPath = draft.repositoryPath?.trimmedForPublishing.nilIfEmpty
+    guard repositoryPath != nil || !draft.slug.trimmedForPublishing.isEmpty else {
+      return nil
+    }
+    let markdownPath = (repositoryPath ?? profile.markdownPath(for: draft)).normalizedRelativePath()
+    guard profile.siteKind.usesZolaFrontMatter,
+      markdownPath.hasPrefix("content/")
+    else {
+      return nil
+    }
+    let relativeSource = String(markdownPath.dropFirst("content/".count))
+    return relativeSource.isEmpty ? nil : "@/" + relativeSource
+  }
+
   public static func markdownLink(
     to suggestion: MarkdownInternalLinkSuggestion,
     selectedText: String = ""
@@ -104,29 +123,49 @@ public enum MarkdownInternalLinkService {
   ) -> [MarkdownBacklink] {
     let destination = destination(for: target, profile: profile)
     let normalizedTargetDestination = normalizedWebDestination(destination)
-    let titleToken = "[[\(target.title.trimmedForPublishing)]]"
+    let targetSourceRef = sourceReference(for: target, profile: profile)
+      .flatMap(normalizedZolaSourceReference)
+    let targetWikiKeys = wikilinkLookupKeys(for: target, profile: profile)
 
     return drafts.compactMap { source in
       guard source.id != target.id,
-            !source.isGeneralDraft,
-            target.belongs(toSiteProfileID: source.siteProfileID) else { return nil }
+        !source.isGeneralDraft,
+        target.belongs(toSiteProfileID: source.siteProfileID)
+      else { return nil }
       let body = source.bodyMarkdown
-      let matchedDestination = markdownLinkDestinations(in: body).first { candidate in
-        normalizedWebDestination(candidate) == normalizedTargetDestination
+      let linkDestinations = markdownLinkDestinations(in: body)
+      let matchedDestination = linkDestinations.first { candidate in
+        if let normalizedTargetDestination,
+          normalizedWebDestination(candidate) == normalizedTargetDestination
+        {
+          return true
+        }
+        if let targetSourceRef,
+          normalizedZolaSourceReference(candidate) == targetSourceRef
+        {
+          return true
+        }
+        return false
       }
-      let matchesTitle = !target.title.trimmedForPublishing.isEmpty && body.contains(titleToken)
-      guard matchedDestination != nil || matchesTitle else { return nil }
+      let matchedWikilink = wikilinkExpressions(in: body).first { expr in
+        targetWikiKeys.contains(expr.normalizedTarget)
+      }
+      guard matchedDestination != nil || matchedWikilink != nil else { return nil }
       return MarkdownBacklink(
         sourceDraftID: source.id,
         sourceTitle: source.title,
-        matchedDestination: matchedDestination ?? titleToken
+        matchedDestination: matchedDestination ?? matchedWikilink?.rawToken ?? ""
       )
     }
     .sorted { $0.sourceTitle.localizedStandardCompare($1.sourceTitle) == .orderedAscending }
   }
 
   private static let markdownLinkDestinationExpression = try? NSRegularExpression(
-    pattern: #"(?<!!)\[[^\]\n]*\]\(\s*<?([^\s)>]+)>?"#
+    pattern: #"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)>]+))"#
+  )
+
+  private static let wikilinkExpression = try? NSRegularExpression(
+    pattern: #"(?<!!)\[\[([^\s\[\]\n](?:[^\[\]\n]*[^\s\[\]\n])?)\]\]"#
   )
 
   private static func markdownLinkDestinations(in markdown: String) -> [String] {
@@ -137,12 +176,99 @@ public enum MarkdownInternalLinkService {
       range: NSRange(location: 0, length: source.length)
     )
     return matches.compactMap { match in
-      guard match.numberOfRanges > 1,
-            match.range(at: 1).location != NSNotFound else {
-        return nil
+      if match.numberOfRanges > 1, match.range(at: 1).location != NSNotFound {
+        return source.substring(with: match.range(at: 1))
       }
-      return source.substring(with: match.range(at: 1))
+      if match.numberOfRanges > 2, match.range(at: 2).location != NSNotFound {
+        return source.substring(with: match.range(at: 2))
+      }
+      return nil
     }
+  }
+
+  private static func wikilinkExpressions(
+    in markdown: String
+  ) -> [(rawToken: String, normalizedTarget: String)] {
+    guard let wikilinkExpression else { return [] }
+    let source = markdown as NSString
+    let matches = wikilinkExpression.matches(
+      in: markdown,
+      range: NSRange(location: 0, length: source.length)
+    )
+    return matches.compactMap { match in
+      guard match.numberOfRanges > 1, match.range(at: 1).location != NSNotFound else { return nil }
+      let rawToken = source.substring(with: match.range(at: 0))
+      let inner = source.substring(with: match.range(at: 1))
+      let beforePipe =
+        inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        .first.map(String.init) ?? inner
+      let beforeHash =
+        beforePipe.split(
+          separator: "#", maxSplits: 1, omittingEmptySubsequences: false
+        ).first.map(String.init) ?? beforePipe
+      let normalized = normalizeWikilinkKey(beforeHash)
+      return normalized.isEmpty ? nil : (rawToken, normalized)
+    }
+  }
+
+  private static func wikilinkLookupKeys(
+    for draft: ArticleDraft, profile: SiteProfile
+  ) -> Set<String> {
+    var keys = Set<String>()
+    let title = normalizeWikilinkKey(draft.title)
+    if !title.isEmpty { keys.insert(title) }
+    let slug = normalizeWikilinkKey(draft.slug)
+    if !slug.isEmpty { keys.insert(slug) }
+    let mdPath =
+      (draft.repositoryPath?.trimmedForPublishing.nilIfEmpty
+      ?? profile.markdownPath(for: draft)).normalizedRelativePath()
+    if !mdPath.isEmpty {
+      let strippedContent =
+        mdPath.hasPrefix("content/")
+        ? String(mdPath.dropFirst("content/".count))
+        : mdPath
+      let withoutExt =
+        strippedContent.hasSuffix(".md")
+        ? String(strippedContent.dropLast(3))
+        : strippedContent
+      keys.insert(normalizeWikilinkKey(withoutExt))
+      let lastComp = (withoutExt as NSString).lastPathComponent
+      if lastComp.lowercased() == "index" {
+        let parent = ((withoutExt as NSString).deletingLastPathComponent as NSString)
+          .lastPathComponent
+        if !parent.isEmpty { keys.insert(normalizeWikilinkKey(parent)) }
+      } else if !lastComp.isEmpty {
+        keys.insert(normalizeWikilinkKey(lastComp))
+      }
+    }
+    keys.remove("")
+    return keys
+  }
+
+  private static func normalizeWikilinkKey(_ raw: String) -> String {
+    var cleaned = raw.precomposedStringWithCompatibilityMapping
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    while cleaned.hasPrefix("/") { cleaned.removeFirst() }
+    if cleaned.lowercased().hasSuffix(".md") {
+      cleaned = String(cleaned.dropLast(3))
+    }
+    return cleaned.lowercased()
+  }
+
+  private static func normalizedZolaSourceReference(_ raw: String) -> String? {
+    var trimmed = raw.trimmedForPublishing
+    if trimmed.hasPrefix("<"), trimmed.hasSuffix(">"), trimmed.count >= 2 {
+      trimmed = String(trimmed.dropFirst().dropLast()).trimmedForPublishing
+    }
+    guard trimmed.hasPrefix("@/") else { return nil }
+    let withoutPrefix = String(trimmed.dropFirst(2))
+    let beforeHash =
+      withoutPrefix.split(
+        separator: "#", maxSplits: 1, omittingEmptySubsequences: false
+      ).first.map(String.init) ?? withoutPrefix
+    let decoded = beforeHash.removingPercentEncoding ?? beforeHash
+    let normalized = decoded.precomposedStringWithCanonicalMapping.normalizedRelativePath()
+    return normalized.isEmpty ? nil : normalized.lowercased()
   }
 
   private static func normalizedWebDestination(_ destination: String) -> String? {

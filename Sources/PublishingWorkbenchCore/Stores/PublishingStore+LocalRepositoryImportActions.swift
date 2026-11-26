@@ -49,11 +49,13 @@ extension PublishingStore {
       localImportOperationContext = nil
       return .empty(outcome: .cancelled)
     }
-    guard let hydratedResult = await hydrateLocalRepositoryBaselinesAsync(
-      result,
-      profile: profile,
-      store: store
-    ) else {
+    guard
+      let hydratedResult = await hydrateLocalRepositoryBaselinesAsync(
+        result,
+        profile: profile,
+        store: store
+      )
+    else {
       if localImportOperationContext == operation {
         localImportOperationContext = nil
         setPublishActionMessage("已取消从本地仓库导入文章。", status: .warning)
@@ -81,7 +83,9 @@ extension PublishingStore {
   /// editor cannot overwrite unsaved or newer work in this app.
   @discardableResult
   public func importMissingDraftsFromLocalRepository(store: WorkbenchStore) async -> Int {
-    await importMissingDraftsFromLocalRepositoryOperation(store: store).summary.insertedCount
+    await importMissingDraftsFromLocalRepositoryOperation(
+      store: store, expectedProfile: store.activeProfile
+    ).summary.insertedCount
   }
 
   func importMissingDraftsFromLocalRepositoryOperation(
@@ -107,11 +111,22 @@ extension PublishingStore {
     repositoryPaths: [String],
     store: WorkbenchStore
   ) async -> Int {
+    await importMissingDraftsFromLocalRepository(
+      repositoryPaths: repositoryPaths, store: store, expectedProfile: store.activeProfile
+    )
+  }
+
+  func importMissingDraftsFromLocalRepository(
+    repositoryPaths: [String],
+    store: WorkbenchStore,
+    expectedProfile: SiteProfile
+  ) async -> Int {
     await discoverMissingDraftsFromLocalRepository(
       store: store,
       privateDraftsOnly: false,
       announcesInsertions: false,
-      repositoryPaths: repositoryPaths
+      repositoryPaths: repositoryPaths,
+      expectedProfile: expectedProfile
     ).summary.insertedCount
   }
 
@@ -140,7 +155,8 @@ extension PublishingStore {
     let result: LocalContentImportResult
     do {
       if let repositoryPaths {
-        let candidatePaths = repositoryPaths
+        let candidatePaths =
+          repositoryPaths
           .map { $0.normalizedRelativePath() }
           .filter { path in
             !existingRepositoryPaths.contains(path)
@@ -305,11 +321,13 @@ extension PublishingStore {
       localImportOperationContext = nil
       return .empty(outcome: .cancelled)
     }
-    guard let hydratedResult = await hydrateLocalRepositoryBaselinesAsync(
-      result,
-      profile: profile,
-      store: store
-    ) else {
+    guard
+      let hydratedResult = await hydrateLocalRepositoryBaselinesAsync(
+        result,
+        profile: profile,
+        store: store
+      )
+    else {
       if localImportOperationContext == operation {
         localImportOperationContext = nil
         setPublishActionMessage("已取消导入本地文章变更。", status: .warning)

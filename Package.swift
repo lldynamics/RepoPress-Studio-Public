@@ -108,7 +108,7 @@ let package = Package(
     .target(
       name: "PublishingAICore",
       dependencies: [
-        "PublishingCoreSupport",
+        "PublishingCoreSupport"
       ],
       swiftSettings: [
         .swiftLanguageMode(.v6)
@@ -182,8 +182,6 @@ let package = Package(
       linkerSettings: [
         .linkedLibrary("sqlite3"),
         .linkedLibrary("z"),
-        .linkedFramework("PDFKit"),
-        .linkedFramework("Vision"),
       ]
     ),
     .executableTarget(
@@ -238,7 +236,7 @@ let package = Package(
     .testTarget(
       name: "PublishingDomainContractsTests",
       dependencies: [
-        "PublishingDomainContracts",
+        "PublishingDomainContracts"
       ],
       swiftSettings: [
         .swiftLanguageMode(.v6)
@@ -257,7 +255,7 @@ let package = Package(
     .testTarget(
       name: "PublishingCoreSupportTests",
       dependencies: [
-        "PublishingCoreSupport",
+        "PublishingCoreSupport"
       ],
       swiftSettings: [
         .swiftLanguageMode(.v6)
@@ -266,7 +264,36 @@ let package = Package(
     .testTarget(
       name: "PublishingKnowledgeCoreTests",
       dependencies: [
-        "PublishingKnowledgeCore",
+        "PublishingKnowledgeCore"
+      ],
+      swiftSettings: [
+        .swiftLanguageMode(.v6)
+      ]
+    ),
+    .testTarget(
+      name: "PublishingPreviewCoreTests",
+      dependencies: [
+        "PublishingDomainContracts",
+        "PublishingPreviewCore",
+      ],
+      swiftSettings: [
+        .swiftLanguageMode(.v6)
+      ]
+    ),
+    .testTarget(
+      name: "PublishingBackupCoreTests",
+      dependencies: [
+        "PublishingBackupCore"
+      ],
+      swiftSettings: [
+        .swiftLanguageMode(.v6)
+      ]
+    ),
+    .testTarget(
+      name: "PublishingSyncCoreTests",
+      dependencies: [
+        "PublishingGitCore",
+        "PublishingSyncCore",
       ],
       swiftSettings: [
         .swiftLanguageMode(.v6)

@@ -16,7 +16,8 @@ extension RepositoryStore {
     store: WorkbenchStore,
     commitMessage: String = "Publish all site changes",
     pathScope: [String]? = nil,
-    articleDraftID: UUID? = nil
+    articleDraftID: UUID? = nil,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishConfirmation? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
@@ -55,11 +56,13 @@ extension RepositoryStore {
       status: .inProgress
     )
     do {
-      let confirmation = try await Task.detached(priority: .userInitiated) {
+      let confirmation = try await RepositoryPublishBuildConsent.perform(
+        profile: profile, store: store, handler: buildConsent
+      ) { authorization in
         try service.prepare(
           profile: profile, commitMessage: commitMessage, articleDraft: articleDraft,
-          pathScope: pathScope)
-      }.value
+          pathScope: pathScope, buildAuthorization: authorization)
+      }
       guard store.activeProfileID == profile.id else {
         store.setGitActionMessage(
           CoreL10n.text("站点已切换，请重新审阅全部文件。"),
@@ -92,7 +95,8 @@ extension RepositoryStore {
   /// newly-created local commit and is reported as a partial outcome.
   public func publishRepositoryWorktree(
     _ confirmation: RepositoryWorktreePublishConfirmation,
-    store: WorkbenchStore
+    store: WorkbenchStore,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishResult? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
@@ -134,14 +138,18 @@ extension RepositoryStore {
     defer { isRemoteRepositoryPublishing = false }
 
     do {
-      let result = try await Task.detached(priority: .userInitiated) {
-        try service.publish(profile: profile, confirmation: confirmation) { commitSHA in
+      let result = try await RepositoryPublishBuildConsent.perform(
+        profile: profile, store: store, handler: buildConsent, checksResultContext: false
+      ) { authorization in
+        try service.publish(
+          profile: profile, confirmation: confirmation, buildAuthorization: authorization
+        ) { commitSHA in
           try recoveryStore.save(
             RepositoryWorktreePushRecoveryRecord(
               profile: profile, confirmation: confirmation, commitSHA: commitSHA,
               trackingRequest: trackingRequest))
         }
-      }.value
+      }
       store.recordConfirmedWorktreePush(
         result, profile: profile, article: confirmation.articleVerificationTarget,
         trackingRequest: trackingRequest)

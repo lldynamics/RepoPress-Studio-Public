@@ -34,7 +34,8 @@ public enum CoreL10n {
     for bundleName in bundleNames {
       if let packagedBundleURL = Bundle.main.resourceURL?
         .appendingPathComponent(bundleName),
-         let packagedBundle = Bundle(url: packagedBundleURL) {
+        let packagedBundle = Bundle(url: packagedBundleURL)
+      {
         return packagedBundle
       }
     }

@@ -1,5 +1,6 @@
-import PublishingBackupCore
+import Darwin
 import Foundation
+import PublishingBackupCore
 import PublishingKnowledgeCore
 
 extension WorkspaceBackupService {
@@ -17,15 +18,25 @@ extension WorkspaceBackupService {
       rssDatabaseURL: rssDatabaseURL,
       attachmentRootURL: attachmentRootURL
     )
+    guard try restoreParentExists(paths: runtimePaths) else { return nil }
     _ = try rollbackInterruptedRestoreIfNeeded(paths: runtimePaths)
     let pendingURL = Self.pendingRestoreURL(for: persistenceFileURL)
-    guard fileManager.fileExists(atPath: pendingURL.path) else { return nil }
+    let rootFS = try WorkspaceRestoreFileSystem(
+      rootURL: persistenceFileURL.deletingLastPathComponent())
+    guard try rootFS.validate(pendingURL, expecting: .directory, recursive: true) else {
+      return nil
+    }
 
     let validated = try validatedBackup(
       at: pendingURL,
       currentApplicationVersion: currentApplicationVersion
     )
     let selectedCategories = Set(availableCategories(in: validated.manifest))
+    var restoreKinds = Set<RestoreItemKind>()
+    if selectedCategories.contains(.knowledgeLibrary) { restoreKinds.insert(.knowledgeLibrary) }
+    if selectedCategories.contains(.rssReader) { restoreKinds.insert(.rssReader) }
+    if selectedCategories.contains(.workbench) { restoreKinds.insert(.managedAttachments) }
+    let restoreFS = try restoreFileSystem(paths: runtimePaths, kinds: restoreKinds)
     let includesWorkbench = selectedCategories.contains(.workbench)
     let includesKnowledge = selectedCategories.contains(.knowledgeLibrary)
     let includesOperationHistory = selectedCategories.contains(.operationHistory)
@@ -37,19 +48,16 @@ extension WorkspaceBackupService {
     try Task.checkCancellation()
     let parentURL = persistenceFileURL.deletingLastPathComponent()
     let transactionID = UUID()
-    let stagingURL = restoreStagingURL(
-      transactionID: transactionID,
-      parentURL: parentURL
-    )
-    try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+    let stagingURL = restoreStagingURL(transactionID: transactionID, parentURL: parentURL)
+    try restoreFS.createDirectory(at: stagingURL, exclusive: true)
     var preserveStagingForSimulatedInterruption = false
     defer {
       if !preserveStagingForSimulatedInterruption {
-        try? fileManager.removeItem(at: stagingURL)
+        try? restoreFS.remove(stagingURL)
       }
     }
 
-    let restoredSnapshotData: Data?
+    var hasStagedWorkbench = false
     if includesWorkbench {
       guard let snapshot = validated.snapshot else {
         throw WorkspaceBackupError.missingFile(Self.workbenchRelativePath)
@@ -67,14 +75,12 @@ extension WorkspaceBackupService {
           maximumByteCount: limits.maximumWorkbenchByteCount
         )
       }
-      try data.write(to: stagingURL.appendingPathComponent("workbench.json"), options: .atomic)
-      try data.write(to: stagingURL.appendingPathComponent("last-known-good.json"), options: .atomic)
-      restoredSnapshotData = data
-    } else {
-      restoredSnapshotData = nil
+      try restoreFS.write(data, to: stagingURL.appendingPathComponent("workbench.json"))
+      try restoreFS.write(data, to: stagingURL.appendingPathComponent("last-known-good.json"))
+      hasStagedWorkbench = true
     }
 
-    let restoredOperationHistoryData: Data?
+    var hasStagedOperationHistory = false
     if includesOperationHistory && validated.manifest.formatVersion >= 3 {
       let data = try boundedData(
         at: pendingURL.appendingPathComponent(Self.operationHistoryRelativePath),
@@ -82,15 +88,14 @@ extension WorkspaceBackupService {
         relativePath: Self.operationHistoryRelativePath
       )
       _ = try WorkbenchOperationLedgerPersistence.decodedDocument(from: data)
-      restoredOperationHistoryData = data
-    } else {
-      restoredOperationHistoryData = nil
+      try restoreFS.write(data, to: stagingURL.appendingPathComponent("operation-log.json"))
+      try restoreFS.write(
+        data, to: stagingURL.appendingPathComponent("operation-log-last-known-good.json"))
+      hasStagedOperationHistory = true
     }
 
     let stagedKnowledgeURL = stagingURL.appendingPathComponent(
-      Self.knowledgePackageName,
-      isDirectory: true
-    )
+      Self.knowledgePackageName, isDirectory: true)
     for record in validated.manifest.files where includesKnowledge && record.relativePath.hasPrefix(
       Self.knowledgePackageName + "/"
     ) {
@@ -103,7 +108,7 @@ extension WorkspaceBackupService {
         from: pendingURL.appendingPathComponent(record.relativePath),
         to: destination,
         relativePath: record.relativePath,
-        component: record.component
+        component: record.component, restoreFileSystem: restoreFS
       )
       guard copiedRecord == record else {
         throw WorkspaceBackupError.checksumMismatch(record.relativePath)
@@ -118,7 +123,10 @@ extension WorkspaceBackupService {
       throw WorkspaceBackupError.knowledgeLibraryInvalid(error.localizedDescription)
     } }
     if includesKnowledge {
-      try KnowledgeNoteCloudRestoreBoundary.markRestoredLibrary(at: stagedKnowledgeURL)
+      try KnowledgeNoteCloudRestoreBoundary.markRestoredLibrary(at: stagedKnowledgeURL) {
+        data, url in
+        try restoreFS.write(data, to: url)
+      }
     }
 
     let stagedRSSDirectoryURL = stagingURL.appendingPathComponent(
@@ -142,7 +150,7 @@ extension WorkspaceBackupService {
         from: pendingURL.appendingPathComponent(Self.rssDatabaseRelativePath),
         to: stagedRSSDatabaseURL,
         relativePath: Self.rssDatabaseRelativePath,
-        component: .rssReader
+        component: .rssReader, restoreFileSystem: restoreFS
       )
       guard copiedRecord == rssRecord else {
         throw WorkspaceBackupError.checksumMismatch(Self.rssDatabaseRelativePath)
@@ -168,7 +176,7 @@ extension WorkspaceBackupService {
           from: pendingURL.appendingPathComponent(record.relativePath),
           to: destinationURL,
           relativePath: record.relativePath,
-          component: .rssReader
+          component: .rssReader, restoreFileSystem: restoreFS
         )
         guard copiedRecord == record else {
           throw WorkspaceBackupError.checksumMismatch(record.relativePath)
@@ -181,7 +189,7 @@ extension WorkspaceBackupService {
       isDirectory: true
     )
     if includesWorkbench {
-      try fileManager.createDirectory(at: stagedAttachmentsURL, withIntermediateDirectories: true)
+      try restoreFS.createDirectory(at: stagedAttachmentsURL)
     }
     for reference in includesWorkbench ? validated.manifest.attachmentReferences : [] {
       try Task.checkCancellation()
@@ -198,7 +206,7 @@ extension WorkspaceBackupService {
         from: pendingURL.appendingPathComponent(record.relativePath),
         to: destination,
         relativePath: record.relativePath,
-        component: record.component
+        component: record.component, restoreFileSystem: restoreFS
       )
       guard copiedRecord == record else {
         throw WorkspaceBackupError.checksumMismatch(record.relativePath)
@@ -215,7 +223,7 @@ extension WorkspaceBackupService {
         records: retiredFeatureArchiveRecords,
         backupURL: pendingURL,
         existingDirectoryURL: persistence.retiredFeatureArchiveDirectoryURL,
-        stagingDirectoryURL: stagedRetiredFeatureArchivesURL
+        stagingDirectoryURL: stagedRetiredFeatureArchivesURL, restoreFileSystem: restoreFS
       )
     }
 
@@ -229,16 +237,19 @@ extension WorkspaceBackupService {
       transactionID: transactionID,
       parentURL: parentURL
     )
-    try fileManager.createDirectory(at: recoveryRoot, withIntermediateDirectories: true)
+    try restoreFS.createDirectory(at: recoveryRoot, exclusive: true)
     try encodeManifest(
       validated.manifest,
-      to: recoveryRoot.appendingPathComponent("restored-manifest.json")
+      to: recoveryRoot.appendingPathComponent("restored-manifest.json"),
+      restoreFileSystem: restoreFS
     )
     do {
-      try writeRestoreTransaction(transaction, paths: runtimePaths)
+      try preflightRestoreTransaction(
+        transaction, paths: runtimePaths, fileSystem: restoreFS, restoringOriginals: false)
+      try writeRestoreTransaction(transaction, paths: runtimePaths, fileSystem: restoreFS)
     } catch {
       do {
-        try fileManager.removeItem(at: recoveryRoot)
+        try restoreFS.remove(recoveryRoot)
       } catch let cleanupError {
         throw WorkspaceBackupError.restoreFailed(
           "恢复事务写入失败：\(error.localizedDescription)；恢复目录清理失败：\(cleanupError.localizedDescription)"
@@ -251,7 +262,7 @@ extension WorkspaceBackupService {
       try Task.checkCancellation()
       try restoreMutationHook(.transactionRecorded)
       let pendingRecoveryURL = restorePendingRecoveryURL(recoveryRoot: recoveryRoot)
-      try fileManager.moveItem(at: pendingURL, to: pendingRecoveryURL)
+      try restoreFS.move(from: pendingURL, to: pendingRecoveryURL)
       try restoreMutationHook(.pendingRestoreMoved)
 
       for item in transaction.items where item.existedBefore {
@@ -261,50 +272,42 @@ extension WorkspaceBackupService {
           runtimePaths: runtimePaths,
           recoveryRoot: recoveryRoot
         )
-        try moveRequiredItem(from: itemPaths.currentURL, to: itemPaths.recoveryURL)
+        try restoreFS.move(from: itemPaths.currentURL, to: itemPaths.recoveryURL)
       }
       try restoreMutationHook(.existingDataMoved)
       try Task.checkCancellation()
 
-      if let restoredSnapshotData {
-        let lastKnownGoodURL = WorkbenchPersistence(fileURL: persistenceFileURL).lastKnownGoodURL
-        try fileManager.createDirectory(
-          at: persistenceFileURL.deletingLastPathComponent(),
-          withIntermediateDirectories: true
-        )
-        try restoredSnapshotData.write(to: persistenceFileURL, options: .atomic)
-        try restoredSnapshotData.write(to: lastKnownGoodURL, options: .atomic)
+      if hasStagedWorkbench {
+        try restoreFS.move(
+          from: stagingURL.appendingPathComponent("workbench.json"), to: persistenceFileURL)
+        try restoreFS.move(
+          from: stagingURL.appendingPathComponent("last-known-good.json"),
+          to: persistence.lastKnownGoodURL)
       }
-      if let restoredOperationHistoryData {
-        let operationLedger = WorkbenchOperationLedgerPersistence(
-          fileURL: WorkbenchPersistence(fileURL: persistenceFileURL).operationLedgerURL
-        )
-        try restoredOperationHistoryData.write(to: operationLedger.fileURL, options: .atomic)
-        try restoredOperationHistoryData.write(
-          to: operationLedger.lastKnownGoodURL,
-          options: .atomic
-        )
+      if hasStagedOperationHistory {
+        let ledger = WorkbenchOperationLedgerPersistence(fileURL: persistence.operationLedgerURL)
+        try restoreFS.move(
+          from: stagingURL.appendingPathComponent("operation-log.json"), to: ledger.fileURL)
+        try restoreFS.move(
+          from: stagingURL.appendingPathComponent("operation-log-last-known-good.json"),
+          to: ledger.lastKnownGoodURL)
       }
 
-      if includesKnowledge { try installDirectory(stagedKnowledgeURL, at: knowledgeRootURL) }
+      if includesKnowledge { try restoreFS.move(from: stagedKnowledgeURL, to: knowledgeRootURL) }
       if includesRSS {
-        try installDirectory(
-          stagedRSSDirectoryURL,
-          at: rssDatabaseURL.deletingLastPathComponent()
-        )
+        try restoreFS.move(
+          from: stagedRSSDirectoryURL, to: rssDatabaseURL.deletingLastPathComponent())
       }
-      if includesWorkbench { try installDirectory(stagedAttachmentsURL, at: attachmentRootURL) }
+      if includesWorkbench { try restoreFS.move(from: stagedAttachmentsURL, to: attachmentRootURL) }
       if includesRetiredFeatureArchives {
-        try installDirectory(
-          stagedRetiredFeatureArchivesURL,
-          at: persistence.retiredFeatureArchiveDirectoryURL
-        )
+        try restoreFS.move(
+          from: stagedRetiredFeatureArchivesURL, to: persistence.retiredFeatureArchiveDirectoryURL)
       }
       try restoreMutationHook(.newDataInstalled)
 
-      try fileManager.removeItem(at: recoveryRoot.appendingPathComponent("restored-manifest.json"))
-      try fileManager.removeItem(at: stagingURL)
-      try fileManager.removeItem(at: restoreTransactionURL(for: persistenceFileURL))
+      try restoreFS.remove(recoveryRoot.appendingPathComponent("restored-manifest.json"))
+      try restoreFS.remove(stagingURL)
+      try restoreFS.remove(restoreTransactionURL(for: persistenceFileURL))
       return WorkspaceBackupRestoreStartupResult(
         restoredPreview: validated.preview,
         recoveryURL: recoveryRoot
@@ -314,7 +317,7 @@ extension WorkspaceBackupService {
       throw interruption
     } catch let restoreError {
       do {
-        try rollbackRestoreTransaction(transaction, paths: runtimePaths)
+        try rollbackRestoreTransaction(transaction, paths: runtimePaths, fileSystem: restoreFS)
       } catch let rollbackError {
         throw WorkspaceBackupError.restoreFailed(
           "\(restoreError.localizedDescription); \(rollbackError.localizedDescription)"
@@ -397,9 +400,10 @@ extension WorkspaceBackupService {
         runtimePaths: paths,
         recoveryRoot: recoveryRoot
       )
+      var info = stat()
       return RestoreTransactionItem(
         kind: kind,
-        existedBefore: fileManager.fileExists(atPath: itemPaths.currentURL.path)
+        existedBefore: Darwin.lstat(itemPaths.currentURL.path, &info) == 0
       )
     }
     let transactionFormatVersion =
@@ -417,111 +421,76 @@ extension WorkspaceBackupService {
   }
 
   func rollbackInterruptedRestoreIfNeeded(
-    paths: RestoreRuntimePaths
+    paths: RestoreRuntimePaths, fileSystem: WorkspaceRestoreFileSystem? = nil
   ) throws -> Bool {
+    guard try restoreParentExists(paths: paths) else { return false }
+    let journalFS =
+      try fileSystem
+      ?? WorkspaceRestoreFileSystem(
+        rootURL: paths.persistenceFileURL.deletingLastPathComponent())
     let transactionURL = restoreTransactionURL(for: paths.persistenceFileURL)
-    guard fileManager.fileExists(atPath: transactionURL.path) else { return false }
-    let transaction = try readRestoreTransaction(at: transactionURL)
-    try rollbackRestoreTransaction(transaction, paths: paths)
+    guard try journalFS.validate(transactionURL, expecting: .file) else { return false }
+    let transaction = try readRestoreTransaction(at: transactionURL, fileSystem: journalFS)
+    let fs =
+      try fileSystem ?? restoreFileSystem(paths: paths, kinds: Set(transaction.items.map(\.kind)))
+    try rollbackRestoreTransaction(transaction, paths: paths, fileSystem: fs)
     return true
   }
 
   func rollbackRestoreTransaction(
-    _ transaction: RestoreTransaction,
-    paths: RestoreRuntimePaths
+    _ transaction: RestoreTransaction, paths: RestoreRuntimePaths,
+    fileSystem: WorkspaceRestoreFileSystem? = nil
   ) throws {
-    try validateRestoreTransaction(transaction)
-    let parentURL = paths.persistenceFileURL.deletingLastPathComponent()
-    let recoveryRoot = restoreRecoveryRootURL(
-      transactionID: transaction.transactionID,
-      parentURL: parentURL
-    )
-
+    let fs =
+      try fileSystem ?? restoreFileSystem(paths: paths, kinds: Set(transaction.items.map(\.kind)))
+    try preflightRestoreTransaction(transaction, paths: paths, fileSystem: fs)
+    let parent = paths.persistenceFileURL.deletingLastPathComponent()
+    let recovery = restoreRecoveryRootURL(
+      transactionID: transaction.transactionID, parentURL: parent)
     for item in transaction.items.reversed() {
-      let itemPaths = restoreItemPaths(
-        for: item.kind,
-        runtimePaths: paths,
-        recoveryRoot: recoveryRoot
-      )
-      let currentExists = fileManager.fileExists(atPath: itemPaths.currentURL.path)
-      let recoveryExists = fileManager.fileExists(atPath: itemPaths.recoveryURL.path)
-
-      if recoveryExists {
-        guard item.existedBefore else {
-          throw CocoaError(.fileReadCorruptFile)
-        }
-        if currentExists {
-          try fileManager.removeItem(at: itemPaths.currentURL)
-        }
-        try fileManager.createDirectory(
-          at: itemPaths.currentURL.deletingLastPathComponent(),
-          withIntermediateDirectories: true
-        )
-        try fileManager.moveItem(at: itemPaths.recoveryURL, to: itemPaths.currentURL)
-      } else if item.existedBefore {
-        guard currentExists else {
-          throw CocoaError(.fileNoSuchFile)
-        }
-      } else if currentExists {
-        try fileManager.removeItem(at: itemPaths.currentURL)
+      let itemPaths = restoreItemPaths(for: item.kind, runtimePaths: paths, recoveryRoot: recovery)
+      if try fs.kind(at: itemPaths.recoveryURL) != nil {
+        try fs.remove(itemPaths.currentURL)
+        try fs.move(from: itemPaths.recoveryURL, to: itemPaths.currentURL)
+      } else if !item.existedBefore {
+        try fs.remove(itemPaths.currentURL)
       }
     }
-
-    let pendingURL = Self.pendingRestoreURL(for: paths.persistenceFileURL)
-    let pendingRecoveryURL = restorePendingRecoveryURL(recoveryRoot: recoveryRoot)
-    let pendingExists = fileManager.fileExists(atPath: pendingURL.path)
-    let pendingRecoveryExists = fileManager.fileExists(atPath: pendingRecoveryURL.path)
-    if pendingRecoveryExists {
-      guard !pendingExists else {
-        throw CocoaError(.fileWriteFileExists)
-      }
-      try fileManager.moveItem(at: pendingRecoveryURL, to: pendingURL)
-    } else if !pendingExists {
-      throw CocoaError(.fileNoSuchFile)
+    let pending = Self.pendingRestoreURL(for: paths.persistenceFileURL)
+    let pendingRecovery = restorePendingRecoveryURL(recoveryRoot: recovery)
+    if try fs.kind(at: pendingRecovery) != nil {
+      try fs.move(from: pendingRecovery, to: pending)
     }
-
-    let restoredManifestURL = recoveryRoot.appendingPathComponent("restored-manifest.json")
-    if fileManager.fileExists(atPath: restoredManifestURL.path) {
-      try fileManager.removeItem(at: restoredManifestURL)
+    try fs.remove(recovery.appendingPathComponent("restored-manifest.json"))
+    try fs.remove(restoreStagingURL(transactionID: transaction.transactionID, parentURL: parent))
+    if try fs.kind(at: recovery) != nil, try fs.isEmptyDirectory(recovery) {
+      try fs.remove(recovery)
     }
-    let stagingURL = restoreStagingURL(
-      transactionID: transaction.transactionID,
-      parentURL: parentURL
-    )
-    if fileManager.fileExists(atPath: stagingURL.path) {
-      try fileManager.removeItem(at: stagingURL)
-    }
-    if fileManager.fileExists(atPath: recoveryRoot.path),
-       try fileManager.contentsOfDirectory(atPath: recoveryRoot.path).isEmpty {
-      try fileManager.removeItem(at: recoveryRoot)
-    }
-    try fileManager.removeItem(at: restoreTransactionURL(for: paths.persistenceFileURL))
+    try fs.remove(restoreTransactionURL(for: paths.persistenceFileURL))
   }
 
   func writeRestoreTransaction(
-    _ transaction: RestoreTransaction,
-    paths: RestoreRuntimePaths
+    _ transaction: RestoreTransaction, paths: RestoreRuntimePaths,
+    fileSystem: WorkspaceRestoreFileSystem? = nil
   ) throws {
     try validateRestoreTransaction(transaction)
-    let transactionURL = restoreTransactionURL(for: paths.persistenceFileURL)
-    guard !fileManager.fileExists(atPath: transactionURL.path) else {
-      throw CocoaError(.fileWriteFileExists)
-    }
+    let fs =
+      try fileSystem ?? restoreFileSystem(paths: paths, kinds: Set(transaction.items.map(\.kind)))
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    try encoder.encode(transaction).write(to: transactionURL, options: .atomic)
+    try fs.writeAtomically(
+      encoder.encode(transaction), to: restoreTransactionURL(for: paths.persistenceFileURL))
   }
 
-  func readRestoreTransaction(at transactionURL: URL) throws -> RestoreTransaction {
-    let attributes = try fileManager.attributesOfItem(atPath: transactionURL.path)
-    guard let size = attributes[.size] as? NSNumber,
-          size.intValue <= 1_048_576 else {
-      throw CocoaError(.fileReadTooLarge)
-    }
+  func readRestoreTransaction(
+    at transactionURL: URL, fileSystem: WorkspaceRestoreFileSystem? = nil
+  ) throws -> RestoreTransaction {
+    let fs =
+      try fileSystem
+      ?? WorkspaceRestoreFileSystem(
+        rootURL: transactionURL.deletingLastPathComponent())
     let transaction = try JSONDecoder().decode(
-      RestoreTransaction.self,
-      from: Data(contentsOf: transactionURL, options: .mappedIfSafe)
-    )
+      RestoreTransaction.self, from: fs.read(transactionURL, maximumByteCount: 1_048_576))
     try validateRestoreTransaction(transaction)
     return transaction
   }
@@ -647,18 +616,6 @@ extension WorkspaceBackupService {
           "RetiredFeatureArchives", isDirectory: true)
       )
     }
-  }
-
-  func moveRequiredItem(from currentURL: URL, to recoveryURL: URL) throws {
-    guard fileManager.fileExists(atPath: currentURL.path),
-          !fileManager.fileExists(atPath: recoveryURL.path) else {
-      throw CocoaError(.fileNoSuchFile)
-    }
-    try fileManager.createDirectory(
-      at: recoveryURL.deletingLastPathComponent(),
-      withIntermediateDirectories: true
-    )
-    try fileManager.moveItem(at: currentURL, to: recoveryURL)
   }
 
 }

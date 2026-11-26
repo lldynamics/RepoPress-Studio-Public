@@ -10,6 +10,9 @@ public enum RSSFeedParser {
     guard !data.isEmpty else {
       throw RSSReaderError.parseFailed(CoreL10n.text("响应为空"))
     }
+    if RSSJSONFeedParser.looksLikeJSON(data) {
+      return try RSSJSONFeedParser.parse(data: data, feedURL: feedURL)
+    }
 
     do {
       try UntrustedXMLParserGuard.validate(
@@ -90,6 +93,8 @@ public enum RSSFeedParser {
       case articleLink
       case articleAuthor
       case articleDate
+      case articleCategory
+      case articleITunesDuration
       case articleSummary(priority: Int)
       case articleContent(priority: Int)
     }
@@ -127,6 +132,9 @@ public enum RSSFeedParser {
       var summaryPriority = 0
       var contentHTML = ""
       var contentPriority = 0
+      var tags: [String] = []
+      var enclosures: [RSSArticleEnclosure] = []
+      var itunesDurationSeconds: TimeInterval?
     }
 
     private static let atomNamespace = "http://www.w3.org/2005/Atom"
@@ -134,6 +142,7 @@ public enum RSSFeedParser {
     private static let rdfNamespace = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     private static let contentNamespace = "http://purl.org/rss/1.0/modules/content/"
     private static let mediaNamespace = "http://search.yahoo.com/mrss/"
+    private static let itunesNamespace = "http://www.itunes.com/dtds/podcast-1.0.dtd"
     private static let dcElementNamespace = "http://purl.org/dc/elements/1.1/"
     private static let dcTermsNamespace = "http://purl.org/dc/terms/"
     private static let xhtmlNamespace = "http://www.w3.org/1999/xhtml"
@@ -150,6 +159,7 @@ public enum RSSFeedParser {
     private var feedTitle = ""
     private var feedSiteURL: URL?
     private var feedIconURL: URL?
+    private var feedNextPageURL: URL?
     private var currentArticle: ArticleDraft?
     private var articleOwner: (key: ElementKey, depth: Int)?
     private var textCapture: TextCapture?
@@ -180,7 +190,8 @@ public enum RSSFeedParser {
         title: feedTitle.trimmingCharacters(in: .whitespacesAndNewlines),
         siteURL: feedSiteURL,
         iconURL: feedIconURL,
-        articles: parsedArticles
+        articles: parsedArticles,
+        nextPageURL: feedNextPageURL
       )
     }
 
@@ -252,6 +263,16 @@ public enum RSSFeedParser {
       ) {
         return
       }
+      if dialect == .atom, currentArticle != nil, isDirectArticleChild(at: depth),
+        key.namespaceURI == Self.atomNamespace, key.localName == "category"
+      {
+        if let label = attribute(named: "label", in: attributeDict)
+          ?? attribute(named: "term", in: attributeDict)
+        {
+          currentArticle?.tags.append(label)
+        }
+        return
+      }
 
       if let plan = markupTarget(for: key, attributes: attributeDict, depth: depth) {
         markupCapture = MarkupCapture(
@@ -277,7 +298,7 @@ public enum RSSFeedParser {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
       if var capture = markupCapture {
-        capture.html += escapeHTMLText(string)
+        capture.html += RSSFeedXMLEnclosureSupport.escapeHTMLText(string)
         markupCapture = capture
       } else if var capture = textCapture {
         capture.text += string
@@ -290,7 +311,7 @@ public enum RSSFeedParser {
         String(data: cdataBlock, encoding: .utf8)
         ?? String(decoding: cdataBlock, as: UTF8.self)
       if var capture = markupCapture {
-        capture.html += escapeHTMLText(value)
+        capture.html += RSSFeedXMLEnclosureSupport.escapeHTMLText(value)
         markupCapture = capture
       } else if var capture = textCapture {
         capture.text += value
@@ -439,10 +460,14 @@ public enum RSSFeedParser {
         if key.localName == "encoded", key.namespaceURI == Self.contentNamespace {
           return .articleContent(priority: 3)
         }
+        if key.localName == "duration", key.namespaceURI == Self.itunesNamespace {
+          return .articleITunesDuration
+        }
         if isDCNamespace(key.namespaceURI) {
           switch key.localName {
           case "creator": return .articleAuthor
           case "date": return .articleDate
+          case "subject": return .articleCategory
           default: return nil
           }
         }
@@ -453,6 +478,7 @@ public enum RSSFeedParser {
           case "link": return .articleLink
           case "author": return .articleAuthor
           case "pubdate": return .articleDate
+          case "category": return .articleCategory
           case "description": return .articleSummary(priority: 2)
           case "summary": return .articleSummary(priority: 1)
           case "content", "encoded": return .articleContent(priority: 1)
@@ -497,14 +523,23 @@ public enum RSSFeedParser {
       else {
         return true
       }
-      if currentArticle != nil,
-        relation == "enclosure",
-        isImageMediaType(
-          attribute(named: "type", in: attributes),
-          url: resolved
-        )
-      {
-        if currentArticle?.coverURL == nil { currentArticle?.coverURL = resolved }
+      if currentArticle != nil, relation == "enclosure" {
+        let mimeType = attribute(named: "type", in: attributes)
+        if RSSFeedXMLEnclosureSupport.isImageMediaType(mimeType, url: resolved) {
+          if currentArticle?.coverURL == nil { currentArticle?.coverURL = resolved }
+        } else {
+          RSSFeedXMLEnclosureSupport.appendEnclosure(
+            url: resolved,
+            mimeType: mimeType,
+            byteLength: attribute(named: "length", in: attributes).flatMap(Int.init),
+            title: attribute(named: "title", in: attributes),
+            to: &currentArticle!.enclosures
+          )
+        }
+        return true
+      }
+      if currentArticle == nil, relation == "next" {
+        if feedNextPageURL == nil { feedNextPageURL = resolved }
         return true
       }
       guard relation == nil || relation == "alternate" else { return true }
@@ -539,24 +574,19 @@ public enum RSSFeedParser {
       }
 
       let isThumbnail = key.localName == "thumbnail"
-      guard
-        isThumbnail
-          || isImageMediaType(
-            attribute(named: "type", in: attributes),
-            url: resolved
-          )
-      else { return true }
-      if currentArticle?.coverURL == nil { currentArticle?.coverURL = resolved }
+      let mimeType = attribute(named: "type", in: attributes)
+      if isThumbnail || RSSFeedXMLEnclosureSupport.isImageMediaType(mimeType, url: resolved) {
+        if currentArticle?.coverURL == nil { currentArticle?.coverURL = resolved }
+        return true
+      }
+      RSSFeedXMLEnclosureSupport.appendEnclosure(
+        url: resolved,
+        mimeType: mimeType,
+        byteLength: attribute(named: "length", in: attributes).flatMap(Int.init),
+        durationSeconds: attribute(named: "duration", in: attributes).flatMap(TimeInterval.init),
+        to: &currentArticle!.enclosures
+      )
       return true
-    }
-
-    private func isImageMediaType(_ rawType: String?, url: URL) -> Bool {
-      let type = rawType?.lowercased().split(separator: ";", maxSplits: 1)
-        .first.map(String.init)
-      if type?.hasPrefix("image/") == true { return true }
-      guard type == nil || type?.isEmpty == true else { return false }
-      return ["avif", "bmp", "gif", "jpeg", "jpg", "png", "svg", "webp"]
-        .contains(url.pathExtension.lowercased())
     }
 
     private func apply(target: TextTarget, value: String) {
@@ -569,7 +599,7 @@ public enum RSSFeedParser {
       case .feedIcon:
         if feedIconURL == nil { feedIconURL = resolveURL(value) }
       case .articleTitle, .articleID, .articleLink, .articleAuthor, .articleDate,
-        .articleSummary, .articleContent:
+        .articleCategory, .articleITunesDuration, .articleSummary, .articleContent:
         guard var article = currentArticle else { return }
         switch target {
         case .articleTitle:
@@ -582,6 +612,12 @@ public enum RSSFeedParser {
           if article.author == nil { article.author = value }
         case .articleDate:
           if article.publishedAt == nil { article.publishedAt = RSSDateParser.parse(value) }
+        case .articleCategory:
+          article.tags.append(value)
+        case .articleITunesDuration:
+          if article.itunesDurationSeconds == nil {
+            article.itunesDurationSeconds = RSSDateParser.parseDurationSeconds(value)
+          }
         case .articleSummary(let priority):
           if article.summaryHTML.isEmpty || priority > article.summaryPriority {
             article.summaryHTML = value
@@ -617,7 +653,10 @@ public enum RSSFeedParser {
       }
 
       let isVoid = Self.htmlVoidTags.contains(key.localName)
-      let attributesHTML = serializedXHTMLAttributes(attributes)
+      let attributesHTML = RSSFeedXMLEnclosureSupport.serializedXHTMLAttributes(
+        attributes,
+        allowedAttributes: Self.xhtmlAttributes
+      )
       capture.html += "<\(key.localName)\(attributesHTML)>"
       capture.elements.append(
         MarkupElement(name: key.localName, emitted: true, isVoid: isVoid)
@@ -629,18 +668,6 @@ public enum RSSFeedParser {
       if element.emitted, !element.isVoid {
         capture.html += "</\(element.name)>"
       }
-    }
-
-    private func serializedXHTMLAttributes(_ attributes: [String: String]) -> String {
-      attributes.keys.sorted().compactMap { rawName -> String? in
-        let localName =
-          rawName.split(separator: ":").last.map(String.init)?.lowercased()
-          ?? rawName.lowercased()
-        guard Self.xhtmlAttributes.contains(localName),
-          let value = attributes[rawName]
-        else { return nil }
-        return " \(localName)=\"\(escapeHTMLAttribute(value))\""
-      }.joined()
     }
 
     private func makeParsedArticle(_ draft: ArticleDraft) -> RSSParsedArticle {
@@ -661,7 +688,12 @@ public enum RSSFeedParser {
         author: draft.author,
         publishedAt: draft.publishedAt,
         summaryHTML: draft.summaryHTML,
-        contentHTML: draft.contentHTML
+        contentHTML: draft.contentHTML,
+        tags: draft.tags,
+        enclosures: RSSFeedXMLEnclosureSupport.applyingITunesDuration(
+          draft.itunesDurationSeconds,
+          to: draft.enclosures
+        )
       )
     }
 
@@ -746,39 +778,5 @@ public enum RSSFeedParser {
         return localName == name
       }?.value.nilIfEmpty
     }
-
-    private func escapeHTMLText(_ value: String) -> String {
-      value
-        .replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;")
-        .replacingOccurrences(of: ">", with: "&gt;")
-    }
-
-    private func escapeHTMLAttribute(_ value: String) -> String {
-      escapeHTMLText(value)
-        .replacingOccurrences(of: "\"", with: "&quot;")
-    }
-  }
-}
-
-private enum RSSDateParser {
-  static func parse(_ value: String) -> Date? {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-
-    let iso8601 = ISO8601DateFormatter()
-    if let date = iso8601.date(from: trimmed) { return date }
-
-    return [
-      "EEE, dd MMM yyyy HH:mm:ss zzz",
-      "EEE, dd MMM yyyy HH:mm zzz",
-      "dd MMM yyyy HH:mm:ss zzz",
-    ].lazy.compactMap { format in
-      let formatter = DateFormatter()
-      formatter.locale = Locale(identifier: "en_US_POSIX")
-      formatter.timeZone = TimeZone(secondsFromGMT: 0)
-      formatter.dateFormat = format
-      return formatter.date(from: trimmed)
-    }.first
   }
 }

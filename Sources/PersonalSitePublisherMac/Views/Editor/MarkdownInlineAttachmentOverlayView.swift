@@ -381,7 +381,9 @@ actor MarkdownInlineAttachmentImageCache {
 
   private struct Key: Hashable {
     let path: String
-    let modificationTime: Int64
+    let modificationTime: Double
+    let creationTime: Double
+    let fileIdentifier: String
     let byteCount: Int
   }
 
@@ -391,18 +393,25 @@ actor MarkdownInlineAttachmentImageCache {
 
   private let decodedByteBudget: Int64
   private let maximumEntryCount: Int
+  private let decode: @Sendable (URL, Int) -> CGImage?
   private var values: [Key: Entry] = [:]
   private var order: [Key] = []
   private var retainedDecodedByteCount: Int64 = 0
   private var cacheRetentionEnabled = true
   private var cacheRetentionGeneration: UInt64 = 0
+  private(set) var sourceProbeCount = 0
+  private(set) var mainThreadSourceProbeCount = 0
+  private(set) var decodeCount = 0
 
   init(
     decodedByteBudget: Int64 = MarkdownInlineAttachmentImageCache.defaultDecodedByteBudget,
-    maximumEntryCount: Int = MarkdownInlineAttachmentImageCache.defaultMaximumEntryCount
+    maximumEntryCount: Int = MarkdownInlineAttachmentImageCache.defaultMaximumEntryCount,
+    decode: @escaping @Sendable (URL, Int) -> CGImage? = MarkdownInlineAttachmentImageCache
+      .decodeImage
   ) {
     self.decodedByteBudget = max(1, decodedByteBudget)
     self.maximumEntryCount = max(1, maximumEntryCount)
+    self.decode = decode
   }
 
   var count: Int {
@@ -432,17 +441,11 @@ actor MarkdownInlineAttachmentImageCache {
       return cached.payload
     }
 
-    guard let imageSource = CGImageSourceCreateWithURL(source.url as CFURL, nil),
-      let image = CGImageSourceCreateThumbnailAtIndex(
-        imageSource,
-        0,
-        [
-          kCGImageSourceCreateThumbnailFromImageAlways: true,
-          kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: max(64, min(maximumPixelSize, 2_048)),
-          kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary
-      )
+    decodeCount += 1
+    guard let image = decode(source.url, maximumPixelSize),
+      // Atomic replacement/deletion while ImageIO was reading must never
+      // install an image under the earlier version's cache key.
+      let prepared = sourceURLAndKey(for: sourceURL), prepared.key == source.key
     else { return nil }
 
     let payload = Payload(
@@ -453,9 +456,10 @@ actor MarkdownInlineAttachmentImageCache {
       return payload
     }
 
-    while (retainedDecodedByteCount > decodedByteBudget - payload.decodedByteCount
-      || values.count >= maximumEntryCount),
-      let evictedKey = order.first {
+    while retainedDecodedByteCount > decodedByteBudget - payload.decodedByteCount
+      || values.count >= maximumEntryCount,
+      let evictedKey = order.first
+    {
       removeValue(for: evictedKey)
     }
 
@@ -478,12 +482,16 @@ actor MarkdownInlineAttachmentImageCache {
   }
 
   private func sourceURLAndKey(for sourceURL: URL) -> SourceURLAndKey? {
+    sourceProbeCount += 1
+    if Thread.isMainThread { mainThreadSourceProbeCount += 1 }
     let url = sourceURL.standardizedFileURL.resolvingSymlinksInPath()
     guard
       let resourceValues = try? url.resourceValues(forKeys: [
         .isRegularFileKey,
         .isReadableKey,
         .contentModificationDateKey,
+        .creationDateKey,
+        .fileResourceIdentifierKey,
         .fileSizeKey,
       ]),
       resourceValues.isRegularFile == true,
@@ -497,9 +505,9 @@ actor MarkdownInlineAttachmentImageCache {
       url: url,
       key: Key(
         path: url.path,
-        modificationTime: Int64(
-          (resourceValues.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1_000
-        ),
+        modificationTime: resourceValues.contentModificationDate?.timeIntervalSince1970 ?? 0,
+        creationTime: resourceValues.creationDate?.timeIntervalSince1970 ?? 0,
+        fileIdentifier: resourceValues.fileResourceIdentifier.map { String(describing: $0) } ?? "",
         byteCount: byteCount
       )
     )
@@ -517,6 +525,18 @@ actor MarkdownInlineAttachmentImageCache {
       retainedDecodedByteCount - removed.payload.decodedByteCount
     )
     order.removeAll { $0 == key }
+  }
+
+  static func decodeImage(at url: URL, maximumPixelSize: Int) -> CGImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    return CGImageSourceCreateThumbnailAtIndex(
+      source, 0,
+      [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(64, min(maximumPixelSize, 2_048)),
+        kCGImageSourceShouldCacheImmediately: true,
+      ] as CFDictionary)
   }
 
   private static func decodedByteCount(for image: CGImage) -> Int64 {

@@ -25,6 +25,47 @@ def run_gate(root: Path, exceptions: dict[str, object]) -> subprocess.CompletedP
 
 
 def main() -> int:
+    # Synthetic-only cases run outside the checkout; no Swift compiler is used.
+    conversion_cases = [
+        ('let u = URL(string: value)!', 'dynamic URL!'),
+        ('let u = Foundation.URL(\n string: makeURL(value)\n)!', 'dynamic URL!'),
+        ('let u = URL(string: "http://localhost:\\(port)")!', 'dynamic URL!'),
+        ('let u = URL(string: #"http://localhost:\\#(port)"#)!', 'dynamic URL!'),
+        ('let u = URL(string: "https://" + host)!', 'dynamic URL!'),
+        ('let r = Range(makeRange(value),\n in: text)!', 'Range conversion!'),
+        ('let r = Swift.Range(range, in: text)!', 'Range conversion!'),
+        ('let u = URL(string: "https://example.com")!', None),
+        ('let u = URL(string: #"https://example.com"#)!', None),
+        ('let u = URL(string: "https://example.com/\\\\(literal)")!', None),
+        ('let u = URL(string: value) != nil', None),
+        ('let r = Range(uncheckedBounds: (low, high))', None),
+        ('let r = NSRange(location: 0, length: 2)', None),
+        ('let r = object.Range(value, in: text)!', None),
+        ('let value: URL!; let flag = !enabled', None),
+        ('// URL(string: value)!\nlet s = "Range(r, in: text)!"', None),
+        ('/* Range(r, in: text)! */ let u = URL(fileURLWithPath: path)', None),
+    ]
+    with tempfile.TemporaryDirectory(prefix="swift-conversion-gate.") as temporary:
+        root = Path(temporary)
+        source = root / "Sources" / "Fixture.swift"
+        source.parent.mkdir(parents=True)
+        empty = {
+            "schemaVersion": 1, "uncheckedSendable": [], "forcedOperations": [],
+            "optionalOperations": [], "optionalOperationRules": [],
+        }
+        for content, expected in conversion_cases:
+            source.write_text(content + "\n", encoding="utf-8")
+            result = run_gate(root, empty)
+            if expected is None:
+                assert result.returncode == 0, (content, result.stderr)
+            else:
+                assert result.returncode != 0, content
+                assert "unreviewed " + expected in result.stderr, (content, result.stderr)
+        source.write_text("struct SafeValue {}\n", encoding="utf-8")
+        test_source = root / "Tests" / "Synthetic.swift"
+        test_source.parent.mkdir()
+        test_source.write_text('let u = URL(string: "https://example.com/\\(index)")!\n', encoding="utf-8")
+        assert run_gate(root, empty).returncode == 0, "conversion scope must stay production-only"
     with tempfile.TemporaryDirectory(prefix="swift-safety-gate.") as temporary:
         root = Path(temporary)
         source = root / "Sources" / "Fixture.swift"
@@ -103,6 +144,23 @@ def main() -> int:
         assert "1 production and 0 test audited @unchecked Sendable" in accepted.stdout, accepted.stdout
         assert "2 classified try?" in accepted.stdout, accepted.stdout
 
+        # An isolated checkout may itself live below a parent's .build directory.
+        # Only generated directories inside this checkout are excluded.
+        nested_root = root / ".build" / "checkout"
+        nested_source = nested_root / "Sources" / "Fixture.swift"
+        nested_source.parent.mkdir(parents=True)
+        nested_source.write_text(source.read_text(), encoding="utf-8")
+        generated = nested_root / "Sources" / ".build" / "Generated.swift"
+        generated.parent.mkdir(parents=True)
+        generated.write_text("func generated() { try! generatedOnly() }\n", encoding="utf-8")
+        nested_unreviewed = run_gate(nested_root, empty)
+        assert nested_unreviewed.returncode != 0, nested_unreviewed
+        assert "unreviewed @unchecked Sendable" in nested_unreviewed.stderr
+        assert "unreviewed try!" in nested_unreviewed.stderr
+        nested_reviewed = run_gate(nested_root, reviewed)
+        assert nested_reviewed.returncode == 0, nested_reviewed.stderr
+        assert "1 production and 0 test audited @unchecked Sendable" in nested_reviewed.stdout
+
         optional_only_stale = json.loads(json.dumps(reviewed))
         optional_only_stale["optionalOperations"].append(
             {
@@ -120,6 +178,71 @@ def main() -> int:
         stale = run_gate(root, reviewed)
         assert stale.returncode != 0, stale
         assert "stale @unchecked Sendable exception" in stale.stderr, stale.stderr
+
+        source.write_text(
+            "func multilineRiskyCleanup() {\n"
+            "  _ = try? fileManager.removeItem(\n"
+            "    at: recoveryURL\n"
+            "  )\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        wildcard_only = {
+            "schemaVersion": 1,
+            "uncheckedSendable": [],
+            "forcedOperations": [],
+            "optionalOperations": [],
+            "optionalOperationRules": [
+                {
+                    "file": "Sources/*",
+                    "category": "temporaryCleanup",
+                    "contains": "try? fileManager.removeItem",
+                    "rationale": "Wildcard rule should not bypass multiline risky markers.",
+                }
+            ],
+        }
+        multiline_risky = run_gate(root, wildcard_only)
+        assert multiline_risky.returncode != 0, multiline_risky
+        assert "unreviewed try?" in multiline_risky.stderr, multiline_risky.stderr
+
+        source.write_text("struct SafeValue: Sendable {}\n", encoding="utf-8")
+        rss_source = root / "Sources" / "PersonalSitePublisherMac" / "Support" / "RSSInspectorContent.swift"
+        rss_source.parent.mkdir(parents=True)
+        rss_source.write_text(
+            "func projectLinks() {\n"
+            "  let nodes = try? document.nodes(forXPath: \"//a[@href]\")\n"
+            "  _ = nodes\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rss_exception = {
+            "schemaVersion": 1,
+            "uncheckedSendable": [],
+            "forcedOperations": [],
+            "optionalOperations": [
+                {
+                    "file": "Sources/PersonalSitePublisherMac/Support/RSSInspectorContent.swift",
+                    "category": "parsing",
+                    "contains": "let nodes = try? document.nodes(forXPath: \"//a[@href]\")",
+                    "rationale": "The bounded local projection returns no links when XPath parsing fails.",
+                }
+            ],
+            "optionalOperationRules": [],
+        }
+        rss_reviewed = run_gate(root, rss_exception)
+        assert rss_reviewed.returncode == 0, rss_reviewed.stderr
+        assert "parsing=1" in rss_reviewed.stdout, rss_reviewed.stdout
+
+        rss_source.write_text(
+            "func projectImages() {\n"
+            "  let nodes = try? document.nodes(forXPath: \"//img[@src]\")\n"
+            "  _ = nodes\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rss_unmatched = run_gate(root, rss_exception)
+        assert rss_unmatched.returncode != 0, rss_unmatched
+        assert "unreviewed try?" in rss_unmatched.stderr, rss_unmatched.stderr
 
     print("swift safety gate test: passed")
     return 0

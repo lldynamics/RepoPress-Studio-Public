@@ -42,11 +42,7 @@ extension LocalSitePreviewService {
         + portArguments(port, included: includesPortArgument)
     case .mkDocs:
       return baseArguments + ["--dev-addr", "127.0.0.1:\(port)"]
-    case .quartz:
-      return baseArguments + [
-        String(port), String(ProcessInfo.processInfo.processIdentifier),
-      ]
-    case .foam:
+    case .quartz, .foam, .jinfang:
       return baseArguments
     }
   }
@@ -76,10 +72,38 @@ extension LocalSitePreviewService {
       return 3000
     case .quartz:
       return 8080
-    case .hexo, .jekyll:
+    case .hexo, .jekyll, .jinfang:
       return 4000
     case .mkDocs:
       return 8000
+    }
+  }
+
+  static func resolveTrustedExecutable(
+    named name: String,
+    homeDirectoryPath: String = LocalSitePreviewProcessService.defaultHomeDirectoryPath(),
+    inheritedPATH: String? = ProcessInfo.processInfo.environment["PATH"],
+    fileManager: FileManager = .default
+  ) -> String? {
+    LocalSitePreviewProcessService.trustedToolDirectories(
+      homeDirectoryPath: homeDirectoryPath,
+      inheritedPATH: inheritedPATH,
+      fileManager: fileManager
+    )
+    .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(name).path }
+    .first {
+      LocalSitePreviewProcessService.isTrustedExecutable(
+        atPath: $0,
+        homeDirectoryPath: homeDirectoryPath,
+        inheritedPATH: inheritedPATH,
+        fileManager: fileManager
+      )
+    }
+  }
+
+  static func trustedExecutableCandidates(named name: String) -> [String] {
+    LocalSitePreviewProcessService.trustedToolDirectories.map {
+      URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(name).path
     }
   }
 }

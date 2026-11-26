@@ -15,7 +15,6 @@ struct RSSReaderView: View {
   @State var excerptNoteArticle: RSSArticle?
   @State var highlightDraft: RSSHighlightDraft?
   @State var tagEditorArticle: RSSArticle?
-  @State var selectedReaderText = ""
   @State var allowRemoteImages = RSSReaderUserPreferences.defaultRemoteImagesEnabled
   @State var workflowMessage: String?
   @State var workflowIsBusy = false
@@ -30,11 +29,18 @@ struct RSSReaderView: View {
   @State var translationRequestID = UUID()
   @State var appleTranslationRequest: RSSAppleTranslationSessionRequest?
   @State var translationRouteTask: Task<Void, Never>?
-  @State private var readingProgressByArticle = RSSReadingProgressStore.load()
-  @State private var readingProgressOrder = RSSReadingProgressStore.loadOrder()
-  @State private var readingProgressRecency: [String: UInt64] = [:]
-  @State private var readingProgressSequence: UInt64 = 0
-  @State private var readingProgressSaveTask: Task<Void, Never>?
+  @State var aiSummaryErrorsByArticleID: [String: String] = [:]
+  @State var generatingAISummaryArticleIDs: Set<String> = []
+  @State var findBarToggleTrigger = 0
+  @State var showsHighlightCompilation = false
+  @State var readingProgressByArticle = RSSReadingProgressStore.load()
+  @State var readingProgressOrder = RSSReadingProgressStore.loadOrder()
+  @State var readingProgressRecency: [String: UInt64] = [:]
+  @State var readingProgressSequence: UInt64 = 0
+  @State var readingProgressSaveTask: Task<Void, Never>?
+  @AppStorage(RSSReaderUserPreferences.automaticMarkReadAtEndEnabledKey)
+  var automaticMarkReadAtEndEnabled =
+    RSSReaderUserPreferences.defaultAutomaticMarkReadAtEndEnabled
   @AppStorage(ReaderTypographyConfiguration.fontSizeKey)
   private var readingFontSize = ReaderTypographyConfiguration.defaultFontSize
   @AppStorage(ReaderTypographyConfiguration.lineSpacingKey)
@@ -58,9 +64,6 @@ struct RSSReaderView: View {
   var translationBackendRawValue = RSSReaderUserPreferences.defaultTranslationBackend.rawValue
   @AppStorage(RSSReaderUserPreferences.automaticTranslationEnabledKey)
   var automaticTranslationEnabled = RSSReaderUserPreferences.defaultAutomaticTranslationEnabled
-  @AppStorage(RSSReaderUserPreferences.automaticMarkReadAtEndEnabledKey)
-  private var automaticMarkReadAtEndEnabled =
-    RSSReaderUserPreferences.defaultAutomaticMarkReadAtEndEnabled
   @AppStorage(RSSReaderUserPreferences.remoteImagesEnabledKey)
   private var defaultRemoteImagesEnabled = RSSReaderUserPreferences.defaultRemoteImagesEnabled
   @AppStorage(RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey)
@@ -108,7 +111,10 @@ struct RSSReaderView: View {
         }
         .padding(.horizontal, WorkbenchSpacing.card)
         .padding(.vertical, WorkbenchSpacing.control)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .transition(
+          accessibilityReduceMotion
+            ? .identity : .move(edge: .top).combined(with: .opacity)
+        )
       }
     }
     .onChange(of: workflowMessage) { _, message in
@@ -147,8 +153,10 @@ struct RSSReaderView: View {
       .onChange(of: offlineCacheFullTextOnRefreshEnabled) { _, isEnabled in
         store.isOfflineCacheFullTextEnabled = isEnabled
       }
-      .onChange(of: automaticFullTextExtractionEnabled) { _, isEnabled in
-        guard isEnabled, let article = selectedArticle, presentation.isTruncatedCandidate(article)
+      .onChange(of: automaticFullTextExtractionEnabled) { _, _ in
+        guard let article = selectedArticle,
+          effectiveAutomaticFullTextExtraction(for: article.feedID),
+          presentation.isTruncatedCandidate(article)
         else { return }
         Task {
           await presentation.fetchFullText(for: article, store: store)
@@ -161,9 +169,13 @@ struct RSSReaderView: View {
         // method preserves this window's summary/full-text toggle.
         guard let article = selectedArticle else { return }
         _ = presentation.restoreCachedFullText(for: article, store: store)
-        if automaticTranslationEnabled {
+        if effectiveAutomaticTranslation(for: article.feedID) {
           requestTranslation(for: article, backend: translationBackend, force: false)
         }
+      }
+      .onChange(of: allowRemoteImages) { _, isAllowed in
+        guard isAllowed, let articleID = presentation.selectedArticleID else { return }
+        triggerInlineMediaPrefetchIfAllowed(for: articleID, force: true)
       }
       .onChange(of: presentation.selectedArticleID) { _, newArticleID in
         selectedReaderText = ""
@@ -183,22 +195,25 @@ struct RSSReaderView: View {
       }
       .onChange(of: translationTargetCode) { _, _ in
         invalidateTranslationRequest()
-        if automaticTranslationEnabled, let article = selectedArticle {
+        if let article = selectedArticle, effectiveAutomaticTranslation(for: article.feedID) {
           requestTranslation(for: article, backend: translationBackend, force: false)
         }
       }
       .onChange(of: translationBackendRawValue) { _, _ in
         invalidateTranslationRequest()
-        if automaticTranslationEnabled, let article = selectedArticle {
+        if let article = selectedArticle, effectiveAutomaticTranslation(for: article.feedID) {
           requestTranslation(for: article, backend: translationBackend, force: false)
         }
       }
       .onChange(of: automaticTranslationEnabled) { _, isEnabled in
-        guard isEnabled else {
+        guard let article = selectedArticle else {
+          if !isEnabled { invalidateTranslationRequest() }
+          return
+        }
+        guard effectiveAutomaticTranslation(for: article.feedID) else {
           invalidateTranslationRequest()
           return
         }
-        guard let article = selectedArticle else { return }
         requestTranslation(for: article, backend: translationBackend, force: false)
       }
   }
@@ -244,11 +259,15 @@ struct RSSReaderView: View {
           text: draft.text,
           initialNote: draft.initialNote,
           initialTags: draft.initialTags,
+          initialColor: draft.initialColor,
           isSaveUnavailable: workflowIsBusy,
-          onSave: { note, tags in
-            saveHighlight(draft, note: note, tags: tags)
+          onSave: { note, tags, color in
+            saveHighlight(draft, note: note, tags: tags, color: color)
           }
         )
+      }
+      .sheet(isPresented: $showsHighlightCompilation) {
+        makeHighlightCompilationSheet()
       }
       .sheet(item: $tagEditorArticle) { article in
         RSSArticleTagsSheet(
@@ -265,6 +284,10 @@ struct RSSReaderView: View {
 
   private var readerAlerts: some View {
     readerSheets
+      .rssReaderKeyboardTriage(
+        isEnabled: !store.feeds.isEmpty,
+        onAction: handleTriageShortcut
+      )
       .alert("RSS 操作失败", isPresented: errorAlertBinding) {
         Button("确定") { presentation.errorMessage = nil }
       } message: {
@@ -371,87 +394,6 @@ struct RSSReaderView: View {
     return readingProgressByArticle[articleID] ?? 0
   }
 
-  private func recordReadingProgress(_ value: Double, for articleID: String) {
-    guard value.isFinite else { return }
-    let normalized = min(max(value, 0), 1)
-    let previousProgress = readingProgressByArticle[articleID]
-    guard
-      RSSReadingProgressPolicy.shouldRecord(
-        previousProgress: previousProgress,
-        progress: normalized
-      )
-    else {
-      return
-    }
-    readingProgressByArticle[articleID] = normalized
-    initializeReadingProgressRecencyIfNeeded()
-    readingProgressSequence &+= 1
-    readingProgressRecency[articleID] = readingProgressSequence
-    while readingProgressByArticle.count > RSSReadingProgressStore.maximumEntryCount,
-      let evictedID = readingProgressRecency.min(by: { $0.value < $1.value })?.key
-    {
-      readingProgressByArticle.removeValue(forKey: evictedID)
-      readingProgressRecency.removeValue(forKey: evictedID)
-    }
-    scheduleReadingProgressPersistence()
-
-    if RSSReaderUserPreferences.shouldAutomaticallyMarkReadAtEnd(
-      enabled: automaticMarkReadAtEndEnabled,
-      previousProgress: previousProgress,
-      progress: normalized
-    ) {
-      markArticleReadFromProgress(articleID)
-    }
-  }
-
-  private func scheduleReadingProgressPersistence() {
-    readingProgressSaveTask?.cancel()
-    let values = readingProgressByArticle
-    let recency = readingProgressRecency
-    let revision = RSSReadingProgressPersistenceRevision.next()
-    readingProgressSaveTask = Task {
-      try? await Task.sleep(nanoseconds: 350_000_000)
-      guard !Task.isCancelled else { return }
-      await RSSReadingProgressPersistence.shared.save(
-        values,
-        recencyByArticleID: recency,
-        revision: revision
-      )
-      if !Task.isCancelled {
-        readingProgressSaveTask = nil
-      }
-    }
-  }
-
-  private func persistReadingProgressAfterDisappear() {
-    readingProgressSaveTask?.cancel()
-    initializeReadingProgressRecencyIfNeeded()
-    let values = readingProgressByArticle
-    let recency = readingProgressRecency
-    let revision = RSSReadingProgressPersistenceRevision.next()
-    readingProgressSaveTask = Task {
-      await RSSReadingProgressPersistence.shared.save(
-        values,
-        recencyByArticleID: recency,
-        revision: revision
-      )
-    }
-  }
-
-  private func initializeReadingProgressRecencyIfNeeded() {
-    guard readingProgressRecency.isEmpty, !readingProgressByArticle.isEmpty else { return }
-    let existingOrder = readingProgressOrder.filter { readingProgressByArticle[$0] != nil }
-    var sequence = UInt64(existingOrder.count)
-    for (offset, articleID) in existingOrder.enumerated() {
-      readingProgressRecency[articleID] = sequence - UInt64(offset)
-    }
-    for articleID in readingProgressByArticle.keys where readingProgressRecency[articleID] == nil {
-      sequence &+= 1
-      readingProgressRecency[articleID] = sequence
-    }
-    readingProgressSequence = max(readingProgressSequence, sequence)
-  }
-
   @ViewBuilder
   private var readerSplitView: some View {
     if store.feeds.isEmpty {
@@ -469,17 +411,17 @@ struct RSSReaderView: View {
             HSplitView {
               articleColumn
                 .frame(
-                  minWidth: 300,
-                  idealWidth: 380,
-                  maxWidth: 420,
+                  minWidth: 260,
+                  idealWidth: 320,
+                  maxWidth: 400,
                   maxHeight: .infinity
                 )
                 .layoutPriority(1)
 
               readerColumn(showsBackButton: false)
                 .frame(
-                  minWidth: 560,
-                  idealWidth: 900,
+                  minWidth: 480,
+                  idealWidth: 720,
                   maxWidth: .infinity,
                   maxHeight: .infinity
                 )
@@ -507,8 +449,6 @@ struct RSSReaderView: View {
   private var articleColumn: some View {
     RSSArticleList(
       store: store,
-      ai: workbenchStore.rssListTitleTranslation,
-      aiConfiguration: { workbenchStore.rssListTitleTranslation.providerConfiguration },
       presentation: presentation,
       searchDraft: presentation.searchDraft,
       selectedArticleID: $presentation.selectedArticleID,
@@ -532,7 +472,6 @@ struct RSSReaderView: View {
       actionArticle.map { presentation.isShowingFullText(for: $0.id) } ?? false
     let isFetchingFullText =
       actionArticle.map { presentation.isFetchingFullText(for: $0.id) } ?? false
-    let fullTextError = actionArticle.flatMap { presentation.fullTextError(for: $0.id) }
     return RSSArticleReader(
       articleHeader: selectedArticleHeader,
       article: displayedArticle,
@@ -544,7 +483,7 @@ struct RSSReaderView: View {
       hasRenderableBody: metrics?.hasRenderableBody ?? false,
       readingMinutes: metrics?.readingMinutes ?? 1,
       allowRemoteImages: $allowRemoteImages,
-      selectedText: $selectedReaderText,
+      selectedText: readerSelectionBinding(for: rawArticle?.id),
       readingFontSize: $readingFontSize,
       readingLineSpacing: $readingLineSpacing,
       readingParagraphSpacing: $readingParagraphSpacing,
@@ -594,14 +533,14 @@ struct RSSReaderView: View {
       isTruncatedCandidate: isTruncated,
       isShowingFullText: isShowingFullText,
       isFetchingFullText: isFetchingFullText,
-      fullTextError: fullTextError,
+      fullTextError: actionArticle.flatMap { presentation.fullTextError(for: $0.id) },
       isOutsideFilteredResults: presentation.isSelectedArticleOutsideMatchingResults(in: store),
       onReturnToResults: presentation.returnToArticleResults,
       automaticFullTextExtraction: $automaticFullTextExtractionEnabled,
       onToggleFullText: {
         guard let actionArticle else { return }
         presentation.toggleFullText(for: actionArticle, store: store)
-        if automaticTranslationEnabled {
+        if effectiveAutomaticTranslation(for: actionArticle.feedID) {
           requestTranslation(for: actionArticle, backend: translationBackend, force: false)
         }
       },
@@ -614,90 +553,33 @@ struct RSSReaderView: View {
             forceRefresh: true
           )
         }
-      }
+      },
+      onOpenRSSNetworkSettings: openRSSNetworkSettings,
+      allowsPrivateNetworkAccess: store.privateNetworkAccessEnabled,
+      mediaAssets: displayedArticle.map { store.cachedAssets(for: $0.id) } ?? [],
+      mediaCacheDirectoryURL: store.mediaCacheDirectoryURL,
+      aiSummary: selectedArticleAISummary,
+      isGeneratingAISummary: isSelectedArticleGeneratingAISummary,
+      aiSummaryError: selectedArticleAISummaryError,
+      findBarToggleTrigger: findBarToggleTrigger,
+      onGenerateAISummary: generateAISummary,
+      onApplySuggestedTags: { article, tags in
+        applySuggestedTags(tags, to: article)
+      },
+      onSaveCachedImageToKnowledge: saveCachedImageToKnowledge,
+      onUpdateHighlightColor: { id, color in
+        store.updateHighlightColor(id, color: color)
+      },
+      onOpenHighlightCompilation: {
+        showsHighlightCompilation = true
+      },
+      onInsertPodcastTimestamp: insertPodcastTimestampFromReader
     )
-  }
-
-}
-
-private struct RSSWorkflowFeedback: View {
-  let message: String
-  let onDismiss: () -> Void
-
-  var body: some View {
-    HStack(alignment: .top, spacing: 10) {
-      Label(message, systemImage: "info.circle")
-        .font(.workbenchBody)
-        .foregroundStyle(.primary)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
-      Button(String(localized: "关闭反馈"), systemImage: "xmark", action: onDismiss)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help(String(localized: "关闭反馈"))
-        .accessibilityLabel(String(localized: "关闭反馈"))
-    }
-    .padding(WorkbenchSpacing.card)
-    .frame(maxWidth: 360, alignment: .leading)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .strokeBorder(.separator.opacity(0.45))
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(message)
-    .accessibilityIdentifier("rss-workflow-feedback")
-  }
-}
-
-private struct RSSUndoToastOverlay: View {
-  let canUndoLastDeletion: Bool
-  let canUndoLastBatchRead: Bool
-  let undoLastDeletion: () -> Void
-  let undoLastBatchRead: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-
-  private var isPresented: Bool {
-    canUndoLastDeletion || canUndoLastBatchRead
-  }
-
-  var body: some View {
-    ZStack(alignment: .bottomLeading) {
-      if isPresented {
-        HStack(alignment: .center, spacing: 12) {
-          if canUndoLastBatchRead {
-            Button("撤销全部已读", action: undoLastBatchRead)
-              .buttonStyle(.bordered)
-              .accessibilityLabel("撤销上一次批量标记已读")
-          }
-          if canUndoLastDeletion {
-            Button("撤销删除", action: undoLastDeletion)
-              .buttonStyle(.bordered)
-              .accessibilityLabel("撤销删除订阅和本地缓存")
-          }
-        }
-        .padding(.horizontal, WorkbenchSpacing.content)
-        .padding(.vertical, WorkbenchSpacing.control)
-        .workbenchGlassSurface(
-          material: .regularMaterial,
-          in: Capsule()
-        )
-        .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("RSS 撤销操作")
-        .padding(WorkbenchSpacing.content)
-        .transition(
-          WorkbenchMotion.statusTransition(reduceMotion: accessibilityReduceMotion)
-        )
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-    .animation(
-      WorkbenchMotion.animation(
-        for: .statusChange,
-        reduceMotion: accessibilityReduceMotion
-      ),
-      value: isPresented
+    .environment(
+      \.rssOnDeviceAISummaryAction,
+      workbenchStore.ai.appleFoundationModelAvailability.isAvailable
+        ? RSSOnDeviceAISummaryAction { article in generateOnDeviceAISummary(for: article) }
+        : nil
     )
   }
 }

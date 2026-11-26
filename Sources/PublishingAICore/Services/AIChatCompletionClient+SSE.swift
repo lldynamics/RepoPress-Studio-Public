@@ -1,6 +1,12 @@
 import Foundation
 import PublishingCoreSupport
 
+private enum AIChatSSETermination {
+  case none
+  case atEndOfStream
+  case immediate
+}
+
 extension AIChatCompletionClient {
   func streamUpdates(
     from lines: AsyncThrowingStream<String, Error>,
@@ -15,21 +21,25 @@ extension AIChatCompletionClient {
         var eventByteCount = 0
         var toolCallAccumulator = AIToolCallStreamAccumulator()
         var anthropicState = AnthropicStreamState()
-        var observedTerminalMarker = false
+        var hasFinishReason = false
         do {
           for try await line in lines {
             try Task.checkCancellation()
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-              observedTerminalMarker =
-                try emitSSEEvent(
-                  dataLines,
-                  sensitiveValues: sensitiveValues,
-                  toolCallAccumulator: &toolCallAccumulator,
-                  anthropicState: &anthropicState,
-                  requiresAnthropicMessageStop: requiresAnthropicMessageStop,
-                  continuation: continuation
-                ) || observedTerminalMarker
+              let termination = try emitSSEEvent(
+                dataLines,
+                sensitiveValues: sensitiveValues,
+                toolCallAccumulator: &toolCallAccumulator,
+                anthropicState: &anthropicState,
+                requiresAnthropicMessageStop: requiresAnthropicMessageStop,
+                continuation: continuation
+              )
+              if termination == .immediate {
+                continuation.finish()
+                return
+              }
+              hasFinishReason = hasFinishReason || termination == .atEndOfStream
               dataLines.removeAll()
               eventByteCount = 0
               continue
@@ -53,18 +63,15 @@ extension AIChatCompletionClient {
             dataLines.append(payloadText)
           }
 
-          if !dataLines.isEmpty {
-            observedTerminalMarker =
-              try emitSSEEvent(
-                dataLines,
-                sensitiveValues: sensitiveValues,
-                toolCallAccumulator: &toolCallAccumulator,
-                anthropicState: &anthropicState,
-                requiresAnthropicMessageStop: requiresAnthropicMessageStop,
-                continuation: continuation
-              ) || observedTerminalMarker
-          }
-          guard observedTerminalMarker else {
+          let termination = try emitSSEEvent(
+            dataLines,
+            sensitiveValues: sensitiveValues,
+            toolCallAccumulator: &toolCallAccumulator,
+            anthropicState: &anthropicState,
+            requiresAnthropicMessageStop: requiresAnthropicMessageStop,
+            continuation: continuation
+          )
+          guard hasFinishReason || termination != .none else {
             throw AIChatCompletionClientError.incompleteStream
           }
           continuation.finish()
@@ -86,24 +93,25 @@ extension AIChatCompletionClient {
     anthropicState: inout AnthropicStreamState,
     requiresAnthropicMessageStop: Bool,
     continuation: AsyncThrowingStream<AIChatStreamUpdate, Error>.Continuation
-  ) throws -> Bool {
+  ) throws -> AIChatSSETermination {
     guard !dataLines.isEmpty else {
-      return false
+      return .none
     }
 
-    var observedTerminalMarker = false
+    var termination = AIChatSSETermination.none
     for payload in normalizedSSEPayloads(from: dataLines) {
-      observedTerminalMarker =
-        try emitSSEPayload(
-          payload,
-          sensitiveValues: sensitiveValues,
-          toolCallAccumulator: &toolCallAccumulator,
-          anthropicState: &anthropicState,
-          requiresAnthropicMessageStop: requiresAnthropicMessageStop,
-          continuation: continuation
-        ) || observedTerminalMarker
+      let payloadTermination = try emitSSEPayload(
+        payload,
+        sensitiveValues: sensitiveValues,
+        toolCallAccumulator: &toolCallAccumulator,
+        anthropicState: &anthropicState,
+        requiresAnthropicMessageStop: requiresAnthropicMessageStop,
+        continuation: continuation
+      )
+      if payloadTermination == .immediate { return .immediate }
+      if payloadTermination == .atEndOfStream { termination = .atEndOfStream }
     }
-    return observedTerminalMarker
+    return termination
   }
 
   private func validateSSELine(
@@ -128,14 +136,14 @@ extension AIChatCompletionClient {
     anthropicState: inout AnthropicStreamState,
     requiresAnthropicMessageStop: Bool,
     continuation: AsyncThrowingStream<AIChatStreamUpdate, Error>.Continuation
-  ) throws -> Bool {
+  ) throws -> AIChatSSETermination {
     let payload = rawPayload.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !payload.isEmpty else {
-      return false
+      return .none
     }
 
     if payload == "[DONE]" {
-      guard !requiresAnthropicMessageStop else { return false }
+      guard !requiresAnthropicMessageStop else { return .none }
       continuation.yield(
         AIChatStreamUpdate(
           contentDelta: "",
@@ -143,7 +151,7 @@ extension AIChatCompletionClient {
           isFinished: true
         )
       )
-      return true
+      return .immediate
     }
 
     guard let data = payload.data(using: .utf8) else {
@@ -158,7 +166,7 @@ extension AIChatCompletionClient {
         throw AIChatCompletionClientError.invalidResponse
       }
       guard isAnthropicStreamEventType(eventType) else {
-        return false
+        return .none
       }
       return try emitAnthropicSSEPayload(
         data,
@@ -204,10 +212,13 @@ extension AIChatCompletionClient {
         toolCallDeltas: toolCallDeltas,
         toolCalls: toolCallAccumulator.toolCalls,
         tokenUsage: decoded.usage?.tokenUsage,
-        isFinished: requiresAnthropicMessageStop ? false : decoded.isFinished
+        isFinished: decoded.isFinished,
+        finishReason: decoded.finishReason
       )
     )
-    return requiresAnthropicMessageStop ? false : decoded.isFinished
+    // Some compatible providers end at EOF after finish_reason. Others send
+    // usage in a separate chunk before the explicit [DONE] marker.
+    return decoded.isFinished ? .atEndOfStream : .none
   }
 
   private func emitAnthropicSSEPayload(
@@ -215,13 +226,13 @@ extension AIChatCompletionClient {
     sensitiveValues: [String],
     state: inout AnthropicStreamState,
     continuation: AsyncThrowingStream<AIChatStreamUpdate, Error>.Continuation
-  ) throws -> Bool {
+  ) throws -> AIChatSSETermination {
     let decoded = try decoder.decode(AnthropicStreamPayload.self, from: data)
     switch decoded.type {
     case "ping":
       // A provider heartbeat is deliberately not exposed as an update.  This
       // keeps it outside both the first-byte and no-replay content boundaries.
-      return false
+      return .none
 
     case "error":
       let message = HTTPErrorResponseSanitizer.sanitize(
@@ -243,7 +254,7 @@ extension AIChatCompletionClient {
           tokenUsage: state.tokenUsage
         )
       )
-      return false
+      return .none
 
     case "content_block_start":
       let index = decoded.index ?? 0
@@ -271,7 +282,7 @@ extension AIChatCompletionClient {
           tokenUsage: state.tokenUsage
         )
       )
-      return false
+      return .none
 
     case "content_block_delta":
       let index = decoded.index ?? 0
@@ -299,7 +310,7 @@ extension AIChatCompletionClient {
           tokenUsage: state.tokenUsage
         )
       )
-      return false
+      return .none
 
     case "content_block_stop":
       try state.validateToolInput(at: decoded.index ?? 0)
@@ -310,20 +321,20 @@ extension AIChatCompletionClient {
           tokenUsage: state.tokenUsage
         )
       )
-      return false
+      return .none
 
     case "message_delta":
       state.apply(usage: decoded.usage)
-      // `stop_reason` is informational here.  Native Anthropic streams are
-      // complete only after the explicit message_stop event.
+      // The stop reason arrives before the explicit message_stop event.
       continuation.yield(
         AIChatStreamUpdate(
           contentDelta: "",
           toolCalls: state.toolCalls,
-          tokenUsage: state.tokenUsage
+          tokenUsage: state.tokenUsage,
+          finishReason: AIChatFinishReason(providerValue: decoded.delta?.stopReason)
         )
       )
-      return false
+      return .none
 
     case "message_stop":
       try state.validateToolInputs()
@@ -335,10 +346,10 @@ extension AIChatCompletionClient {
           isFinished: true
         )
       )
-      return true
+      return .immediate
 
     default:
-      return false
+      return .none
     }
   }
 
@@ -390,4 +401,17 @@ extension AIChatCompletionClient {
     }
     return body
   }
+}
+
+private func isAnthropicStreamEventType(_ type: String) -> Bool {
+  [
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+    "ping",
+    "error",
+  ].contains(type)
 }

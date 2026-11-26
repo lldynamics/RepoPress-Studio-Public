@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+enum WorkspaceCommandPaletteInputGuard {
+  @MainActor
+  static func shouldMoveSelection(
+    firstResponder: NSResponder? = NSApp.keyWindow?.firstResponder
+  ) -> Bool {
+    guard let textInput = firstResponder as? NSTextInputClient else {
+      return true
+    }
+    return !textInput.hasMarkedText()
+  }
+}
+
 /// Keep both dismissal gestures on the palette's existing SwiftUI dismiss action.
 struct WorkspaceCommandPaletteDismissal: ViewModifier {
   @Environment(\.dismiss) private var dismiss

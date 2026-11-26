@@ -5,12 +5,14 @@ public enum AIProviderCategory: String, CaseIterable, Identifiable, Sendable {
   case chatGPTAccount
   case apiService
 
+  public static let allCases: [Self] = [.apiService]
+
   public var id: String { rawValue }
 
   public var displayName: String {
     switch self {
     case .chatGPTAccount:
-      return CoreL10n.text("ChatGPT 账户登录")
+      return CoreL10n.text("已停用的账户连接")
     case .apiService:
       return CoreL10n.text("标准 API 凭据")
     }
@@ -29,6 +31,12 @@ public enum AIProviderPreset: String, Codable, CaseIterable, Identifiable, Senda
   case openRouter
   case local
   case custom
+
+  /// Selectable providers. The retired raw case remains decodable only.
+  public static let allCases: [Self] = [
+    .openAICompatible, .deepSeek, .anthropic, .gemini, .siliconFlow,
+    .moonshot, .zhipu, .openRouter, .local, .custom,
+  ]
 
   public static let deepSeekHighQualityModel = "deepseek-v4-pro"
   public static let codexDefaultModel = "codex-default"
@@ -54,7 +62,7 @@ public enum AIProviderPreset: String, Codable, CaseIterable, Identifiable, Senda
   public var displayName: String {
     switch self {
     case .codexAppServer:
-      return CoreL10n.text("Codex 套餐")
+      return CoreL10n.text("ChatGPT 账户连接（已停用）")
     case .openAICompatible:
       return CoreL10n.text("OpenAI 兼容")
     case .deepSeek:
@@ -81,9 +89,8 @@ public enum AIProviderPreset: String, Codable, CaseIterable, Identifiable, Senda
   public var defaultBaseURL: String {
     switch self {
     case .codexAppServer:
-      // This loopback-looking value is an internal transport identity only.
-      // Requests for this preset are routed through `codex app-server` stdio
-      // and never posted to this URL.
+      // Historical default retained only for lossless legacy configuration reads.
+      // This retired preset cannot produce a request URL.
       return "http://127.0.0.1/__repopress_codex_app_server__"
     case .openAICompatible:
       return "https://api.openai.com/v1"
@@ -111,8 +118,7 @@ public enum AIProviderPreset: String, Codable, CaseIterable, Identifiable, Senda
   public var defaultModel: String {
     switch self {
     case .codexAppServer:
-      // The App Server omits the model override for this sentinel so Codex can
-      // choose the account's current default model.
+      // Historical model sentinel retained for legacy configuration reads.
       return Self.codexDefaultModel
     case .openAICompatible:
       return "gpt-4.1-mini"

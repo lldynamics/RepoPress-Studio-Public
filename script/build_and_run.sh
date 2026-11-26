@@ -4,6 +4,8 @@ set -euo pipefail
 MODE="run"
 BUILD_CONFIGURATION="debug"
 DIRECT_DISTRIBUTION_BUILD=0
+REUSE_RELEASE_ARTIFACT=0
+REUSED_RELEASE_ARTIFACT=0
 APP_NAME="PersonalSitePublisherMac"
 APP_DISPLAY_NAME="RepoPress Studio"
 APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME:-$APP_DISPLAY_NAME}"
@@ -122,6 +124,8 @@ Options:
   --release                 Build with SwiftPM's Release configuration.
   --direct                  Build the Developer ID direct-distribution Release variant.
   --configuration <name>   Select debug or release (default: debug).
+  --reuse-release-artifact Validate and reuse the Release manifest for --launch-baseline;
+                           rebuild normally if it is missing or stale.
 
 Environment:
   PERSONAL_SITE_PUBLISHER_BUNDLE_ID  Override the host bundle ID and both extension ID prefixes.
@@ -132,6 +136,10 @@ while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --release)
       BUILD_CONFIGURATION="release"
+      shift
+      ;;
+    --reuse-release-artifact)
+      REUSE_RELEASE_ARTIFACT=1
       shift
       ;;
     --direct)
@@ -159,6 +167,17 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
+if [[ "$REUSE_RELEASE_ARTIFACT" == "1" ]]; then
+  [[ "$MODE" == "--launch-baseline" || "$MODE" == "launch-baseline" ]] \
+    && [[ "$BUILD_CONFIGURATION" == "release" && "$DIRECT_DISTRIBUTION_BUILD" == "0" ]] \
+    && [[ "$APP_BUNDLE" == "$ROOT_DIR/dist/RepoPress Studio.app" \
+      && "$BUNDLE_ID" == "com.jinfang.PersonalSitePublisherMac" \
+      && "${PERSONAL_SITE_PUBLISHER_CAPTURE_BUILD:-0}" == "0" ]] || {
+    echo "--reuse-release-artifact requires the canonical non-screenshot --release --launch-baseline" >&2
+    exit 2
+  }
+fi
+
 case "$BUILD_CONFIGURATION" in
   debug)
     BUILD_CONFIGURATION_DISPLAY_NAME="Debug"
@@ -171,6 +190,12 @@ case "$BUILD_CONFIGURATION" in
     exit 2
     ;;
 esac
+
+# Use the same explicit metadata that the app reads; a custom bundle ID alone
+# does not make a package a test build. Keep the established output path stable.
+if [[ "$BUILD_CONFIGURATION" == "debug" || "${PERSONAL_SITE_PUBLISHER_CAPTURE_BUILD:-0}" == "1" ]]; then
+  APP_DISPLAY_NAME="RepoPress Studio [TEST]"
+fi
 
 if [[ "$DIRECT_DISTRIBUTION_BUILD" == "1" && "$BUILD_CONFIGURATION" != "release" ]]; then
   echo "direct-distribution builds require the Release configuration" >&2
@@ -311,15 +336,46 @@ stop_running_app_processes() {
   return 1
 }
 
+if [[ "$REUSE_RELEASE_ARTIFACT" == "1" ]]; then
+  # Hold the existing output lock across validation and launch. Another
+  # packager must not replace the artifact after its identity was checked.
+  acquire_bundle_output_lock "$APP_BUNDLE"
+  trap 'release_bundle_output_lock' EXIT
+  RELEASE_ARTIFACT_MANIFEST="${RELEASE_ARTIFACT_MANIFEST:-$ROOT_DIR/.build/release-artifact-manifest.json}"
+  if [[ -n "${CODE_SIGN_IDENTITY:-}" || -n "$CLOUD_PROVISIONING_PROFILE" ]]; then
+    echo "launch performance gate: explicit signing configuration requires a normal build" >&2
+  elif python3 "$ROOT_DIR/script/release_artifact_manifest.py" validate --for-launch \
+    --root "$ROOT_DIR" --manifest "$RELEASE_ARTIFACT_MANIFEST" \
+    --version-config "$VERSION_CONFIG"; then
+    REUSED_RELEASE_ARTIFACT=1
+    echo "launch performance gate: reused validated Release artifact; no application or extension rebuild"
+  else
+    echo "launch performance gate: Release artifact is unavailable or invalid; rebuilding normally" >&2
+  fi
+fi
+
 case "$MODE" in
   run|--debug|debug|--logs|logs|--telemetry|telemetry|--verify|verify|--verify-process|verify-process|--launch-baseline|launch-baseline)
     stop_running_app_processes
     ;;
 esac
 
+if [[ "$REUSED_RELEASE_ARTIFACT" != "1" ]]; then
+# A revision is diagnostic provenance, not proof of release eligibility. Preserve
+# dirty/unknown state so an uncommitted or non-Git source never claims clean HEAD.
+SOURCE_REVISION="unknown"
+SOURCE_STATE="unknown"
+if source_revision="$(git -C "$ROOT_DIR" rev-parse --verify HEAD 2>/dev/null)" \
+  && source_status="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+  SOURCE_REVISION="$source_revision"
+  if [[ -n "$source_status" ]]; then
+    SOURCE_STATE="dirty"
+  else
+    SOURCE_STATE="clean"
+  fi
+fi
 swift_build_options=(
   -c "$BUILD_CONFIGURATION"
-  --disable-sandbox
 )
 if [[ -n "$SWIFT_BUILD_SCRATCH_PATH" ]]; then
   swift_build_options+=(--scratch-path "$SWIFT_BUILD_SCRATCH_PATH")
@@ -398,7 +454,9 @@ shortcut_extension_build_product="$shortcut_extension_derived_data/Build/Product
 # can still run in parallel, while two builders targeting the same explicit
 # bundle cannot remove/copy into it at the same time. A different
 # PERSONAL_SITE_PUBLISHER_DIST_DIR receives a different lock path.
-acquire_bundle_output_lock "$APP_BUNDLE"
+if [[ "$BUNDLE_OUTPUT_LOCK_OWNED" != "1" ]]; then
+  acquire_bundle_output_lock "$APP_BUNDLE"
+fi
 trap 'release_bundle_output_lock' EXIT
 rm -rf "$APP_BUNDLE"
 mkdir -p \
@@ -467,7 +525,7 @@ grep -Fq 'tree-sitter 0.25.10' "$tree_sitter_license_bundle" || {
   echo "packaged tree-sitter notice is incomplete" >&2
   exit 1
 }
-grep -Fq 'tree-sitter-markdown 0.5.3' "$tree_sitter_license_bundle" || {
+grep -Fq 'tree-sitter-markdown 0.5.4' "$tree_sitter_license_bundle" || {
   echo "packaged tree-sitter-markdown notice is incomplete" >&2
   exit 1
 }
@@ -589,6 +647,10 @@ cat >"$INFO_PLIST" <<PLIST
   <string>$BUILD_NUMBER</string>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <key>PersonalSitePublisherSourceRevision</key>
+  <string>$SOURCE_REVISION</string>
+  <key>PersonalSitePublisherSourceState</key>
+  <string>$SOURCE_STATE</string>
   <key>PersonalSitePublisherBuildConfiguration</key>
   <string>$BUILD_CONFIGURATION_DISPLAY_NAME</string>
   <key>PersonalSitePublisherDistributionChannel</key>
@@ -615,6 +677,14 @@ $SPARKLE_UPDATE_INFO_PLIST
       <array><string>repopress</string></array>
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
+    </dict>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.jinfang.repopress-studio.feed</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>feed</string></array>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
     </dict>
   </array>
   <key>UTExportedTypeDeclarations</key>
@@ -672,6 +742,23 @@ $SPARKLE_UPDATE_INFO_PLIST
         </array>
       </dict>
     </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.jinfang.personalsitepublisher.workspace-backup</string>
+      <key>UTTypeDescription</key>
+      <string>RepoPress Workspace Backup</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>com.apple.package</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>psworkspacebackup</string>
+        </array>
+      </dict>
+    </dict>
   </array>
   <key>CFBundleDocumentTypes</key>
   <array>
@@ -699,6 +786,20 @@ $SPARKLE_UPDATE_INFO_PLIST
       <key>LSItemContentTypes</key>
       <array>
         <string>com.jinfang.personalsitepublisher.knowledge-library-backup</string>
+      </array>
+      <key>LSTypeIsPackage</key>
+      <true/>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>RepoPress Workspace Backup</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.jinfang.personalsitepublisher.workspace-backup</string>
       </array>
       <key>LSTypeIsPackage</key>
       <true/>
@@ -856,9 +957,32 @@ if [[ "$resolved_code_sign_identity" == "-" ]]; then
 else
   echo "local app signing identity: $resolved_code_sign_identity"
 fi
+fi # Normal build and packaging; verified artifact reuse bypasses this block.
+
+prepare_bundle_for_launch() {
+  # A reused package is already prepared and bound to its manifest.
+  [[ "$REUSED_RELEASE_ARTIFACT" == "1" ]] && return 0
+  # SwiftPM dependency resources may be copied as read-only files. xattr
+  # requires owner write access while walking the bundle, even when the only
+  # removable attributes live on other files.
+  /bin/chmod -R u+w "$APP_BUNDLE"
+  /usr/bin/xattr -cr "$APP_BUNDLE"
+}
+
+if [[ "$REUSE_RELEASE_ARTIFACT" == "1" && "$REUSED_RELEASE_ARTIFACT" != "1" ]]; then
+  prepare_bundle_for_launch
+  python3 "$ROOT_DIR/script/release_artifact_manifest.py" create \
+    --root "$ROOT_DIR" --manifest "$RELEASE_ARTIFACT_MANIFEST"
+  python3 "$ROOT_DIR/script/release_artifact_manifest.py" validate --for-launch \
+    --root "$ROOT_DIR" --manifest "$RELEASE_ARTIFACT_MANIFEST" \
+    --version-config "$VERSION_CONFIG"
+fi
+
 # Release before any optional launch, logging, or UI verification so those
 # long-running modes do not serialize independent app use after packaging.
-release_bundle_output_lock
+if [[ "$REUSE_RELEASE_ARTIFACT" != "1" ]]; then
+  release_bundle_output_lock
+fi
 
 wait_for_main_window() {
   local attempts="${1:-20}"
@@ -914,12 +1038,6 @@ verify_main_window_or_process() {
   return "$status"
 }
 
-can_query_main_window() {
-  local enabled=""
-  enabled="$(osascript -e 'tell application "System Events" to return UI elements enabled' 2>/dev/null || true)"
-  [[ "$enabled" == "true" ]]
-}
-
 is_console_session_locked() {
   ioreg -n Root -d1 2>/dev/null | grep -F '"CGSSessionScreenIsLocked"=Yes' >/dev/null
 }
@@ -973,14 +1091,6 @@ verify_single_running_product() {
   fi
 
   echo "launch identity verification: pid=$target_pid bundle=$APP_BUNDLE version=$actual_version ($actual_build)"
-}
-
-prepare_bundle_for_launch() {
-  # SwiftPM dependency resources may be copied as read-only files. xattr
-  # requires owner write access while walking the bundle, even when the only
-  # removable attributes live on other files.
-  /bin/chmod -R u+w "$APP_BUNDLE"
-  /usr/bin/xattr -cr "$APP_BUNDLE"
 }
 
 open_bundle() {
@@ -1064,9 +1174,14 @@ case "$MODE" in
       echo "launch performance gate: console session is locked; visible-window evidence is unavailable" >&2
       exit 1
     fi
+    if [[ "$REUSE_RELEASE_ARTIFACT" == "1" ]]; then
+      python3 "$ROOT_DIR/script/release_artifact_manifest.py" validate --for-launch \
+        --root "$ROOT_DIR" --manifest "$RELEASE_ARTIFACT_MANIFEST" \
+        --version-config "$VERSION_CONFIG"
+    fi
     prepare_bundle_for_launch
     prepare_window_visibility_probe
-    trap 'stop_running_app_processes >/dev/null 2>&1 || true' EXIT
+    trap 'stop_running_app_processes >/dev/null 2>&1 || true; release_bundle_output_lock' EXIT
     launch_started_at="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
     open_bundle
     wait_for_running_process || {

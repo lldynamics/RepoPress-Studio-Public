@@ -151,6 +151,7 @@ extension KnowledgeLibraryService {
         candidate.sections = sanitizedSections
       }
       candidate.existingDocumentID = document.id
+      candidate.expectedCurrentRevisionID = revision.id
       candidate.disposition = .update
       candidate.kind = document.kind
       candidate.title = document.title

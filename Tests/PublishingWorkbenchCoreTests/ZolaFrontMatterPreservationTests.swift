@@ -613,6 +613,34 @@ final class ZolaFrontMatterPreservationTests: XCTestCase {
     )
   }
 
+  func testRendererEscapesCarriageReturnAndTabConsistentlyAcrossTOMLAndYAML() {
+    var tomlProfile = SiteProfile.defaultProfile
+    tomlProfile.frontMatterStyle = .toml
+    let draft = ArticleDraft(
+      siteProfileID: tomlProfile.id,
+      title: "Line\rReturn\tTab",
+      slug: "escaped-scalars",
+      tags: ["tag\t1"],
+      categories: ["cat\r1"],
+      summary: "Summary\twith\rcarriage",
+      bodyMarkdown: "Body"
+    )
+
+    let tomlRendered = FrontMatterRenderer().render(draft: draft, profile: tomlProfile)
+    XCTAssertTrue(tomlRendered.contains("title = \"Line\\rReturn\\tTab\""))
+    XCTAssertTrue(tomlRendered.contains("description = \"Summary\\twith\\rcarriage\""))
+    XCTAssertTrue(tomlRendered.contains("tags = [\"tag\\t1\"]"))
+    XCTAssertTrue(tomlRendered.contains("categories = [\"cat\\r1\"]"))
+
+    var yamlProfile = tomlProfile
+    yamlProfile.frontMatterStyle = .yaml
+    let yamlRendered = FrontMatterRenderer().render(draft: draft, profile: yamlProfile)
+    XCTAssertTrue(yamlRendered.contains("title: \"Line\\rReturn\\tTab\""))
+    XCTAssertTrue(yamlRendered.contains("description: \"Summary\\twith\\rcarriage\""))
+    XCTAssertTrue(yamlRendered.contains("tags: [\"tag\\t1\"]"))
+    XCTAssertTrue(yamlRendered.contains("categories: [\"cat\\r1\"]"))
+  }
+
   private func setCover(on draft: inout ArticleDraft) {
     let cover = DraftAttachment(
       originalFilename: "cover.png",

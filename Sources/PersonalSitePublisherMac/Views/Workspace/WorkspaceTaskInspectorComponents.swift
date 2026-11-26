@@ -66,7 +66,7 @@ struct InspectorSection<Content: View>: View {
     VStack(alignment: .leading, spacing: 9) {
       Text(LocalizedStringKey(title))
         .font(.workbenchCardTitle)
-        .foregroundStyle(.workbenchSecondary)
+        .foregroundStyle(.primary)
         .accessibilityAddTraits(.isHeader)
       content
     }
@@ -101,10 +101,11 @@ struct InspectorDisclosureSection<Content: View>: View {
       .padding(.top, WorkbenchSpacing.control)
       .frame(maxWidth: .infinity, alignment: .leading)
     } label: {
-      HStack(spacing: 8) {
+      HStack(spacing: WorkbenchSpacing.control) {
         Text(LocalizedStringKey(title))
           .font(.workbenchCardTitle)
-        Spacer(minLength: 8)
+          .foregroundStyle(.primary)
+        Spacer(minLength: WorkbenchSpacing.control)
         if let detail, !detail.isEmpty {
           Text(detail)
             .font(.workbenchMetadata.monospacedDigit())
@@ -112,7 +113,6 @@ struct InspectorDisclosureSection<Content: View>: View {
             .lineLimit(1)
         }
       }
-      .foregroundStyle(.workbenchSecondary)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
@@ -188,7 +188,9 @@ func actionMessage(_ message: String?) -> some View {
       .foregroundStyle(.workbenchSecondary)
       .padding(WorkbenchSpacing.control)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+      .background(
+        WorkbenchBackgroundStyle.card,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
   }
 }
 
@@ -219,7 +221,7 @@ extension PublishFileDiffStatus {
     case .deleted:
       return WorkbenchTheme.risk
     case .unchanged:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .missingSource, .unsafePath:
       return WorkbenchTheme.risk
     }
@@ -287,5 +289,176 @@ final class ArticleInspectorPreflightModel: ObservableObject {
     }
     result = loadedResult
     state = .available
+  }
+}
+
+struct ArticleBacklinksSection: View {
+  let draft: ArticleDraft
+  let store: WorkbenchStore
+  @State private var isExpanded = false
+  @State private var showsOrphans = false
+
+  private var siteProfile: SiteProfile {
+    store.profile(for: draft)
+  }
+
+  private var graphReport: SiteBacklinksGraphReport? {
+    guard !draft.isGeneralDraft, draft.softwareGuideID == nil else { return nil }
+    return ArticleBacklinksGraphService().report(
+      drafts: store.drafts,
+      profile: siteProfile,
+      includePrivateArticles: !store.privacySettings.masksPrivateContent
+    )
+  }
+
+  var body: some View {
+    if let report = graphReport, let summary = report.summary(for: draft.id) {
+      InspectorDisclosureSection("双向内链与孤岛", isExpanded: $isExpanded) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          summaryHeader(summary: summary, report: report)
+
+          if !summary.incomingLinks.isEmpty {
+            linkList(
+              title: String(localized: "反向引用（\(Int64(summary.incomingLinks.count))）"),
+              edges: summary.incomingLinks,
+              isIncoming: true
+            )
+          }
+
+          if !summary.outgoingLinks.isEmpty {
+            linkList(
+              title: String(localized: "站内出链（\(Int64(summary.outgoingLinks.count))）"),
+              edges: summary.outgoingLinks,
+              isIncoming: false
+            )
+          }
+
+          if !summary.brokenOutgoingLinks.isEmpty {
+            Text(
+              String(
+                format: String(localized: "存在 %lld 处失效内链，可在发布检查中定位修复。"),
+                Int64(summary.brokenOutgoingLinks.count)
+              )
+            )
+            .font(.workbenchMetadata)
+            .foregroundStyle(WorkbenchTheme.warning)
+          }
+
+          if !report.orphanArticles.isEmpty {
+            Button {
+              showsOrphans.toggle()
+            } label: {
+              Label(
+                showsOrphans
+                  ? String(localized: "收起全站孤岛文章（\(Int64(report.orphanArticles.count))）")
+                  : String(localized: "查看全站孤岛文章（\(Int64(report.orphanArticles.count))）"),
+                systemImage: showsOrphans ? "chevron.up" : "circle.dashed"
+              )
+              .font(.workbenchMetadata)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("article-backlinks-toggle-orphans")
+
+            if showsOrphans {
+              orphanList(report.orphanArticles)
+            }
+          }
+        }
+      }
+      .accessibilityIdentifier("article-backlinks-section")
+    }
+  }
+
+  private func summaryHeader(
+    summary: ArticleBacklinksSummary,
+    report: SiteBacklinksGraphReport
+  ) -> some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      let incomingLabel = String(
+        format: String(localized: "反链 %lld"), Int64(summary.incomingLinks.count))
+      let outgoingLabel = String(
+        format: String(localized: "出链 %lld"), Int64(summary.outgoingLinks.count))
+      Text(verbatim: "\(incomingLabel) · \(outgoingLabel)")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      Spacer()
+      if summary.isIsolated {
+        Text("孤岛文章")
+          .font(.workbenchMetadata)
+          .foregroundStyle(WorkbenchTheme.warning)
+      } else if summary.isOrphan {
+        Text("尚无入链")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      } else {
+        Text(
+          String(
+            format: String(localized: "全站 %lld 条内链"),
+            Int64(report.totalInternalLinkCount)
+          )
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      }
+    }
+  }
+
+  private func linkList(
+    title: String,
+    edges: [ArticleBacklinkEdge],
+    isIncoming: Bool
+  ) -> some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+      Text(title)
+        .font(.workbenchMetadata.weight(.semibold))
+        .foregroundStyle(.workbenchSecondary)
+      ForEach(edges.prefix(8)) { edge in
+        let destinationID = isIncoming ? edge.sourceDraftID : edge.targetDraftID
+        let label = isIncoming ? edge.sourceTitle : (edge.targetTitle ?? edge.target)
+        Button {
+          if let destinationID {
+            store.selectDraft(destinationID)
+          }
+        } label: {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            Image(systemName: isIncoming ? "arrow.turn.down.left" : "arrow.up.right")
+              .font(.system(size: WorkbenchIconSize.inline))
+              .foregroundStyle(.workbenchSecondary)
+            Text(label)
+              .font(.workbenchBody)
+              .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+        }
+        .buttonStyle(.borderless)
+        .disabled(destinationID == nil)
+      }
+    }
+  }
+
+  private func orphanList(_ orphans: [SiteOrphanArticle]) -> some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+      ForEach(orphans.prefix(12)) { orphan in
+        Button {
+          store.selectDraft(orphan.draftID)
+        } label: {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            Image(systemName: orphan.isCompletelyIsolated ? "circle.dashed" : "link.badge.plus")
+              .font(.system(size: WorkbenchIconSize.inline))
+              .foregroundStyle(.workbenchSecondary)
+            Text(orphan.title)
+              .font(.workbenchMetadata)
+              .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+        }
+        .buttonStyle(.borderless)
+      }
+    }
+    .padding(WorkbenchSpacing.tight)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
   }
 }

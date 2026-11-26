@@ -679,7 +679,7 @@ public struct RepositoryRebaseSyncService: Sendable {
   private func limitedFetch(branch: String, root: URL) throws {
     _ = try output(
       [
-        "fetch", "--no-tags", "origin",
+        "fetch", "--no-tags", "--recurse-submodules=no", "origin",
         "refs/heads/\(branch):refs/remotes/origin/\(branch)",
       ],
       root: root

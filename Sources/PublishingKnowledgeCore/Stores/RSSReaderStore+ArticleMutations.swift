@@ -8,7 +8,8 @@ extension RSSReaderStore {
   public func addFeed(
     url: URL,
     title: String? = nil,
-    siteURL: URL? = nil
+    siteURL: URL? = nil,
+    folder: String? = nil
   ) throws -> UUID {
     try validateFeedURL(url)
 
@@ -21,7 +22,8 @@ extension RSSReaderStore {
         ?? url.host
         ?? url.absoluteString,
       url: url,
-      siteURL: siteURL
+      siteURL: siteURL,
+      folder: folder
     )
     let updatedFeeds = feeds + [feed]
     do {
@@ -68,6 +70,8 @@ extension RSSReaderStore {
     updatedFeed.refreshFailureCount = 0
     updatedFeed.nextRetryAt = nil
     updatedFeed.lastRefreshDuration = nil
+    updatedFeed.pendingPermanentRedirectURL = nil
+    updatedFeed.nextPageURL = nil
     var updatedFeeds = feeds
     updatedFeeds[index] = updatedFeed
 
@@ -77,6 +81,7 @@ extension RSSReaderStore {
       articles: legacyArticles,
       highlights: highlights
     )
+    paginationRequests.removeValue(forKey: feedID)
     feeds = updatedFeeds
     lastRefreshSummary = nil
     lastError = nil
@@ -132,15 +137,14 @@ extension RSSReaderStore {
           mediaAssets: nextMediaAssets
         )
       }
+      paginationRequests.removeValue(forKey: id)
+      invalidateInlineMedia(for: deletedArticleIDs)
       feeds = nextFeeds
       articleHeaders = nextHeaders
       legacyArticles = nextLegacyArticles
       highlights = nextHighlights
       mediaAssets = nextMediaAssets
-      payloadCache.remove(ids: deletedArticleIDs)
-      for articleID in deletedArticleIDs {
-        articleLoadTasks.removeValue(forKey: articleID)?.cancel()
-      }
+      invalidatePayloads(for: deletedArticleIDs)
       let snapshot = DeletedFeedSnapshot(
         feed: feed,
         articles: deletedArticles,
@@ -265,6 +269,7 @@ extension RSSReaderStore {
     text: String,
     note: String = "",
     tags: [String] = [],
+    color: RSSHighlightColor? = nil,
     existingID: UUID? = nil
   ) throws -> RSSArticleHighlight {
     guard requireCompleteArticleIndex() else {
@@ -282,6 +287,7 @@ extension RSSReaderStore {
       text: text,
       note: note,
       tags: tags,
+      color: color ?? previous?.color ?? .amber,
       createdAt: previous?.createdAt ?? now,
       updatedAt: now
     )
@@ -312,6 +318,23 @@ extension RSSReaderStore {
         highlights.removeAll { $0.id == id }
       }
       throw error
+    }
+  }
+
+  public func updateHighlightColor(_ highlightID: UUID, color: RSSHighlightColor) {
+    guard let existing = highlights.first(where: { $0.id == highlightID }) else { return }
+    guard existing.color != color else { return }
+    do {
+      _ = try saveHighlight(
+        articleID: existing.articleID,
+        text: existing.text,
+        note: existing.note,
+        tags: existing.tags,
+        color: color,
+        existingID: existing.id
+      )
+    } catch {
+      lastError = error.localizedDescription
     }
   }
 
@@ -432,8 +455,8 @@ extension RSSReaderStore {
   }
 
   public func updateArticlePayload(_ updatedArticle: RSSArticle) throws {
-    if let feed = feeds.first(where: { $0.id == updatedArticle.feedID }) {
-      try database?.upsertFeedAndArticles(feed, articles: [updatedArticle])
+    if feeds.contains(where: { $0.id == updatedArticle.feedID }) {
+      try database?.upsertArticles([updatedArticle])
     }
     mutateCachedArticle(id: updatedArticle.id) { cached in
       cached.contentHTML = updatedArticle.contentHTML
@@ -446,133 +469,5 @@ extension RSSReaderStore {
       }
     }
     bumpMutationRevision()
-  }
-
-  /// Returns the original-page extraction without mutating the feed payload.
-  public func fullTextRecord(articleID: String) throws -> RSSArticleFullTextRecord? {
-    try database?.fullTextRecord(articleID: articleID)
-  }
-
-  public func saveFullTextRecord(_ record: RSSArticleFullTextRecord) throws {
-    guard let database else {
-      throw RSSReaderError.persistence(CoreL10n.text("全文缓存需要可用的 SQLite 数据库。"))
-    }
-    try database.upsertFullTextRecord(record)
-    bumpMutationRevision()
-  }
-
-  /// Persists and reindexes a potentially large extracted page away from the
-  /// main actor, then publishes the lightweight store revision update.
-  public func saveFullTextRecordAsync(_ record: RSSArticleFullTextRecord) async throws {
-    guard let database else {
-      throw RSSReaderError.persistence(CoreL10n.text("全文缓存需要可用的 SQLite 数据库。"))
-    }
-    let task = Task.detached(priority: .utility) {
-      try database.upsertFullTextRecord(record)
-    }
-    try await task.value
-    bumpMutationRevision()
-  }
-
-  /// Persists a record only if the article has not changed its source URL
-  /// while extraction was in flight. Existing cache records remain readable;
-  /// this guard applies to new asynchronous extraction results.
-  @discardableResult
-  public func saveFullTextRecordIfCurrentSourceAsync(
-    _ record: RSSArticleFullTextRecord
-  ) async throws -> Bool {
-    guard let database else {
-      throw RSSReaderError.persistence(CoreL10n.text("全文缓存需要可用的 SQLite 数据库。"))
-    }
-    let task = Task.detached(priority: .utility) {
-      try database.upsertFullTextRecordIfCurrentSource(record)
-    }
-    let saved = try await task.value
-    if saved { bumpMutationRevision() }
-    return saved
-  }
-
-  public func deleteFullTextRecord(articleID: String) throws {
-    try database?.deleteFullTextRecord(articleID: articleID)
-    bumpMutationRevision()
-  }
-
-  @discardableResult
-  public func prefetchFullTextForOfflineCache(articleIDs: [String]) async -> Int {
-    let service = RSSArticleFullTextService()
-    let broker = RSSArticleFullTextRequestBroker.shared
-    let now = Date()
-    var candidates: [(RSSArticle, RSSArticleFullTextRecord?)] = []
-    for articleID in articleIDs {
-      do {
-        guard let article = try await loadArticle(id: articleID) else { continue }
-        guard service.isTruncatedCandidate(article) else { continue }
-        let storedRecord = try fullTextRecord(articleID: articleID)
-        let cachedRecord: RSSArticleFullTextRecord? = storedRecord.flatMap { record in
-          guard record.articleID == article.id,
-            record.sourceURL?.absoluteString == article.link?.absoluteString
-          else {
-            return nil
-          }
-          return record
-        }
-        if cachedRecord?.status == .ready { continue }
-        if let retryAfter = cachedRecord?.retryAfter, retryAfter > now { continue }
-        candidates.append((article, cachedRecord))
-      } catch {
-        continue
-      }
-    }
-
-    let allowsPrivateNetworkAccess = privateNetworkAccessEnabled
-    let extractionOperation:
-      @Sendable (
-        RSSArticle,
-        RSSArticleFullTextRecord?
-      ) async -> RSSArticleFullTextRecord = { article, cachedRecord in
-        do {
-          return try await broker.fetch(
-            article: article,
-            cachedRecord: cachedRecord,
-            allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
-            service: service
-          )
-        } catch {
-          return service.failureRecord(
-            for: article,
-            cachedRecord: cachedRecord,
-            error: error
-          )
-        }
-      }
-    return await withTaskGroup(of: RSSArticleFullTextRecord.self) { group in
-      var nextCandidateIndex = 0
-      for _ in 0..<min(2, candidates.count) {
-        let (article, cachedRecord) = candidates[nextCandidateIndex]
-        nextCandidateIndex += 1
-        group.addTask {
-          await extractionOperation(article, cachedRecord)
-        }
-      }
-
-      var successfulCount = 0
-      while let record = await group.next() {
-        do {
-          if try await saveFullTextRecordIfCurrentSourceAsync(record), record.status == .ready {
-            successfulCount += 1
-          }
-        } catch {
-          // Keep draining the bounded queue even if one persistence fails.
-        }
-        if nextCandidateIndex < candidates.count {
-          let (article, cachedRecord) = candidates[nextCandidateIndex]
-          nextCandidateIndex += 1
-          group.addTask {
-            await extractionOperation(article, cachedRecord)
-          }
-        }
-      }
-      return successfulCount
-    }
   }
 }

@@ -138,14 +138,17 @@ final class AIProviderCapabilityProbeServiceTests: XCTestCase {
       cache: cache,
       ttl: 60,
       now: { now },
-      probeSchemaVersion: 2
+      probeSchemaVersion: AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1
     ).probe(
       config: config,
       apiKey: nil,
       capabilities: [.chat]
     )
     XCTAssertEqual(versionMiss.cacheState, .miss)
-    XCTAssertEqual(versionMiss.key.probeSchemaVersion, 2)
+    XCTAssertEqual(
+      versionMiss.key.probeSchemaVersion,
+      AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1
+    )
     requestCount = await transport.capturedRequestCount()
     XCTAssertEqual(requestCount, 4)
 
@@ -310,7 +313,7 @@ final class AIProviderCapabilityProbeServiceTests: XCTestCase {
     XCTAssertEqual(structuredReport.results[.structuredOutput]?.outcome, .supported)
 
     let visionTransport = RecordingAIChatTransport(
-      data: responseData(content: #"{"role":"assistant","content":"1x1"}"#),
+      data: responseData(content: #"{"role":"assistant","content":"red, green, blue"}"#),
       statusCode: 200
     )
     let visionReport = try await AIProviderCapabilityProbeService(
@@ -339,6 +342,37 @@ final class AIProviderCapabilityProbeServiceTests: XCTestCase {
       AIProviderCapabilityProbeService.syntheticVisionFixtureDataURL
     )
     XCTAssertFalse(visionBodyText.contains("user-image"))
+    XCTAssertEqual(visionPayload["max_tokens"] as? Int, 32)
+  }
+
+  func testVisionProbeFixtureAndBudgetAreStable() throws {
+    let prefix = Data([137, 80, 78, 71, 13, 10, 26, 10])
+    let dataURL = try XCTUnwrap(
+      AIProviderCapabilityProbeService.syntheticVisionFixtureDataURL
+        .split(separator: ",", maxSplits: 1).last
+    )
+    let fixture = try XCTUnwrap(Data(base64Encoded: String(dataURL)))
+    XCTAssertEqual(fixture.prefix(prefix.count), prefix)
+    XCTAssertEqual(fixture[16..<20].reduce(0) { ($0 << 8) | UInt32($1) }, 192)
+    XCTAssertEqual(fixture[20..<24].reduce(0) { ($0 << 8) | UInt32($1) }, 64)
+  }
+
+  func testVisionProbeRejectsWrongOrderExtraTextAndEmptyParts() async throws {
+    for content in ["blue, green, red", "red, green, blue because", "red,,blue"] {
+      let transport = RecordingAIChatTransport(
+        data: responseData(
+          content: #"{"role":"assistant","content":"PLACEHOLDER"}"#.replacingOccurrences(
+            of: "PLACEHOLDER", with: content)),
+        statusCode: 200
+      )
+      let report = try await AIProviderCapabilityProbeService(
+        client: AIChatCompletionClient(transport: transport),
+        now: { Date(timeIntervalSince1970: 100) }
+      ).probe(config: fixtureConfig, apiKey: nil, capabilities: [.visionInput])
+      let result = try XCTUnwrap(report.results[.visionInput])
+      XCTAssertEqual(result.outcome, .inconclusive, content)
+      XCTAssertNil(result.responsePreview)
+    }
   }
 
   func testVisionProbeWrongAnswerRemainsInconclusiveAndDoesNotPersistResponseBody() async throws {
@@ -349,12 +383,7 @@ final class AIProviderCapabilityProbeServiceTests: XCTestCase {
     let report = try await AIProviderCapabilityProbeService(
       client: AIChatCompletionClient(transport: transport),
       now: { Date(timeIntervalSince1970: 100) }
-    ).probe(
-      config: fixtureConfig,
-      apiKey: nil,
-      capabilities: [.visionInput]
-    )
-
+    ).probe(config: fixtureConfig, apiKey: nil, capabilities: [.visionInput])
     let result = try XCTUnwrap(report.results[.visionInput])
     XCTAssertEqual(result.outcome, .inconclusive)
     XCTAssertEqual(

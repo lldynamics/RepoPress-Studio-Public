@@ -168,24 +168,34 @@ public struct RepositoryAutoSyncState: Codable, Hashable, Sendable {
     status = try container.decode(RepositoryAutoSyncStatus.self, forKey: .status)
     lastRunAt = try container.decodeIfPresent(Date.self, forKey: .lastRunAt)
     nextRunAt = try container.decodeIfPresent(Date.self, forKey: .nextRunAt)
-    remoteChangedFileCount = try container.decodeIfPresent(Int.self, forKey: .remoteChangedFileCount) ?? 0
-    remoteChangedPaths = try container.decodeIfPresent([String].self, forKey: .remoteChangedPaths) ?? []
-    importableRemoteArticleCount = try container.decodeIfPresent(Int.self, forKey: .importableRemoteArticleCount) ?? 0
-    nonArticleRemoteChangedFileCount = try container.decodeIfPresent(Int.self, forKey: .nonArticleRemoteChangedFileCount) ?? 0
+    remoteChangedFileCount =
+      try container.decodeIfPresent(Int.self, forKey: .remoteChangedFileCount) ?? 0
+    remoteChangedPaths =
+      try container.decodeIfPresent([String].self, forKey: .remoteChangedPaths) ?? []
+    importableRemoteArticleCount =
+      try container.decodeIfPresent(Int.self, forKey: .importableRemoteArticleCount) ?? 0
+    nonArticleRemoteChangedFileCount =
+      try container.decodeIfPresent(Int.self, forKey: .nonArticleRemoteChangedFileCount) ?? 0
     lastFetchAt = try container.decodeIfPresent(Date.self, forKey: .lastFetchAt)
     fetchSucceeded = try container.decodeIfPresent(Bool.self, forKey: .fetchSucceeded)
     fetchMessage = try container.decodeIfPresent(String.self, forKey: .fetchMessage)
     lastAutoImportAt = try container.decodeIfPresent(Date.self, forKey: .lastAutoImportAt)
-    lastAutoImportedArticleCount = try container.decodeIfPresent(Int.self, forKey: .lastAutoImportedArticleCount) ?? 0
-    lastAutoImportConflictCount = try container.decodeIfPresent(Int.self, forKey: .lastAutoImportConflictCount) ?? 0
-    lastAutoImportDeletionCount = try container.decodeIfPresent(Int.self, forKey: .lastAutoImportDeletionCount) ?? 0
+    lastAutoImportedArticleCount =
+      try container.decodeIfPresent(Int.self, forKey: .lastAutoImportedArticleCount) ?? 0
+    lastAutoImportConflictCount =
+      try container.decodeIfPresent(Int.self, forKey: .lastAutoImportConflictCount) ?? 0
+    lastAutoImportDeletionCount =
+      try container.decodeIfPresent(Int.self, forKey: .lastAutoImportDeletionCount) ?? 0
     lastRemotePublishAt = try container.decodeIfPresent(Date.self, forKey: .lastRemotePublishAt)
-    lastRemotePublishProvider = try container.decodeIfPresent(RepositoryProvider.self, forKey: .lastRemotePublishProvider)
-    lastRemotePublishMode = try container.decodeIfPresent(RemoteRepositoryPublishMode.self, forKey: .lastRemotePublishMode)
+    lastRemotePublishProvider = try container.decodeIfPresent(
+      RepositoryProvider.self, forKey: .lastRemotePublishProvider)
+    lastRemotePublishMode = try container.decodeIfPresent(
+      RemoteRepositoryPublishMode.self, forKey: .lastRemotePublishMode)
     lastRemotePublishPaths = Self.limitedRemotePublishPaths(
       try container.decodeIfPresent([String].self, forKey: .lastRemotePublishPaths) ?? []
     )
-    let decodedMessage = try container.decodeIfPresent(String.self, forKey: .message)
+    let decodedMessage =
+      try container.decodeIfPresent(String.self, forKey: .message)
       ?? CoreL10n.text("自动检查远端尚未运行。")
     message = decodedMessage.replacingOccurrences(of: "自动同步", with: "自动检查远端")
   }

@@ -195,36 +195,42 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   private let injectedContainer: CKContainer?
   private let entitlementCheck: (@Sendable () -> Bool)?
   private var activeContainer: CKContainer?
-  private let adapter: any RPNoteCloudSyncLocalAdapter
-  private var isEnabled: Bool
-  private let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
-  private var engine: CKSyncEngine?
-  private var persistentState = RPNoteCloudPersistentState()
+  let adapter: any RPNoteCloudSyncLocalAdapter
+  var isEnabled: Bool
+  let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
+  var engine: CKSyncEngine?
+  var testingEngine: (any AnyObject & Sendable)?
+  var persistentState = RPNoteCloudPersistentState()
   private var deferredSerialization: CKSyncEngine.State.Serialization?
   private var fetchInProgress = false
-  private var zoneReady = false
-  private var status: RPNoteCloudSyncStatus
-  private var unsafeStateAfterApplyFailure = false
-  private struct InFlightSave {
+  var zoneReady = false
+  var status: RPNoteCloudSyncStatus
+  var unsafeStateAfterApplyFailure = false
+  struct InFlightSave {
     var revision: String
     var assetURLs: [URL]
   }
-  private var inFlight: [String: InFlightSave] = [:]
+  var inFlight: [String: InFlightSave] = [:]
   private struct StagedAttachment {
     var url: URL
     var sha256: String
   }
-  private enum BufferedRemoteChange {
+  enum BufferedRemoteChange {
     case note(id: UUID, envelopeURL: URL, sha256: String, systemFields: Data)
     case tombstone(id: UUID, deletedAt: Date, systemFields: Data)
   }
+  enum PendingAttachmentBaselineUpdate {
+    case set(RPNoteCloudAttachmentBaseline)
+    case remove
+  }
   /// Attachment records fetched in the current fetch, keyed by record name.
   private var stagedRemoteAttachments: [String: StagedAttachment] = [:]
+  var bufferedAttachmentBaselineUpdates: [String: PendingAttachmentBaselineUpdate] = [:]
   /// Note records fetched in the current zone fetch, applied once it completes.
-  private var bufferedRemoteChanges: [BufferedRemoteChange] = []
+  var bufferedRemoteChanges: [BufferedRemoteChange] = []
   /// Notes already put into a batch during the current send, so a failed group is not retried in a loop.
   private var attemptedInCurrentSend: Set<String> = []
-  private var perNoteErrors: [UUID: String] = [:]
+  var perNoteErrors: [UUID: String] = [:]
   private var startInProgress = false
   private var lifecycleGeneration = 0
   private var restartRequested = false
@@ -413,6 +419,9 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     guard enabled else {
       isEnabled = false
       engine = nil
+      testingEngine = nil
+      discardBufferedRemoteChanges()
+      await releaseAllInFlight()
       status = .disabled
       return
     }
@@ -574,33 +583,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     await requireZoneRecovery(message: "Could not persist the deleted iCloud zone state")
   }
 
-  private func handleFetchedRecordZoneChanges(
-    _ changes: CKSyncEngine.Event.FetchedRecordZoneChanges,
-    syncEngine: CKSyncEngine
-  ) async {
-    do {
-      for modification in changes.modifications where modification.record.recordID.zoneID == zoneID
-      {
-        try bufferRemoteRecord(modification.record)
-      }
-      for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
-        let name = deletion.recordID.recordName
-        // Notes are deleted with tombstone records; only attachment records are removed physically.
-        guard Self.isAttachmentRecordName(name) else {
-          throw SyncError.unexpectedCloudDeletion(name)
-        }
-        removeStagedAttachment(name)
-        persistentState.attachmentBaselines.removeValue(forKey: name)
-      }
-    } catch {
-      guard isEnabled, engine === syncEngine else { return }
-      unsafeStateAfterApplyFailure = true
-      status = .failed(
-        "Remote note was not applied; restart sync to retry safely: \(error.localizedDescription)")
-    }
-  }
-
-  private func handleDidFetchRecordZoneChanges(
+  func handleDidFetchRecordZoneChanges(
     _ result: CKSyncEngine.Event.DidFetchRecordZoneChanges,
     syncEngine: CKSyncEngine
   ) async {
@@ -664,12 +647,14 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private func requireZoneRecovery(message: String) async {
+  func requireZoneRecovery(message: String) async {
     unsafeStateAfterApplyFailure = true
     discardBufferedRemoteChanges()
+    await releaseAllInFlight()
     persistentState = RPNoteCloudBootstrapPolicy.requireZoneRecovery(persistentState)
     status = .remoteZoneDeletedNeedsRecovery
     engine = nil
+    testingEngine = nil
     let generation = lifecycleGeneration
     do {
       try await adapter.savePersistentState(persistentState)
@@ -680,15 +665,14 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   }
 
   /// Copies a fetched record's asset out of CloudKit's temporary storage and queues it.
-  private func bufferRemoteRecord(_ record: CKRecord) throws {
+  func bufferRemoteRecord(_ record: CKRecord) throws {
     switch try withRecordCodec({ try RPNoteCloudRecordCodec.incoming(record, zoneID: zoneID) }) {
     case .attachment(let name, let noteKey, let sourceURL, let sha256, let fields):
       let stagedURL = try Self.copyAssetToStaging(sourceURL)
       removeStagedAttachment(name)
       stagedRemoteAttachments[name] = StagedAttachment(url: stagedURL, sha256: sha256)
-      persistentState.attachmentBaselines[name] = RPNoteCloudAttachmentBaseline(
-        noteID: noteKey, sha256: sha256, systemFields: fields
-      )
+      bufferedAttachmentBaselineUpdates[name] = .set(
+        RPNoteCloudAttachmentBaseline(noteID: noteKey, sha256: sha256, systemFields: fields))
     case .tombstone(let id, let deletedAt, let fields):
       bufferedRemoteChanges.append(.tombstone(id: id, deletedAt: deletedAt, systemFields: fields))
     case .note(let id, let sourceURL, let sha256, let fields):
@@ -700,28 +684,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private func applyBufferedRemoteChanges(syncEngine: CKSyncEngine) async throws {
-    let buffered = bufferedRemoteChanges
-    bufferedRemoteChanges = []
-    defer {
-      for change in buffered {
-        if case .note(_, let url, _, _) = change { Self.removeStagedFile(url) }
-      }
-      discardStagedAttachments()
-    }
-    for change in buffered {
-      switch change {
-      case .tombstone(let id, let deletedAt, let fields):
-        _ = try await adapter.applyRemote(
-          .tombstone(id: id, deletedAt: deletedAt, systemFields: fields))
-      case .note(let id, let url, let sha256, let fields):
-        try await applyRemoteNote(id: id, envelopeURL: url, sha256: sha256, systemFields: fields)
-      }
-      guard isEnabled, engine === syncEngine else { return }
-    }
-  }
-
-  private func applyRemoteNote(id: UUID, envelopeURL: URL, sha256: String, systemFields: Data)
+  func applyRemoteNote(id: UUID, envelopeURL: URL, sha256: String, systemFields: Data)
     async throws
   {
     let values = try envelopeURL.resourceValues(forKeys: [.fileSizeKey])
@@ -762,21 +725,22 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     throw SyncError.missingRemoteAttachment(name)
   }
 
-  private func discardBufferedRemoteChanges() {
+  func discardBufferedRemoteChanges() {
     for change in bufferedRemoteChanges {
       if case .note(_, let url, _, _) = change { Self.removeStagedFile(url) }
     }
     bufferedRemoteChanges = []
+    bufferedAttachmentBaselineUpdates = [:]
     discardStagedAttachments()
   }
 
-  private func removeStagedAttachment(_ name: String) {
+  func removeStagedAttachment(_ name: String) {
     if let staged = stagedRemoteAttachments.removeValue(forKey: name) {
       Self.removeStagedFile(staged.url)
     }
   }
 
-  private func discardStagedAttachments() {
+  func discardStagedAttachments() {
     for staged in stagedRemoteAttachments.values { Self.removeStagedFile(staged.url) }
     stagedRemoteAttachments = [:]
   }
@@ -985,98 +949,6 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private func handleFailedRecordSave(
-    _ failure: CKSyncEngine.Event.SentRecordZoneChanges.FailedRecordSave,
-    syncEngine: CKSyncEngine
-  ) async {
-    let recordID = failure.record.recordID
-    guard let id = UUID(uuidString: recordID.recordName) else {
-      status = .failed(failure.error.localizedDescription)
-      return
-    }
-    if let sent = inFlight[recordID.recordName] {
-      await adapter.abandonPreparedSend(id: id, revision: sent.revision)
-    }
-    let code = failure.error.code
-    do {
-      switch code {
-      case .serverRecordChanged:
-        guard let serverRecord = failure.error.serverRecord else {
-          unsafeStateAfterApplyFailure = true
-          status = .failed("CloudKit reported a conflict without returning the server record.")
-          return
-        }
-        try await applyServerRecord(serverRecord, syncEngine: syncEngine)
-        syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
-        status = .conflict
-      case .zoneNotFound:
-        zoneReady = false
-        if RPNoteCloudBootstrapPolicy.missingZoneRequiresRecovery(persistentState) {
-          // A previously established zone disappearing is a destructive remote event.
-          // Stop before CloudKit can recreate it and replay local records.
-          await requireZoneRecovery(message: "Could not persist the missing iCloud zone state")
-          return
-        }
-        try await adapter.clearSystemFields(
-          id: id, revision: inFlight[recordID.recordName]?.revision)
-        syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
-        syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
-        status = .syncing
-      case .unknownItem:
-        try await adapter.clearSystemFields(
-          id: id, revision: inFlight[recordID.recordName]?.revision)
-        syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
-        status = .syncing
-      case .batchRequestFailed:
-        // Another record in the atomic batch failed; keep the change pending for the next send.
-        await releaseInFlight(recordID.recordName)
-      case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-        .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
-        // The next send rebuilds this note's group; keep the pending change.
-        await releaseInFlight(recordID.recordName)
-        status = .failed(failure.error.localizedDescription)
-      default:
-        syncEngine.state.remove(pendingRecordZoneChanges: [.saveRecord(recordID)])
-        await releaseInFlight(recordID.recordName)
-        perNoteErrors[id] = failure.error.localizedDescription
-        status = .failed(failure.error.localizedDescription)
-      }
-    } catch {
-      unsafeStateAfterApplyFailure = true
-      status = .failed(
-        "The failed iCloud save could not be reconciled safely: \(error.localizedDescription)")
-    }
-  }
-
-  /// Applies the server's version of a conflicting note. If it references attachment
-  /// bytes this device has not fetched yet, a fetch delivers them together with the note.
-  private func applyServerRecord(_ record: CKRecord, syncEngine: CKSyncEngine) async throws {
-    let incoming = try withRecordCodec {
-      try RPNoteCloudRecordCodec.incoming(record, zoneID: zoneID)
-    }
-    if case .tombstone(let id, let deletedAt, let fields) = incoming {
-      _ = try await adapter.applyRemote(
-        .tombstone(id: id, deletedAt: deletedAt, systemFields: fields))
-      return
-    }
-    guard case .note(let id, let sourceURL, let sha256, let fields) = incoming else {
-      throw SyncError.invalidRemoteRecord
-    }
-    let stagedURL = try Self.copyAssetToStaging(sourceURL)
-    defer { Self.removeStagedFile(stagedURL) }
-    do {
-      try await applyRemoteNote(
-        id: id, envelopeURL: stagedURL, sha256: sha256, systemFields: fields)
-    } catch SyncError.missingRemoteAttachment {
-      Task { try? await syncEngine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .all)) }
-    }
-  }
-
-  private func releaseInFlight(_ recordName: String) async {
-    guard let sent = inFlight.removeValue(forKey: recordName) else { return }
-    for url in sent.assetURLs { await adapter.finishAsset(url) }
-  }
-
   private func setNoteFailure(id: UUID, error: Error) {
     if let syncError = error as? SyncError, syncError == .noteExceedsAutomaticLimit {
       perNoteErrors[id] = "该笔记超过 iCloud 自动同步的 64 MiB 上限；本地笔记已保留。"
@@ -1085,7 +957,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private enum SyncError: Error, LocalizedError, Equatable {
+  enum SyncError: Error, LocalizedError, Equatable {
     case missingCloudKitEntitlement
     case invalidRemoteRecord
     case assetDigestMismatch
@@ -1113,7 +985,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   }
 
   /// Keep platform-specific localized messages at the app boundary.
-  private func withRecordCodec<T>(_ operation: () throws -> T) throws -> T {
+  func withRecordCodec<T>(_ operation: () throws -> T) throws -> T {
     do { return try operation() } catch let error as RPNoteCloudRecordCodec.Failure {
       switch error {
       case .invalidRemoteRecord: throw SyncError.invalidRemoteRecord
@@ -1131,7 +1003,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     CKRecord.ID(recordName: key(id), zoneID: zoneID)
   }
 
-  private static func isAttachmentRecordName(_ name: String) -> Bool {
+  static func isAttachmentRecordName(_ name: String) -> Bool {
     name.hasPrefix(RPNoteCloudAttachmentPlan.recordNamePrefix)
   }
 
@@ -1139,7 +1011,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     RPNoteCloudRecordCodec.archiveSystemFields(record)
   }
 
-  private static func copyAssetToStaging(_ source: URL) throws -> URL {
+  static func copyAssetToStaging(_ source: URL) throws -> URL {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("RepoPressCloudAssets", isDirectory: true)
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1149,7 +1021,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     return destination
   }
 
-  private static func removeStagedFile(_ url: URL) {
+  static func removeStagedFile(_ url: URL) {
     try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
   }
 

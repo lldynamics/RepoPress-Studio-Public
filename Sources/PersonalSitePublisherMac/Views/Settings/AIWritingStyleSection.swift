@@ -4,7 +4,6 @@ import SwiftUI
 struct AIWritingStyleSection: View {
   let siteProfileID: UUID
   let presetBinding: Binding<AIWritingStylePreset>
-  let presetDisplayName: String
   let toneText: Binding<String>
   let audienceText: Binding<String>
   let summaryGuidanceText: Binding<String>
@@ -30,12 +29,6 @@ struct AIWritingStyleSection: View {
 
   var body: some View {
     Group {
-      Section("行内 AI 续写") {
-        Text("在编辑器正文中按 Option + 反斜杠主动请求续写；生成后按 Tab 采纳，按 Esc 丢弃。停顿、输入和移动光标都不会自动发送请求。")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-      }
-
       Section("个人写作范例") {
         Text("已选择 \(exemplarArticleIDs.wrappedValue.count) / 最多 4 篇")
           .font(.workbenchMetadata)
@@ -51,7 +44,7 @@ struct AIWritingStyleSection: View {
           TextField("搜索公开文章", text: $articleQuery)
             .accessibilityLabel("搜索公开文章")
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
               ForEach(filteredArticles) { article in
                 Toggle(isOn: selectedArticleBinding(article.id)) {
                   VStack(alignment: .leading, spacing: 2) {
@@ -117,12 +110,26 @@ struct AIWritingStyleSection: View {
       }
 
       Section("写作风格") {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("场景模板：")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+          HStack(spacing: WorkbenchSpacing.icon) {
+            Text("场景模板：")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+            if presetBinding.wrappedValue == .custom {
+              Text("自定义")
+                .font(.workbenchMetadata.weight(.medium))
+                .foregroundStyle(.workbenchSecondary)
+                .padding(.horizontal, WorkbenchSpacing.icon)
+                .padding(.vertical, 2)
+                .background(
+                  WorkbenchBackgroundStyle.subtle,
+                  in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
+                )
+                .accessibilityIdentifier("settings-ai-writing-style-custom-badge")
+            }
+          }
           ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: WorkbenchSpacing.icon) {
               ForEach(AIWritingStylePreset.allCases.filter { $0 != .custom }) { preset in
                 Button {
                   presetBinding.wrappedValue = preset
@@ -144,20 +151,14 @@ struct AIWritingStyleSection: View {
                     .foregroundStyle(
                       presetBinding.wrappedValue == preset ? WorkbenchTheme.brand : Color.primary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                )
               }
             }
           }
         }
         .padding(.vertical, 2)
-
-        Picker("预设", selection: presetBinding) {
-          ForEach(AIWritingStylePreset.allCases) { preset in
-            Text(preset.localizedDisplayName).tag(preset)
-          }
-        }
-        .accessibilityLabel("AI 写作风格预设")
-        .accessibilityValue(presetDisplayName)
 
         DisclosureGroup(String(localized: "自定义写作规则"), isExpanded: $showsCustomRules) {
           commonRulePills
@@ -227,11 +228,11 @@ struct AIWritingStyleSection: View {
   }
 
   private var commonRulePills: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
       Text(String(localized: "常用语气预设："))
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-      HStack(spacing: 6) {
+      HStack(spacing: WorkbenchSpacing.icon) {
         ForEach(
           [
             String(localized: "专业严谨"),
@@ -246,7 +247,7 @@ struct AIWritingStyleSection: View {
       Text(String(localized: "常用读者预设："))
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-      HStack(spacing: 6) {
+      HStack(spacing: WorkbenchSpacing.icon) {
         ForEach(
           [
             String(localized: "开发者与程序员"),

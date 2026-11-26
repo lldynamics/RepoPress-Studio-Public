@@ -1,10 +1,21 @@
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import XCTest
 
 @testable import PersonalSitePublisherMac
 
 final class RSSArticleHTMLRendererTests: XCTestCase {
+  func testTagAdjacentToCombiningMarkKeepsReadableTextAndRemovesScripts() {
+    let article = RSSArticle(
+      id: "combining-mark", feedID: UUID(), title: "Synthetic",
+      contentHTML: "<p>\u{0301}safe</p><script>alert(1)</script>"
+    )
+    let rendered = RSSArticleHTMLRenderer.render(article: article, allowRemoteImages: false)
+    XCTAssertTrue(rendered.contains("safe"))
+    XCTAssertFalse(rendered.contains("alert(1)"))
+  }
+
   func testRenderedArticleUsesCenteredGoldenReadingColumn() {
     let article = RSSArticle(
       id: "golden-reading-column",
@@ -47,7 +58,7 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     XCTAssertTrue(rendered.contains("标题 &lt;需要转义&gt;"))
     XCTAssertTrue(rendered.contains("我的订阅"))
     XCTAssertTrue(rendered.contains("作者"))
-    XCTAssertTrue(rendered.contains("约 3 分钟读完"))
+    XCTAssertTrue(rendered.contains(CoreL10n.format("约 %lld 分钟读完", 3)))
     XCTAssertLessThan(
       rendered.range(of: "<header class=\"rss-article-header\">")!.lowerBound,
       rendered.range(of: "<main id=\"rss-article-body\">")!.lowerBound
@@ -190,7 +201,7 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     let rendered = RSSArticleHTMLRenderer.render(article: article, allowRemoteImages: false)
 
     XCTAssertTrue(rendered.contains("图片地址失效时仍应显示摘要"))
-    XCTAssertFalse(rendered.contains("远程图片已关闭"))
+    XCTAssertFalse(rendered.contains(CoreL10n.text("远程图片已关闭，可点击“加载远程图片”查看")))
     XCTAssertFalse(rendered.contains("javascript:"))
   }
 
@@ -225,7 +236,7 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     XCTAssertFalse(rendered.contains("<script"))
     XCTAssertFalse(rendered.contains("<iframe"))
     XCTAssertFalse(rendered.contains("src=\"https://cdn.example.com/image.jpg\""))
-    XCTAssertTrue(rendered.contains("远程图片已关闭"))
+    XCTAssertTrue(rendered.contains(CoreL10n.text("远程图片已关闭，可点击“加载远程图片”查看")))
   }
 
   func testUncachedRemoteImageFailsClosedAfterExplicitOptIn() throws {
@@ -282,7 +293,7 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     )
 
     XCTAssertTrue(rendered.contains("src=\"\(localURL.absoluteString)\""))
-    XCTAssertFalse(rendered.contains("远程图片已关闭"))
+    XCTAssertFalse(rendered.contains(CoreL10n.text("远程图片已关闭，可点击“加载远程图片”查看")))
   }
 
   func testUnknownContainersKeepTheirReadableText() {
@@ -319,7 +330,8 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
 
     let rendered = RSSArticleHTMLRenderer.render(article: article, allowRemoteImages: false)
 
-    XCTAssertTrue(rendered.contains("<article>"))
+    XCTAssertFalse(rendered.contains("<article>"))
+    XCTAssertTrue(rendered.contains("<div>"))
     XCTAssertTrue(rendered.contains("<section><span>正文 <b>重点</b></span></section>"))
     XCTAssertTrue(rendered.contains("<figure>"))
     XCTAssertTrue(rendered.contains("<figcaption>图注</figcaption>"))
@@ -334,6 +346,29 @@ final class RSSArticleHTMLRendererTests: XCTestCase {
     XCTAssertFalse(rendered.contains("data-source="))
     XCTAssertFalse(rendered.contains("<details open"))
     XCTAssertFalse(rendered.contains("<script"))
+  }
+
+  func testMapsArticlePreservesOuterContainerAcrossUnclosedScriptAndQuotes() {
+    let article = RSSArticle(
+      id: "edge-html",
+      feedID: UUID(),
+      title: "Edge HTML",
+      contentHTML: """
+        <p title="a > b" onclick="alert(1)">安全文本</p>
+        <article></article></article><p>保留后续</p>
+        <script>alert('unclosed')
+        """
+    )
+
+    let body = RSSArticleHTMLRenderer.preferredSanitizedBodyHTML(for: article)
+    XCTAssertTrue(body.contains("<p>安全文本</p>"), body)
+    XCTAssertFalse(body.contains("b\""), body)
+    XCTAssertFalse(body.contains("</article>"), body)
+    XCTAssertTrue(body.contains("<div></div></div><p>保留后续</p>"), body)
+    XCTAssertFalse(body.contains("unclosed"), body)
+
+    let rendered = RSSArticleHTMLRenderer.render(article: article, allowRemoteImages: false)
+    XCTAssertTrue(rendered.contains("<article id=\"rss-article-container\""))
   }
 
   func testDocumentLanguageComesFromArticleContent() {

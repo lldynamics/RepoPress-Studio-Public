@@ -4,7 +4,7 @@ import Foundation
 /// not only at import: older snapshots may already contain a section as a draft.
 public enum StructuralArticlePathPolicy {
   public static func isProtected(_ path: String, profile: SiteProfile) -> Bool {
-    guard profile.siteKind == .zola || profile.siteKind == .hugo else { return false }
+    guard profile.siteKind.usesZolaFrontMatter || profile.siteKind == .hugo else { return false }
     return isSectionFile(path)
   }
 

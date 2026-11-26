@@ -16,14 +16,19 @@ public struct AssetResourceManagerService: Sendable {
 
   private let fileSystem: SendableFileManager
   private let markdownByteBudget: Int64
-  private var fileManager: FileManager { fileSystem.value }
+  let supplementalByteBudget: Int64
+  var fileManager: FileManager { fileSystem.value }
 
   public init(
     fileManager: FileManager = .default,
-    maximumTotalMarkdownByteCount: Int64 = AssetResourceManagerService.maximumTotalMarkdownByteCount
+    maximumTotalMarkdownByteCount: Int64 = AssetResourceManagerService
+      .maximumTotalMarkdownByteCount,
+    maximumTotalSupplementalByteCount: Int64 = AssetResourceManagerService
+      .maximumTotalMarkdownByteCount
   ) {
     self.fileSystem = SendableFileManager(fileManager)
     markdownByteBudget = max(0, maximumTotalMarkdownByteCount)
+    supplementalByteBudget = max(0, maximumTotalSupplementalByteCount)
   }
 
   public func scanAsync(profile: SiteProfile) async throws -> AssetResourceScanReport {
@@ -86,11 +91,17 @@ public struct AssetResourceManagerService: Sendable {
       assetRoot: canonicalAssetRoot,
       assetRootPath: normalizedAssetRoot
     )
+    let supplemental = try scanSupplementalReferences(
+      root: canonicalRoot,
+      assetRoot: canonicalAssetRoot,
+      assetRootPath: normalizedAssetRoot,
+      initialReferences: markdown.referencesByPath
+    )
     let inventory = try readAssets(
       in: canonicalAssetRoot,
       root: canonicalRoot,
-      referencesByPath: markdown.referencesByPath,
-      wasTruncatedByMarkdown: markdown.wasTruncated
+      referencesByPath: supplemental.referencesByPath,
+      wasTruncatedByMarkdown: markdown.wasTruncated || supplemental.result.wasTruncated
     )
 
     return AssetResourceScanReport(
@@ -101,7 +112,10 @@ public struct AssetResourceManagerService: Sendable {
       brokenReferences: markdown.brokenReferences,
       scannedMarkdownFileCount: markdown.scannedFileCount,
       skippedMarkdownFileCount: markdown.skippedFileCount,
-      wasTruncated: markdown.wasTruncated || inventory.wasTruncated
+      scannedSupplementalFileCount: supplemental.result.scannedFileCount,
+      skippedSupplementalFileCount: supplemental.result.skippedFileCount,
+      wasTruncated: markdown.wasTruncated || supplemental.result.wasTruncated
+        || inventory.wasTruncated
     )
   }
 
@@ -574,13 +588,13 @@ public struct AssetResourceManagerService: Sendable {
     }
   }
 
-  private struct ReferenceResolution {
+  struct ReferenceResolution {
     let shouldInspect: Bool
     let existingAssetPath: String?
     let issue: (kind: AssetResourceReferenceIssueKind, message: String)?
   }
 
-  private func resolve(
+  func resolve(
     rawPath: String,
     isImageSyntax: Bool,
     sourceDocumentURL: URL,
@@ -788,19 +802,6 @@ public struct AssetResourceManagerService: Sendable {
     return (assets, wasTruncated)
   }
 
-  private func imageDimensions(at url: URL) -> ImageDimensions? {
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-      let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-      width.intValue > 0,
-      height.intValue > 0
-    else {
-      return nil
-    }
-    return ImageDimensions(width: width.intValue, height: height.intValue)
-  }
-
   private func likelyAssetReference(path: String, isImageSyntax: Bool) -> Bool {
     if isImageSyntax || isImageSyntaxPath(path) { return true }
     if AssetResourceFileSupport.isSupportedPath(path) { return true }
@@ -811,10 +812,6 @@ public struct AssetResourceManagerService: Sendable {
       || ["images/", "image/", "media/", "assets/", "attachments/", "files/"].contains {
         normalized.hasPrefix($0)
       }
-  }
-
-  private func isImageSyntaxPath(_ path: String) -> Bool {
-    ImageFileSupport.isSupportedImagePath(path)
   }
 
   private func isRemoteOrNonFileURL(_ value: String) -> Bool {

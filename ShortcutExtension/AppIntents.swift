@@ -139,6 +139,78 @@ struct RepoPressShortcutProvider: AppShortcutsProvider {
       shortTitle: "保存灵感",
       systemImageName: "note.text.badge.plus"
     )
+
+    AppShortcut(
+      intent: SubscribeRSSFeedIntent(),
+      phrases: [
+        "在 \(.applicationName) 中订阅 RSS",
+        "用 \(.applicationName) 订阅源",
+      ],
+      shortTitle: "订阅 RSS",
+      systemImageName: "dot.radiowaves.left.and.right"
+    )
+
+    AppShortcut(
+      intent: FetchUnreadRSSDigestIntent(),
+      phrases: [
+        "获取 \(.applicationName) 的 RSS 未读摘要",
+        "查看 \(.applicationName) 未读文章",
+      ],
+      shortTitle: "RSS 未读摘要",
+      systemImageName: "newspaper"
+    )
+  }
+}
+
+struct SubscribeRSSFeedIntent: AppIntent {
+  static let title: LocalizedStringResource = "订阅 RSS 源"
+  static let description = IntentDescription("向 RepoPress Studio 的 RSS 阅读器添加订阅源并打开。")
+  static var openAppWhenRun: Bool { true }
+
+  @Parameter(
+    title: "订阅地址",
+    inputConnectionBehavior: .connectToPreviousIntentResult
+  )
+  var url: URL
+
+  static var parameterSummary: some ParameterSummary {
+    Summary("在 RepoPress 中订阅 \(\.$url)")
+  }
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    let validatedURL = try ShortcutIntakeStore.validatedRSSSubscriptionURL(url)
+    try await openRSSSubscribeAction(feedURL: validatedURL)
+    return .result(dialog: "已在 RepoPress 中发起 RSS 订阅。")
+  }
+}
+
+struct FetchUnreadRSSDigestIntent: AppIntent {
+  static let title: LocalizedStringResource = "获取 RSS 未读摘要"
+  static let description = IntentDescription("读取 RepoPress 共享容器中的未读 RSS 摘要并返回近期未读列表。")
+  static var openAppWhenRun: Bool { false }
+
+  func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+    guard let snapshot = try ShortcutIntakeStore.loadSharedUnreadDigest() else {
+      return .result(
+        value: "",
+        dialog: "暂无可用的 RSS 未读摘要，请先打开一次 RepoPress。"
+      )
+    }
+    guard snapshot.totalUnreadCount > 0, !snapshot.topUnreadItems.isEmpty else {
+      return .result(
+        value: "",
+        dialog: "当前没有未读 RSS 文章。"
+      )
+    }
+    let header = String(
+      format: String(localized: "共 %lld 篇未读 RSS 文章"),
+      Int64(snapshot.totalUnreadCount)
+    )
+    let lines = snapshot.topUnreadItems.map { item in
+      "- \(item.feedTitle): \(item.title)"
+    }
+    let summaryText = ([header] + lines).joined(separator: "\n")
+    return .result(value: summaryText, dialog: "已获取 RSS 未读摘要。")
   }
 }
 
@@ -178,6 +250,20 @@ struct OpenRepoPressSiteChecksIntent: AppIntent {
 @MainActor
 private func openWorkbenchAction(host: String) throws {
   guard NSWorkspace.shared.open(try workbenchURL(host: host)) else {
+    throw ShortcutIntakeError.workbenchUnavailable
+  }
+}
+
+@MainActor
+private func openRSSSubscribeAction(feedURL: URL) throws {
+  var components = URLComponents()
+  components.scheme = "repopress"
+  components.host = "subscribe"
+  components.queryItems = [URLQueryItem(name: "url", value: feedURL.absoluteString)]
+  guard let url = components.url else {
+    throw ShortcutIntakeError.invalidRSSFeedURL
+  }
+  guard NSWorkspace.shared.open(url) else {
     throw ShortcutIntakeError.workbenchUnavailable
   }
 }
@@ -232,6 +318,67 @@ private enum ShortcutIntakeStore {
     else {
       throw ShortcutIntakeError.invalidNote
     }
+  }
+
+  static func validatedRSSSubscriptionURL(_ url: URL) throws -> URL {
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      let scheme = components.scheme?.lowercased()
+    else {
+      throw ShortcutIntakeError.invalidRSSFeedURL
+    }
+    if scheme == "feed" {
+      if components.host == nil,
+        let nested = URL(string: components.path),
+        let nestedScheme = nested.scheme?.lowercased(),
+        nestedScheme == "http" || nestedScheme == "https"
+      {
+        return try validatedRSSSubscriptionURL(nested)
+      }
+      guard components.user == nil, components.password == nil, components.fragment == nil,
+        let host = components.host, !host.isEmpty
+      else {
+        throw ShortcutIntakeError.invalidRSSFeedURL
+      }
+      var rewritten = components
+      rewritten.scheme = "https"
+      guard let candidate = rewritten.url else {
+        throw ShortcutIntakeError.invalidRSSFeedURL
+      }
+      return try validatedRSSSubscriptionURL(candidate)
+    }
+    guard scheme == "http" || scheme == "https",
+      let host = components.host, !host.isEmpty,
+      components.user == nil, components.password == nil,
+      let normalized = components.url,
+      normalized.absoluteString.lengthOfBytes(using: .utf8) <= 16_384
+    else {
+      throw ShortcutIntakeError.invalidRSSFeedURL
+    }
+    return normalized
+  }
+
+  static func loadSharedUnreadDigest() throws -> ShortcutUnreadDigestSnapshot? {
+    let fileManager = FileManager.default
+    guard
+      let groupURL = fileManager.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupIdentifier
+      )
+    else {
+      throw ShortcutIntakeError.appGroupUnavailable
+    }
+    let digestURL = groupURL
+      .appendingPathComponent("RSSReader", isDirectory: true)
+      .appendingPathComponent("unread_digest.json", isDirectory: false)
+    guard fileManager.fileExists(atPath: digestURL.path) else {
+      return nil
+    }
+    let data = try Data(contentsOf: digestURL)
+    guard data.count <= maximumTextByteCount else {
+      throw ShortcutIntakeError.digestTooLarge
+    }
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return try decoder.decode(ShortcutUnreadDigestSnapshot.self, from: data)
   }
 
   static func stage(_ payload: ShortcutIntakePayload) async throws {
@@ -384,10 +531,25 @@ private struct ShortcutIntakeManifest: Encodable {
   }
 }
 
+private struct ShortcutUnreadDigestSnapshot: Decodable {
+  struct Item: Decodable {
+    let id: String
+    let title: String
+    let feedTitle: String
+    let publishedAt: Date?
+  }
+
+  let updatedAt: Date?
+  let totalUnreadCount: Int
+  let topUnreadItems: [Item]
+}
+
 private enum ShortcutIntakeError: LocalizedError {
   case appGroupUnavailable
+  case digestTooLarge
   case fileLimitExceeded
   case invalidNote
+  case invalidRSSFeedURL
   case invalidWebURL
   case unsupportedFile
   case workbenchUnavailable
@@ -395,15 +557,19 @@ private enum ShortcutIntakeError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .appGroupUnavailable:
-      return "无法访问 RepoPress 共享收件箱。"
+      return String(localized: "无法访问 RepoPress 共享收件箱。")
+    case .digestTooLarge:
+      return String(localized: "RSS 未读摘要文件体积过大，无法读取。")
     case .fileLimitExceeded:
-      return "文件为空或超过 50 MB；图片不得超过 25 MB，未加入收件箱。"
+      return String(localized: "文件为空或超过 50 MB；图片不得超过 25 MB，未加入收件箱。")
     case .invalidNote:
-      return "备忘不能为空，且正文不能超过 1 MB。"
+      return String(localized: "备忘不能为空，且正文不能超过 1 MB。")
+    case .invalidRSSFeedURL:
+      return String(localized: "只支持无账号信息且不超过 16 KB 的 HTTP、HTTPS 或 feed:// 订阅地址。")
     case .invalidWebURL:
-      return "只支持无账号信息且不超过 16 KB 的 HTTPS 网页地址。"
+      return String(localized: "只支持无账号信息且不超过 16 KB 的 HTTPS 网页地址。")
     case .unsupportedFile:
-      return "仅支持 PDF、Markdown、文本、HTML 和常见图片文件。"
+      return String(localized: "仅支持 PDF、Markdown、文本、HTML 和常见图片文件。")
     case .workbenchUnavailable:
       return String(localized: "无法打开 RepoPress Studio。请确认应用已安装并重试。")
     }

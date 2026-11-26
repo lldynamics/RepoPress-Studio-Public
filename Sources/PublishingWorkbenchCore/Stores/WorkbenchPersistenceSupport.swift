@@ -1,11 +1,10 @@
-
 import Foundation
+import PublishingCoreSupport
 
 public enum FreshWorkspaceSeedPolicy: Sendable {
   case blank
   case softwareGuides
 }
-import PublishingCoreSupport
 public enum WorkbenchInitialSnapshotSource: Sendable {
   case persistence
   case preloaded(WorkbenchSnapshotLoadResult)

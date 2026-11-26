@@ -9,7 +9,8 @@ final class ImageBatchTaskOwnershipTests: XCTestCase {
     let persistenceURL = try temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let originalProfile = store.activeProfile
     var otherProfile = SiteProfile.defaultProfile
@@ -40,7 +41,8 @@ final class ImageBatchTaskOwnershipTests: XCTestCase {
     let persistenceURL = try temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let originalProfile = store.activeProfile
     var otherProfile = SiteProfile.defaultProfile
@@ -71,7 +73,8 @@ final class ImageBatchTaskOwnershipTests: XCTestCase {
     let persistenceURL = try temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     var otherProfile = SiteProfile.defaultProfile
@@ -156,7 +159,9 @@ final class ImageBatchRetentionTests: XCTestCase {
     archived.attachments = [archiveOnly]
     try JSONEncoder().encode(archived).write(to: recoveryURL)
 
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     _ = store.imageStore
     for attachment in version.attachments + recycled.attachments + backup.attachments + [
       archiveOnly, inFlight,
@@ -172,7 +177,9 @@ final class ImageBatchRetentionTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let persistence = WorkbenchPersistence(
       fileURL: directory.appendingPathComponent("workbench.json"))
-    let store = WorkbenchStore(persistence: persistence)
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var source = try attachment("prior-success", persistence: persistence)
     let original = Data(
       "<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- removable metadata --><rect width=\"10\" height=\"10\"/></svg>"

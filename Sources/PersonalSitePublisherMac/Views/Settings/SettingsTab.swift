@@ -25,20 +25,16 @@ struct SettingsContext {
 }
 
 enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
-  case configurationStatus
   case defaultRules
   case token
   case ai
   case appearance
   case editor
   case rss
-  case privacy
   case dataManagement
 
   var id: String {
     switch self {
-    case .configurationStatus:
-      return "configurationStatus"
     case .defaultRules:
       return "defaultRules"
     case .token:
@@ -51,8 +47,6 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
       return "editor"
     case .rss:
       return "rss"
-    case .privacy:
-      return "privacy"
     case .dataManagement:
       return "dataManagement"
     }
@@ -60,8 +54,6 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
 
   var title: String {
     switch self {
-    case .configurationStatus:
-      return String(localized: "站点概览")
     case .defaultRules:
       return String(localized: "内容与路径")
     case .token:
@@ -74,17 +66,13 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
       return String(localized: "编辑器偏好")
     case .rss:
       return String(localized: "RSS 阅读")
-    case .privacy:
-      return String(localized: "隐私与安全")
     case .dataManagement:
-      return String(localized: "备份与恢复")
+      return String(localized: "数据与备份")
     }
   }
 
   var systemImage: String {
     switch self {
-    case .configurationStatus:
-      return "checkmark.seal"
     case .defaultRules:
       return "slider.horizontal.3"
     case .token:
@@ -97,8 +85,6 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
       return "pencil.line"
     case .rss:
       return "dot.radiowaves.left.and.right"
-    case .privacy:
-      return "hand.raised"
     case .dataManagement:
       return "externaldrive"
     }
@@ -106,22 +92,18 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
 
   var subtitle: String {
     switch self {
-    case .configurationStatus:
-      return String(localized: "查看当前站点的发布基础、凭据和功能就绪状态。")
     case .defaultRules:
       return String(localized: "设置当前站点的文章头信息、文件名和路径模板。")
     case .token:
       return String(localized: "连接代码仓库和部署平台。")
     case .ai:
-      return String(localized: "管理共享的 AI 连接，并为当前站点选择连接、设置写作风格。")
+      return String(localized: "管理所有站点共用的 AI 连接；站点连接选择和写作偏好可分别设置。")
     case .appearance:
       return String(localized: "设置启动行为、主题和强调色。")
     case .editor:
       return String(localized: "管理文章编辑、写作体验与所有站点共用的新文章预设。")
     case .rss:
       return String(localized: "管理 RSS 正文离线保存、OPML、内网访问和历史文章清理。")
-    case .privacy:
-      return String(localized: "管理私密内容的遮挡与保护状态。")
     case .dataManagement:
       return String(localized: "管理草稿生命周期、工作区备份、恢复和内容迁移。")
     }
@@ -129,44 +111,45 @@ enum SettingsTab: Hashable, CaseIterable, Identifiable, Sendable {
 
   var isSiteScoped: Bool {
     switch self {
-    case .configurationStatus, .defaultRules, .token:
+    case .defaultRules, .token:
       return true
-    case .ai, .appearance, .editor, .rss, .privacy, .dataManagement:
+    case .ai, .appearance, .editor, .rss, .dataManagement:
       return false
     }
   }
 
   var scopePresentation: SettingsScopePresentation {
     switch self {
-    case .configurationStatus, .defaultRules, .token:
+    case .defaultRules, .token:
       return .currentSite
     case .ai:
       return .sharedConnection
-    case .appearance, .editor, .rss, .privacy, .dataManagement:
+    case .appearance, .editor, .rss, .dataManagement:
       return .shared
     }
   }
 
   var contentMaxWidth: CGFloat {
     switch self {
-    case .appearance, .editor, .rss, .privacy:
+    case .appearance, .editor, .rss:
       return WorkbenchSettingsMetrics.focusedContentWidth
     case .ai, .dataManagement:
       return WorkbenchSettingsMetrics.detailedContentWidth
-    case .configurationStatus, .defaultRules, .token:
+    case .defaultRules, .token:
       return .infinity
     }
   }
 
-  /// The AI page edits app-level connections but also holds the current site's connection
-  /// choice and writing style, so it keeps the site switcher without joining the site group.
+  /// AI connections are global. Its site-only preferences own their local selector.
   var showsSiteSwitcher: Bool {
-    isSiteScoped || self == .ai
+    isSiteScoped
   }
 
-  static let siteSettings: [SettingsTab] = [.configurationStatus, .defaultRules, .token]
+  static var visibleTabs: [SettingsTab] { applicationSettings + siteSettings }
+
+  static let siteSettings: [SettingsTab] = [.defaultRules, .token]
   static let applicationSettings: [SettingsTab] = [
-    .appearance, .editor, .ai, .rss, .dataManagement, .privacy,
+    .appearance, .editor, .ai, .rss, .dataManagement,
   ]
 
   static func tab(forRequestedID id: String) -> SettingsTab? {

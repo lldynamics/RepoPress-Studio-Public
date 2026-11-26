@@ -118,8 +118,8 @@ public enum AIPublishingActionAvailabilityService {
   }
 }
 
-public extension AIPublishingActionKind {
-  var contextRequirement: AIPublishingActionContextRequirement {
+extension AIPublishingActionKind {
+  public var contextRequirement: AIPublishingActionContextRequirement {
     switch self {
     case .rewriteSelection, .polishSelection, .expandSelection, .continueAfterSelection,
       .condenseSelection, .removeRedundancySelection, .checklistSelection,

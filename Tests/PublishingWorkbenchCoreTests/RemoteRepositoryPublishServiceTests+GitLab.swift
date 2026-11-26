@@ -825,7 +825,8 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
       ),
       response(json: #"[]"#),
       response(json: #"{"web_url":"https://gitlab.com/group/site/-/merge_requests/44"}"#),
-      response(json: #"{"name":"publish/retry-after-mr-failure","commit":{"id":"written-commit"}}"#),
+      response(
+        json: #"{"name":"publish/retry-after-mr-failure","commit":{"id":"written-commit"}}"#),
     ])
     var profile = SiteProfile.defaultProfile
     profile.repositoryProvider = .gitlab
@@ -836,7 +837,8 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     let package = PublishPackage(
       draftID: UUID(), title: "Retry", markdownPath: "content/posts/retry.md",
       files: [
-        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/retry.md", content: "same")
+        PublishPackageFile(
+          kind: .markdown, repositoryPath: "content/posts/retry.md", content: "same")
       ],
       commitMessage: "Retry", reviewBranchName: "publish/retry-after-mr-failure",
       reviewTitle: "Retry", reviewChecklist: []
@@ -873,8 +875,11 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
       percentEncodedPath(requests[7].url), "/api/v4/projects/group%2Fsite/merge_requests")
     XCTAssertEqual(
       percentEncodedPath(requests[8].url), "/api/v4/projects/group%2Fsite/merge_requests")
-    XCTAssertFalse(requests[5...].contains { $0.httpMethod == "POST" &&
-      (percentEncodedPath($0.url) ?? "").contains("/repository/commits") })
+    XCTAssertFalse(
+      requests[5...].contains {
+        $0.httpMethod == "POST"
+          && (percentEncodedPath($0.url) ?? "").contains("/repository/commits")
+      })
   }
 
   func testGitLabReviewPublishReportsPartialFailureWhenMergeRequestCreationFails() async throws {

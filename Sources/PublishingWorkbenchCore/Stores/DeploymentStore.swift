@@ -11,8 +11,8 @@ public final class DeploymentStore: ObservableObject {
   private let deploymentStatusService: DeploymentStatusService
   private let deploymentTokenStore: KeychainTokenStore
   private let remoteRepositoryPublishService: RemoteRepositoryPublishService
-  private let repositoryTokenStore: KeychainTokenStore
-  private let releaseLedgerService: ReleaseLedgerService
+  let repositoryTokenStore: KeychainTokenStore
+  let releaseLedgerService: ReleaseLedgerService
   private var latestDeploymentStatusRequestIDByRecord: [UUID: UUID] = [:]
   private var latestReviewStatusRequestIDByRecord: [UUID: UUID] = [:]
   private var activeDeploymentStatusRequestIDsByProfileID: [UUID: Set<UUID>] = [:]
@@ -360,13 +360,6 @@ public final class DeploymentStore: ObservableObject {
     )
   }
 
-  public func releaseLedger(store: WorkbenchStore) -> ReleaseLedger {
-    releaseLedgerService.ledger(
-      releaseRecords: store.releaseRecords,
-      deploymentStatusSnapshots: deploymentStatusSnapshots
-    )
-  }
-
   public func activeProfileReleaseRecords(store: WorkbenchStore) -> [ReleaseRecord] {
     store.releaseRecords
       .filter { $0.siteProfileID == nil || $0.siteProfileID == store.activeProfileID }
@@ -378,23 +371,6 @@ public final class DeploymentStore: ObservableObject {
   {
     let activeRecords = activeProfileReleaseRecords(store: store)
     return activeProfileDeploymentStatusSnapshots(for: activeRecords)
-  }
-
-  public func activeProfileReleaseLedger(store: WorkbenchStore) -> ReleaseLedger {
-    let activeRecords = activeProfileReleaseRecords(store: store)
-    return releaseLedgerService.ledger(
-      releaseRecords: activeRecords,
-      deploymentStatusSnapshots: activeProfileDeploymentStatusSnapshots(for: activeRecords),
-      repositoryHistory: store.localRepositoryReleaseHistory,
-      repositoryProfile: store.activeProfile
-    )
-  }
-
-  private func activeProfileDeploymentStatusSnapshots(
-    for activeRecords: [ReleaseRecord]
-  ) -> [UUID: DeploymentStatusSnapshot] {
-    let activeRecordIDs = Set(activeRecords.map(\.id))
-    return deploymentStatusSnapshots.filter { activeRecordIDs.contains($0.key) }
   }
 
   public func releaseLedgerEntry(for record: ReleaseRecord) -> ReleaseLedgerEntry {
@@ -973,7 +949,7 @@ public final class DeploymentStore: ObservableObject {
       releaseRecord: record.deploymentAttributionRecord,
       token: token,
       articleDraftID: articleDraftID,
-      previousSnapshot: previousSnapshot
+      previousSnapshot: previousSnapshot, repositoryTokenStore: repositoryTokenStore
     )
     guard latestDeploymentStatusRequestIDByRecord[record.id] == requestID else {
       return nil

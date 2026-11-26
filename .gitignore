@@ -9,6 +9,8 @@ dist/
 DerivedData/
 .DerivedData/
 node_modules/
+__pycache__/
+*.py[cod]
 # Local UI audit screenshots and generated evidence.
 audit/
 output/

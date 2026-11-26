@@ -238,39 +238,51 @@ public enum RepositoryRebaseSyncError: Error, LocalizedError, Hashable, Sendable
 
   public var errorDescription: String? {
     switch self {
-    case .missingRepositoryRoot: "未选择本地仓库。"
-    case .invalidRepository(let message): "Git 仓库状态无效：\(message)"
-    case .detachedHead: "当前处于 detached HEAD，不能安全变基。"
+    case .missingRepositoryRoot: CoreL10n.text("未选择本地仓库。")
+    case .invalidRepository(let message): CoreL10n.format("Git 仓库状态无效：%@", message)
+    case .detachedHead: CoreL10n.text("当前处于 detached HEAD，不能安全变基。")
     case .branchMismatch(let expected, let actual):
-      "当前分支 \(actual) 与目标分支 \(expected) 不一致。"
-    case .originMismatch(let value): "origin 与当前站点仓库不匹配：\(value)"
+      CoreL10n.format("当前分支 %@ 与目标分支 %@ 不一致。", actual, expected)
+    case .originMismatch(let value): CoreL10n.format("origin 与当前站点仓库不匹配：%@", value)
     case .upstreamMismatch(let expected, let actual):
-      "upstream 必须是 \(expected)，当前为 \(actual)。"
-    case .remoteBranchMissing(let branch): "远端分支 origin/\(branch) 不存在。"
+      CoreL10n.format("upstream 必须是 %@，当前为 %@。", expected, actual)
+    case .remoteBranchMissing(let branch): CoreL10n.format("远端分支 origin/%@ 不存在。", branch)
     case .notDiverged(let ahead, let behind):
-      "变基预设仅用于本地与远端已分叉（领先 \(ahead)，落后 \(behind)）。"
+      CoreL10n.format("变基预设仅用于本地与远端已分叉（领先 %lld，落后 %lld）。", Int64(ahead), Int64(behind))
     case .operationInProgress(let operation):
-      "仓库正在进行 \(operation)，请先完成或中止后再同步。"
+      CoreL10n.format("仓库正在进行 %@，请先完成或中止后再同步。", operation)
     case .unsupportedLocalChanges(let paths):
-      "存在无法安全封存的本地改动：\(paths.joined(separator: "、"))"
+      CoreL10n.format("存在无法安全封存的本地改动：%@", paths.joined(separator: "、"))
     case .mergeHistoryRequiresReview:
       CoreL10n.text("待同步历史包含合并提交，自动变基可能丢失合并时的修改。请先在 Git 工具中审阅并处理合并历史，本地提交和改动已保留。")
-    case .snapshotDrift: "审阅后的仓库、远端或本地改动已变化，请重新确认。"
-    case .gitFailed(let command, let output): "Git 命令失败：\(command)\n\(output)"
-    case .invalidRecoveryContext(let message): "恢复上下文无效：\(message)"
+    case .snapshotDrift: CoreL10n.text("审阅后的仓库、远端或本地改动已变化，请重新确认。")
+    case .gitFailed(let command, let output):
+      CoreL10n.format("Git 命令失败：%@\n%@", command, output)
+    case .invalidRecoveryContext(let message): CoreL10n.format("恢复上下文无效：%@", message)
     case .recoveryStashUnavailable(let recovery):
-      "恢复 stash \(recovery.stashCommitSHA.prefix(12)) 不再位于 refs/stash，未执行恢复或删除。"
+      CoreL10n.format(
+        "恢复 stash %@ 不再位于 refs/stash，未执行恢复或删除。",
+        String(recovery.stashCommitSHA.prefix(12))
+      )
     case .rebaseConflict(let recovery, let paths):
-      "变基遇到冲突：\(paths.joined(separator: "、"))。本地改动尚未恢复\(stashDescription(recovery?.stashCommitSHA))。"
+      CoreL10n.format(
+        "变基遇到冲突：%@。本地改动尚未恢复%@。",
+        paths.joined(separator: "、"),
+        stashDescription(recovery?.stashCommitSHA)
+      )
     case .stashRestoreConflict(let recovery, let paths):
-      "变基已完成，恢复本地改动时遇到冲突：\(paths.joined(separator: "、"))。恢复 stash \(recovery.stashCommitSHA.prefix(12)) 已保留。"
+      CoreL10n.format(
+        "变基已完成，恢复本地改动时遇到冲突：%@。恢复 stash %@ 已保留。",
+        paths.joined(separator: "、"),
+        String(recovery.stashCommitSHA.prefix(12))
+      )
     case .partial(let recovery, let message):
-      "变基同步未完整结束：\(message)\(stashDescription(recovery?.stashCommitSHA))"
+      CoreL10n.format("变基同步未完整结束：%@%@", message, stashDescription(recovery?.stashCommitSHA))
     }
   }
 
   private func stashDescription(_ sha: String?) -> String {
     guard let sha else { return "" }
-    return "；恢复 stash \(sha.prefix(12)) 已保留"
+    return CoreL10n.format("；恢复 stash %@ 已保留", String(sha.prefix(12)))
   }
 }

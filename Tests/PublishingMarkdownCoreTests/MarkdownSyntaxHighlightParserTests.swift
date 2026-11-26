@@ -346,9 +346,10 @@ final class MarkdownSyntaxHighlightParserTests: XCTestCase {
     let localSnapshot = await parser.snapshot(in: updated, range: requestedRange)
     let local = try XCTUnwrap(localSnapshot)
     XCTAssertFalse(local.runs.isEmpty)
-    XCTAssertTrue(local.runs.allSatisfy { run in
-      NSIntersectionRange(run.range, requestedRange) == run.range
-    })
+    XCTAssertTrue(
+      local.runs.allSatisfy { run in
+        NSIntersectionRange(run.range, requestedRange) == run.range
+      })
   }
 
   func testTreeSitterChangedRangeStaysLocalForMillionUTF16DocumentEdit() async throws {
@@ -408,7 +409,8 @@ final class MarkdownSyntaxHighlightParserTests: XCTestCase {
   }
 
   func testTreeSitterCapturePathMatchesFallbackForCoveredMarkdownStyles() async throws {
-    let markdown = "# **Title🙂**\n\n- item with *italic* and `code`\n> [site](https://example.com)\n"
+    let markdown =
+      "# **Title🙂**\n\n- item with *italic* and `code`\n> [site](https://example.com)\n"
     let treeSitterParser = MarkdownSyntaxHighlightParser()
     let fallbackParser = MarkdownSyntaxHighlightParser(disablingTreeSitterForTesting: true)
 
@@ -427,7 +429,8 @@ final class MarkdownSyntaxHighlightParserTests: XCTestCase {
   }
 
   func testMixedCapturedAndUnsupportedMarkdownKeepsFallbackSemantics() async throws {
-    let markdown = "# **ATX**\nSetext\n======\n\n[inline](url) [reference][id]\n\n- item\n> quote\n***both*** ~~strike~~\n"
+    let markdown =
+      "# **ATX**\nSetext\n======\n\n[inline](url) [reference][id]\n\n- item\n> quote\n***both*** ~~strike~~\n"
     let treeSitterResult = await MarkdownSyntaxHighlightParser().snapshot(in: markdown)
     let treeSitter = try XCTUnwrap(treeSitterResult)
     let fallbackResult = await MarkdownSyntaxHighlightParser(

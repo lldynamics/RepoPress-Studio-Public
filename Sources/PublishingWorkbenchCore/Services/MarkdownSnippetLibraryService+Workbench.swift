@@ -1,8 +1,8 @@
 import Foundation
 import PublishingMarkdownCore
 
-public extension MarkdownSnippetLibraryService {
-  static func expandedMarkdown(
+extension MarkdownSnippetLibraryService {
+  public static func expandedMarkdown(
     for snippet: MarkdownSnippet,
     draft: ArticleDraft,
     date: Date = Date()

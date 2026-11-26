@@ -29,23 +29,27 @@ final class KnowledgeDatabaseCompatibilityTests: XCTestCase {
       try querySQLiteInt("PRAGMA user_version;", at: databaseURL),
       KnowledgeDatabase.currentSchemaVersion
     )
-    XCTAssertEqual(try querySQLiteInt(
-      "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_recycle_bin';",
-      at: databaseURL
-    ), 1)
-    XCTAssertEqual(try querySQLiteInt(
-      "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_annotations';",
-      at: databaseURL
-    ), 1)
-    XCTAssertEqual(try querySQLiteInt(
-      "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_backlinks';",
-      at: databaseURL
-    ), 1)
-    XCTAssertEqual(try querySQLiteInt(
-      "SELECT COUNT(*) FROM pragma_table_info('knowledge_revisions') "
-        + "WHERE name = 'captured_text_storage_ref';",
-      at: databaseURL
-    ), 1)
+    XCTAssertEqual(
+      try querySQLiteInt(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_recycle_bin';",
+        at: databaseURL
+      ), 1)
+    XCTAssertEqual(
+      try querySQLiteInt(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_annotations';",
+        at: databaseURL
+      ), 1)
+    XCTAssertEqual(
+      try querySQLiteInt(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_backlinks';",
+        at: databaseURL
+      ), 1)
+    XCTAssertEqual(
+      try querySQLiteInt(
+        "SELECT COUNT(*) FROM pragma_table_info('knowledge_revisions') "
+          + "WHERE name = 'captured_text_storage_ref';",
+        at: databaseURL
+      ), 1)
   }
 
   func testFailedVersion7MigrationRollsBackDDLDataAndUserVersion() throws {
@@ -123,7 +127,8 @@ final class KnowledgeDatabaseCompatibilityTests: XCTestCase {
     }
 
     XCTAssertEqual(try querySQLiteInt("PRAGMA user_version;", at: databaseURL), futureVersion)
-    XCTAssertEqual(try querySQLiteText("SELECT value FROM future_marker;", at: databaseURL), "preserve-me")
+    XCTAssertEqual(
+      try querySQLiteText("SELECT value FROM future_marker;", at: databaseURL), "preserve-me")
     XCTAssertEqual(try querySQLiteText("PRAGMA journal_mode;", at: databaseURL), "delete")
   }
 
@@ -217,7 +222,8 @@ final class KnowledgeDatabaseCompatibilityTests: XCTestCase {
     _ = try await service.commit(try await service.makeImportPreview(sourceURL: sourceURL))
     _ = try await service.createBackup(at: backupURL, applicationVersion: "test")
 
-    let manifestURL = backupURL.appendingPathComponent(KnowledgeLibraryBackupService.manifestFileName)
+    let manifestURL = backupURL.appendingPathComponent(
+      KnowledgeLibraryBackupService.manifestFileName)
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     var manifest = try decoder.decode(
@@ -324,7 +330,8 @@ final class KnowledgeDatabaseCompatibilityTests: XCTestCase {
     defer { sqlite3_close(database) }
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-          let statement else {
+      let statement
+    else {
       throw NSError(domain: "KnowledgeDatabaseCompatibilityTests.sqlite", code: 4)
     }
     defer { sqlite3_finalize(statement) }

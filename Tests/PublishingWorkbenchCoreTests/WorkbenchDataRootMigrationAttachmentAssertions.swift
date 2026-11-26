@@ -47,12 +47,15 @@ extension WorkbenchDataRootMigrationTests {
       sourceLayout: sourceLayout,
       destinationLayout: destinationLayout
     )
-    #expect(try regularFileMap(in: destination.retiredFeatureArchiveDirectoryURL)
-      == regularFileMap(in: source.retiredFeatureArchiveDirectoryURL))
-    #expect(try regularFileMap(in: destination.imageOptimizationDirectoryURL)
-      == regularFileMap(in: source.imageOptimizationDirectoryURL))
-    #expect(try quarantineFileMap(in: destinationLayout.rootURL)
-      == quarantineFileMap(in: sourceLayout.rootURL))
+    #expect(
+      try regularFileMap(in: destination.retiredFeatureArchiveDirectoryURL)
+        == regularFileMap(in: source.retiredFeatureArchiveDirectoryURL))
+    #expect(
+      try regularFileMap(in: destination.imageOptimizationDirectoryURL)
+        == regularFileMap(in: source.imageOptimizationDirectoryURL))
+    #expect(
+      try quarantineFileMap(in: destinationLayout.rootURL)
+        == quarantineFileMap(in: sourceLayout.rootURL))
   }
 
   func verifyOperationLedgerCopy(
@@ -150,12 +153,15 @@ extension WorkbenchDataRootMigrationTests {
     unknownRootPath: String
   ) throws {
     let activeDraft = try requiredDraft(from: snapshot)
-    #expect(try requiredAttachment("managed-active.png", in: activeDraft).sourceFilePath
-      == managedPath)
-    #expect(try requiredAttachment("external-active.png", in: activeDraft).sourceFilePath
-      == externalPath)
-    #expect(try requiredAttachment("unknown-root-active.png", in: activeDraft).sourceFilePath
-      == unknownRootPath)
+    #expect(
+      try requiredAttachment("managed-active.png", in: activeDraft).sourceFilePath
+        == managedPath)
+    #expect(
+      try requiredAttachment("external-active.png", in: activeDraft).sourceFilePath
+        == externalPath)
+    #expect(
+      try requiredAttachment("unknown-root-active.png", in: activeDraft).sourceFilePath
+        == unknownRootPath)
   }
 
   func verifyHistoricalAttachmentPaths(
@@ -168,20 +174,25 @@ extension WorkbenchDataRootMigrationTests {
     guard let versionDraft = snapshot.draftVersions.first?.draft else {
       throw FixtureError.missingDraftVersion
     }
-    #expect(try requiredAttachment("managed-active.png", in: versionDraft).sourceFilePath
-      == managedPath)
-    #expect(try requiredAttachment("optimized-version.jpg", in: versionDraft).sourceFilePath
-      == optimizedPath)
-    #expect(try requiredAttachment("external-active.png", in: versionDraft).sourceFilePath
-      == externalPath)
-    #expect(try requiredAttachment("unknown-root-active.png", in: versionDraft).sourceFilePath
-      == unknownRootPath)
+    #expect(
+      try requiredAttachment("managed-active.png", in: versionDraft).sourceFilePath
+        == managedPath)
+    #expect(
+      try requiredAttachment("optimized-version.jpg", in: versionDraft).sourceFilePath
+        == optimizedPath)
+    #expect(
+      try requiredAttachment("external-active.png", in: versionDraft).sourceFilePath
+        == externalPath)
+    #expect(
+      try requiredAttachment("unknown-root-active.png", in: versionDraft).sourceFilePath
+        == unknownRootPath)
 
     guard let recycledDraft = snapshot.recycledDrafts.first?.draft else {
       throw FixtureError.missingRecycledDraft
     }
-    #expect(try requiredAttachment("optimized-recycled.jpg", in: recycledDraft).sourceFilePath
-      == optimizedPath)
+    #expect(
+      try requiredAttachment("optimized-recycled.jpg", in: recycledDraft).sourceFilePath
+        == optimizedPath)
   }
 
   func verifyRecoveryArchiveSnapshots(
@@ -197,8 +208,9 @@ extension WorkbenchDataRootMigrationTests {
     let sourceFiles = try regularFileMap(in: sourceRootURL)
     let destinationFiles = try regularFileMap(in: destinationRootURL)
     #expect(Set(sourceFiles.keys) == Set(destinationFiles.keys))
-    #expect(destinationFiles["CorruptFixture/workbench.json"]
-      == sourceFiles["CorruptFixture/workbench.json"])
+    #expect(
+      destinationFiles["CorruptFixture/workbench.json"]
+        == sourceFiles["CorruptFixture/workbench.json"])
 
     let snapshotNames = Set(["workbench.json", "workbench.last-known-good.json"])
     var validSnapshotCount = 0
@@ -223,9 +235,11 @@ extension WorkbenchDataRootMigrationTests {
     _ filename: String,
     in draft: ArticleDraft
   ) throws -> DraftAttachment {
-    guard let attachment = draft.attachments.first(where: {
-      $0.originalFilename == filename
-    }) else {
+    guard
+      let attachment = draft.attachments.first(where: {
+        $0.originalFilename == filename
+      })
+    else {
       throw FixtureError.missingAttachment
     }
     return attachment

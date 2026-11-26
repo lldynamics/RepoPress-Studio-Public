@@ -220,19 +220,7 @@ extension KnowledgeLibraryService {
     guard let revision = try database().currentRevision(documentID: documentID) else {
       throw KnowledgeLibraryError.missingDocument
     }
-    let url = rootURL.appendingPathComponent(revision.normalizedStorageReference)
-    let text: String
-    do {
-      text = try BoundedFileReader.utf8String(
-        at: url,
-        maximumByteCount: KnowledgeLibraryFileReadLimits.textDocumentByteCount
-      )
-    } catch {
-      logger.warning(
-        "无法读取文件 \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-      throw KnowledgeLibraryError.unreadableSource(url.path)
-    }
-    return text
+    return try normalizedText(storageReference: revision.normalizedStorageReference)
   }
 
   public func normalizedTextAsync(documentID: UUID) async throws -> String {
@@ -313,10 +301,13 @@ extension KnowledgeLibraryService {
     guard let revision = try database().revision(id: revisionID) else {
       throw KnowledgeLibraryError.missingRevision
     }
-    let url = rootURL.appendingPathComponent(revision.normalizedStorageReference)
-    let text: String
+    return try normalizedText(storageReference: revision.normalizedStorageReference)
+  }
+
+  private func normalizedText(storageReference: String) throws -> String {
+    let url = rootURL.appendingPathComponent(storageReference)
     do {
-      text = try BoundedFileReader.utf8String(
+      return try BoundedFileReader.utf8String(
         at: url,
         maximumByteCount: KnowledgeLibraryFileReadLimits.textDocumentByteCount
       )
@@ -325,7 +316,6 @@ extension KnowledgeLibraryService {
         "无法读取文件 \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
       throw KnowledgeLibraryError.unreadableSource(url.path)
     }
-    return text
   }
 
   /// Captures an explicit @ reference from one authoritative document/revision
@@ -429,6 +419,8 @@ extension KnowledgeLibraryService {
     documentID: UUID,
     revisionID: UUID
   ) throws -> KnowledgeDocument {
+    storageMutationLock.lock()
+    defer { storageMutationLock.unlock() }
     let database = try database()
     var document = try database.restoreRevision(documentID: documentID, revisionID: revisionID)
     if let revision = try database.revision(id: revisionID),
@@ -477,66 +469,6 @@ extension KnowledgeLibraryService {
     return try await performKnowledgeLibraryIO {
       try service.revisionDifference(documentID: documentID, revisionID: revisionID)
     }
-  }
-
-  public func makeSourceRefreshPreview(
-    documentID: UUID
-  ) async throws -> KnowledgeSourceRefreshPreview {
-    guard let document = try document(id: documentID),
-      let currentRevision = try database().currentRevision(documentID: documentID),
-      let sourceURL = document.sourceURL
-    else {
-      throw KnowledgeLibraryError.sourceRefreshUnavailable
-    }
-
-    var importPreview: KnowledgeImportPreview
-    if sourceURL.isFileURL {
-      importPreview = try await makeImportPreview(sourceURL: sourceURL)
-    } else if ["http", "https"].contains(sourceURL.scheme?.lowercased() ?? "") {
-      importPreview = try await makeWebImportPreview(url: sourceURL)
-    } else {
-      throw KnowledgeLibraryError.sourceRefreshUnavailable
-    }
-    guard importPreview.candidates.count == 1 else {
-      throw KnowledgeLibraryError.sourceRefreshUnavailable
-    }
-
-    var candidate = importPreview.candidates[0]
-    candidate.existingDocumentID = documentID
-    candidate.disposition =
-      candidate.normalizedContentHash == currentRevision.normalizedContentHash
-      ? .duplicate
-      : .update
-    candidate.kind = document.kind
-    candidate.title = document.title
-    candidate.authors = document.authors
-    candidate.language = document.language
-    candidate.summary = document.summary
-    candidate.tags = document.tags
-    importPreview.candidates = [candidate]
-    let previousText = try normalizedText(revisionID: currentRevision.id)
-    return KnowledgeSourceRefreshPreview(
-      documentID: documentID,
-      currentRevision: currentRevision,
-      importPreview: importPreview,
-      difference: revisionDifferenceService.difference(
-        previousText: previousText,
-        currentText: candidate.normalizedText
-      )
-    )
-  }
-
-  public func applySourceRefresh(
-    _ preview: KnowledgeSourceRefreshPreview
-  ) async throws -> KnowledgeImportResult {
-    guard
-      preview.importPreview.candidates.allSatisfy({ candidate in
-        candidate.existingDocumentID == preview.documentID
-      })
-    else {
-      throw KnowledgeLibraryError.sourceRefreshUnavailable
-    }
-    return try await commit(preview.importPreview, destination: .preserveExisting)
   }
 
   public func setAllowsRemoteAIUse(_ allowsRemoteAIUse: Bool, documentID: UUID) throws {
@@ -673,61 +605,6 @@ extension KnowledgeLibraryService {
     let service = self
     try await performKnowledgeLibraryIO {
       try service.deleteAnnotation(id: id)
-    }
-  }
-
-  public func backlinks(documentID: UUID) throws -> [KnowledgeBacklink] {
-    try database().backlinks(documentID: documentID)
-  }
-
-  public func backlinksAsync(documentID: UUID) async throws -> [KnowledgeBacklink] {
-    let service = self
-    return try await performKnowledgeLibraryIO {
-      try service.backlinks(documentID: documentID)
-    }
-  }
-
-  public func backlinks(
-    targetKind: KnowledgeBacklinkTargetKind,
-    targetID: String
-  ) throws -> [KnowledgeBacklink] {
-    let normalizedTargetID = targetID.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !normalizedTargetID.isEmpty else { return [] }
-    return try database().backlinks(
-      targetKind: targetKind,
-      targetID: normalizedTargetID
-    )
-  }
-
-  public func backlinksAsync(
-    targetKind: KnowledgeBacklinkTargetKind,
-    targetID: String
-  ) async throws -> [KnowledgeBacklink] {
-    let service = self
-    return try await performKnowledgeLibraryIO {
-      try service.backlinks(targetKind: targetKind, targetID: targetID)
-    }
-  }
-
-  public func recordBacklinks(
-    citations: [KnowledgeCitation],
-    target: KnowledgeBacklinkTarget
-  ) throws {
-    guard !target.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      !target.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else {
-      throw KnowledgeLibraryError.invalidMetadata("反向链接目标缺少标题或标识。")
-    }
-    try database().recordBacklinks(citations: citations, target: target)
-  }
-
-  public func recordBacklinksAsync(
-    citations: [KnowledgeCitation],
-    target: KnowledgeBacklinkTarget
-  ) async throws {
-    let service = self
-    try await performKnowledgeLibraryIO {
-      try service.recordBacklinks(citations: citations, target: target)
     }
   }
 

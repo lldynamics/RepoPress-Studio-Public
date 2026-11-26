@@ -145,6 +145,8 @@ enum MarkdownTextKit2RangeAdapter {
     _ snapshot: MarkdownSyntaxHighlightSnapshot,
     defaultAttributes: [NSAttributedString.Key: Any],
     styleAttributes: [MarkdownSyntaxHighlightStyle: [NSAttributedString.Key: Any]],
+    codeTokenAttributes: [MarkdownCodeTokenKind: [NSAttributedString.Key: Any]] = [:],
+    unclippedCodeBlockRanges: [NSRange]? = nil,
     in textView: NSTextView
   ) -> Int {
     guard let resolver = rangeResolver(for: snapshot.range, in: textView) else {
@@ -160,6 +162,7 @@ enum MarkdownTextKit2RangeAdapter {
     }
 
     var appliedRunCount = 0
+    var hasCodeBlockRun = false
     for run in snapshot.runs {
       let intersection = NSIntersectionRange(run.range, snapshot.range)
       guard intersection.length > 0,
@@ -168,10 +171,36 @@ enum MarkdownTextKit2RangeAdapter {
       else {
         continue
       }
+      if run.style == .codeBlock {
+        hasCodeBlockRun = true
+      }
       for (attribute, value) in attributes {
         resolver.manager.addRenderingAttribute(attribute, value: value, for: runRange)
       }
       appliedRunCount += 1
+    }
+    if hasCodeBlockRun, !codeTokenAttributes.isEmpty {
+      let source = textView.string as NSString
+      let candidateBlocks =
+        unclippedCodeBlockRanges
+        ?? MarkdownCodeRangeScanner.scan(textView.string).blockRanges
+      for blockRange in candidateBlocks {
+        guard NSIntersectionRange(blockRange, snapshot.range).length > 0 else { continue }
+        let tokenRuns = MarkdownCodeSyntaxHighlighter.utf16TokenRuns(
+          in: source,
+          fencedBlockRange: blockRange,
+          clipTo: snapshot.range
+        )
+        for tokenRun in tokenRuns {
+          guard let attrs = codeTokenAttributes[tokenRun.kind],
+            let textRange = resolver.textRange(for: tokenRun.range)
+          else { continue }
+          for (attribute, value) in attrs {
+            resolver.manager.addRenderingAttribute(attribute, value: value, for: textRange)
+          }
+          appliedRunCount += 1
+        }
+      }
     }
     for fontRun in MarkdownTextViewSemanticAttributeApplier.composedFontRuns(
       snapshot,

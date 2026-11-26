@@ -22,7 +22,7 @@ struct WorkbenchDisclosureGroupStyle: DisclosureGroupStyle {
         .padding(.vertical, WorkbenchSpacing.icon)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .accessibilityIdentifier(toggleIdentifier)
       .accessibilityValue(configuration.isExpanded ? Text("已展开") : Text("已收起"))
 

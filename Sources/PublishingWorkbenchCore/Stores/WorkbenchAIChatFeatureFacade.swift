@@ -31,6 +31,14 @@ public final class WorkbenchAIChatFeatureFacade: ObservableObject {
     store.aiTokenAvailability
   }
 
+  public func keyAvailability(forConnectionProfileID id: UUID) -> KeychainTokenAvailability {
+    store.aiStore.chatKeyAvailability(forConnectionProfileID: id)
+  }
+
+  public func keyAvailability(for draft: ArticleDraft) -> KeychainTokenAvailability {
+    store.aiStore.chatKeyAvailability(for: draft)
+  }
+
   public var chatModelGrade: AIChatModelGrade {
     store.aiChatModelGrade
   }
@@ -69,6 +77,7 @@ public final class WorkbenchAIChatFeatureFacade: ObservableObject {
     observedDraftIDSubject = CurrentValueSubject(draftID)
 
     let aiWorkspace = store.aiWorkspaceStore
+    observe(store.aiStore.$aiCredentialAvailabilityRevision)
     observe(aiWorkspace.publisher(for: \.aiTokenAvailability))
     observe(aiWorkspace.publisher(for: \.aiChatDraftID))
     observe(aiWorkspace.publisher(for: \.aiChatConversationTitle))
@@ -92,6 +101,7 @@ public final class WorkbenchAIChatFeatureFacade: ObservableObject {
 
     observe(store.aiStore.$aiChatManualRetryState)
     observe(store.aiStore.$aiGeneralChatManualRetryState)
+    observe(store.aiStore.$generalChatRetryPreview)
     store.aiStore.$aiChatSessionLifecycleRevision
       .removeDuplicates()
       .sink { [weak self] revision in

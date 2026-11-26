@@ -57,6 +57,7 @@ extension WorkbenchStore {
     else {
       return
     }
+    var bindingChanged = false
     if let article, let blobOID = article.repositoryBlobOID,
       let digest = article.sourceDocumentDigest,
       result.committedPaths.contains(article.markdownPath),
@@ -67,16 +68,22 @@ extension WorkbenchStore {
             || $0.repositoryBinding?.identity == DraftRepositoryIdentity(profile: profile))
       })
     {
+      let previous = publishingStore.drafts[index]
       publishingStore.drafts[index].confirmRepositoryBinding(
         profile: profile, repositoryPath: article.markdownPath,
         remoteRevision: blobOID, renderedContentDigest: digest)
+      bindingChanged = publishingStore.drafts[index] != previous
     }
     guard
       !releaseRecords.contains(where: {
         $0.siteProfileID == profile.id && $0.commitSHA == result.commitSHA
-          && $0.kind == .remoteDirectCommit
+          && $0.kind == .remoteDirectCommit && $0.draftID == record.draftID
+          && $0.sourceDocumentDigest == record.sourceDocumentDigest
       })
-    else { return }
+    else {
+      if bindingChanged { save() }
+      return
+    }
     publishingStore.prependReleaseRecord(record)
     save()
     resumeArticlePublishTracking()

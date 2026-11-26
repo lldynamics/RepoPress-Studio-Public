@@ -77,6 +77,29 @@ struct MacMarkdownLocalPreviewPopover: View {
             .lineLimit(2)
         }
 
+        if plan.siteKind == .jinfang {
+          Picker(
+            "预览范围",
+            selection: Binding(
+              get: { state.plan?.includesDrafts ?? false },
+              set: { includesDrafts in
+                coordinator.cancelPendingOpen()
+                pendingAuthorizationRequest = nil
+                if let disposition = state.setJinfangPreviewIncludesDrafts(includesDrafts) {
+                  pendingAuthorizationRequest = LocalSitePreviewTrustConfirmationPolicy.request(
+                    from: disposition, entryPoint: .markdownPopover
+                  )
+                }
+              }
+            )
+          ) {
+            Text("公开内容").tag(false)
+            Text("包含草稿").tag(true)
+          }
+          .pickerStyle(.segmented)
+          .accessibilityIdentifier("markdown-local-preview-visibility")
+        }
+
         HStack(spacing: 8) {
           startStopButton
 
@@ -162,12 +185,12 @@ struct MacMarkdownLocalPreviewPopover: View {
 
   private var statusTitle: String {
     if state.runtimeStatus.isReachable {
-      return "可访问"
+      return String(localized: "可访问")
     }
     if state.runtimeStatus.isRunning {
-      return "启动中"
+      return String(localized: "启动中")
     }
-    return "未启动"
+    return String(localized: "未启动")
   }
 
   private var statusIcon: String {
@@ -187,7 +210,7 @@ struct MacMarkdownLocalPreviewPopover: View {
     if state.runtimeStatus.isRunning {
       return WorkbenchTheme.progress
     }
-    return .secondary
+    return WorkbenchTheme.secondaryText
   }
 
   private var previewURL: URL? {

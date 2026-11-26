@@ -1,10 +1,10 @@
-public extension GitRepositoryOutputParser {
+extension GitRepositoryOutputParser {
   /// Parses `git status --porcelain=v1 --branch -z` output.
   ///
   /// Porcelain v1's NUL-delimited rename/copy record stores the destination
   /// in the status record and the source in the following field. Preserve
   /// those fields separately; the legacy display path is derived by the model.
-  func parsePorcelainV1Status(_ output: String) -> GitWorkingTreeParseResult {
+  public func parsePorcelainV1Status(_ output: String) -> GitWorkingTreeParseResult {
     let fields = output.split(separator: "\0", omittingEmptySubsequences: false)
     var branchStatus: RepositoryBranchStatus?
     var changedFiles: [RepositoryChangedFile] = []
@@ -66,7 +66,7 @@ public extension GitRepositoryOutputParser {
 
   /// Parses `git diff --name-status` output, accepting both its regular text
   /// form and its NUL-delimited `-z` form.
-  func parseNameStatus(_ output: String) -> [RepositoryChangedFile] {
+  public func parseNameStatus(_ output: String) -> [RepositoryChangedFile] {
     if output.contains("\0") {
       return parseNULNameStatus(output)
     }
@@ -79,7 +79,7 @@ public extension GitRepositoryOutputParser {
   /// Classifies a Git status while preserving the historical priority order.
   /// `??` is checked first, followed by added, modified, deleted, and renamed.
   /// Copy statuses intentionally remain `.other`.
-  func changeKind(for status: String) -> RepositoryChangeKind {
+  public func changeKind(for status: String) -> RepositoryChangeKind {
     if status == "??" { return .untracked }
     if status.contains("A") { return .added }
     if status.contains("M") { return .modified }
@@ -89,13 +89,13 @@ public extension GitRepositoryOutputParser {
   }
 }
 
-private extension GitRepositoryOutputParser {
-  struct PorcelainStatusRecord {
+extension GitRepositoryOutputParser {
+  fileprivate struct PorcelainStatusRecord {
     let status: String
     let path: String
   }
 
-  func parsePorcelainStatusRecord(_ field: String) -> PorcelainStatusRecord? {
+  fileprivate func parsePorcelainStatusRecord(_ field: String) -> PorcelainStatusRecord? {
     guard field.count >= 3 else {
       return nil
     }
@@ -114,7 +114,7 @@ private extension GitRepositoryOutputParser {
     return PorcelainStatusRecord(status: status, path: path)
   }
 
-  func parseNULNameStatus(_ output: String) -> [RepositoryChangedFile] {
+  fileprivate func parseNULNameStatus(_ output: String) -> [RepositoryChangedFile] {
     let fields = output.split(separator: "\0", omittingEmptySubsequences: false)
     var files: [RepositoryChangedFile] = []
     var index = 0
@@ -177,7 +177,7 @@ private extension GitRepositoryOutputParser {
     return files
   }
 
-  func parseTextNameStatusRecord(_ line: String) -> RepositoryChangedFile? {
+  fileprivate func parseTextNameStatusRecord(_ line: String) -> RepositoryChangedFile? {
     let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
       .map(String.init)
     guard let status = parts.first, !status.isEmpty, parts.count >= 2 else {
@@ -208,7 +208,7 @@ private extension GitRepositoryOutputParser {
     )
   }
 
-  func isRenameOrCopyStatus(_ status: String) -> Bool {
+  fileprivate func isRenameOrCopyStatus(_ status: String) -> Bool {
     status.contains("R") || status.contains("C")
   }
 }

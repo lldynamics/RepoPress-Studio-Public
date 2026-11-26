@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingKnowledgeCore
 import SwiftUI
 
 enum KnowledgeSourceHistorySnapshot {
@@ -131,7 +131,7 @@ struct KnowledgeSourceHistoryView: View {
           .foregroundStyle(
             revision.parserVersion < KnowledgeLibraryService.parserVersion
               ? WorkbenchTheme.warning
-              : Color.secondary
+              : WorkbenchTheme.secondaryText
           )
           Spacer()
           Button(
@@ -255,7 +255,8 @@ struct KnowledgeSourceHistoryView: View {
                 ? "checkmark.circle.fill" : "clock"
             )
             .foregroundStyle(
-              revision.id == document?.currentRevisionID ? workbenchAccentColor : Color.secondary
+              revision.id == document?.currentRevisionID
+                ? workbenchAccentColor : WorkbenchTheme.secondaryText
             )
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {

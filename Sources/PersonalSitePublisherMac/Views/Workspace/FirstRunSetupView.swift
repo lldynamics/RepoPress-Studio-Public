@@ -210,7 +210,7 @@ private struct FirstRunSetupPathCard: View {
       HStack(alignment: .top, spacing: 8) {
         Image(systemName: path.systemImage)
           .font(.workbenchTitle3)
-          .foregroundStyle(isSelected ? workbenchAccentColor : Color.secondary)
+          .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
 
         Spacer(minLength: 0)
 
@@ -237,9 +237,7 @@ private struct FirstRunSetupPathCard: View {
     .background {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
         .fill(
-          isSelected
-            ? workbenchAccentColor.opacity(0.10)
-            : Color.secondary.opacity(0.08)
+          isSelected ? workbenchAccentColor.opacity(0.10) : WorkbenchTheme.neutral.opacity(0.08)
         )
     }
     .overlay {
@@ -247,7 +245,7 @@ private struct FirstRunSetupPathCard: View {
         .stroke(
           isSelected
             ? workbenchAccentColor.opacity(0.60)
-            : Color.secondary.opacity(0.18),
+            : WorkbenchTheme.neutral.opacity(0.18),
           lineWidth: isSelected ? 1.5 : 1
         )
     }
@@ -346,8 +344,8 @@ struct FirstRunSetupView: View {
           .font(.workbenchTitle3.weight(.semibold))
           Text(
             !isRepositorySetupActive
-              ? String(localized: "先选择你现在要做的事，站点配置可以稍后补充。")
-              : String(localized: "只配置当前路径需要的信息，之后可以随时在设置中修改。")
+              ? String(localized: "选择初始使用方式，后续可随时调整。")
+              : String(localized: "配置基本信息，后续可随时在设置中修改。")
           )
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
@@ -366,13 +364,14 @@ struct FirstRunSetupView: View {
             }
             .font(.workbenchMetadata.weight(candidate == step ? .semibold : .regular))
             .foregroundStyle(
-              candidate.rawValue <= step.rawValue ? WorkbenchTheme.progress : Color.secondary)
+              candidate.rawValue <= step.rawValue
+                ? WorkbenchTheme.progress : WorkbenchTheme.secondaryText)
 
             if candidate != Step.allCases.last {
               Rectangle()
                 .fill(
                   candidate.rawValue < step.rawValue
-                    ? WorkbenchTheme.progress : Color.secondary.opacity(0.25)
+                    ? WorkbenchTheme.progress : WorkbenchTheme.neutral.opacity(0.25)
                 )
                 .frame(height: 1)
             }
@@ -412,7 +411,7 @@ struct FirstRunSetupView: View {
           } label: {
             FirstRunSetupPathCard(path: path, isSelected: selectedPath == path)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
           .disabled(requiresSamePathRetry)
           .accessibilityLabel(path.accessibilityTitle)
           .accessibilityValue(
@@ -639,7 +638,7 @@ struct FirstRunSetupView: View {
           repositoryDetectionID = nil
           skip()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .keyboardShortcut(.cancelAction)
         .foregroundStyle(.workbenchSecondary)
         .disabled(requiresSamePathRetry)

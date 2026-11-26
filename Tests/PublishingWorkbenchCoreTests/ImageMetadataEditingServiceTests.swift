@@ -222,7 +222,10 @@ final class RepositoryImageUsageEditingTests: XCTestCase {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("repository-image-usage-\(UUID().uuidString).json")
     addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url), safeMode: true)
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
   }
 
   private func makeDraft(body: String) -> ArticleDraft {

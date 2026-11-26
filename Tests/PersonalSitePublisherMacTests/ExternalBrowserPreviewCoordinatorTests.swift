@@ -1,4 +1,5 @@
 import Foundation
+import PublishingDomainContracts
 import PublishingPreviewCore
 import XCTest
 
@@ -63,7 +64,8 @@ final class ExternalBrowserPreviewCoordinatorTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("workbench.json")
       ),
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     defer { store.stopLocalSitePreviewImmediately() }
     store.updateActiveProfile { profile in
@@ -137,7 +139,8 @@ final class ExternalBrowserPreviewCoordinatorTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json")),
-      localSitePreviewProcessService: processService
+      localSitePreviewProcessService: processService, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     defer { store.stopLocalSitePreviewImmediately() }
     store.updateActiveProfile { profile in
@@ -194,9 +197,65 @@ final class ExternalBrowserPreviewCoordinatorTests: XCTestCase {
     XCTAssertFalse(openedURLs[0].path.contains("draft-a"))
   }
 
+  func testSitePagePreviewUsesItsEncodedRouteWithoutSelectingAnArticle() async throws {
+    let root = try temporaryDirectoryURL(prefix: "SitePageRoute")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let content = root.appendingPathComponent("content", isDirectory: true)
+    try FileManager.default.createDirectory(at: content, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: root.appendingPathComponent(".git", isDirectory: true), withIntermediateDirectories: true)
+    for directory in ["engine", "scripts"] {
+      try FileManager.default.createDirectory(
+        at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
+    }
+    for file in ["package.json", "engine/dev.mjs", "build.sh"] {
+      try "fixture".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+    }
+    try "Sample".write(
+      to: content.appendingPathComponent("中文 #.md"), atomically: true, encoding: .utf8)
+    let page = try XCTUnwrap(JinfangSitePageService().discover(in: root).first)
+    let process = LocalSitePreviewProcessService(
+      trustStore: LocalSitePreviewTrustStore(fileURL: root.appendingPathComponent("trust.json")),
+      isPortAvailable: { _ in true })
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      localSitePreviewProcessService: process, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    defer { store.stopLocalSitePreviewImmediately() }
+    store.updateActiveProfile {
+      $0.siteKind = .jinfang
+      $0.localRepositoryRootPath = root.path
+    }
+    store.setDrafts([])
+    let plan = try makeControlledPreviewPlan(
+      profileID: store.activeProfileID, rootPath: root.path, siteKind: .jinfang)
+    try authorizeAndStart(plan: plan, store: store, processService: process)
+    let gate = ExternalBrowserPreviewProbeGate()
+    var opened: [URL] = []
+    let coordinator = ExternalBrowserPreviewCoordinator(
+      store: store,
+      readinessService: LocalSitePreviewPageReadinessService { try await gate.probe($0) },
+      urlOpener: { url, _, _ in
+        opened.append(url)
+        return true
+      })
+    coordinator.openSitePage(page, profileID: UUID(), root: root)
+    XCTAssertNotNil(coordinator.errorMessage)
+    XCTAssertTrue(opened.isEmpty)
+    coordinator.openSitePage(page, profileID: store.activeProfileID, root: root)
+    try await gate.waitUntilStarted()
+    await gate.release()
+    await waitUntilIdle(coordinator)
+    let url = try XCTUnwrap(opened.first)
+    XCTAssertEqual(opened.count, 1)
+    XCTAssertEqual(
+      URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath, page.route)
+    XCTAssertNil(url.fragment)
+  }
+
   private func makeControlledPreviewPlan(
     profileID: UUID,
-    rootPath: String
+    rootPath: String, siteKind: SiteKind = .zola
   ) throws -> LocalSitePreviewPlan {
     let arguments = ["30"]
     let executablePath = "/bin/sleep"
@@ -204,13 +263,13 @@ final class ExternalBrowserPreviewCoordinatorTests: XCTestCase {
     let identity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
       profileID: profileID,
       rootPath: rootPath,
-      siteKind: .zola,
+      siteKind: siteKind,
       executablePath: executablePath,
       arguments: arguments,
       command: command
     )
     return LocalSitePreviewPlan(
-      siteKind: .zola,
+      siteKind: siteKind,
       rootPath: identity.canonicalRootPath,
       executablePath: executablePath,
       arguments: arguments,

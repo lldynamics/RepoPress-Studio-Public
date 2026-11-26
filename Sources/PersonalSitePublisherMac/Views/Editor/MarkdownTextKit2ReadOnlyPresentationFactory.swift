@@ -91,10 +91,12 @@ enum MarkdownTextKit2ReadOnlyPresentationFactory {
     let bodyLength = (bodyMarkdown as NSString).length
     let fullLength = (fullSource as NSString).length
     for item in plan.items {
-      guard Self.isSafeBodyRange(
-        item.range,
-        bodyLength: bodyLength
-      ) else {
+      guard
+        Self.isSafeBodyRange(
+          item.range,
+          bodyLength: bodyLength
+        )
+      else {
         continue
       }
 
@@ -107,6 +109,8 @@ enum MarkdownTextKit2ReadOnlyPresentationFactory {
       }
 
       switch item.kind {
+      case .liveBlock:
+        continue
       case .image(let reference, let altText):
         guard
           let draftAttachment = Self.matchingAttachment(

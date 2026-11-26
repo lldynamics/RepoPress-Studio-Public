@@ -60,6 +60,11 @@ public final class WorkbenchAIStore: ObservableObject {
   let seoAuditService: SEOAuditService
   let seoSocialPreviewService: SEOSocialPreviewService
   let aiChatOperationCoordinator = AIChatOperationCoordinator()
+  #if DEBUG
+    var aiPublishingRequestArtifactsBuildCount = 0
+  #endif
+
+  var aiModelBudgetSnapshots: [UUID: WorkbenchAIModelBudgetEntry] = [:]
   var activeStreamingAuthorization: ActiveStreamingAuthorization?
   @Published public internal(set) var aiWritingStylePreview: AIWritingStyleProfilePreview? = nil
   @Published public internal(set) var isAIWritingStyleExtractionRunning = false
@@ -74,9 +79,13 @@ public final class WorkbenchAIStore: ObservableObject {
   /// Changes only at a durable/structural conversation write. Inspector
   /// projections use this to keep static context out of token publications.
   @Published public internal(set) var aiChatSessionLifecycleRevision: UInt64 = 0
+  @Published var aiCredentialAvailabilityRevision: UInt64 = 0
+  var chatCredentialAvailabilityCache:
+    [AIChatCredentialAvailabilityKey: AIChatCredentialAvailability] = [:]
   @Published public internal(set) var aiChatManualRetryState: AIChatManualRetryState? = nil
   @Published public internal(set) var aiGeneralChatManualRetryState:
     AIGeneralChatManualRetryState? = nil
+  @Published var generalChatRetryPreview: AIGeneralChatRetryPreview?
 
   /// Draft-scoped transient suggestions are kept in the workbench store so
   /// an in-flight request for one article cannot replace the suggestion panel
@@ -91,6 +100,8 @@ public final class WorkbenchAIStore: ObservableObject {
   var aiRequestPresentationGeneration: UInt64?
   var aiRequests: [AIGenerationLane: AINonStreamingRequestRecord] = [:]
   var aiPublishingActionRequest: (lane: AIGenerationLane, generation: UInt64)?
+  var cachedRSSContextCandidates:
+    (stamp: RSSReaderFileStamp, fileURL: URL, items: [RSSExplicitArticleCandidate])?
 
   init(
     context: WorkbenchAIContext,
@@ -108,18 +119,7 @@ public final class WorkbenchAIStore: ObservableObject {
     self.aiCredentialStore = aiCredentialStore
     self.aiConnectionTestService = aiConnectionTestService
     self.aiDataSharingConsentStore = aiDataSharingConsentStore
-    // Bind the app-server request gate to this exact store instance. This is
-    // intentionally done at the Workbench boundary so the client used by all
-    // publishing/general AI flows cannot silently fall back to a second
-    // default consent store.
-    self.aiPublishingAssistantService = AIPublishingAssistantService(
-      client: aiPublishingAssistantService.client.withCodexAppServerRequestAuthorizer(
-        CodexAppServerRequestAuthorizer(
-          consentStore: aiDataSharingConsentStore,
-          accountStatusProvider: CodexAppServerClient.shared
-        )
-      )
-    )
+    self.aiPublishingAssistantService = aiPublishingAssistantService
     self.imageWorkbenchService = imageWorkbenchService
     self.seoAuditService = seoAuditService
     self.seoSocialPreviewService = seoSocialPreviewService
@@ -134,7 +134,8 @@ public final class WorkbenchAIStore: ObservableObject {
       aiDraftSuggestionEntries[draftID] = AIDraftSuggestionEntry(
         suggestion: suggestion,
         baseline: baseline,
-        profile: context.profile(for: baseline.draft)
+        profile: context.profile(for: baseline.draft),
+        reviewID: UUID()
       )
     }
   }
@@ -250,6 +251,13 @@ public final class WorkbenchAIStore: ObservableObject {
           workspace.activeAIConversationIDsByScope,
           conversations: limitedConversations
         )
+      if let retryState = aiGeneralChatManualRetryState,
+        !limitedConversations.contains(where: {
+          $0.id == retryState.conversationID && $0.scope == .general && !$0.isArchived
+        })
+      {
+        aiGeneralChatManualRetryState = nil
+      }
     }
   }
 
@@ -370,13 +378,4 @@ public final class WorkbenchAIStore: ObservableObject {
     aiDataSharingConsentStore.presentation(for: config)
   }
 
-  public func aiDataSharingConsentPresentation(
-    for config: AIProviderConfig,
-    codexAccountStatus: CodexAppServerAccountStatus?
-  ) -> AIDataSharingConsentPresentation {
-    aiDataSharingConsentStore.presentation(
-      for: config,
-      codexAccountStatus: codexAccountStatus
-    )
-  }
 }

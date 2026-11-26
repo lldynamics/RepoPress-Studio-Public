@@ -230,6 +230,7 @@ extension PublishingStore {
 
       remoteDraft.id = existing.id
       remoteDraft.createdAt = existing.createdAt
+      remoteDraft.writingActivity = existing.writingActivity
       remoteDraft.translationLink = existing.translationLink
       recordAutomaticVersionIfNeeded(for: existing)
       // Remote imports replace front matter and body together. Advance the

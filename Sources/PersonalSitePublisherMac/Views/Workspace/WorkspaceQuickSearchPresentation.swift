@@ -118,6 +118,12 @@ enum WorkspaceUnifiedSearchPresentation {
 }
 
 enum WorkspaceQuickSearchPresentation {
+  static func fullTextSearchRequest(query: String) -> DraftFullTextSearchRequest? {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return nil }
+    return DraftFullTextSearchRequest(query: query, scope: .currentSite)
+  }
+
   static let recentResultLimit = 3
   static let searchResultLimit = 40
 

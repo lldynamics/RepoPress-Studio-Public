@@ -125,14 +125,11 @@ extension WorkbenchPersistence {
     checkpoint: (WorkbenchRecordCommitCheckpoint) throws -> Void = { _ in }
   ) throws -> WorkbenchPersistenceSaveResult {
     try withRecordFileLock {
-      let current = try currentStorageVersion()
-      let expected = baseline.version(for: fileURL.path)
-      guard expected != nil || current == "missing" else {
-        throw WorkbenchRecordStorageError.invalidData("请先载入已有工作台，再保存更改。原始数据未被覆盖。")
-      }
-      if let expected, expected != current {
-        throw WorkbenchRecordStorageError.invalidData("工作台已被另一个写入者更新。已停止保存，请重新载入后合并更改。")
-      }
+      _ = try validatePersistenceBaseline(
+        missingMessage: CoreL10n.text("主工作台数据文件已缺失。已停止保存，原始数据未被覆盖。"),
+        changedMessage: CoreL10n.text("工作台存储状态已发生变化。已停止保存，请重新载入后合并更改。"),
+        requiresBaseline: true
+      )
       let result = try commitRecordsUnlocked(
         payload, retiredArchives: retiredArchives, checkpoint: checkpoint)
       baseline.observe(try currentStorageVersion(), for: fileURL.path)
@@ -152,28 +149,23 @@ extension WorkbenchPersistence {
     let existingData = try? BoundedFileReader.data(
       at: fileURL, maximumByteCount: WorkbenchFileReadLimits.maximumRecoverySnapshotByteCount)
     let existingManifest = existingData.flatMap { try? recordManifest(from: $0) }
-    let previous: WorkbenchSnapshot?
+    let reusable = try existingManifest.flatMap {
+      try probeReusablePrimary(manifest: $0, payload: payload)
+    }
+    if let reusable {
+      return try commitReusableRecordsUnlocked(
+        payload, reusable: reusable, checkpoint: checkpoint)
+    }
+
+    let previousResult: WorkbenchSnapshotLoadResult?
     do {
-      previous = try loadWithRecoveryUnlocked().snapshot
+      previousResult = try loadWithRecoveryUnlocked()
     } catch WorkbenchRecordStorageError.unsupportedVersion(let message) {
       throw WorkbenchRecordStorageError.unsupportedVersion(message)
-    } catch { previous = nil }
-    // A damaged store is preserved as evidence. Recovery writes a fresh
-    // generation instead of overwriting the sole valid recovery database.
-    let reusableManifest: WorkbenchRecordManifest?
-    if let existingManifest, !existingManifest.recovery,
-      (try? loadRecordSnapshot(existingManifest)) != nil
-    {
-      reusableManifest =
-        existingManifest.directoryName == recordStoreDirectoryURL.lastPathComponent
-        ? existingManifest : nil
-    } else {
-      reusableManifest = nil
-    }
-    let manifest =
-      reusableManifest
-      ?? WorkbenchRecordManifest(
-        storeID: UUID(), directoryName: recordStoreDirectoryURL.lastPathComponent)
+    } catch { previousResult = nil }
+    let previous = previousResult?.snapshot
+    let manifest = WorkbenchRecordManifest(
+      storeID: UUID(), directoryName: recordStoreDirectoryURL.lastPathComponent)
     let directory = try checkedRecordDirectory(for: manifest.storeID, create: true)
     try writeDocumentObjects(
       payload.documents, under: directory.appendingPathComponent("Documents"))
@@ -183,99 +175,71 @@ extension WorkbenchPersistence {
     try rejectStorageSymlink(databaseURL)
     let database = try WorkbenchRecordDatabase(url: databaseURL, create: true)
     var backupWarning: String?
+    var retainedRecoveryDigests: Set<String> = []
     do {
-      if reusableManifest != nil {
-        // Copy exactly the objects referenced by the raw database rows. A
-        // decoded snapshot may normalize retention, and must not be paired
-        // with a backup of the unnormalized database.
-        let digests = try WorkbenchRecordPayload.documentDigests(in: database.records())
-        var objects: [String: Data] = [:]
-        for digest in digests {
-          let url = directory.appendingPathComponent("Documents").appendingPathComponent(
-            digest + ".md")
-          try rejectStorageSymlink(url)
-          objects[digest] = try BoundedFileReader.data(
-            at: url, maximumByteCount: WorkbenchFileReadLimits.maximumRecoverySnapshotByteCount)
-        }
-        try writeDocumentObjects(
-          objects, under: directory.appendingPathComponent("RecoveryDocuments"))
-        try installDatabaseBackup(database, in: directory)
-      } else if let previous {
+      if let previous {
         let backupPayload = try WorkbenchRecordPayload(snapshot: previous)
         try writeDocumentObjects(
           backupPayload.documents, under: directory.appendingPathComponent("RecoveryDocuments"))
         let recoveryDB = try WorkbenchRecordDatabase(
           url: directory.appendingPathComponent("recovery.sqlite"), create: true)
         try recoveryDB.replace(with: backupPayload.records)
+        retainedRecoveryDigests = Set(backupPayload.documents.keys)
       }
     } catch {
-      // Saving current work remains possible, but the recovery guarantee is
-      // reported accurately. Never replace a valid backup with corrupt bytes.
       backupWarning = error.localizedDescription
     }
 
     try checkpoint(.beforeDatabaseCommit)
     try database.replace(with: payload.records)
     try checkpoint(.databaseCommitted)
-    // Validate records and every referenced Markdown object before publishing
-    // a new manifest. Existing commits are protected by the SQLite transaction.
     _ = try loadRecordSnapshot(manifest)
 
     if previous == nil && backupWarning == nil {
       do {
         try writeDocumentObjects(
           payload.documents, under: directory.appendingPathComponent("RecoveryDocuments"))
-        try installDatabaseBackup(database, in: directory)
+        try installDatabaseBackup(
+          database, expectedRevision: try database.revision,
+          expectedRecordCount: payload.records.count, in: directory)
+        retainedRecoveryDigests = Set(payload.documents.keys)
       } catch { backupWarning = error.localizedDescription }
     }
     try checkpoint(.beforeManifestInstall)
-    if reusableManifest == nil {
-      try preserveLegacyPersistenceFiles(in: directory)
-      // Persist every directory entry before a marker can make this new
-      // generation authoritative, including the legacy-recovery DB branch.
-      try syncStorageFile(databaseURL)
-      if backupWarning == nil {
-        try syncStorageFile(directory.appendingPathComponent("recovery.sqlite"))
-      }
-      try syncStorageFile(directory)
-      try syncStorageFile(recordStoreDirectoryURL)
-      try syncStorageFile(fileURL.deletingLastPathComponent())
-      if backupWarning == nil {
-        do {
-          try writeStorageData(
-            JSONEncoder().encode(
-              WorkbenchRecordManifest(
-                storeID: manifest.storeID, directoryName: manifest.directoryName, recovery: true)),
-            to: lastKnownGoodURL)
-        } catch { backupWarning = error.localizedDescription }
-      }
-      try writeStorageData(JSONEncoder().encode(manifest), to: fileURL)
-    } else if backupWarning == nil {
-      // Also repairs a missing/damaged recovery manifest after a successful
-      // checkpoint without treating the marker itself as user data.
+    try preserveLegacyPersistenceFiles(in: directory)
+    try syncStorageFile(databaseURL)
+    if backupWarning == nil {
+      try syncStorageFile(directory.appendingPathComponent("recovery.sqlite"))
+    }
+    try syncStorageFile(directory)
+    try syncStorageFile(recordStoreDirectoryURL)
+    try syncStorageFile(fileURL.deletingLastPathComponent())
+    if backupWarning == nil {
       do {
-        try writeStorageData(
-          JSONEncoder().encode(
-            WorkbenchRecordManifest(
-              storeID: manifest.storeID, directoryName: manifest.directoryName, recovery: true)),
-          to: lastKnownGoodURL)
+        try writeRecoveryManifestIfNeeded(for: manifest)
       } catch { backupWarning = error.localizedDescription }
     }
-    if backupWarning == nil { pruneUnreferencedDocumentObjects(in: directory) }
+    try writeStorageData(JSONEncoder().encode(manifest), to: fileURL)
+    if backupWarning == nil {
+      pruneUnreferencedDocumentObjects(
+        in: directory, retainedPrimary: Set(payload.documents.keys),
+        retainedRecovery: retainedRecoveryDigests)
+    }
     return backupWarning.map { .savedWithoutBackup($0) } ?? .saved
   }
 
   /// Runs only while holding the writer lock, after both durable database
   /// slots and their manifests are installed. Only app-owned digest filenames
   /// are eligible; migration and forensic archives retain their own lifecycle.
-  private func pruneUnreferencedDocumentObjects(in directory: URL) {
-    for (databaseName, folder) in [
-      ("records.sqlite", "Documents"), ("recovery.sqlite", "RecoveryDocuments"),
+  func pruneUnreferencedDocumentObjects(
+    in directory: URL,
+    retainedPrimary: Set<String>,
+    retainedRecovery: Set<String>
+  ) {
+    for (folder, retained) in [
+      ("Documents", retainedPrimary), ("RecoveryDocuments", retainedRecovery),
     ] {
       do {
-        let database = try WorkbenchRecordDatabase(
-          url: directory.appendingPathComponent(databaseName), readOnly: true)
-        let retained = try WorkbenchRecordPayload.documentDigests(in: database.records())
         let documents = directory.appendingPathComponent(folder)
         try rejectStorageSymlink(documents)
         for url in try FileManager.default.contentsOfDirectory(
@@ -290,14 +254,12 @@ extension WorkbenchPersistence {
           try FileManager.default.removeItem(at: url)
         }
       } catch {
-        // A failed cleanup leaves extra recoverable objects, never missing
-        // content. The next successful checkpoint retries this bounded pass.
         continue
       }
     }
   }
 
-  private func checkedRecordDirectory(for id: UUID, create: Bool = false) throws -> URL {
+  func checkedRecordDirectory(for id: UUID, create: Bool = false) throws -> URL {
     let root = recordStoreDirectoryURL
     try rejectStorageSymlink(root)
     let directory = root.appendingPathComponent(id.uuidString, isDirectory: true)
@@ -308,47 +270,71 @@ extension WorkbenchPersistence {
     return directory
   }
 
-  private func writeDocumentObjects(_ objects: [String: Data], under directory: URL) throws {
+  func writeDocumentObjects(_ objects: [String: Data], under directory: URL) throws {
     try rejectStorageSymlink(directory)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     for (digest, data) in objects {
-      guard WorkbenchRecordPayload.isValidDigest(digest),
-        WorkbenchRecordPayload.digest(data) == digest
-      else {
-        throw WorkbenchRecordStorageError.invalidData("文章正文摘要无效。")
-      }
-      let url = directory.appendingPathComponent(digest + ".md")
-      try rejectStorageSymlink(url)
-      if FileManager.default.fileExists(atPath: url.path) {
-        // Empty Markdown is valid. The bounded reader requires a positive
-        // ceiling; exact byte equality still rejects a nonempty replacement.
-        guard try BoundedFileReader.data(at: url, maximumByteCount: max(1, data.count)) == data
-        else {
-          throw WorkbenchRecordStorageError.invalidData("已保存的文章正文损坏，原文件已保留。")
-        }
-      } else {
-        try writeStorageData(data, to: url)
-      }
+      try writeDocumentObject(digest: digest, data: data, under: directory)
     }
   }
 
-  private func installDatabaseBackup(_ database: WorkbenchRecordDatabase, in directory: URL) throws
-  {
+  /// The caller prepares and checks the directory before invoking this helper.
+  /// Content and destination checks remain mandatory for every object.
+  func writeDocumentObject(
+    digest: String,
+    data: Data,
+    under directory: URL,
+    overwriteCorrupt: Bool = false
+  ) throws {
+    guard WorkbenchRecordPayload.isValidDigest(digest),
+      WorkbenchRecordPayload.digest(data) == digest
+    else {
+      throw WorkbenchRecordStorageError.invalidData("文章正文摘要无效。")
+    }
+    let url = directory.appendingPathComponent(digest + ".md")
+    try rejectStorageSymlink(url)
+    if !overwriteCorrupt, FileManager.default.fileExists(atPath: url.path) {
+      // Empty Markdown is valid. The bounded reader requires a positive
+      // ceiling; exact byte equality still rejects a nonempty replacement.
+      guard try BoundedFileReader.data(at: url, maximumByteCount: max(1, data.count)) == data
+      else {
+        throw WorkbenchRecordStorageError.invalidData("已保存的文章正文损坏，原文件已保留。")
+      }
+    } else {
+      try writeStorageData(data, to: url)
+    }
+  }
+
+  func installDatabaseBackup(
+    _ database: WorkbenchRecordDatabase,
+    expectedRevision: Int,
+    expectedRecordCount: Int,
+    in directory: URL
+  ) throws {
     let temporary = directory.appendingPathComponent(".recovery-\(UUID().uuidString).sqlite")
-    defer { try? FileManager.default.removeItem(at: temporary) }
+    var needsTemporaryCleanup = true
+    defer {
+      if needsTemporaryCleanup { try? FileManager.default.removeItem(at: temporary) }
+    }
     try database.backup(to: temporary)
     let verificationDatabase = try WorkbenchRecordDatabase(url: temporary, readOnly: true)
-    _ = try WorkbenchRecordPayload.snapshot(records: verificationDatabase.records()) { digest in
-      let url = directory.appendingPathComponent("RecoveryDocuments").appendingPathComponent(
-        digest + ".md")
-      try rejectStorageSymlink(url)
-      return try BoundedFileReader.data(
-        at: url, maximumByteCount: WorkbenchFileReadLimits.maximumRecoverySnapshotByteCount)
+    guard try verificationDatabase.revision == expectedRevision,
+      try verificationDatabase.recordCount() == expectedRecordCount
+    else {
+      throw WorkbenchRecordStorageError.invalidData("文档恢复数据库校验失败。")
     }
     try syncStorageFile(temporary)
     let destination = directory.appendingPathComponent("recovery.sqlite")
     try rejectStorageSymlink(destination)
+    let sidecars = ["-journal", "-wal", "-shm"].map {
+      directory.appendingPathComponent("recovery.sqlite\($0)")
+    }
+    for sidecar in sidecars { try rejectStorageSymlink(sidecar) }
     guard Darwin.rename(temporary.path, destination.path) == 0 else { throw storagePOSIXError() }
+    needsTemporaryCleanup = false
+    for sidecar in sidecars {
+      guard Darwin.unlink(sidecar.path) == 0 || errno == ENOENT else { throw storagePOSIXError() }
+    }
     try syncStorageFile(directory)
   }
 
@@ -380,7 +366,7 @@ extension WorkbenchPersistence {
     return Data(digest.finalize())
   }
 
-  private func rejectStorageSymlink(_ url: URL) throws {
+  func rejectStorageSymlink(_ url: URL) throws {
     if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
       throw WorkbenchRecordStorageError.invalidData("工作台存储文件不能是符号链接：\(url.lastPathComponent)")
     }
@@ -400,8 +386,57 @@ extension WorkbenchPersistence {
     guard fsync(descriptor) == 0 else { throw storagePOSIXError() }
   }
 
-  private func storagePOSIXError() -> Error {
+  func storagePOSIXError() -> Error {
     NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+  }
+
+  /// Returns whether the path itself exists without following symlinks. A
+  /// missing primary is a meaningful CAS state; permission and other lstat
+  /// failures must remain errors so callers cannot mistake them for deletion.
+  func storagePathExists(_ url: URL) throws -> Bool {
+    var information = stat()
+    guard Darwin.lstat(url.path, &information) == 0 else {
+      guard errno == ENOENT else { throw storagePOSIXError() }
+      return false
+    }
+    guard (information.st_mode & S_IFMT) != S_IFLNK else {
+      throw WorkbenchRecordStorageError.invalidData(
+        "工作台存储文件不能是符号链接：\(url.lastPathComponent)")
+    }
+    return true
+  }
+
+  /// Shared CAS gate for save and recovery mutations. A missing path after a
+  /// previously observed baseline gets a deletion-specific diagnostic; every
+  /// other mismatch stays neutral because it may be a rewrite, corruption, or
+  /// an unreadable store rather than evidence of another writer.
+  func validatePersistenceBaseline(
+    missingMessage: String,
+    changedMessage: String,
+    requiresBaseline: Bool
+  ) throws -> String {
+    let expected = baseline.version(for: fileURL.path)
+    let current: String
+    do {
+      current = try currentStorageVersion()
+    } catch let error as WorkbenchRecordStorageError {
+      throw error
+    } catch {
+      throw WorkbenchRecordStorageError.invalidData(
+        CoreL10n.text("无法确认工作台当前状态，已停止操作，请检查文件权限或重新载入。"))
+    }
+    if requiresBaseline, expected == nil, current != "missing" {
+      throw WorkbenchRecordStorageError.invalidData("请先载入已有工作台，再保存更改。原始数据未被覆盖。")
+    }
+    if let expected {
+      if current == "missing", expected != "missing" {
+        throw WorkbenchRecordStorageError.invalidData(missingMessage)
+      }
+      if expected != current {
+        throw WorkbenchRecordStorageError.invalidData(changedMessage)
+      }
+    }
+    return current
   }
 
   func withRecordFileLock<T>(_ operation: () throws -> T) throws -> T {
@@ -418,7 +453,7 @@ extension WorkbenchPersistence {
   }
 
   func currentStorageVersion() throws -> String {
-    guard FileManager.default.fileExists(atPath: fileURL.path) else { return "missing" }
+    guard try storagePathExists(fileURL) else { return "missing" }
     try rejectStorageSymlink(fileURL)
     let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
     if let size = attributes[.size] as? NSNumber,

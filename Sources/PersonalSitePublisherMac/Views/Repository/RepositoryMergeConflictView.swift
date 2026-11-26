@@ -3,19 +3,37 @@ import PublishingGitCore
 import PublishingMarkdownCore
 import SwiftUI
 
-private enum ConflictViewLayoutMode: String, CaseIterable, Identifiable {
-  case threeWay = "三栏合并"
-  case twoWay = "双栏对比"
+enum ConflictViewLayoutMode: String, CaseIterable, Identifiable {
+  case threeWay
+  case twoWay
 
   var id: String { rawValue }
+  var titleKey: LocalizedStringKey { self == .threeWay ? "三栏合并" : "双栏对比" }
 }
 
-private enum DualColumnSource: String, CaseIterable, Identifiable {
-  case ours = "本地版本 (Ours)"
-  case theirs = "远程版本 (Theirs)"
-  case base = "共同基线 (Base)"
+enum DualColumnSource: String, CaseIterable, Identifiable {
+  case ours
+  case theirs
+  case base
 
   var id: String { rawValue }
+  var titleKey: LocalizedStringKey {
+    switch self {
+    case .ours: "本地版本 (Ours)"
+    case .theirs: "远程版本 (Theirs)"
+    case .base: "共同基线 (Base)"
+    }
+  }
+}
+
+extension RepositoryMergeConflictDraftPolicy {
+  static func reconciledSheetConflict(
+    _ current: RepositoryMergeConflict?,
+    in session: RepositoryMergeConflictSession
+  ) -> RepositoryMergeConflict? {
+    guard let path = current?.repositoryPath else { return nil }
+    return session.conflicts.first { $0.repositoryPath == path }
+  }
 }
 
 enum RepositoryMergeConflictDraftChoice: Equatable {
@@ -51,7 +69,7 @@ struct RepositoryMergeConflictDraftPolicy {
   }
 }
 
-private struct RepositoryMergeQuickChoiceBar: View {
+struct RepositoryMergeQuickChoiceBar: View {
   let conflict: RepositoryMergeConflict
   let isDeletionSelected: Bool
   let choose: (RepositoryMergeConflictDraftChoice) -> Void
@@ -66,7 +84,7 @@ private struct RepositoryMergeQuickChoiceBar: View {
       if isDeletionSelected {
         Label("已选择删除作为最终结果；尚未删除或暂存。", systemImage: "trash.circle.fill")
           .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.red)
+          .foregroundStyle(WorkbenchTheme.risk)
       }
     }
     .accessibilityElement(children: .contain)
@@ -98,7 +116,7 @@ private struct RepositoryMergeQuickChoiceBar: View {
     }
     .buttonStyle(.bordered)
     .controlSize(.large)
-    .tint(isDeletionSelected ? .red : nil)
+    .tint(isDeletionSelected ? WorkbenchTheme.risk : nil)
     .accessibilityIdentifier("repository-merge-choose-delete")
     .help("只选择删除作为最终结果；点击应用前不会执行 git rm。")
   }
@@ -171,8 +189,8 @@ struct RepositoryMergeConflictView: View {
   @State private var feedbackSeverity: AccessibleStatusSeverity = .info
   @State private var layoutMode: ConflictViewLayoutMode = .threeWay
   @State private var dualColumnSource: DualColumnSource = .ours
-  @State private var isBaseSheetPresented = false
-  @State private var isMaximizeSheetPresented = false
+  @State private var presentedBaseConflict: RepositoryMergeConflict?
+  @State private var maximizedConflict: RepositoryMergeConflict?
   @State private var hasAutomaticallyPresentedResolver = false
 
   init(
@@ -234,33 +252,32 @@ struct RepositoryMergeConflictView: View {
     )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("repository-section-merge-conflicts")
-    .sheet(isPresented: $isBaseSheetPresented) {
-      if let selectedConflict {
-        RepositoryMergeBaseSheet(
-          path: selectedConflict.repositoryPath,
-          baseContent: selectedConflict.base
-        )
-      }
+    .sheet(item: $presentedBaseConflict) { conflict in
+      RepositoryMergeBaseSheet(
+        path: conflict.repositoryPath,
+        baseContent: conflict.base
+      )
     }
-    .sheet(isPresented: $isMaximizeSheetPresented) {
-      if let selectedConflict {
-        RepositoryMergeMaximizedSheet(
-          conflict: selectedConflict,
-          layoutMode: $layoutMode,
-          dualColumnSource: $dualColumnSource,
-          semanticDraft: semanticDraftBinding(for: selectedConflict),
-          resolvingPath: resolvingPath,
-          onChoose: { prepare($0, for: selectedConflict) },
-          onChooseDeletion: { prepareDeletion(for: selectedConflict) },
-          onResolve: { resolve(selectedConflict) },
-          onOpenBaseSheet: { isBaseSheetPresented = true }
-        )
-      }
+    .sheet(item: $maximizedConflict) { conflict in
+      let activeConflict =
+        session.conflicts.first(where: { $0.repositoryPath == conflict.repositoryPath }) ?? conflict
+      RepositoryMergeMaximizedSheet(
+        conflict: activeConflict,
+        layoutMode: $layoutMode,
+        dualColumnSource: $dualColumnSource,
+        semanticDraft: semanticDraftBinding(for: activeConflict),
+        resolvingPath: resolvingPath,
+        onChoose: { prepare($0, for: activeConflict) },
+        onChooseDeletion: { prepareDeletion(for: activeConflict) },
+        onResolve: { resolve(activeConflict) }
+      )
     }
     .onAppear {
-      guard !session.conflicts.isEmpty, !hasAutomaticallyPresentedResolver else { return }
+      guard let firstConflict = session.conflicts.first, !hasAutomaticallyPresentedResolver else {
+        return
+      }
       hasAutomaticallyPresentedResolver = true
-      isMaximizeSheetPresented = true
+      maximizedConflict = firstConflict
     }
     .onChange(of: session) { _, updatedSession in
       reconcileDrafts(with: updatedSession)
@@ -295,7 +312,7 @@ struct RepositoryMergeConflictView: View {
 
         Picker("视图模式", selection: $layoutMode) {
           ForEach(ConflictViewLayoutMode.allCases) { mode in
-            Text(mode.rawValue).tag(mode)
+            Text(mode.titleKey).tag(mode)
           }
         }
         .pickerStyle(.segmented)
@@ -303,12 +320,13 @@ struct RepositoryMergeConflictView: View {
         .accessibilityIdentifier("repository-merge-conflict-layout-picker")
 
         Button {
-          isMaximizeSheetPresented = true
+          maximizedConflict = selectedConflict
         } label: {
           Label("最大化合并窗口", systemImage: "arrow.up.left.and.arrow.down.right")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(selectedConflict == nil)
         .accessibilityIdentifier("repository-merge-conflict-maximize-button")
       }
 
@@ -325,7 +343,7 @@ struct RepositoryMergeConflictView: View {
         HStack {
           Picker("视图模式", selection: $layoutMode) {
             ForEach(ConflictViewLayoutMode.allCases) { mode in
-              Text(mode.rawValue).tag(mode)
+              Text(mode.titleKey).tag(mode)
             }
           }
           .pickerStyle(.segmented)
@@ -335,12 +353,13 @@ struct RepositoryMergeConflictView: View {
           Spacer()
 
           Button {
-            isMaximizeSheetPresented = true
+            maximizedConflict = selectedConflict
           } label: {
             Label("最大化合并窗口", systemImage: "arrow.up.left.and.arrow.down.right")
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
+          .disabled(selectedConflict == nil)
           .accessibilityIdentifier("repository-merge-conflict-maximize-button")
         }
       }
@@ -364,10 +383,10 @@ struct RepositoryMergeConflictView: View {
     if let selectedPath, !paths.contains(selectedPath) {
       self.selectedPath = updatedSession.conflicts.first?.repositoryPath
     }
-    if updatedSession.conflicts.isEmpty {
-      isMaximizeSheetPresented = false
-      isBaseSheetPresented = false
-    }
+    presentedBaseConflict = RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
+      presentedBaseConflict, in: updatedSession)
+    maximizedConflict = RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(
+      maximizedConflict, in: updatedSession)
   }
 
   private var selectedPathBinding: Binding<String?> {
@@ -449,7 +468,7 @@ struct RepositoryMergeConflictView: View {
           RepositoryMergeApplyActionLabel(isDeletion: draft.isDeletionSelected)
         }
         .workbenchProminentActionStyle()
-        .tint(draft.isDeletionSelected ? .red : nil)
+        .tint(draft.isDeletionSelected ? WorkbenchTheme.risk : nil)
         .disabled(!draft.canApply || resolvingPath != nil)
         .help(resolveHelpText(for: conflict))
         .accessibilityIdentifier("repository-merge-conflict-resolve")
@@ -461,7 +480,7 @@ struct RepositoryMergeConflictView: View {
     VStack(alignment: .leading, spacing: 5) {
       Picker("对比源版本", selection: $dualColumnSource) {
         ForEach(DualColumnSource.allCases) { src in
-          Text(src.rawValue).tag(src)
+          Text(src.titleKey).tag(src)
         }
       }
       .pickerStyle(.segmented)
@@ -505,7 +524,7 @@ struct RepositoryMergeConflictView: View {
             .foregroundStyle(.workbenchSecondary)
           Spacer()
           Button {
-            isBaseSheetPresented = true
+            presentedBaseConflict = conflict
           } label: {
             Label("在独立窗口查看完整基线", systemImage: "arrow.up.forward.app")
           }
@@ -633,12 +652,12 @@ struct RepositoryMergeConflictView: View {
       if draft.sourceReviewed {
         Label("完整源码已确认", systemImage: "checkmark.circle.fill")
           .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.green)
+          .foregroundStyle(WorkbenchTheme.success)
       } else {
         HStack {
           Text("请检查并确认最终源码；确认前不会应用或暂存。")
             .font(.workbenchMetadata)
-            .foregroundStyle(.orange)
+            .foregroundStyle(WorkbenchTheme.warning)
           Spacer()
           Button("确认源码已协调") { confirmSourceDraft(for: conflict) }
             .buttonStyle(.bordered)
@@ -768,8 +787,8 @@ struct RepositoryMergeConflictView: View {
           resolvingPath = nil
           feedbackMessage =
             isDeletion
-            ? "已删除并暂存 " + path + "，正在刷新冲突列表。"
-            : "已暂存 " + path + "，正在刷新冲突列表。"
+            ? String(format: String(localized: "已删除并暂存 %@，正在刷新冲突列表。"), path)
+            : String(format: String(localized: "已暂存 %@，正在刷新冲突列表。"), path)
           feedbackSeverity = .success
         }
       } catch {
@@ -782,7 +801,10 @@ struct RepositoryMergeConflictView: View {
               localized: "检测到外部仓库更新，未覆盖或删除文件；冲突列表已刷新。"
             )
           } else {
-            feedbackMessage = "处理失败：\(error.localizedDescription)"
+            feedbackMessage = String(
+              format: String(localized: "处理失败：%@"),
+              error.localizedDescription
+            )
           }
           feedbackSeverity = .error
         }
@@ -791,7 +813,7 @@ struct RepositoryMergeConflictView: View {
   }
 }
 
-private struct RepositoryMergeBaseSheet: View {
+struct RepositoryMergeBaseSheet: View {
   @Environment(\.dismiss) private var dismiss
   let path: String
   let baseContent: RepositoryMergeConflictContent
@@ -841,281 +863,7 @@ private struct RepositoryMergeBaseSheet: View {
   }
 }
 
-private struct RepositoryMergeMaximizedSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  let conflict: RepositoryMergeConflict
-  @Binding var layoutMode: ConflictViewLayoutMode
-  @Binding var dualColumnSource: DualColumnSource
-  @Binding var semanticDraft: RepositoryMergeConflictSemanticDraft
-  let resolvingPath: String?
-  let onChoose: (RepositoryMergeConflictDraftChoice) -> Void
-  let onChooseDeletion: () -> Void
-  let onResolve: () -> Void
-  let onOpenBaseSheet: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      sheetHeader
-      Divider()
-      mergeWorkspace
-      RepositoryMergeQuickChoiceBar(
-        conflict: conflict,
-        isDeletionSelected: semanticDraft.isDeletionSelected,
-        choose: onChoose,
-        chooseDeletion: onChooseDeletion
-      )
-      .padding(.horizontal, WorkbenchSpacing.content)
-      .padding(.bottom, WorkbenchSpacing.card)
-      Divider()
-      sheetFooter
-    }
-    .frame(minWidth: 960, idealWidth: 1100, minHeight: 640, idealHeight: 780)
-    .accessibilityLabel("最大化冲突合并窗口")
-  }
-
-  private var sheetHeader: some View {
-    HStack {
-      VStack(alignment: .leading, spacing: 3) {
-        Label("冲突合并 - \(conflict.repositoryPath)", systemImage: "arrow.left.arrow.right.square")
-          .font(.workbenchHeadline)
-        Text("在此独立大窗口中比对并编辑最终合并内容。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-      Spacer()
-      Picker("视图模式", selection: $layoutMode) {
-        ForEach(ConflictViewLayoutMode.allCases) { mode in
-          Text(mode.rawValue).tag(mode)
-        }
-      }
-      .pickerStyle(.segmented)
-      .frame(maxWidth: 180)
-      Button("关闭") { dismiss() }
-        .keyboardShortcut(.cancelAction)
-    }
-    .padding(WorkbenchSpacing.content)
-  }
-
-  @ViewBuilder
-  private var mergeWorkspace: some View {
-    if semanticDraft.mode == .semantic {
-      ScrollView {
-        RepositoryMergeConflictSemanticWorkspace(
-          state: semanticDraft,
-          isDisabled: resolvingPath != nil,
-          selectMode: selectMode,
-          selectFrontMatterChoice: { id, choice in
-            selectFrontMatterChoice(choice, conflictID: id)
-          },
-          selectBodyChoice: { id, choice in selectBodyChoice(choice, conflictID: id) },
-          copySemanticResultToSource: copySemanticResultToSource
-        )
-        .padding(WorkbenchSpacing.content)
-      }
-    } else {
-      sourceWorkspace
-    }
-  }
-
-  private var sourceWorkspace: some View {
-    VStack(spacing: 12) {
-      sourceModeSelector
-      sourceComparison
-    }
-    .padding(WorkbenchSpacing.content)
-    .frame(maxHeight: .infinity)
-  }
-
-  @ViewBuilder
-  private var sourceComparison: some View {
-    if layoutMode == .threeWay {
-      HStack(alignment: .top, spacing: 12) {
-        columnBox(
-          title: "本地版本 (Ours)",
-          subtitle: "Git stage 2",
-          content: conflict.ours.displayText
-        )
-        columnBox(
-          title: "远程版本 (Theirs)",
-          subtitle: "Git stage 3",
-          content: conflict.theirs.displayText
-        )
-        editorBox
-      }
-    } else {
-      HStack(alignment: .top, spacing: 12) {
-        VStack(alignment: .leading, spacing: 6) {
-          Picker("对比源版本", selection: $dualColumnSource) {
-            ForEach(DualColumnSource.allCases) { source in
-              Text(source.rawValue).tag(source)
-            }
-          }
-          .pickerStyle(.segmented)
-          columnBox(
-            title: "参考源版本",
-            subtitle: dualColumnSource.rawValue,
-            content: dualColumnSourceText
-          )
-        }
-        editorBox
-      }
-    }
-  }
-
-  private var dualColumnSourceText: String {
-    switch dualColumnSource {
-    case .ours: conflict.ours.displayText
-    case .theirs: conflict.theirs.displayText
-    case .base: conflict.base.displayText
-    }
-  }
-
-  private var sheetFooter: some View {
-    HStack {
-      Button {
-        onOpenBaseSheet()
-      } label: {
-        Label("查看共同基线", systemImage: "arrow.triangle.branch")
-      }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
-      Spacer()
-      Button {
-        onResolve()
-        dismiss()
-      } label: {
-        RepositoryMergeApplyActionLabel(isDeletion: semanticDraft.isDeletionSelected)
-      }
-      .workbenchProminentActionStyle()
-      .tint(semanticDraft.isDeletionSelected ? .red : nil)
-      .disabled(!semanticDraft.canApply || resolvingPath != nil)
-      .help(resolveHelpText)
-    }
-    .padding(WorkbenchSpacing.content)
-  }
-
-  private var resolveHelpText: String {
-    if semanticDraft.canApply {
-      return semanticDraft.isDeletionSelected
-        ? String(localized: "删除该冲突文件并执行 git rm")
-        : String(localized: "写入已审阅的最终版本并执行 git add")
-    }
-    if semanticDraft.snapshot.conflict.resolutionExpectation == nil {
-      return String(localized: "冲突快照不完整，请重新扫描后再处理")
-    }
-    if let document = semanticDraft.resolvedDocument,
-      RepositoryMergeConflictPolicy.containsConflictMarkers(document)
-    {
-      return String(localized: "请先清除所有 Git 冲突标记")
-    }
-    return String(localized: "请先完成逐块选择或确认完整源码")
-  }
-
-  private func columnBox(title: String, subtitle: String, content: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(title)
-        .font(.workbenchBody.weight(.semibold))
-      Text(subtitle)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-      ScrollView {
-        Text(verbatim: content)
-          .font(.workbenchBody.monospaced())
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-          .padding(WorkbenchSpacing.control)
-      }
-      .background(
-        WorkbenchBackgroundStyle.control,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-      )
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-  }
-
-  private var editorBox: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("最终合并版")
-        .font(.workbenchBody.weight(.semibold))
-      Text("仅此列可编辑")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-      TextEditor(text: sourceBinding)
-        .font(.workbenchBody.monospaced())
-        .scrollContentBackground(.hidden)
-        .padding(WorkbenchSpacing.icon)
-        .background(
-          WorkbenchBackgroundStyle.control,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        )
-        .disabled(!conflict.canResolve)
-        .accessibilityLabel("全屏最终合并版编辑区")
-        .accessibilityIdentifier("repository-merge-maximized-final-editor")
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-  }
-
-  private var sourceModeSelector: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Button {
-          selectMode(.semantic)
-        } label: {
-          Label("逐块协调", systemImage: "rectangle.split.2x1")
-        }
-        .buttonStyle(.bordered)
-        .disabled(!semanticDraft.canUseSemanticMode || resolvingPath != nil)
-        Spacer()
-        if semanticDraft.sourceReviewed {
-          Label("完整源码已确认", systemImage: "checkmark.circle.fill")
-            .font(.workbenchMetadata.weight(.semibold))
-            .foregroundStyle(.green)
-        } else {
-          Button("确认源码已协调") { confirmSource() }
-            .buttonStyle(.bordered)
-            .disabled(resolvingPath != nil || !conflict.canResolve)
-        }
-      }
-      if let reason = semanticDraft.semanticUnavailableReason {
-        RepositoryMergeConflictSemanticUnavailableBanner(reason: reason)
-      }
-    }
-  }
-
-  private var sourceBinding: Binding<String> {
-    Binding(
-      get: { semanticDraft.sourceDraft },
-      set: { updatedSource in
-        semanticDraft.updateSourceDraft(updatedSource)
-      }
-    )
-  }
-
-  private func selectMode(_ mode: RepositoryMergeConflictSemanticMode) {
-    semanticDraft.selectMode(mode)
-  }
-
-  private func selectFrontMatterChoice(
-    _ choice: MarkdownThreeWayMergeFieldChoice,
-    conflictID: String
-  ) {
-    semanticDraft.selectFrontMatterChoice(choice, conflictID: conflictID)
-  }
-
-  private func selectBodyChoice(_ choice: MarkdownThreeWayMergeBodyChoice, conflictID: Int) {
-    semanticDraft.selectBodyChoice(choice, conflictID: conflictID)
-  }
-
-  private func confirmSource() {
-    semanticDraft.confirmSourceDraft()
-  }
-
-  private func copySemanticResultToSource() {
-    semanticDraft.copySemanticResultToSource()
-  }
-}
-
-private struct RepositoryMergeApplyActionLabel: View {
+struct RepositoryMergeApplyActionLabel: View {
   let isDeletion: Bool
 
   @ViewBuilder

@@ -48,7 +48,7 @@ public final class PrivacyProtectionStore: ObservableObject {
       draft.summary,
       draft.tags.joined(separator: " "),
       draft.categories.joined(separator: " "),
-      profile.markdownPath(for: draft)
+      profile.markdownPath(for: draft),
     ].joined(separator: " ").lowercased()
     return haystack.contains(trimmedQuery.lowercased())
   }

@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Synchronize app/shortcut localization and validate Core presentation resources.
+"""Synchronize app/extension localization and validate Core presentation resources.
 
 This extracts compiler-checked app-target localization keys, supplements them
 with literal and semantic keys, and validates explicit CoreL10n calls used by
 the app and Publishing Core services.
 App Intents source resources and named-token shortcut phrase sets share the same master.
+Share extension presentation uses its own catalog from that reviewed master.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 
@@ -42,6 +45,8 @@ SHORTCUT_CATALOG_PATHS = {
     table: SHORTCUT_SOURCE_ROOT / f"{table}.xcstrings"
     for table in ("Localizable", "AppShortcuts")
 }
+SHARE_SOURCE_ROOT = ROOT / "ShareExtension"
+SHARE_CATALOG_PATH = SHARE_SOURCE_ROOT / "Localizable.xcstrings"
 TRANSLATION_PATH = ROOT / "script" / "ui_localization_translations.json"
 TRANSLATION_PATHS = (
     TRANSLATION_PATH,
@@ -212,34 +217,117 @@ def normalized_swiftui_literal(raw_value: str) -> str:
     )
 
 
-def extract_swiftui_strings() -> dict[str, str]:
+def validate_execution_options(
+    *,
+    sandboxed: bool,
+    keep_work_directory: Path | None,
+    prune_stale: bool = False,
+    merge_reviewed_translations: bool = False,
+    expected_keys: list[str] | tuple[str, ...] = (),
+    expected_pruned_keys: list[str] | tuple[str, ...] = (),
+) -> None:
+    if sandboxed != (keep_work_directory is not None):
+        raise ValueError("--sandboxed and --keep-work-directory must be used together")
+    if sandboxed and (prune_stale or merge_reviewed_translations):
+        raise ValueError("sandboxed retained runs cannot prune or merge translations")
+    if expected_keys and not sandboxed:
+        raise ValueError("--expected-key requires --sandboxed and --keep-work-directory")
+    if any(not key.strip() for key in expected_keys):
+        raise ValueError("--expected-key must not be empty")
+    if expected_pruned_keys and not sandboxed:
+        raise ValueError("--expected-pruned-key requires --sandboxed and --keep-work-directory")
+    if any(not key.strip() for key in expected_pruned_keys):
+        raise ValueError("--expected-pruned-key must not be empty")
+    if set(expected_keys) & set(expected_pruned_keys):
+        raise ValueError("a key cannot be both --expected-key and --expected-pruned-key")
+
+
+def validate_retained_work_directory(path: Path) -> Path:
+    root = ROOT.resolve()
+    candidate = path if path.is_absolute() else root / path
+    if ".." in candidate.parts:
+        raise ValueError("retained work directory cannot contain ..")
+    allowed = root / ".build" / "tmp"
+    try:
+        candidate.relative_to(allowed)
+    except ValueError as error:
+        raise ValueError("retained work directory must be inside the repository .build/tmp") from error
+    current = root
+    for part in candidate.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"retained work directory cannot traverse a symbolic link: {current}")
+    if not candidate.resolve().is_relative_to(allowed.resolve()):
+        raise ValueError("retained work directory escapes the repository .build/tmp")
+    return candidate
+
+
+def create_retained_run_directory(path: Path) -> Path:
+    base = validate_retained_work_directory(path)
+    base.mkdir(parents=True, exist_ok=True)
+    validate_retained_work_directory(base)
+    run_directory = base / f"run-{uuid.uuid4().hex}"
+    run_directory.mkdir()
+    print(f"localization retained work directory: {run_directory}", flush=True)
+    return run_directory
+
+
+def run_retained_command(
+    command: list[str], directory: Path, label: str, *, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    (directory / f"{label}-command.json").write_text(
+        json.dumps(command, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"localization retained step: {label}", flush=True)
+    try:
+        result = subprocess.run(
+            command, cwd=ROOT, env=environment, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        (directory / f"{label}-stderr.log").write_text(str(error) + "\n", encoding="utf-8")
+        raise RuntimeError(f"{label} could not start; retained evidence: {directory}") from error
+    (directory / f"{label}-stdout.log").write_text(result.stdout, encoding="utf-8")
+    (directory / f"{label}-stderr.log").write_text(result.stderr, encoding="utf-8")
+    (directory / f"{label}-result.json").write_text(
+        json.dumps({"returnCode": result.returncode}) + "\n", encoding="utf-8"
+    )
+    return result
+
+
+def extract_swiftui_strings(*, work_directory: Path | None = None) -> dict[str, str]:
     """Keep genstrings coverage for source patterns outside compiler inference."""
     swift_files = sorted(
         str(path)
         for source_root in UI_SOURCE_ROOTS
         for path in source_root.rglob("*.swift")
     )
+    if work_directory is not None:
+        return extract_swiftui_strings_in(work_directory, swift_files, retained=True)
     with tempfile.TemporaryDirectory(prefix="psp-localization-") as temporary_directory:
-        output_directory = Path(temporary_directory) / "genstrings"
-        output_directory.mkdir()
-        result = subprocess.run(
-            ["genstrings", "-SwiftUI", "-u", "-o", str(output_directory), *swift_files],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        # genstrings reports dynamic non-literal calls as diagnostics but still
-        # returns a complete file for every literal SwiftUI key it supports.
-        strings_path = output_directory / "Localizable.strings"
-        if not strings_path.exists():
-            raise RuntimeError(result.stderr.strip() or "genstrings produced no Localizable.strings")
-        json_path = Path(temporary_directory) / "Localizable.json"
-        subprocess.run(
-            ["plutil", "-convert", "json", "-o", str(json_path), str(strings_path)],
-            check=True,
-        )
-        return json.loads(json_path.read_text(encoding="utf-8"))
+        return extract_swiftui_strings_in(Path(temporary_directory), swift_files, retained=False)
+
+
+def extract_swiftui_strings_in(directory: Path, swift_files: list[str], *, retained: bool) -> dict[str, str]:
+    output_directory = directory / "genstrings"
+    output_directory.mkdir()
+    command = ["genstrings", "-SwiftUI", "-u", "-o", str(output_directory), *swift_files]
+    result = (
+        run_retained_command(command, directory, "genstrings")
+        if retained else subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    )
+    # genstrings diagnoses dynamic calls while still exporting supported literals.
+    strings_path = output_directory / "Localizable.strings"
+    if not strings_path.exists():
+        raise RuntimeError(result.stderr.strip() or "genstrings produced no Localizable.strings")
+    json_path = directory / "Localizable.json"
+    command = ["plutil", "-convert", "json", "-o", str(json_path), str(strings_path)]
+    if retained:
+        result = run_retained_command(command, directory, "genstrings-plutil")
+        if result.returncode != 0:
+            raise RuntimeError(f"genstrings conversion failed; retained evidence: {directory}")
+    else:
+        subprocess.run(command, check=True)
+    return json.loads(json_path.read_text(encoding="utf-8"))
 
 
 def parse_compiler_localizations(export_directory: Path, source_root: Path) -> dict[str, str]:
@@ -283,8 +371,42 @@ def parse_compiler_localizations(export_directory: Path, source_root: Path) -> d
     return extracted
 
 
-def extract_compiler_localizations() -> dict[str, str]:
+def extract_compiler_localizations(*, work_directory: Path | None = None) -> dict[str, str]:
     """Compile the app target so Swift determines interpolation placeholder types."""
+    build_jobs = os.environ.get("SWIFT_BUILD_JOBS")
+    if build_jobs is not None and (not build_jobs.isdecimal() or int(build_jobs) < 1):
+        raise ValueError("SWIFT_BUILD_JOBS must be a positive integer")
+    if work_directory is not None:
+        export_directory = work_directory / "stringsdata"
+        export_directory.mkdir()
+        cache_root = work_directory / "cache"
+        cache_root.mkdir()
+        environment = os.environ.copy()
+        environment.update({
+            "CLANG_MODULE_CACHE_PATH": str(cache_root / "clang"),
+            "SWIFT_MODULE_CACHE_PATH": str(cache_root / "swift"),
+            "XDG_CACHE_HOME": str(cache_root / "xdg"),
+        })
+        command = [
+            "swift", "build", "--build-system", "native",
+            "--disable-automatic-resolution", "--skip-update", "--disable-keychain", "--disable-netrc",
+            "--cache-path", str(cache_root / "swiftpm"),
+            "--config-path", str(work_directory / "swiftpm-config"),
+            "--security-path", str(work_directory / "swiftpm-security"),
+            *(["--jobs", build_jobs] if build_jobs is not None else []),
+            "--target", "PersonalSitePublisherMac",
+            "-Xswiftc", "-emit-localized-strings",
+            "-Xswiftc", "-emit-localized-strings-path", "-Xswiftc", str(export_directory),
+        ]
+        result = run_retained_command(command, work_directory, "compiler", environment=environment)
+        if result.returncode != 0:
+            diagnostics = [line for line in (result.stdout + "\n" + result.stderr).splitlines()
+                           if "error:" in line.lower() or "sandbox" in line.lower()]
+            raise RuntimeError(
+                f"Sandboxed compiler localization export failed; retained evidence: {work_directory}\n"
+                + "\n".join(diagnostics[:40])
+            )
+        return parse_compiler_localizations(export_directory, SOURCE_ROOT)
     temporary_root = ROOT / ".build" / "tmp"
     temporary_root.mkdir(parents=True, exist_ok=True)
     cache_root = temporary_root / "ui-localization-compiler-cache"
@@ -300,7 +422,9 @@ def extract_compiler_localizations() -> dict[str, str]:
         command = [
             # The native driver honors this per-invocation export directory.
             # Swift Build instead redirects stringsdata to its intermediates.
-            "swift", "build", "--build-system", "native", "--disable-sandbox",
+            "swift", "build", "--build-system", "native",
+            "--disable-automatic-resolution", "--skip-update", "--disable-keychain", "--disable-netrc",
+            *(["--jobs", build_jobs] if build_jobs is not None else []),
             "--target", "PersonalSitePublisherMac",
             "-Xswiftc", "-emit-localized-strings",
             "-Xswiftc", "-emit-localized-strings-path",
@@ -460,6 +584,85 @@ def shortcut_source_without_comments(source: str) -> str:
     return "".join(result)
 
 
+def extract_share_localizations() -> dict[str, str]:
+    """Require extension-owned lookups for every Chinese presentation literal."""
+    extracted: dict[str, str] = {}
+    sources = sorted(SHARE_SOURCE_ROOT.rglob("*.swift"))
+    if not sources:
+        raise RuntimeError(f"Share extension sources missing: {SHARE_SOURCE_ROOT}")
+    for path in sources:
+        source = shortcut_source_without_comments(path.read_text(encoding="utf-8"))
+        localized_offsets: set[int] = set()
+        for match in re.finditer(r'\bShareL10n\.(?:text|format)\s*\(\s*', source):
+            offset = match.end()
+            if source[offset:offset + 1] != '"':
+                raise RuntimeError(f"{path.name}: ShareL10n requires a literal key")
+            raw = swift_string_literal_content(source, offset)
+            if r"\(" in raw:
+                raise RuntimeError(f"{path.name}: ShareL10n keys cannot interpolate")
+            value = normalized_swiftui_literal(raw)
+            extracted[value] = value
+            localized_offsets.add(offset)
+        index = 0
+        while index < len(source):
+            if source[index] != '"':
+                index += 1
+                continue
+            raw = swift_string_literal_content(source, index)
+            if CJK_PATTERN.search(raw) and index not in localized_offsets:
+                raise RuntimeError(f"{path.name}: unlocalized Share extension literal: {raw}")
+            index += len(raw) + 2
+    return extracted
+
+
+def validate_share_catalog(
+    catalog: dict, extracted: dict[str, str], translations: dict | None = None
+) -> list[str]:
+    translations = load_reviewed_translations() if translations is None else translations
+    failures = validate(catalog, extracted, set())
+    if catalog.get("sourceLanguage") != "zh-Hans":
+        failures.append("Share extension sourceLanguage must be zh-Hans")
+    for key, source in extracted.items():
+        if reviewed_translation_expectation(key, source, translations.get(key)) is None:
+            failures.append(f"{key}: missing reviewed Share extension translation")
+        for language in ("zh-Hans", "en"):
+            value = localized_value(catalog.get("strings", {}).get(key, {}), language)
+            if value:
+                try:
+                    if format_argument_types(value) != format_argument_types(source):
+                        failures.append(f"{key}: Share {language} format argument identities differ")
+                except RuntimeError as error:
+                    failures.append(f"{key}: Share {language} {error}")
+    failures += reviewed_translation_drift(catalog, extracted, translations)
+    failures += [f"{key}: stale Share extension catalog key"
+                 for key in stale_catalog_keys(catalog, set(extracted))]
+    return failures
+
+
+def validate_share_project(project: dict) -> list[str]:
+    """Validate target membership, rather than merely finding resource filenames."""
+    objects = project.get("objects", {})
+    root = objects.get(project.get("rootObject"), {})
+    failures: list[str] = []
+    if root.get("developmentRegion") != "zh-Hans":
+        failures.append("Share extension developmentRegion must be zh-Hans")
+    if not {"zh-Hans", "en"}.issubset(root.get("knownRegions", [])):
+        failures.append("Share extension knownRegions must include zh-Hans/en")
+    targets = [objects.get(identifier, {}) for identifier in root.get("targets", [])]
+    target = next((item for item in targets if item.get("name") == "RepoPressShareExtension"), {})
+    phases = [objects.get(identifier, {}) for identifier in target.get("buildPhases", [])]
+    for kind, path in (("PBXResourcesBuildPhase", "Localizable.xcstrings"),
+                       ("PBXSourcesBuildPhase", "ShareExtensionLocalization.swift")):
+        paths = {
+            objects.get(objects.get(file_id, {}).get("fileRef"), {}).get("path")
+            for phase in phases if phase.get("isa") == kind
+            for file_id in phase.get("files", [])
+        }
+        if path not in paths:
+            failures.append(f"Share extension target is missing {path} in {kind}")
+    return failures
+
+
 def normalized_app_intent_named_literal(raw_value: str) -> str:
     """Preserve Apple parameter identity in Summary and invocation phrases."""
     normalized: list[str] = []
@@ -548,7 +751,7 @@ def extract_normalized_source_literals() -> set[str]:
     extracted: set[str] = set()
     source_paths = {
         path
-        for source_root in (SOURCE_ROOT, CORE_SOURCE_ROOT)
+        for source_root in (SOURCE_ROOT, *PUBLISHING_CORE_SOURCE_ROOTS)
         for path in source_root.rglob("*.swift")
     }
     for source_path in sorted(source_paths):
@@ -564,7 +767,32 @@ def extract_normalized_source_literals() -> set[str]:
     return extracted
 
 
+def duplicate_strings_keys(source: str) -> list[str]:
+    """Reject repeated quoted keys, not intentional whitespace-distinct messages."""
+    tokens = re.findall(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|[=;]', source, re.DOTALL)
+    tokens = [token for token in tokens if not token.startswith(("//", "/*"))]
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for index, token in enumerate(tokens[:-1]):
+        if not token.startswith('"') or tokens[index + 1] != "=":
+            continue
+        try:
+            key = json.loads(token)
+        except json.JSONDecodeError:
+            # plutil validates Apple-specific escapes; identical spellings still collide.
+            key = token
+        if key in seen:
+            duplicates.add(key)
+        seen.add(key)
+    return sorted(duplicates)
+
+
 def load_strings_file(path: Path) -> dict[str, str]:
+    data = path.read_bytes()
+    source = data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+    duplicates = duplicate_strings_keys(source)
+    if duplicates:
+        raise RuntimeError(f"{path} contains duplicate localization keys: {duplicates}")
     result = subprocess.run(
         ["plutil", "-convert", "json", "-o", "-", str(path)],
         capture_output=True,
@@ -615,6 +843,86 @@ def placeholders(value: str) -> list[str]:
         re.sub(r"^%\d+\$", "%", placeholder)
         for placeholder in FORMAT_PATTERN.findall(value)
     ] + NAMED_TOKEN_PATTERN.findall(value)
+
+
+def format_argument_types(value: str) -> dict[int, str]:
+    arguments: dict[int, str] = {}
+    implicit = 1
+    for match in FORMAT_PATTERN.finditer(value):
+        token = match.group(0)
+        position = re.match(r"%(\d+)\$", token)
+        number = int(position.group(1)) if position else implicit
+        if position is None:
+            implicit += 1
+        specifier = re.sub(r"^%(?:\d+\$)?", "", token)
+        if number < 1 or (number in arguments and arguments[number] != specifier):
+            raise RuntimeError("conflicting or invalid format argument identity")
+        arguments[number] = specifier
+    return arguments
+
+
+def structured_english_localization(source_value: str, value: dict) -> dict:
+    """Generate independent plural substitutions entirely from the reviewed master."""
+    if not isinstance(source_value, str) or not source_value.strip():
+        raise RuntimeError("structured English plural requires a nonempty source format")
+    if not isinstance(value, dict) or set(value) != {"format", "substitutions"}:
+        raise RuntimeError("structured English plural requires only format and substitutions")
+    template = value["format"]
+    substitutions = value["substitutions"]
+    if not isinstance(template, str) or not template.strip() or not isinstance(substitutions, dict) or not substitutions:
+        raise RuntimeError("structured English plural requires a nonempty format and substitutions")
+    marker_pattern = re.compile(r"%#@([A-Za-z0-9_.-]+)@")
+    markers = marker_pattern.findall(template)
+    if set(markers) != set(substitutions) or len(markers) != len(substitutions):
+        raise RuntimeError("structured plural markers must each occur once and match substitutions")
+    if "%#@" in marker_pattern.sub("", template):
+        raise RuntimeError("invalid structured plural marker")
+    source_arguments = format_argument_types(source_value)
+    used_arguments: set[int] = set()
+    generated: dict[str, dict] = {}
+    for name, substitution in substitutions.items():
+        if not isinstance(substitution, dict) or set(substitution) != {"argNum", "formatSpecifier", "one", "other"}:
+            raise RuntimeError("structured plural substitution has missing or unknown fields")
+        number = substitution["argNum"]
+        specifier = substitution["formatSpecifier"]
+        if type(number) is not int or number < 1 or number in used_arguments:
+            raise RuntimeError("structured plural argNum must be positive and unique")
+        if not isinstance(specifier, str) or not specifier or "%" in specifier or source_arguments.get(number) != specifier:
+            raise RuntimeError("structured plural formatSpecifier must match its source argument type")
+        used_arguments.add(number)
+        variations: dict[str, dict] = {}
+        for category in ("one", "other"):
+            fragment = substitution[category]
+            if (not isinstance(fragment, str) or fragment.count("%arg") != 1
+                    or FORMAT_PATTERN.search(fragment.replace("%arg", ""))
+                    or "%#@" in fragment):
+                raise RuntimeError("structured plural variation must contain exactly one %arg and no other arguments")
+            variations[category] = {"stringUnit": {"state": "translated", "value": fragment}}
+        generated[name] = {
+            "argNum": number,
+            "formatSpecifier": specifier,
+            "variations": {"plural": variations},
+        }
+    for match in FORMAT_PATTERN.finditer(marker_pattern.sub("", template)):
+        token = match.group(0)
+        position = re.match(r"%(\d+)\$", token)
+        if position is None:
+            raise RuntimeError("remaining structured format arguments must have explicit positions")
+        number = int(position.group(1))
+        specifier = re.sub(r"^%\d+\$", "", token)
+        if number in used_arguments or source_arguments.get(number) != specifier:
+            raise RuntimeError("remaining structured format argument identity or type differs from source")
+        used_arguments.add(number)
+    if used_arguments != set(source_arguments):
+        raise RuntimeError("structured plural must retain every source argument")
+    return {
+        "stringUnit": {"state": "translated", "value": template},
+        "substitutions": generated,
+    }
+
+
+def is_structured_plural(value: object) -> bool:
+    return isinstance(value, dict) and bool({"format", "substitutions"}.intersection(value))
 
 
 def localized_value(entry: dict, language: str) -> str | None:
@@ -1058,6 +1366,9 @@ def reviewed_translation_expectation(
         english_value = reviewed_translation.get("en")
         if not isinstance(chinese_value, str) or not chinese_value.strip():
             raise RuntimeError(f"missing reviewed zh-Hans translation: {key}")
+        if is_structured_plural(english_value):
+            structured_english_localization(source_value, english_value)
+            return chinese_value, english_value
         if isinstance(english_value, dict):
             plural = {
                 category: value
@@ -1126,7 +1437,14 @@ def reviewed_translation_drift(
         entry = strings.get(key, {})
         if not translation_value_matches(localized_value(entry, "zh-Hans"), chinese_value):
             failures.append(f"{key}: zh-Hans differs from reviewed translation")
-        if isinstance(english_value, dict):
+        if is_structured_plural(english_value):
+            expected = structured_english_localization(source_value, english_value)
+            actual = entry.get("localizations", {}).get("en", {})
+            if (actual.get("stringUnit") != expected["stringUnit"]
+                    or actual.get("substitutions") != expected["substitutions"]
+                    or actual.get("variations")):
+                failures.append(f"{key}: en structured plural differs from reviewed translation")
+        elif isinstance(english_value, dict):
             actual = localized_effective_plural_values(entry, "en")
             for category, expected in sorted(english_value.items()):
                 if not translation_value_matches(actual.get(category), expected):
@@ -1272,7 +1590,11 @@ def synchronize(
         if expectation is not None:
             chinese_value, english_value = expectation
             update_localization_string(entry, "zh-Hans", chinese_value)
-            if isinstance(english_value, dict):
+            if is_structured_plural(english_value):
+                localization = _localization(entry, "en")
+                localization.pop("variations", None)
+                localization.update(structured_english_localization(source_value, english_value))
+            elif isinstance(english_value, dict):
                 update_localization_plural(entry, "en", english_value, key=key)
             else:
                 update_localization_string(entry, "en", english_value)
@@ -1417,13 +1739,130 @@ def catalog_entry(chinese_value: str, english_value: str | dict[str, str]) -> di
     }
 
 
+def localization_input_hashes() -> dict[str, str]:
+    paths = set((ROOT / "Sources").rglob("*.swift"))
+    paths.update(SHORTCUT_SOURCE_ROOT.rglob("*.swift"))
+    paths.update(SHARE_SOURCE_ROOT.rglob("*.swift"))
+    paths.update(CORE_RESOURCE_ROOT.rglob("*.strings"))
+    paths.update(TRANSLATION_PATHS)
+    # Detect fragments added after module import as well as edits/removals.
+    paths.update((ROOT / "script").glob("ui_*translations*.json"))
+    paths.update((CATALOG_PATH, SHARE_CATALOG_PATH, *SHORTCUT_CATALOG_PATHS.values(), DYNAMIC_KEYS_PATH,
+                  ROOT / "Package.swift", ROOT / "Package.resolved"))
+    return {
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(paths) if path.is_file()
+    }
+
+
+def retained_catalog_changes(before: dict, after: dict, expected_keys: set[str]) -> list[str]:
+    if ({key: value for key, value in before.items() if key != "strings"}
+            != {key: value for key, value in after.items() if key != "strings"}):
+        raise RuntimeError("unexpected catalog metadata changes; retained proposal was not published")
+    old_strings = before.get("strings", {})
+    new_strings = after.get("strings", {})
+    changes = sorted(key for key in set(old_strings) | set(new_strings)
+                     if key not in old_strings or key not in new_strings
+                     or old_strings[key] != new_strings[key])
+    unexpected = sorted(set(changes) - expected_keys)
+    if unexpected:
+        raise RuntimeError("unexpected catalog key changes; retained proposal was not published: "
+                           + ", ".join(unexpected))
+    return changes
+
+
+def validate_retained_catalog_set(before: dict, after: dict, expected_keys: set[str]) -> None:
+    if set(before) != set(after):
+        raise RuntimeError("unexpected catalog set changes; retained proposal was not published")
+    for tag, value in after.items():
+        retained_catalog_changes(before[tag], value, expected_keys if tag == "app" else set())
+
+
+def targeted_retained_prune(
+    catalog: dict, translations: dict, targets: set[str], referenced_keys: set[str]
+) -> tuple[dict, dict]:
+    """Remove only explicitly approved keys proven unused across every managed source."""
+    still_used = sorted(targets & referenced_keys)
+    if still_used:
+        raise RuntimeError("requested pruned key is still referenced: " + ", ".join(still_used))
+    missing = sorted(targets - (set(catalog.get("strings", {})) | set(translations)))
+    if missing:
+        raise RuntimeError("requested pruned key does not exist in app catalog or master: "
+                           + ", ".join(missing))
+    # Keep callers' extracted/catalog evidence intact until all targets pass validation.
+    result = dict(catalog)
+    result["strings"] = {key: value for key, value in catalog.get("strings", {}).items()
+                         if key not in targets}
+    return result, {key: value for key, value in translations.items() if key not in targets}
+
+
+def validate_retained_pruning(
+    before: dict, after: dict, master_before: dict, master_after: dict,
+    expected_keys: set[str], targets: set[str], referenced_keys: set[str],
+) -> None:
+    expected_app, expected_master = targeted_retained_prune(
+        before["app"], master_before, targets, referenced_keys
+    )
+    # Pruning authorization permits deletion only, never editing/reintroducing a target.
+    for key in targets:
+        if key in after["app"].get("strings", {}):
+            raise RuntimeError("requested pruned key remains in app catalog: " + key)
+    if master_after != expected_master:
+        raise RuntimeError("unexpected master translation changes; retained proposal was not published")
+    validate_retained_catalog_set(before, after, expected_keys | targets)
+    retained_catalog_changes(expected_app, after["app"], expected_keys)
+
+
+def publish_retained_files(
+    files: dict[str, tuple[Path, bytes, bytes]], run_directory: Path,
+    initial_hashes: dict[str, str],
+) -> list[str]:
+    """Stage every output and backup before sequential, guarded file replacements.
+
+    This is not a cross-file transaction: failures retain all originals, remaining
+    staging files, and both the complete and catalog-only written-file records.
+    """
+    staging = run_directory / "staging"
+    original = run_directory / "original"
+    staging.mkdir(exist_ok=True)
+    original.mkdir(exist_ok=True)
+    changed = {name: item for name, item in files.items() if item[1] != item[2]}
+    written: list[str] = []
+    written_catalogs: list[str] = []
+    expected_hashes = dict(initial_hashes)
+    try:
+        for name, (path, baseline, content) in changed.items():
+            (original / name).write_bytes(baseline)
+            (staging / name).write_bytes(content)
+        for name, (path, baseline, content) in changed.items():
+            if localization_input_hashes() != expected_hashes:
+                raise RuntimeError(f"localization inputs changed before publication; retained evidence: {run_directory}")
+            if path.read_bytes() != baseline:
+                raise RuntimeError(f"localization file changed before replacement; retained staging: {staging / name}")
+            if (staging / name).read_bytes() != content:
+                raise RuntimeError(f"retained staging changed before replacement: {staging / name}")
+            os.replace(staging / name, path)
+            relative_path = str(path.relative_to(ROOT))
+            written.append(relative_path)
+            if name.endswith(".xcstrings"):
+                written_catalogs.append(relative_path)
+            expected_hashes[relative_path] = hashlib.sha256(content).hexdigest()
+    finally:
+        for name, values in (("written-files.json", written),
+                             ("written-catalogs.json", written_catalogs)):
+            (run_directory / name).write_text(
+                json.dumps(values, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+    return written
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--check",
         action="store_true",
-        help="Validate the declared app, Core, and shortcut localization scope without file changes.",
+        help="Validate the declared app, Core, shortcut, and Share extension scope without file changes.",
     )
     mode.add_argument(
         "--prune-stale",
@@ -1435,7 +1874,44 @@ def main() -> int:
         action="store_true",
         help="Merge root-level reviewed translation fragments into the master dictionary and archive them.",
     )
+    parser.add_argument("--sandboxed", action="store_true",
+                        help="Keep SwiftPM sandboxing; requires --keep-work-directory.")
+    parser.add_argument("--share-extension-only", action="store_true",
+                        help="With --check, validate only Share extension sources and catalog without building the app.")
+    parser.add_argument("--keep-work-directory", type=Path,
+                        help="Retain a unique run under this repository .build/tmp directory.")
+    parser.add_argument("--expected-key", action="append", default=[],
+                        help="Allow this exact app catalog key to change in a sandboxed write run; repeat as needed.")
+    parser.add_argument("--expected-pruned-key", action="append", default=[],
+                        help="Remove this exact unused app/master key in a sandboxed write run; repeat as needed.")
     arguments = parser.parse_args()
+    if arguments.share_extension_only:
+        if not arguments.check or arguments.sandboxed or arguments.keep_work_directory \
+                or arguments.expected_key or arguments.expected_pruned_key:
+            parser.error("--share-extension-only requires --check and cannot use retained app options")
+        extracted = extract_share_localizations()
+        failures = validate_share_catalog(json.loads(SHARE_CATALOG_PATH.read_text(encoding="utf-8")), extracted)
+        for failure in failures:
+            print(f"- {failure}")
+        if not failures:
+            print(f"Share extension localization: {len(extracted)} reviewed zh-Hans/en keys; no app build or UI validation")
+        return int(bool(failures))
+    try:
+        validate_execution_options(
+            sandboxed=arguments.sandboxed, keep_work_directory=arguments.keep_work_directory,
+            prune_stale=arguments.prune_stale,
+            merge_reviewed_translations=arguments.merge_reviewed_translations,
+            expected_keys=arguments.expected_key,
+            expected_pruned_keys=arguments.expected_pruned_key,
+        )
+        if arguments.sandboxed:
+            validate_retained_work_directory(arguments.keep_work_directory)
+            if arguments.check and arguments.expected_pruned_key:
+                raise ValueError("--expected-pruned-key cannot be combined with --check")
+            if not arguments.check and not (arguments.expected_key or arguments.expected_pruned_key):
+                raise ValueError("sandboxed synchronization requires --expected-key or --expected-pruned-key")
+    except ValueError as error:
+        parser.error(str(error))
     if arguments.merge_reviewed_translations:
         fragment_count, entry_count = merge_reviewed_translation_fragments()
         print(
@@ -1443,6 +1919,21 @@ def main() -> int:
             f"master dictionary contains {entry_count} entries"
         )
         return 0
+    work_directory = (
+        create_retained_run_directory(arguments.keep_work_directory) if arguments.sandboxed else None
+    )
+    initial_hashes = localization_input_hashes() if work_directory is not None else None
+    catalog_paths = {"app": CATALOG_PATH, "share": SHARE_CATALOG_PATH,
+                     **{f"shortcut-{table}": path for table, path in SHORTCUT_CATALOG_PATHS.items()}}
+    initial_catalogs = (
+        {tag: path.read_bytes() for tag, path in catalog_paths.items()}
+        if work_directory is not None else {}
+    )
+    initial_master = TRANSLATION_PATH.read_bytes() if arguments.expected_pruned_key else None
+    if work_directory is not None:
+        (work_directory / "input-hashes.json").write_text(
+            json.dumps(initial_hashes, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     display_name_gaps = direct_display_name_localization_gaps()
     if display_name_gaps:
         print(
@@ -1452,9 +1943,10 @@ def main() -> int:
         for gap in display_name_gaps[:20]:
             print(f"- {gap}")
         return 1
-    compiler_extracted = extract_compiler_localizations()
+    extraction_arguments = {"work_directory": work_directory} if work_directory is not None else {}
+    compiler_extracted = extract_compiler_localizations(**extraction_arguments)
     statically_extracted = dict(compiler_extracted)
-    statically_extracted.update(extract_swiftui_strings())
+    statically_extracted.update(extract_swiftui_strings(**extraction_arguments))
     statically_extracted.update(extract_literal_localization_calls())
     statically_extracted.update(extract_component_localization_keys())
     workspace_navigation_keys = extract_workspace_navigation_keys()
@@ -1487,7 +1979,11 @@ def main() -> int:
         for table, path in SHORTCUT_CATALOG_PATHS.items()
     }
     shortcut_keys = shortcut_reviewed_keys(shortcut_localizable, shortcut_phrases)
-    reviewed_translation_keys = set(extracted) | set(core_extracted) | shortcut_keys
+    share_extracted = extract_share_localizations()
+    share_catalog = json.loads(SHARE_CATALOG_PATH.read_text(encoding="utf-8"))
+    reviewed_translation_keys = set(extracted) | set(core_extracted) | shortcut_keys | set(share_extracted)
+    if work_directory is not None and localization_input_hashes() != initial_hashes:
+        raise RuntimeError(f"localization inputs changed during extraction; retained evidence: {work_directory}")
 
     if arguments.check:
         translations = load_reviewed_translations()
@@ -1510,6 +2006,7 @@ def main() -> int:
         )
         failures += validate_shortcut_catalogs(
             shortcut_catalogs, shortcut_localizable, shortcut_phrases, translations)
+        failures += validate_share_catalog(share_catalog, share_extracted, translations)
         failures += [f"{key}: stale catalog key" for key in stale_catalog]
         failures += [f"{key}: stale reviewed translation key" for key in stale_translations]
         if failures:
@@ -1528,7 +2025,7 @@ def main() -> int:
             f"{len(statically_extracted)} combined static keys, "
             f"{len(dynamic_keys)} reviewed dynamic keys, "
             f"{len(core_extracted)} migrated Core presentation keys, "
-            f"and {len(shortcut_keys)} shortcut keys have valid zh-Hans/en values; "
+            f"{len(shortcut_keys)} shortcut keys, and {len(share_extracted)} Share extension keys have valid zh-Hans/en values; "
             "no extracted CJK UI key or stale managed entry remains"
         )
         return 0
@@ -1536,6 +2033,7 @@ def main() -> int:
     synchronized = synchronize(catalog, extracted)
     synchronized_shortcuts = synchronize_shortcut_catalogs(
         shortcut_catalogs, shortcut_localizable, shortcut_phrases)
+    synchronized_share = synchronize(share_catalog, share_extracted)
     removed_catalog_keys: list[str] = []
     pruned_translation_files: dict[Path, dict] = {}
     removed_translation_keys: dict[Path, list[str]] = {}
@@ -1543,20 +2041,78 @@ def main() -> int:
         removed_catalog_keys = prune_catalog(synchronized, set(extracted))
         removed_catalog_keys += prune_catalog(synchronized_shortcuts["Localizable"], set(shortcut_localizable))
         removed_catalog_keys += prune_catalog(synchronized_shortcuts["AppShortcuts"], set(shortcut_phrases))
+        removed_catalog_keys += prune_catalog(synchronized_share, set(share_extracted))
         pruned_translation_files, removed_translation_keys = pruned_reviewed_translation_files(
-            set(extracted) | shortcut_keys, set(core_extracted)
+            set(extracted) | shortcut_keys | set(share_extracted), set(core_extracted)
+        )
+    targeted_master = None
+    if arguments.expected_pruned_key:
+        synchronized, targeted_master = targeted_retained_prune(
+            synchronized, load_reviewed_translation_file(TRANSLATION_PATH),
+            set(arguments.expected_pruned_key), reviewed_translation_keys,
         )
     failures = validate(synchronized, extracted, model_keys) + core_failures
     failures += validate_shortcut_catalogs(
         synchronized_shortcuts, shortcut_localizable, shortcut_phrases, reject_stale=arguments.prune_stale)
+    failures += validate_share_catalog(synchronized_share, share_extracted)
     if failures:
         raise RuntimeError("; ".join(failures))
+    if work_directory is not None:
+        generated = {"app": synchronized, "share": synchronized_share,
+                     **{f"shortcut-{table}": value for table, value in synchronized_shortcuts.items()}}
+        pending = work_directory / "pending"
+        pending.mkdir()
+        proposal = {}
+        serialized = {}
+        for tag, value in generated.items():
+            serialized[tag] = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            (pending / f"{tag}.xcstrings").write_bytes(serialized[tag])
+            old = json.loads(initial_catalogs[tag])
+            proposal[tag] = sorted(key for key in set(old.get("strings", {})) | set(value.get("strings", {}))
+                                   if key not in old.get("strings", {}) or key not in value.get("strings", {})
+                                   or old["strings"][key] != value["strings"][key])
+        if targeted_master is not None:
+            serialized["master-translations"] = (
+                json.dumps(targeted_master, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            (pending / "master-translations.json").write_bytes(serialized["master-translations"])
+            proposal["master-translations"] = sorted(set(json.loads(initial_master)) - set(targeted_master))
+        (work_directory / "proposed-changes.json").write_text(
+            json.dumps(proposal, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        if targeted_master is not None:
+            validate_retained_pruning(
+                {tag: json.loads(value) for tag, value in initial_catalogs.items()}, generated,
+                json.loads(initial_master), targeted_master, set(arguments.expected_key),
+                set(arguments.expected_pruned_key), reviewed_translation_keys,
+            )
+        else:
+            validate_retained_catalog_set(
+                {tag: json.loads(value) for tag, value in initial_catalogs.items()},
+                generated, set(arguments.expected_key),
+            )
+        if localization_input_hashes() != initial_hashes:
+            raise RuntimeError(f"localization inputs changed before publication; retained evidence: {work_directory}")
+        files = {f"{tag}.xcstrings": (path, initial_catalogs[tag],
+                                     (initial_catalogs[tag] if generated[tag] == json.loads(initial_catalogs[tag])
+                                      else serialized[tag]))
+                 for tag, path in catalog_paths.items()}
+        if targeted_master is not None:
+            files["master-translations.json"] = (
+                TRANSLATION_PATH, initial_master,
+                (initial_master if targeted_master == json.loads(initial_master)
+                 else serialized["master-translations"])
+            )
+        written = publish_retained_files(files, work_directory, initial_hashes)
+        print(f"localization catalog: sandboxed synchronization wrote {len(written)} file(s); retained evidence: {work_directory}")
+        return 0
     CATALOG_PATH.write_text(
         json.dumps(synchronized, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     for table, path in SHORTCUT_CATALOG_PATHS.items():
         write_json_atomically(path, synchronized_shortcuts[table])
+    write_json_atomically(SHARE_CATALOG_PATH, synchronized_share)
     for path, entries in pruned_translation_files.items():
         path.write_text(
             json.dumps(entries, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -1567,7 +2123,7 @@ def main() -> int:
         f"and {len(statically_extracted)} combined static keys "
         f"and {len(dynamic_keys)} reviewed dynamic keys; "
         f"validated {len(core_extracted)} migrated Core presentation keys "
-        f"and synchronized {len(shortcut_keys)} shortcut keys"
+        f"and synchronized {len(shortcut_keys)} shortcut keys and {len(share_extracted)} Share extension keys"
     )
     if arguments.prune_stale:
         removed_translation_count = sum(

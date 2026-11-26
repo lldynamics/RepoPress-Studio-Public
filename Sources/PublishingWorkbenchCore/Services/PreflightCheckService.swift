@@ -112,8 +112,13 @@ public struct PreflightCheckService: Sendable {
     }
     let title = draft.title.trimmedForPublishing
     let slug = draft.slug.trimmedForPublishing
+    let markdownPath = profile.markdownPath(for: draft)
+    let isJinfangSite = profile.siteKind == .jinfang || profile.usesJinfangRepositoryPaths
+    let isJinfangNote =
+      isJinfangSite
+      && (markdownPath.hasPrefix("content/notes/") || markdownPath.hasPrefix("private/notes/"))
 
-    if title.isEmpty {
+    if title.isEmpty && !isJinfangNote {
       issues.append(
         .init(
           severity: .warning,
@@ -176,7 +181,8 @@ public struct PreflightCheckService: Sendable {
         ))
     }
 
-    if draft.bodyMarkdown.trimmedForPublishing.count < 80 {
+    let trimmedBodyCount = draft.bodyMarkdown.trimmedForPublishing.count
+    if isJinfangNote ? trimmedBodyCount == 0 : trimmedBodyCount < 80 {
       issues.append(
         .init(
           severity: .warning,
@@ -184,6 +190,19 @@ public struct PreflightCheckService: Sendable {
           message: CoreL10n.text("正文少于 80 个字符，发布前建议确认内容完整。"),
           field: "body",
           ruleID: ContentHealthRuleID.shortBody.rawValue
+        ))
+    }
+
+    if isJinfangSite, !draft.categories.isEmpty,
+      !markdownPath.hasPrefix("content/projects/"),
+      !markdownPath.hasPrefix("private/projects/")
+    {
+      issues.append(
+        .init(
+          severity: .warning,
+          title: CoreL10n.text("分类字段已停用"),
+          message: CoreL10n.text("Jinfang 站点仅在项目页保留 categories；普通文章与微笔记建议改用 tags。"),
+          field: "categories"
         ))
     }
 
@@ -215,14 +234,13 @@ public struct PreflightCheckService: Sendable {
 
     issues.append(contentsOf: publicRiskScanner.scan(draft: draft))
 
-    let markdownPath = profile.markdownPath(for: draft)
     issues.append(
       contentsOf: repositoryPathIssues(
         label: CoreL10n.text("Markdown 路径"),
         path: markdownPath,
         field: "markdownPathPattern",
-        requiredRoot: profile.contentRoot,
-        rootLabel: CoreL10n.text("内容目录")
+        requiredRoot: draft.isPrivate ? SiteProfile.privateContentRoot : profile.contentRoot,
+        rootLabel: draft.isPrivate ? CoreL10n.text("私密目录") : CoreL10n.text("内容目录")
       )
     )
     issues.append(
@@ -351,19 +369,33 @@ public struct PreflightCheckService: Sendable {
           ))
       }
 
+      let usesPrivateAttachmentRoot =
+        draft.isPrivate
+        && profile.isPrivateContentPath(attachment.repositoryPath.normalizedRelativePath())
       issues.append(
         contentsOf: repositoryPathIssues(
           label: CoreL10n.text(isVideo ? "视频路径" : "图片路径"),
           path: attachment.repositoryPath,
           field: "attachments",
-          requiredRoot: profile.assetRoot,
-          rootLabel: CoreL10n.text(isVideo ? "视频目录" : "图片目录"),
+          requiredRoot: usesPrivateAttachmentRoot
+            ? SiteProfile.privateContentRoot : profile.assetRoot,
+          rootLabel: usesPrivateAttachmentRoot
+            ? CoreL10n.text("私密目录")
+            : CoreL10n.text(isVideo ? "视频目录" : "图片目录"),
           category: .unsafeMediaRepositoryPath
         )
       )
-      issues.append(
-        contentsOf: publicPathIssues(
-          path: attachment.relativePublishPath, filename: attachment.originalFilename))
+      if !usesPrivateAttachmentRoot || attachment.relativePublishPath.hasPrefix("/") {
+        issues.append(
+          contentsOf: publicPathIssues(
+            path: attachment.relativePublishPath, filename: attachment.originalFilename))
+      } else if attachment.relativePublishPath.contains("\\")
+        || attachment.relativePublishPath.contains("://")
+      {
+        issues.append(
+          contentsOf: publicPathIssues(
+            path: attachment.relativePublishPath, filename: attachment.originalFilename))
+      }
 
       if !isVideo, let sourceFilePath = attachment.sourceFilePath?.nilIfEmpty {
         do {

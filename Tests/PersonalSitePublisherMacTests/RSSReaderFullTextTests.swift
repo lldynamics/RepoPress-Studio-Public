@@ -29,11 +29,28 @@ final class RSSReaderFullTextTests: XCTestCase {
     }
     try executeSQLite(
       """
-      CREATE TRIGGER reject_full_text_cache_write
-      BEFORE INSERT ON rss_article_full_text
-      BEGIN
-        SELECT RAISE(ABORT, 'cache write intentionally rejected');
-      END;
+      DROP TABLE rss_article_full_text;
+      CREATE TABLE rss_article_full_text (
+        article_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_articles(id) ON DELETE CASCADE
+          CHECK (article_id != 'cache-write-failure'),
+        status TEXT NOT NULL CHECK (status IN ('ready', 'rejected', 'failed')),
+        content_html TEXT NOT NULL DEFAULT '',
+        plain_text TEXT NOT NULL DEFAULT '',
+        source_url TEXT,
+        resolved_url TEXT,
+        extractor_identifier TEXT NOT NULL DEFAULT '',
+        extractor_version TEXT NOT NULL DEFAULT '',
+        source_etag TEXT,
+        source_last_modified TEXT,
+        source_content_hash TEXT,
+        confidence REAL NOT NULL DEFAULT 0.0
+          CHECK (confidence >= 0.0 AND confidence <= 1.0),
+        attempted_at REAL NOT NULL,
+        retry_after REAL,
+        failure_message TEXT
+      );
+      CREATE INDEX rss_article_full_text_status_idx
+        ON rss_article_full_text(status, attempted_at DESC);
       """,
       at: fileURL
     )
@@ -110,7 +127,8 @@ final class RSSReaderFullTextTests: XCTestCase {
     let defaults = UserDefaults(suiteName: suiteName)!
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
-    XCTAssertFalse(RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabled(defaults: defaults))
+    XCTAssertFalse(
+      RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabled(defaults: defaults))
     XCTAssertFalse(RSSReaderUserPreferences.automaticFullTextExtractionEnabled(defaults: defaults))
 
     defaults.set(true, forKey: RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey)
@@ -268,16 +286,19 @@ final class RSSReaderFullTextTests: XCTestCase {
 
   private func executeSQLite(_ sql: String, at fileURL: URL) throws {
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(
-      fileURL.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil
-    ) == SQLITE_OK, let handle else {
+    guard
+      sqlite3_open_v2(
+        fileURL.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil
+      ) == SQLITE_OK, let handle
+    else {
       if let handle { sqlite3_close(handle) }
       throw NSError(domain: "RSSReaderFullTextTests", code: 1)
     }
     defer { sqlite3_close(handle) }
     var errorMessage: UnsafeMutablePointer<CChar>?
     guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
-      let message = errorMessage.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(handle))
+      let message =
+        errorMessage.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(handle))
       sqlite3_free(errorMessage)
       throw NSError(
         domain: "RSSReaderFullTextTests", code: 2,

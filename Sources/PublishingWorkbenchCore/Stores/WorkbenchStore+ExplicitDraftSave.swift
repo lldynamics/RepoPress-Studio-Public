@@ -5,22 +5,66 @@ extension WorkbenchStore {
   /// Other drafts retain their queued tasks, failures, and unsaved editor text.
   @discardableResult
   public func saveDraftImmediately(draftID: UUID) -> Bool {
+    guard let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID) else { return false }
+    let snapshotSucceeded =
+      persistenceStore.flush(
+        input: persistenceStore.persistence.snapshotInput(from: self)
+      ) && !persistenceStore.isRecoveryWriteProtected
+    return finishExplicitDraftSave(
+      siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: snapshotSucceeded)
+  }
+
+  /// The bound article file is scoped to this command; the much larger
+  /// workspace checkpoint is prepared and committed away from MainActor.
+  @discardableResult
+  public func saveDraft(draftID: UUID) async -> Bool {
+    guard !Task.isCancelled,
+      let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID),
+      let savedDraft = draft(for: draftID)
+    else { return false }
+    let savedBufferRevision = draftBodyEditorBuffer(for: draftID).revision
+    // The body commit also starts a derived word-count update. Drain this
+    // draft's update before freezing the checkpoint, so that it cannot make
+    // a successful explicit save appear superseded immediately afterward.
+    if savedDraft.wordCountNeedsRefresh, draftWordCountRefreshTasks[draftID] == nil {
+      scheduleDraftWordCountRefresh(for: draftID, bodyMarkdown: savedDraft.bodyMarkdown)
+    }
+    await draftWordCountRefreshTasks[draftID]?.value
+    let currentBuffer = draftBodyEditorBuffer(for: draftID)
+    guard !Task.isCancelled, !isPreparingSafeTermination, !isRetryingProjectFileWrites,
+      let currentDraft = draft(for: draftID),
+      currentDraft.bodyMarkdown == savedDraft.bodyMarkdown,
+      currentDraft.hasSameEditorMetadata(as: savedDraft),
+      currentDraft.repositoryBinding == savedDraft.repositoryBinding,
+      !currentBuffer.isDirty, currentBuffer.revision == savedBufferRevision
+    else {
+      return finishExplicitDraftSave(
+        siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: false)
+    }
+    let snapshotSucceeded = await persistenceStore.flushInBackground(
+      input: persistenceStore.persistence.snapshotInput(from: self)
+    )
+    return finishExplicitDraftSave(
+      siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: snapshotSucceeded)
+  }
+
+  private func prepareExplicitDraftSave(draftID: UUID) -> Bool? {
     guard !isPreparingSafeTermination,
       !isRetryingProjectFileWrites,
       !persistenceStore.isRecoveryWriteProtected,
       drafts.contains(where: { $0.id == draftID }),
       !siteDraftFileWritesInProgress.contains(draftID)
-    else { return false }
+    else { return nil }
 
-    // An explicit retry must create a synchronous persistence attempt even if
+    // An explicit retry must create a persistence attempt even if
     // an earlier background save had already cleared the dirty indicator.
     persistenceStore.markUnsavedChanges()
     flushDraftBodyEditorBuffer(for: draftID)
 
-    let siteFilesSucceeded = flushPendingSiteDraftFileWrites(targetDraftID: draftID)
-    let snapshotSucceeded = persistenceStore.flush(
-      input: persistenceStore.persistence.snapshotInput(from: self)
-    ) && !persistenceStore.isRecoveryWriteProtected
+    return flushPendingSiteDraftFileWrites(targetDraftID: draftID)
+  }
+
+  private func finishExplicitDraftSave(siteFilesSucceeded: Bool, snapshotSucceeded: Bool) -> Bool {
     let journalSucceeded = flushDraftRecoveryJournal(
       pruningResolvedRecords: siteFilesSucceeded && snapshotSucceeded
     )

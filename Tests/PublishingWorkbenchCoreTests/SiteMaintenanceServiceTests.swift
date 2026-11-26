@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class SiteMaintenanceServiceTests: XCTestCase {
@@ -75,13 +76,15 @@ final class SiteMaintenanceServiceTests: XCTestCase {
       report.linkAuditItems.contains {
         $0.target == "/posts/missing-note/" && $0.severity == .warning
       })
-    XCTAssertTrue(report.linkAuditItems.contains { $0.target == "https://example.com" && $0.severity == .info })
+    XCTAssertTrue(
+      report.linkAuditItems.contains { $0.target == "https://example.com" && $0.severity == .info })
     XCTAssertEqual(report.actionItems.first?.kind, .staleArticle)
     XCTAssertEqual(report.actionItems.first?.priority, .high)
     XCTAssertEqual(report.actionItems.first?.draftID, oldDraftID)
     XCTAssertTrue(report.actionItems.contains { $0.kind == .linkAudit && $0.draftID == oldDraftID })
     XCTAssertTrue(report.actionItems.contains { $0.kind == .taxonomy && $0.title == "补齐缺失标签" })
-    XCTAssertTrue(report.actionItems.contains { $0.kind == .relationSuggestion && $0.priority == .low })
+    XCTAssertTrue(
+      report.actionItems.contains { $0.kind == .relationSuggestion && $0.priority == .low })
     XCTAssertEqual(report.healthSummary.level, .urgent)
     XCTAssertLessThan(report.healthSummary.score, 45)
     XCTAssertTrue(report.healthSummary.drivers.contains { $0.contains("高优先级维护项") })
@@ -230,18 +233,21 @@ final class SiteMaintenanceServiceTests: XCTestCase {
       now: date(year: 2026, month: 7, day: 6)
     )
 
-    XCTAssertTrue(report.relationSuggestions.contains {
-      $0.sourceDraftID == sourceID
-        && $0.targetDraftID == targetID
-        && $0.targetPath == "/swiftui-workbench/"
-        && $0.sharedLabels == ["Swift", "工具"]
-    })
-    XCTAssertFalse(report.relationSuggestions.contains {
-      $0.sourceDraftID == sourceID && $0.targetDraftID == alreadyLinkedID
-    })
-    XCTAssertFalse(report.relationSuggestions.contains {
-      $0.sourceDraftID == sourceID && $0.targetDraftID == unpublishedTargetID
-    })
+    XCTAssertTrue(
+      report.relationSuggestions.contains {
+        $0.sourceDraftID == sourceID
+          && $0.targetDraftID == targetID
+          && $0.targetPath == "/swiftui-workbench/"
+          && $0.sharedLabels == ["Swift", "工具"]
+      })
+    XCTAssertFalse(
+      report.relationSuggestions.contains {
+        $0.sourceDraftID == sourceID && $0.targetDraftID == alreadyLinkedID
+      })
+    XCTAssertFalse(
+      report.relationSuggestions.contains {
+        $0.sourceDraftID == sourceID && $0.targetDraftID == unpublishedTargetID
+      })
   }
 
   func testReportIncludesRecentReleaseRecordsAsOperationLog() {
@@ -263,7 +269,9 @@ final class SiteMaintenanceServiceTests: XCTestCase {
 
     XCTAssertEqual(report.operationLogEntries.count, 1)
     XCTAssertEqual(report.operationLogEntries.first?.id, record.id)
-    XCTAssertEqual(report.operationLogEntries.first?.systemImage, ReleaseRecordKind.remoteDirectCommit.systemImage)
+    XCTAssertEqual(
+      report.operationLogEntries.first?.systemImage,
+      ReleaseRecordKind.remoteDirectCommit.systemImage)
   }
 
   func testReportIncludesRecordedMaintenanceOperationsInOperationLog() {
@@ -294,7 +302,8 @@ final class SiteMaintenanceServiceTests: XCTestCase {
 
     XCTAssertEqual(report.operationLogEntries.map(\.id), [maintenanceRecord.id, releaseRecord.id])
     XCTAssertEqual(report.operationLogEntries.first?.title, "维护处理：修复链接：旧文")
-    XCTAssertEqual(report.operationLogEntries.first?.systemImage, MaintenanceActionKind.linkAudit.systemImage)
+    XCTAssertEqual(
+      report.operationLogEntries.first?.systemImage, MaintenanceActionKind.linkAudit.systemImage)
     XCTAssertEqual(report.operationLogEntries.first?.summary, "已确认缺失内链并补充目标页面。")
     XCTAssertEqual(report.operationLogEntries.last?.title, "线上提交：维护测试")
   }
@@ -312,7 +321,9 @@ final class SiteMaintenanceServiceTests: XCTestCase {
       )
     )
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let item = MaintenanceActionItem(
       id: "link-old",
       kind: .linkAudit,
@@ -334,7 +345,9 @@ final class SiteMaintenanceServiceTests: XCTestCase {
     XCTAssertTrue(report.operationLogEntries.contains { $0.id == record.id })
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(reloaded.maintenanceOperationRecords.contains { $0.id == record.id })
     await reloaded.refreshSiteMaintenanceSnapshot(force: true)
     let reloadedReport = try XCTUnwrap(reloaded.siteMaintenanceSnapshot?.report)
@@ -383,7 +396,9 @@ final class SiteMaintenanceServiceTests: XCTestCase {
       )
     )
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     await store.refreshSiteMaintenanceSnapshot(force: true)
     XCTAssertNotNil(store.siteMaintenanceSnapshot)
     XCTAssertEqual(store.drafts.first { $0.id == draftID }?.date, oldDate)
@@ -398,7 +413,9 @@ final class SiteMaintenanceServiceTests: XCTestCase {
     XCTAssertEqual(store.drafts.first { $0.id == draftID }?.bodyMarkdown, "正文")
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.drafts.first { $0.id == draftID }?.date, editedDate)
     XCTAssertEqual(reloaded.drafts.first { $0.id == futureDraft.id }?.date, futureDate)
   }

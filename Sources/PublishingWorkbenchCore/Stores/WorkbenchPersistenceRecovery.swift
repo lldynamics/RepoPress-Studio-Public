@@ -142,10 +142,11 @@ extension WorkbenchPersistence {
   }
 
   private func validateRecoveryBaseline() throws {
-    let current = try currentStorageVersion()
-    if let expected = baseline.version(for: fileURL.path), expected != current {
-      throw WorkbenchRecordStorageError.invalidData("工作台已被另一个写入者更新。请重新载入后再恢复数据。")
-    }
+    _ = try validatePersistenceBaseline(
+      missingMessage: CoreL10n.text("主工作台数据文件已缺失。请重新载入后再恢复数据。"),
+      changedMessage: CoreL10n.text("工作台存储状态已发生变化。请重新载入后再恢复数据。"),
+      requiresBaseline: false
+    )
   }
 
   private func archiveRecoveryFiles(in parentDirectoryURL: URL, folderPrefix: String) throws -> URL

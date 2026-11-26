@@ -233,6 +233,7 @@ public enum RepositoryWorktreePublishError: LocalizedError, Equatable, Sendable 
   case dirtyIndex([String])
   case detachedHead
   case branchMismatch(expected: String, actual: String)
+  case missingOrigin
   case originMismatch(String)
   case remoteBranchMissing(String)
   case remoteOutOfDate(local: String, remote: String)
@@ -252,45 +253,51 @@ public enum RepositoryWorktreePublishError: LocalizedError, Equatable, Sendable 
   public var errorDescription: String? {
     switch self {
     case .missingRepositoryRoot:
-      "未选择本地仓库。"
+      CoreL10n.text("未选择本地仓库。")
     case .invalidRepository(let value):
-      "Git 仓库状态无效：\(value)"
+      CoreL10n.format("Git 仓库状态无效：%@", value)
     case .dirtyIndex(let paths):
-      "已有暂存内容，不能整体发布：\(paths.joined(separator: "、"))"
+      CoreL10n.format("已有暂存内容，不能整体发布：%@", paths.joined(separator: "、"))
     case .detachedHead:
-      "当前处于 detached HEAD，不能发布。"
+      CoreL10n.text("当前处于 detached HEAD，不能发布。")
     case .branchMismatch(let expected, let actual):
-      "当前分支 \(actual) 与目标分支 \(expected) 不一致。"
+      CoreL10n.format("当前分支 %@ 与目标分支 %@ 不一致。", actual, expected)
+    case .missingOrigin:
+      CoreL10n.text("当前本地仓库尚未配置 origin 远端。请先在 Git 中配置远端地址，再重新发布；本次尚未提交或推送。")
     case .originMismatch(let value):
-      "origin 与当前站点仓库不匹配：\(value)"
+      CoreL10n.format("origin 与当前站点仓库不匹配：%@", value)
     case .remoteBranchMissing(let branch):
-      "远端分支 origin/\(branch) 不存在，不能把全文件发布当作首次推送。"
+      CoreL10n.format("远端分支 origin/%@ 不存在，不能把全文件发布当作首次推送。", branch)
     case .remoteOutOfDate(let local, let remote):
-      "本地 HEAD（\(local.prefix(8))）与远端（\(remote.prefix(8))）不一致。请前往“站点 → 概览 → 同步建议”审阅并安全同步，然后重新发布。"
+      CoreL10n.format(
+        "本地 HEAD（%@）与远端（%@）不一致。请前往“站点 → 概览 → 同步建议”审阅并安全同步，然后重新发布。",
+        String(local.prefix(8)),
+        String(remote.prefix(8))
+      )
     case .unmergedPaths(let paths):
-      "存在未合并路径：\(paths.joined(separator: "、"))"
+      CoreL10n.format("存在未合并路径：%@", paths.joined(separator: "、"))
     case .unsupportedPaths(let paths):
-      "包含符号链接、子模块、特殊文件或 Git LFS 路径，已停止发布：\(paths.joined(separator: "、"))"
+      CoreL10n.format("包含符号链接、子模块、特殊文件或 Git LFS 路径，已停止发布：%@", paths.joined(separator: "、"))
     case .oversizedPaths(let paths):
-      "包含超过 100 MB 的文件，已停止发布：\(paths.joined(separator: "、"))"
+      CoreL10n.format("包含超过 100 MB 的文件，已停止发布：%@", paths.joined(separator: "、"))
     case .sensitivePaths(let paths):
-      "包含可能保存密钥或凭据的敏感路径，已停止发布：\(paths.joined(separator: "、"))"
+      CoreL10n.format("包含可能保存密钥或凭据的敏感路径，已停止发布：%@", paths.joined(separator: "、"))
     case .noChanges:
-      "工作区没有可发布的变更。"
+      CoreL10n.text("工作区没有可发布的变更。")
     case .incompleteReview:
       CoreL10n.text("无法读取此文件差异，请重新审阅。")
     case .snapshotDrift:
-      "文件、分支或远端状态已变化，请重新打开完整清单确认。"
+      CoreL10n.text("文件、分支或远端状态已变化，请重新打开完整清单确认。")
     case .sitePreflightFailed(let message):
-      "站点发布前检查失败：\(message)"
+      CoreL10n.format("站点发布前检查失败：%@", message)
     case .stagedVerificationFailed:
-      "暂存结果与已审阅清单不一致；已停止提交并恢复空暂存区。"
+      CoreL10n.text("暂存结果与已审阅清单不一致；已停止提交并恢复空暂存区。")
     case .invalidCommitMessage:
-      "提交说明不能为空。"
+      CoreL10n.text("提交说明不能为空。")
     case .gitFailed(let command, let output):
-      "Git 命令失败：\(command)\n\(output)"
+      CoreL10n.format("Git 命令失败：%@\n%@", command, output)
     case .commitSucceededButPushFailed(let commitSHA, let message):
-      "本地提交 \(commitSHA.prefix(8)) 已完成，但没有确认推送成功：\(message)"
+      CoreL10n.format("本地提交 %@ 已完成，但没有确认推送成功：%@", String(commitSHA.prefix(8)), message)
     }
   }
 }

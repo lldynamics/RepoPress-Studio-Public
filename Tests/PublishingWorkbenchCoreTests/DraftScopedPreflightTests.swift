@@ -101,7 +101,8 @@ final class DraftScopedPreflightTests: XCTestCase {
   private func makeSafeStore(prefix: String) throws -> WorkbenchStore {
     WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: prefix),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 
@@ -205,7 +206,9 @@ final class DraftScopedPreflightRequestKeyTests: XCTestCase {
     let persistence = try TestWorkbenchFactory.persistence(prefix: "DraftPreflightRequestKey")
     let rootURL = persistence.fileURL.deletingLastPathComponent()
     addTeardownBlock { try? FileManager.default.removeItem(at: rootURL) }
-    let store = WorkbenchStore(persistence: persistence, safeMode: true)
+    let store = WorkbenchStore(
+      persistence: persistence, safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     store.updateDraft(
       ArticleDraft(siteProfileID: store.activeProfileID, title: "First", slug: "first")
     )

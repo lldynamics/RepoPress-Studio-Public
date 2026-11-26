@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class WorkbenchDiagnosticsExportServiceTests: XCTestCase {
@@ -64,6 +65,8 @@ final class WorkbenchDiagnosticsExportServiceTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: archiveURL.path))
     XCTAssertGreaterThan(try Data(contentsOf: archiveURL).count, 0)
     XCTAssertTrue(archiveURL.lastPathComponent.hasPrefix("RepoPress-Diagnostics-"))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: directoryURL.appendingPathComponent("workbench.json").path))
+    XCTAssertFalse(
+      FileManager.default.fileExists(
+        atPath: directoryURL.appendingPathComponent("workbench.json").path))
   }
 }

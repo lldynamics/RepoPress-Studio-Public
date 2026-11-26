@@ -7,6 +7,7 @@ extension ArticleDraft {
       siteProfileID: profile.id,
       title: "未命名文章",
       date: now,
+      articleDateIsTrusted: true,
       slug: SlugService.fallbackSlug(date: now),
       tags: profile.defaultTags,
       categories: profile.defaultCategories,
@@ -22,13 +23,13 @@ extension ArticleDraft {
       scope: .general,
       title: "未命名草稿",
       date: now,
+      articleDateIsTrusted: true,
       slug: SlugService.fallbackSlug(date: now),
       bodyMarkdown: ""
     )
   }
 
   /// Creates safe, editable guides for a brand-new workbench.
-  ///
   /// Every guide remains a draft and has no repository path, so opening the
   /// application for the first time can never publish or overwrite a file.
   public static func samples(
@@ -72,7 +73,6 @@ extension ArticleDraft {
   }
 
   /// Returns only the guides that are missing from the supplied drafts.
-  ///
   /// Guide identity is independent from editable slugs. If a user-owned draft
   /// already occupies a guide slug, the new guide receives a numeric suffix
   /// instead of replacing or reclassifying the user's content.

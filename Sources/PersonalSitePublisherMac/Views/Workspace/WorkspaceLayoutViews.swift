@@ -28,6 +28,7 @@ struct WorkspaceShellSplitLayout: View {
   let isFocusMode: Bool
   let isSidebarPresented: Bool
   let isInspectorPresented: Bool
+  let isTaskCenterPresented: Bool
   @Binding var selectedHealthIssue: ContentHealthIssueSelection?
   let healthInspectorActions: ContentHealthInspectorActions
   @Binding var contentHealthFilter: ContentHealthContextFilter
@@ -45,7 +46,6 @@ struct WorkspaceShellSplitLayout: View {
   @AppStorage("workspacePrimarySidebarWidthV2")
   private var storedSidebarWidth = Double(WorkbenchLayoutMode.defaultSidebarWidth)
   @State private var sidebarResizeStartWidth: CGFloat?
-  @State private var isSidebarResizeCursorActive = false
   @StateObject private var contentHealthSidebarProjection = ContentHealthSidebarProjection()
 
   init(
@@ -70,7 +70,8 @@ struct WorkspaceShellSplitLayout: View {
     onSelectDraft: @escaping (UUID?) -> Void,
     onFocusDraft: @escaping (UUID, WorkspaceSection) -> Void,
     openTaskCenter: @escaping () -> Void,
-    isSidebarPresented: Bool = true
+    isSidebarPresented: Bool = true,
+    isTaskCenterPresented: Bool = false
   ) {
     self.store = store
     self.selectedSection = selectedSection
@@ -80,6 +81,7 @@ struct WorkspaceShellSplitLayout: View {
     self.isFocusMode = isFocusMode
     self.isSidebarPresented = isSidebarPresented
     self.isInspectorPresented = isInspectorPresented
+    self.isTaskCenterPresented = isTaskCenterPresented
     _contentHealthFilter = contentHealthFilter
     _selectedHealthIssue = selectedHealthIssue
     self.healthInspectorActions = healthInspectorActions
@@ -112,6 +114,7 @@ struct WorkspaceShellSplitLayout: View {
           selectedSection: selectedSection,
           siteIssueCount: contentHealthSidebarProjection.knownIssueCount(
             for: store.activeProfile.id),
+          isTaskCenterPresented: isTaskCenterPresented,
           onSelectSection: onSelectSection,
           openTaskCenter: openTaskCenter
         )
@@ -166,6 +169,16 @@ struct WorkspaceShellSplitLayout: View {
         maxWidth: .infinity,
         maxHeight: .infinity
       )
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        WorkspaceMiniPodcastDock(
+          selectedSection: selectedSection,
+          selectedDraftID: selectedDraftID,
+          store: store,
+          rssStore: rssStore,
+          rssPresentation: rssPresentation,
+          onSelectSection: onSelectSection
+        )
+      }
     }
     .knowledgeFileDropImport(
       knowledge: store.knowledge,
@@ -207,11 +220,9 @@ struct WorkspaceShellSplitLayout: View {
     let sidebarMaximumWidth = sidebarMaximumWidth(workspaceWidth: workspaceWidth)
     return Divider()
       .overlay {
-        Color.clear
+        SidebarResizeCursorArea()
           .frame(width: 10)
           .contentShape(Rectangle())
-          .onHover(perform: setSidebarResizeCursor)
-          .onDisappear { setSidebarResizeCursor(false) }
           .help("拖动以调整侧栏宽度")
           .gesture(
             DragGesture(minimumDistance: 1)
@@ -241,14 +252,75 @@ struct WorkspaceShellSplitLayout: View {
         }
       }
   }
+}
 
-  private func setSidebarResizeCursor(_ active: Bool) {
-    guard isSidebarResizeCursorActive != active else { return }
-    isSidebarResizeCursorActive = active
-    if active {
-      NSCursor.resizeLeftRight.push()
-    } else {
-      NSCursor.pop()
+private struct SidebarResizeCursorArea: NSViewRepresentable {
+  func makeNSView(context: Context) -> CursorRectView {
+    CursorRectView()
+  }
+
+  func updateNSView(_ nsView: CursorRectView, context: Context) {
+    nsView.window?.invalidateCursorRects(for: nsView)
+  }
+
+  final class CursorRectView: NSView {
+    override func resetCursorRects() {
+      addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+  }
+}
+
+struct WorkspaceMiniPodcastDock: View {
+  @Environment(\.rssPodcastPlaybackController) private var environmentPlayback
+  let selectedSection: WorkspaceSection
+  let selectedDraftID: UUID?
+  let store: WorkbenchStore
+  let rssStore: RSSReaderStore
+  let rssPresentation: RSSReaderPresentationState
+  let onSelectSection: (WorkspaceSection) -> Void
+
+  var body: some View {
+    if selectedSection != .rss {
+      WorkspaceMiniPodcastDockObserver(
+        playback: environmentPlayback,
+        selectedDraftID: selectedDraftID,
+        store: store,
+        rssStore: rssStore,
+        rssPresentation: rssPresentation,
+        onSelectSection: onSelectSection
+      )
+    }
+  }
+}
+
+private struct WorkspaceMiniPodcastDockObserver: View {
+  @ObservedObject var playback: RSSAudioEnclosurePlaybackController
+  let selectedDraftID: UUID?
+  let store: WorkbenchStore
+  let rssStore: RSSReaderStore
+  let rssPresentation: RSSReaderPresentationState
+  let onSelectSection: (WorkspaceSection) -> Void
+
+  var body: some View {
+    if playback.hasActiveSession {
+      RSSWorkspaceMiniPodcastPlayerBar(
+        playback: playback,
+        onInsertTimestampCitation: {
+          _ = RSSPodcastTimestampCitationFormatter.insertIntoActiveDraft(
+            playback: playback,
+            store: store,
+            preferredWindowDraftID: selectedDraftID,
+            returnsToWriting: true
+          )
+        },
+        onReturnToEpisode: {
+          if let articleID = playback.activeArticleID {
+            rssPresentation.revealArticle(articleID, in: rssStore)
+            rssPresentation.selectedArticleID = articleID
+          }
+          onSelectSection(.rss)
+        }
+      )
     }
   }
 }

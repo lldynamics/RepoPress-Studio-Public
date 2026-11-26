@@ -53,7 +53,12 @@ struct FixtureView: View {
       Text(attachment.caption).font(.workbenchMetadata)
       Image(systemName: "photo").font(.system(size: WorkbenchIconSize.hero))
       Button("Secondary") {}.controlSize(.small)
+      Text("color: red; .secondary").foregroundStyle(
+        Color(nsColor: AppearancePreviewContrast.foregroundColor(for: .black))
+      )
+      Image(systemName: "circle").foregroundStyle(actions.secondary)
     }
+    .background(.quaternary)
     .onTapGesture { edit(.caption(value), style: .footnote, scope: .body, field: .title) }
   }
 }
@@ -68,6 +73,20 @@ struct FixtureView: View {
     assert_fails('Text("Wrapped").font(\n  .caption.weight(.medium))\n', "TYP001")
     assert_fails('label.font = NSFont.preferredFont(forTextStyle: .caption1)\n', "TYP001")
     assert_fails('Text("Faint").foregroundStyle(.secondary)\n', "TYP006")
+    assert_fails('Text("Faint").foregroundStyle(Color.secondary)\n', "TYP006")
+    assert_fails('Text("Faint").foregroundStyle(isReady ? WorkbenchTheme.success : .secondary)\n', "TYP006")
+    assert_fails('Text("Faint").foregroundStyle(\n  .tertiary)\n', "TYP006")
+    assert_fails('Text("Faint").foregroundStyle(.quaternary)\n', "TYP006")
+    assert_fails('Text("Legacy").foregroundColor(.workbenchSecondary)\n', "TYP006")
+    assert_passes(
+        'return AnyShapeStyle(HierarchicalShapeStyle.secondary)\n',
+        filename="WorkbenchTextHierarchy.swift",
+    )
+    assert_fails(
+        'Text("Legacy").foregroundColor(.primary)\n',
+        "TYP006",
+        filename="WorkbenchTextHierarchy.swift",
+    )
     assert_fails('Text("Raw").font(.body)\n', "TYP007")
     assert_fails('Text("Raw").font(.headline.weight(.bold))\n', "TYP007")
     assert_fails('Text("Code").font(.system(.body, design: .monospaced))\n', "TYP007")
@@ -91,6 +110,14 @@ struct FixtureView: View {
     )
     assert_passes('Image(systemName: "photo")\n  .font(.system(size: WorkbenchIconSize.prominent))\n')
     assert_fails('Image(systemName: "photo")\n  .font(.system(size: 20))\n', "TYP005")
+    assert_fails('Text("Danger").foregroundStyle(.red)\n', "TYP008")
+    assert_fails('RoundedRectangle(cornerRadius: 4).fill(Color.blue)\n', "TYP008")
+    assert_fails('case .rejected: .red\n', "TYP008")
+    assert_fails('Text("Warn \\(flag ? .orange : .green)")\n', "TYP008")
+    assert_passes('switch self {\ncase .blue:\n  return .primary\n}\n', filename="WorkbenchAccentPalette.swift")
+    assert_passes('// .red and .secondary\n/* Color.blue */\nlet css = #"color: red; .orange"#\n')
+    assert_passes('let sample = Color.orange\n', filename="WorkbenchVisualStyle.swift")
+    assert_passes('let preview = Color.purple\n', filename="WorkbenchDesignSystemPreviews.swift")
     print("typography gate tests: pass")
     return 0
 

@@ -34,14 +34,16 @@ final class KnowledgeWebContentSanitizerTests: XCTestCase {
 
     _ = try await service.commit(preview)
     XCTAssertFalse(try service.search(query: "离线语义检索").isEmpty)
-    XCTAssertFalse(try service.search(query: "广告专用噪声词").contains {
-      $0.signals.contains(.fullText)
-    })
+    XCTAssertFalse(
+      try service.search(query: "广告专用噪声词").contains {
+        $0.signals.contains(.fullText)
+      })
   }
 
   func testLegacyHTMLImportCanReadOriginalArchiveWithoutCapturedTextSidecar() async throws {
     let rootURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("knowledge-legacy-original-view-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "knowledge-legacy-original-view-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: rootURL) }
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     let sourceURL = rootURL.appendingPathComponent("social.html")

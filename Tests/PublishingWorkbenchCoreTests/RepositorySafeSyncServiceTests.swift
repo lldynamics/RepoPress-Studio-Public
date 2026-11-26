@@ -1,15 +1,15 @@
 import Foundation
+import PublishingCoreSupport
+import PublishingGitCore
 import PublishingSyncCore
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 final class RepositorySafeSyncServiceTests: XCTestCase {
   private struct Fixture {
     let base: URL
     let worktree: URL
     let remote: URL
-    let profile: SiteProfile
+    let profile: RepositorySyncTestProfile
   }
 
   func testIdenticalUntrackedCollisionFastForwardsAndPreservesOtherDirtyFile() throws {
@@ -57,7 +57,7 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     marker="$root/../injected"
     if [ "$1" = "hash-object" ] && [ ! -f "$marker" ]; then
       case "$4" in
-        .repopress-safe-sync-verify-*)
+        */RepoPress-SafeSync-*/files/*)
           /usr/bin/git -C "$root" "$@" || exit $?
           printf 'late edit after backup\n' > "$root/incoming.md"
           : > "$marker"
@@ -89,6 +89,8 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     XCTAssertEqual(
       try content(try XCTUnwrap(heldURL), path: "files/incoming.md"), "late edit after backup\n")
     XCTAssertEqual(try git(["rev-parse", "HEAD"], at: fixture.worktree), oldHead)
+    let worktreeEntries = try FileManager.default.contentsOfDirectory(atPath: fixture.worktree.path)
+    XCTAssertFalse(worktreeEntries.contains { $0.hasPrefix(".repopress-safe-sync-verify-") })
   }
 
   func testNewFileAtOriginalPathDuringMergeIsNotOverwrittenOnRecovery() throws {
@@ -429,9 +431,8 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
       base: base,
       worktree: worktree,
       remote: remote,
-      profile: SiteProfile(
-        name: "Test",
-        localRepositoryRootPath: worktree.path,
+      profile: RepositorySyncTestProfile(
+        localRepositoryRootURL: worktree,
         repoOwner: "owner",
         repoName: "site",
         branch: "main"
@@ -520,4 +521,12 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     }
     return standardOutput
   }
+}
+
+struct RepositorySyncTestProfile: RepositorySyncProfile {
+  let localRepositoryRootURL: URL?
+  let repoOwner: String
+  let repoName: String
+  let branch: String
+  let repositoryProvider: RepositoryProvider = .github
 }

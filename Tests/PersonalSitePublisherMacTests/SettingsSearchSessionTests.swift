@@ -69,6 +69,99 @@ final class SettingsSearchSessionTests: XCTestCase {
     }
   }
 
+  func testReturnUsesFirstVisibleResultBeforeKeyboardSelection() throws {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+
+    XCTAssertNil(session.selectedResultID)
+    XCTAssertEqual(session.resultToOpen(in: results), results.first)
+    XCTAssertTrue(session.moveResultSelection(.next, in: results))
+    XCTAssertEqual(session.selectedResultID, results[0].id)
+    XCTAssertTrue(session.moveResultSelection(.next, in: results))
+    XCTAssertEqual(session.resultToOpen(in: results), results[1])
+
+    session.open(try XCTUnwrap(session.resultToOpen(in: results)))
+    XCTAssertNil(session.resultToOpen(in: results))
+    session.showResults()
+    XCTAssertEqual(session.query, "设置")
+    XCTAssertEqual(session.resultToOpen(in: results), results[1])
+  }
+
+  func testKeyboardSelectionStopsAtBoundariesAndUpStartsAtLastResult() {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+
+    XCTAssertTrue(session.moveResultSelection(.previous, in: results))
+    XCTAssertEqual(session.selectedResultID, results.last?.id)
+    XCTAssertTrue(session.moveResultSelection(.next, in: results))
+    XCTAssertEqual(session.selectedResultID, results.last?.id)
+    for _ in 0..<results.count {
+      XCTAssertTrue(session.moveResultSelection(.previous, in: results))
+    }
+    XCTAssertEqual(session.selectedResultID, results.first?.id)
+  }
+
+  func testQueryEditAndEmptyResultsResetKeyboardSelection() {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+    session.moveResultSelection(.previous, in: results)
+
+    session.updateQuery("主题")
+    XCTAssertNil(session.selectedResultID)
+    XCTAssertEqual(session.resultToOpen(in: results), results.first)
+    session.moveResultSelection(.next, in: results)
+    XCTAssertFalse(session.moveResultSelection(.next, in: []))
+    XCTAssertNil(session.selectedResultID)
+    XCTAssertNil(session.resultToOpen(in: []))
+
+    session.updateQuery(" \n ")
+    XCTAssertFalse(session.moveResultSelection(.next, in: results))
+    XCTAssertNil(session.resultToOpen(in: results))
+  }
+
+  func testRemovedVisibleResultCannotBeOpenedEvenBeforeReconciliation() {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+    session.moveResultSelection(.previous, in: results)
+    let visibleResults = Array(results.dropLast())
+
+    XCTAssertEqual(session.resultToOpen(in: visibleResults), visibleResults.first)
+    session.reconcileResults(visibleResults)
+    XCTAssertNil(session.selectedResultID)
+    session.moveResultSelection(.next, in: visibleResults)
+    XCTAssertEqual(session.selectedResultID, visibleResults.first?.id)
+    session.reconcileResults([])
+    XCTAssertNil(session.selectedResultID)
+    XCTAssertNil(session.resultToOpen(in: []))
+  }
+
+  func testVisibilityReconciliationPreservesAStillVisibleSelection() {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+    session.moveResultSelection(.next, in: results)
+    session.moveResultSelection(.next, in: results)
+
+    session.reconcileResults(Array(results.dropFirst()))
+    XCTAssertEqual(session.selectedResultID, results[1].id)
+    XCTAssertEqual(session.resultToOpen(in: Array(results.dropFirst())), results[1])
+  }
+
+  func testHiddenResultsDoNotAcceptKeyboardMovement() throws {
+    var session = SettingsSearchSession()
+    let results = Array(SettingsSearchIndex.allItems.prefix(3))
+    session.updateQuery("设置")
+    session.open(try XCTUnwrap(results.first))
+
+    XCTAssertFalse(session.moveResultSelection(.next, in: results))
+    XCTAssertNil(session.resultToOpen(in: results))
+    XCTAssertEqual(session.query, "设置")
+  }
+
   func testHighlightClipsToTheViewportAndStopsBeforeTheNextSection() {
     let highlight = SettingsSearchHighlight(subsection: .appearanceBehavior)
     let frame = highlight.visibleFrame(

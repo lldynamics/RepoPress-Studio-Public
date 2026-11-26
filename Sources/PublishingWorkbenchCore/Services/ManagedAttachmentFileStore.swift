@@ -144,11 +144,12 @@ public struct ManagedAttachmentFileStore: Sendable {
   /// Used when an asynchronous import is cancelled before the draft can adopt
   /// the managed copy.
   public func discardStoredFile(at fileURL: URL) throws {
+    guard rootDirectoryURL.isFileURL, fileURL.isFileURL else { return }
     let standardizedRootURL = rootDirectoryURL.standardizedFileURL
     let standardizedFileURL = fileURL.standardizedFileURL
     guard
       standardizedFileURL.deletingLastPathComponent()
-        .deletingLastPathComponent() == standardizedRootURL
+        .deletingLastPathComponent().path == standardizedRootURL.path
     else {
       return
     }

@@ -1,10 +1,11 @@
-import CryptoKit
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+
 #if canImport(Darwin)
-import Darwin
+  import Darwin
 #endif
 extension SiteImageWorkbenchService {
   public func optimizeJPEGAttachments(
@@ -48,8 +49,10 @@ extension SiteImageWorkbenchService {
         continue
       }
 
-      let optimizedURL = destinationDirectory
-        .appendingPathComponent("\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).jpg")
+      let optimizedURL =
+        destinationDirectory
+        .appendingPathComponent(
+          "\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).jpg")
 
       if sourceURL.standardizedFileURL == optimizedURL.standardizedFileURL {
         skippedCount += 1
@@ -93,7 +96,28 @@ extension SiteImageWorkbenchService {
     destinationDirectory: URL,
     quality: CGFloat = 0.78,
     cancellationToken: ImageProcessingCancellationToken? = nil,
-    includedAttachmentIDs: Set<UUID>? = nil
+    includedAttachmentIDs: Set<UUID>? = nil,
+    reservingPathsIn otherDrafts: [ArticleDraft] = []
+  ) throws -> ImageOptimizationResult {
+    let plan = try WebPConversionPathPlanner.plan(
+      drafts: [draft],
+      reservingPathsIn: otherDrafts,
+      includedAttachmentIDsByDraftID: includedAttachmentIDs.map { [draft.id: $0] } ?? [:]
+    )
+    return try convertAttachmentsToWebP(
+      draft: draft, destinationDirectory: destinationDirectory, quality: quality,
+      cancellationToken: cancellationToken, includedAttachmentIDs: includedAttachmentIDs,
+      plannedPaths: plan[draft.id] ?? [:]
+    )
+  }
+
+  func convertAttachmentsToWebP(
+    draft: ArticleDraft,
+    destinationDirectory: URL,
+    quality: CGFloat,
+    cancellationToken: ImageProcessingCancellationToken?,
+    includedAttachmentIDs: Set<UUID>?,
+    plannedPaths: [UUID: WebPConversionPathPlanner.Paths]
   ) throws -> ImageOptimizationResult {
     try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
 
@@ -108,9 +132,14 @@ extension SiteImageWorkbenchService {
       let attachment = updatedDraft.attachments[index]
       if let includedAttachmentIDs, !includedAttachmentIDs.contains(attachment.id) { continue }
       guard attachment.mediaKind == .image else { continue }
-      guard isWebPConvertibleFilename(attachment.sourceFilePath ?? attachment.originalFilename) else {
+      guard isWebPConvertibleFilename(attachment.sourceFilePath ?? attachment.originalFilename)
+      else {
         skippedCount += 1
         continue
+      }
+
+      guard let paths = plannedPaths[attachment.id] else {
+        throw ImageWorkbenchError.conflictingImagePath(attachment.relativePublishPath)
       }
 
       guard
@@ -129,8 +158,10 @@ extension SiteImageWorkbenchService {
         continue
       }
 
-      let webPURL = destinationDirectory
-        .appendingPathComponent("\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).webp")
+      let webPURL =
+        destinationDirectory
+        .appendingPathComponent(
+          "\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).webp")
 
       if sourceURL.standardizedFileURL == webPURL.standardizedFileURL {
         skippedCount += 1
@@ -152,10 +183,10 @@ extension SiteImageWorkbenchService {
       }
       let webPSize = fileByteSize(at: webPURL) ?? originalSize
       let oldPublishPath = attachment.relativePublishPath
-      let newPublishPath = pathByReplacingExtension(oldPublishPath, with: "webp")
+      let newPublishPath = paths.publish
       let oldRepositoryPath = attachment.repositoryPath
-      let newRepositoryPath = pathByReplacingExtension(oldRepositoryPath, with: "webp")
-      let newFilename = pathByReplacingExtension(attachment.originalFilename, with: "webp")
+      let newRepositoryPath = paths.repository
+      let newFilename = paths.filename
 
       updatedDraft.attachments[index].originalFilename = newFilename
       updatedDraft.attachments[index].relativePublishPath = newPublishPath
@@ -172,7 +203,8 @@ extension SiteImageWorkbenchService {
       savedBytes += max(0, originalSize - webPSize)
 
       if webPSize < originalSize {
-        messages.append("\(attachment.originalFilename)：已转换为 WebP，减少 \(originalSize - webPSize) bytes。")
+        messages.append(
+          "\(attachment.originalFilename)：已转换为 WebP，减少 \(originalSize - webPSize) bytes。")
       } else {
         messages.append("\(attachment.originalFilename)：已转换为 WebP，体积未减少。")
       }
@@ -244,8 +276,10 @@ extension SiteImageWorkbenchService {
         continue
       }
 
-      let optimizedURL = destinationDirectory
-        .appendingPathComponent("\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).svg")
+      let optimizedURL =
+        destinationDirectory
+        .appendingPathComponent(
+          "\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename)).svg")
 
       if sourceURL.standardizedFileURL == optimizedURL.standardizedFileURL {
         skippedCount += 1
@@ -265,7 +299,9 @@ extension SiteImageWorkbenchService {
       updatedDraft.attachments[index].byteSize = Int64(optimizedData.count)
       optimizedCount += 1
       savedBytes += Int64(originalData.count - optimizedData.count)
-      messages.append("\(attachment.originalFilename)：SVG 优化减少 \(originalData.count - optimizedData.count) bytes。")
+      messages.append(
+        "\(attachment.originalFilename)：SVG 优化减少 \(originalData.count - optimizedData.count) bytes。"
+      )
     }
 
     return ImageOptimizationResult(
@@ -298,7 +334,8 @@ extension SiteImageWorkbenchService {
       let attachment = updatedDraft.attachments[index]
       if let includedAttachmentIDs, !includedAttachmentIDs.contains(attachment.id) { continue }
       guard attachment.mediaKind == .image else { continue }
-      guard isResizableRasterFilename(attachment.sourceFilePath ?? attachment.originalFilename) else {
+      guard isResizableRasterFilename(attachment.sourceFilePath ?? attachment.originalFilename)
+      else {
         skippedCount += 1
         continue
       }
@@ -322,9 +359,14 @@ extension SiteImageWorkbenchService {
       }
 
       let originalSize = fileByteSize(at: sourceURL) ?? attachment.byteSize
-      let destinationExtension = URL(fileURLWithPath: attachment.originalFilename).pathExtension.lowercased().nilIfEmpty ?? "jpg"
-      let resizedURL = destinationDirectory
-        .appendingPathComponent("\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename))-resize.\(destinationExtension)")
+      let destinationExtension =
+        URL(fileURLWithPath: attachment.originalFilename).pathExtension.lowercased().nilIfEmpty
+        ?? "jpg"
+      let resizedURL =
+        destinationDirectory
+        .appendingPathComponent(
+          "\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename))-resize.\(destinationExtension)"
+        )
 
       if sourceURL.standardizedFileURL == resizedURL.standardizedFileURL {
         skippedCount += 1
@@ -414,9 +456,14 @@ extension SiteImageWorkbenchService {
 
     let sourceURL = URL(fileURLWithPath: sourceFilePath)
     let originalSize = fileByteSize(at: sourceURL) ?? attachment.byteSize
-    let destinationExtension = URL(fileURLWithPath: attachment.originalFilename).pathExtension.lowercased().nilIfEmpty ?? "jpg"
-    let croppedURL = destinationDirectory
-      .appendingPathComponent("\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename))-crop.\(destinationExtension)")
+    let destinationExtension =
+      URL(fileURLWithPath: attachment.originalFilename).pathExtension.lowercased().nilIfEmpty
+      ?? "jpg"
+    let croppedURL =
+      destinationDirectory
+      .appendingPathComponent(
+        "\(attachment.id.uuidString)-\(SlugService.slug(from: attachment.originalFilename))-crop.\(destinationExtension)"
+      )
 
     if sourceURL.standardizedFileURL == croppedURL.standardizedFileURL {
       return ImageOptimizationResult(

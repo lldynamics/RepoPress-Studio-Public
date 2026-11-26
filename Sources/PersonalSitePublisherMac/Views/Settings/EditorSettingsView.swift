@@ -5,6 +5,8 @@ import SwiftUI
 /// The single complete editor appearance surface. The Aa toolbar button opens
 /// this page, while writing modes remain in the editor's focus menu.
 struct EditorSettingsView: View {
+  @AppStorage(MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey)
+  private var liveBlockPreviewsEnabled = false
   @AppStorage(MarkdownEditorComfortPreferences.bodyFontStyleKey)
   private var bodyFontStyleRawValue = MarkdownEditorBodyFontStyle.defaultStyle.rawValue
   @AppStorage(MarkdownEditorComfortPreferences.fontSizeKey)
@@ -27,7 +29,6 @@ struct EditorSettingsView: View {
 
   var body: some View {
     Form {
-      previewSection
       typographySection
       assistanceSection
       automationSection
@@ -35,23 +36,24 @@ struct EditorSettingsView: View {
     }
     .formStyle(.grouped)
     .padding(WorkbenchSpacing.content)
+    .reportSettingsPreferenceChanges([
+      String(liveBlockPreviewsEnabled), bodyFontStyleRawValue, String(fontSize),
+      String(lineSpacing), String(bodyWidth), String(isSpellCheckEnabled),
+      String(isWarmPaperBackgroundEnabled), String(isAutomaticPairingEnabled),
+      String(isRealtimeAnalysisEnabled),
+    ])
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("editor-settings")
   }
 
-  private var previewSection: some View {
-    Section {
-      editorLivePreviewCard
-    } header: {
-      Text("排版效果实时预览")
-        .settingsSubsectionAnchor(.editorPreview)
-    } footer: {
-      Text("拖动下方滑块或切换开关，此处会即时呈现文章在编辑器内的排版与视觉氛围。")
-    }
+  private var selectedBodyFontStyle: MarkdownEditorBodyFontStyle {
+    MarkdownEditorBodyFontStyle.resolved(rawValue: bodyFontStyleRawValue)
   }
 
   private var typographySection: some View {
     Section {
+      typographyPreviewCard
+
       Picker("正文字体", selection: $bodyFontStyleRawValue) {
         ForEach(MarkdownEditorBodyFontStyle.allCases) { style in
           Text(style.title).tag(style.rawValue)
@@ -60,6 +62,7 @@ struct EditorSettingsView: View {
       .pickerStyle(.segmented)
       .help("代码与代码块始终使用等宽字体。")
       .accessibilityIdentifier("editor-body-font-style")
+      .settingsControlAnchor(.editorBodyFont)
 
       preferenceSlider(
         title: "字号",
@@ -70,6 +73,7 @@ struct EditorSettingsView: View {
         formattedValue: "\(Int(fontSize)) pt",
         accessibilityIdentifier: "editor-font-size"
       )
+      .settingsControlAnchor(.editorFontSize)
 
       preferenceSlider(
         title: "行距",
@@ -80,6 +84,7 @@ struct EditorSettingsView: View {
         formattedValue: "\(Int(lineSpacing)) pt",
         accessibilityIdentifier: "editor-line-spacing"
       )
+      .settingsControlAnchor(.editorLineSpacing)
 
       preferenceSlider(
         title: "正文宽度",
@@ -90,11 +95,10 @@ struct EditorSettingsView: View {
         formattedValue: "\(Int(bodyWidth)) pt",
         accessibilityIdentifier: "editor-body-width"
       )
+      .settingsControlAnchor(.editorBodyWidth)
     } header: {
       Text("文字与版式")
         .settingsSubsectionAnchor(.editorTypography)
-    } footer: {
-      Text("这些值会应用到所有文章的编辑器。")
     }
   }
 
@@ -104,20 +108,26 @@ struct EditorSettingsView: View {
         title: "拼写检查",
         detail: String(localized: "在编辑器中使用 macOS 的连续拼写检查。"),
         isOn: $isSpellCheckEnabled,
+        showsDetail: false,
         accessibilityIdentifier: "editor-spell-check"
       )
+      .settingsControlAnchor(.editorSpellCheck)
       preferenceToggle(
         title: "柔和纸张背景",
         detail: String(localized: "为编辑器使用自适应的暖白或暖黑背景。"),
         isOn: $isWarmPaperBackgroundEnabled,
+        showsDetail: false,
         accessibilityIdentifier: "editor-warm-paper-background"
       )
+      .settingsControlAnchor(.editorWarmPaperBackground)
       preferenceToggle(
         title: "自动补全括号、引号与代码标记",
         detail: String(localized: "输入左侧符号时自动补全右侧符号；可随时撤销。"),
         isOn: $isAutomaticPairingEnabled,
+        showsDetail: false,
         accessibilityIdentifier: "editor-automatic-pairing"
       )
+      .settingsControlAnchor(.editorAutomaticPairing)
     } header: {
       Text("编辑辅助")
         .settingsSubsectionAnchor(.editorAssistance)
@@ -128,16 +138,22 @@ struct EditorSettingsView: View {
     Group {
       Section {
         preferenceToggle(
+          title: LocalizedStringKey("局部渲染预览"),
+          detail: String(localized: "离开表格、图表或公式后显示预览，点击即可编辑源码；短代码仅显示摘要。"),
+          isOn: $liveBlockPreviewsEnabled,
+          accessibilityIdentifier: "editor-live-block-previews"
+        )
+        .settingsControlAnchor(.editorLiveBlockPreviews)
+        preferenceToggle(
           title: LocalizedStringKey("实时分析正文诊断与大纲"),
           detail: String(localized: "输入正文时自动更新诊断和文章大纲；关闭后仍可手动打开并分析。"),
           isOn: $isRealtimeAnalysisEnabled,
           accessibilityIdentifier: "editor-realtime-analysis"
         )
+        .settingsControlAnchor(.editorRealtimeAnalysis)
       } header: {
         Text("自动化")
           .settingsSubsectionAnchor(.editorAutomation)
-      } footer: {
-        Text("关闭后仍可在打开诊断或大纲时手动分析。")
       }
 
       Section {
@@ -145,8 +161,6 @@ struct EditorSettingsView: View {
           resetDefaults()
         }
         .accessibilityIdentifier("editor-reset-defaults")
-      } footer: {
-        Text("设置会自动保存，并在下次打开文章时继续使用。")
       }
     }
   }
@@ -171,8 +185,10 @@ struct EditorSettingsView: View {
             Image(systemName: "arrow.counterclockwise")
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
+              .padding(2)
+              .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           .help("恢复默认值 \(Int(defaultValue)) pt")
           .accessibilityLabel(
             Text(
@@ -198,99 +214,11 @@ struct EditorSettingsView: View {
     }
   }
 
-  private var editorLivePreviewCard: some View {
-    VStack(alignment: .leading, spacing: CGFloat(lineSpacing) + 4) {
-      HStack(alignment: .firstTextBaseline) {
-        Text("晨光中的写作与思考")
-          .font(previewTitleFont)
-          .foregroundStyle(.primary)
-
-        Spacer()
-
-        HStack(spacing: 6) {
-          if isWarmPaperBackgroundEnabled {
-            previewTag(title: "暖纸", icon: "sun.max")
-          }
-        }
-      }
-      .padding(.bottom, 2)
-
-      Text("清晰的排版如同清晨微风，使阅读与创作自然流淌。当字号与行距恰到好处时，文字便拥有了呼吸的节奏。")
-        .font(previewBodyFont)
-        .fontDesign(previewBodyFontDesign)
-        .lineSpacing(CGFloat(lineSpacing))
-        .foregroundStyle(.primary)
-
-      Text("合适的字体与留白，让长篇写作更舒适。代码与代码块始终使用等宽字体。")
-        .font(previewBodyFont)
-        .fontDesign(previewBodyFontDesign)
-        .lineSpacing(CGFloat(lineSpacing))
-        .foregroundStyle(.workbenchSecondary)
-    }
-    .padding(WorkbenchSpacing.content)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      WorkbenchWritingSurface.color(usesWarmPaper: isWarmPaperBackgroundEnabled),
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6))
-    }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("排版效果实时预览")
-  }
-
-  private var boundedPreviewFontSize: Double {
-    let range = MarkdownEditorComfortConfiguration.fontSizeRange
-    return min(max(fontSize, range.lowerBound), range.upperBound)
-  }
-
-  // The preview mirrors the editor's own font-size preference, so it keeps raw
-  // text styles instead of following the interface text scale.
-  private var previewTitleFont: Font {
-    switch boundedPreviewFontSize {
-    case ..<14:
-      return .body.weight(.bold)
-    case ..<18:
-      return .title3.weight(.bold)
-    case ..<22:
-      return .title2.weight(.bold)
-    default:
-      return .title.weight(.bold)
-    }
-  }
-
-  private var previewBodyFontDesign: Font.Design {
-    MarkdownEditorBodyFontStyle.resolved(rawValue: bodyFontStyleRawValue).previewDesign
-  }
-
-  private var previewBodyFont: Font {
-    switch boundedPreviewFontSize {
-    case ..<14:
-      return .callout
-    case ..<18:
-      return .body
-    case ..<22:
-      return .title3
-    default:
-      return .title2
-    }
-  }
-
-  private func previewTag(title: String, icon: String) -> some View {
-    Label(title, systemImage: icon)
-      .font(.workbenchMetadata.weight(.medium))
-      .foregroundStyle(.workbenchSecondary)
-      .padding(.horizontal, WorkbenchSpacing.icon)
-      .padding(.vertical, 2)
-      .background(Color.primary.opacity(0.06), in: Capsule())
-  }
-
   private func preferenceToggle(
     title: LocalizedStringKey,
     detail: String,
     isOn: Binding<Bool>,
+    showsDetail: Bool = true,
     accessibilityIdentifier: String
   ) -> some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -298,19 +226,86 @@ struct EditorSettingsView: View {
         .accessibilityHint(detail)
         .accessibilityIdentifier(accessibilityIdentifier)
 
-      Text(detail)
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityHidden(true)
+      if showsDetail {
+        Text(detail)
+          .font(.workbenchSupporting)
+          .foregroundStyle(.workbenchSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityHidden(true)
+      }
     }
   }
 
-  private func resetDefaults() {
-    UserDefaults.standard.set(
-      MarkdownEditorComfortConfiguration.defaultParagraphFocusEnabled,
-      forKey: MarkdownEditorComfortPreferences.paragraphFocusEnabledKey
+  private var typographyPreviewCard: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack {
+        Label("实时版式预览", systemImage: "text.alignleft")
+          .font(.workbenchMetadata.weight(.semibold))
+          .foregroundStyle(.workbenchSecondary)
+        Spacer()
+        Text("\(Int(fontSize)) pt · 行距 +\(Int(lineSpacing)) · 宽 \(Int(bodyWidth)) pt")
+          .font(.workbenchMetadata.monospacedDigit())
+          .foregroundStyle(.workbenchSecondary)
+      }
+
+      VStack(alignment: .leading, spacing: CGFloat(lineSpacing) + 2) {
+        Text("山中何所有，岭上多白云。")
+          .font(previewBodyFont(pointSize: fontSize + 2, weight: .semibold))
+          .foregroundStyle(.primary)
+
+        Text("只可自怡悦，不堪持赠君。在 RepoPress Studio 中，正文排版兼顾中西文混排、舒适行宽与段落呼吸感。")
+          .font(previewBodyFont(pointSize: fontSize))
+          .foregroundStyle(.primary)
+          .lineSpacing(CGFloat(lineSpacing))
+          .fixedSize(horizontal: false, vertical: true)
+
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Text("代码示例:")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+          Text("echo \"Hello, Markdown!\"")
+            .font(previewMonospacedFont(pointSize: max(11, fontSize - 2)))
+            .padding(.horizontal, WorkbenchSpacing.icon)
+            .padding(.vertical, 2)
+            .background(
+              Color.primary.opacity(0.06),
+              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
+            )
+        }
+      }
+      .padding(WorkbenchSpacing.card)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        isWarmPaperBackgroundEnabled
+          ? Color(nsColor: NSColor(calibratedRed: 0.98, green: 0.96, blue: 0.92, alpha: 1.0))
+          : Color(nsColor: .controlBackgroundColor),
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+      )
+    }
+    .padding(.vertical, WorkbenchSpacing.tight)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("正文排版实时预览")
+    .accessibilityIdentifier("editor-typography-live-preview")
+  }
+
+  private func previewBodyFont(pointSize: Double, weight: Font.Weight = .regular) -> Font {
+    .system(
+      size: CGFloat(pointSize),
+      weight: weight,
+      design: selectedBodyFontStyle.previewDesign
     )
+  }
+
+  private func previewMonospacedFont(pointSize: Double) -> Font {
+    .system(size: CGFloat(pointSize), design: .monospaced)
+  }
+
+  private func resetDefaults() {
+    liveBlockPreviewsEnabled = false
     bodyFontStyleRawValue = MarkdownEditorBodyFontStyle.defaultStyle.rawValue
     fontSize = MarkdownEditorComfortConfiguration.defaultFontSize
     lineSpacing = MarkdownEditorComfortConfiguration.defaultLineSpacing

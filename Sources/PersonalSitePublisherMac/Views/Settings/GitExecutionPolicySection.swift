@@ -9,59 +9,65 @@ struct GitExecutionPolicySection: View {
   @State private var proposedTrustRoot: URL?
   @State private var errorMessage: String?
   @State private var configuredHooksPath: String?
+  @State private var showsAdvancedPolicy = false
 
   var body: some View {
-    Section("本地 Git 执行权限") {
-      Toggle("使用 SSH 签署本地提交", isOn: signingEnabled)
-        .accessibilityIdentifier("git-ssh-signing-enabled")
-      if policy.sshCommitSigningEnabled {
-        TextField(String(localized: "SSH 密钥绝对路径"), text: signingKey)
-          .accessibilityLabel("SSH 提交签名密钥路径")
-          .accessibilityIdentifier("git-ssh-signing-key")
-        Text("填写 SSH 公钥或私钥文件的绝对路径。签名使用系统 ssh-keygen；签名失败会阻止提交。")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-      }
-
-      LabeledContent("仓库 hooks") {
-        Text(trustDescription)
-          .foregroundStyle(.workbenchSecondary)
-      }
-      Button("信任此仓库 hooks…") {
-        proposedTrustRoot = repositoryRootURL?.standardizedFileURL
-          .resolvingSymlinksInPath()
-        showsTrustConfirmation = proposedTrustRoot != nil
-      }
-      .disabled(repositoryRootURL == nil)
-      .accessibilityIdentifier("git-trust-hooks")
-      if policy.hasTrustedHooks {
-        Button("撤销 hooks 信任", role: .destructive) {
-          updatePolicy {
-            $0.trustedHooksRepositoryPath = nil
-            $0.trustedHooksGitDirectoryPath = nil
-          }
+    Section {
+      DisclosureGroup(String(localized: "高级 Git 执行权限"), isExpanded: $showsAdvancedPolicy) {
+        Toggle("使用 SSH 签署本地提交", isOn: signingEnabled)
+          .accessibilityIdentifier("git-ssh-signing-enabled")
+        if policy.sshCommitSigningEnabled {
+          TextField(String(localized: "SSH 密钥绝对路径"), text: signingKey)
+            .accessibilityLabel("SSH 提交签名密钥路径")
+            .accessibilityIdentifier("git-ssh-signing-key")
+          Text("填写 SSH 公钥或私钥文件的绝对路径。签名使用系统 ssh-keygen；签名失败会阻止提交。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
         }
-        .accessibilityIdentifier("git-revoke-hooks-trust")
+
+        LabeledContent("仓库 hooks") {
+          Text(trustDescription)
+            .foregroundStyle(.workbenchSecondary)
+        }
+        Button("信任此仓库 hooks…") {
+          proposedTrustRoot = repositoryRootURL?.standardizedFileURL
+            .resolvingSymlinksInPath()
+          showsTrustConfirmation = proposedTrustRoot != nil
+        }
+        .disabled(repositoryRootURL == nil)
+        .accessibilityIdentifier("git-trust-hooks")
+        if policy.hasTrustedHooks {
+          Button("撤销 hooks 信任", role: .destructive) {
+            updatePolicy {
+              $0.trustedHooksRepositoryPath = nil
+              $0.trustedHooksGitDirectoryPath = nil
+            }
+          }
+          .accessibilityIdentifier("git-revoke-hooks-trust")
+        }
+        if let configuredHooksPath {
+          Label(
+            String(
+              format: String(
+                localized:
+                  "此仓库通过 core.hooksPath 使用“%@”中的 hooks（例如 husky）。RepoPress 只运行标准 .git/hooks 目录，这些 hooks 不会执行；如需在提交时运行，请把对应脚本放入 .git/hooks。"
+              ),
+              configuredHooksPath),
+            systemImage: "exclamationmark.triangle"
+          )
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .accessibilityIdentifier("git-configured-hooks-path")
+        }
+        Text("仅用于本地 Git 提交与发布；默认禁用 hooks，路径变化后须重新确认。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
       }
-      if let configuredHooksPath {
-        Label(
-          String(
-            format: String(
-              localized:
-                "此仓库通过 core.hooksPath 使用“%@”中的 hooks（例如 husky）。RepoPress 只运行标准 .git/hooks 目录，这些 hooks 不会执行；如需在提交时运行，请把对应脚本放入 .git/hooks。"
-            ),
-            configuredHooksPath),
-          systemImage: "exclamationmark.triangle"
-        )
-        .font(.workbenchBody)
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityIdentifier("git-configured-hooks-path")
+    }
+    .onAppear {
+      if policy.sshCommitSigningEnabled || policy.hasTrustedHooks || configuredHooksPath != nil {
+        showsAdvancedPolicy = true
       }
-      Text(
-        "仅用于本地整仓提交与合并完成，不用于 GitHub/GitLab API。默认禁用 hooks；信任后仅执行标准 hooks 目录中的提交 hooks 和整仓发布的 pre-push。路径变化须重新确认。"
-      )
-      .font(.workbenchBody)
-      .foregroundStyle(.workbenchSecondary)
     }
     .task(id: repositoryRootURL) {
       guard let repositoryRootURL else {
@@ -72,6 +78,9 @@ struct GitExecutionPolicySection: View {
         rootURL: repositoryRootURL)
       guard !Task.isCancelled else { return }
       configuredHooksPath = path
+      if path != nil {
+        showsAdvancedPolicy = true
+      }
     }
     .confirmationDialog(
       String(localized: "允许当前仓库执行 hooks？"),

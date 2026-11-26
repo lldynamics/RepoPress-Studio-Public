@@ -10,6 +10,11 @@ public enum MarkdownTableEditingCommand: Equatable, Sendable {
   case insertColumnBefore
   case insertColumnAfter
   case deleteColumn
+  case alignColumn(MarkdownTableAlignment)
+  case moveRowUp
+  case moveRowDown
+  case moveColumnLeft
+  case moveColumnRight
 }
 
 public struct MarkdownTableEditingContext: Equatable, Sendable {
@@ -18,19 +23,34 @@ public struct MarkdownTableEditingContext: Equatable, Sendable {
   public let isSeparatorRow: Bool
   public let canDeleteRow: Bool
   public let canDeleteColumn: Bool
+  public let columnAlignment: MarkdownTableAlignment
+  public let canMoveRowUp: Bool
+  public let canMoveRowDown: Bool
+  public let canMoveColumnLeft: Bool
+  public let canMoveColumnRight: Bool
 
   public init(
     rowIndex: Int,
     columnIndex: Int,
     isSeparatorRow: Bool,
     canDeleteRow: Bool,
-    canDeleteColumn: Bool
+    canDeleteColumn: Bool,
+    columnAlignment: MarkdownTableAlignment = .none,
+    canMoveRowUp: Bool = false,
+    canMoveRowDown: Bool = false,
+    canMoveColumnLeft: Bool = false,
+    canMoveColumnRight: Bool = false
   ) {
     self.rowIndex = rowIndex
     self.columnIndex = columnIndex
     self.isSeparatorRow = isSeparatorRow
     self.canDeleteRow = canDeleteRow
     self.canDeleteColumn = canDeleteColumn
+    self.columnAlignment = columnAlignment
+    self.canMoveRowUp = canMoveRowUp
+    self.canMoveRowDown = canMoveRowDown
+    self.canMoveColumnLeft = canMoveColumnLeft
+    self.canMoveColumnRight = canMoveColumnRight
   }
 }
 
@@ -42,12 +62,23 @@ public struct MarkdownTableEditingService: Sendable {
     selectedRange: NSRange
   ) -> MarkdownTableEditingContext? {
     guard let table = table(in: markdown, selectedRange: selectedRange) else { return nil }
+    let columnCount = table.columnCount
+    let alignments = MarkdownTableRenderer.paddedAlignments(table.alignments, count: columnCount)
+    let alignment =
+      table.selectedColumnIndex < alignments.count ? alignments[table.selectedColumnIndex] : .none
+    let firstDataRow = table.separatorRowIndex + 1
     return MarkdownTableEditingContext(
       rowIndex: table.selectedRowIndex,
       columnIndex: table.selectedColumnIndex,
       isSeparatorRow: table.selectedRowIndex == table.separatorRowIndex,
       canDeleteRow: table.selectedRowIndex > table.separatorRowIndex,
-      canDeleteColumn: table.columnCount > 1
+      canDeleteColumn: columnCount > 1,
+      columnAlignment: alignment,
+      canMoveRowUp: table.selectedRowIndex > firstDataRow,
+      canMoveRowDown: table.selectedRowIndex >= firstDataRow
+        && table.selectedRowIndex + 1 < table.rows.count,
+      canMoveColumnLeft: table.selectedColumnIndex > 0,
+      canMoveColumnRight: table.selectedColumnIndex + 1 < columnCount
     )
   }
 
@@ -64,7 +95,7 @@ public struct MarkdownTableEditingService: Sendable {
     case .navigateBackward:
       return navigationEdit(in: table, direction: .backward)
     case .format:
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: table.selectedRowIndex,
         targetColumn: table.selectedColumnIndex,
@@ -73,7 +104,7 @@ public struct MarkdownTableEditingService: Sendable {
     case .insertRowAbove:
       let insertionIndex = rowInsertionIndex(in: table, isBelow: false)
       table.rows.insert(blankRow(columnCount: table.columnCount), at: insertionIndex)
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: insertionIndex,
         targetColumn: table.selectedColumnIndex
@@ -81,7 +112,7 @@ public struct MarkdownTableEditingService: Sendable {
     case .insertRowBelow:
       let insertionIndex = rowInsertionIndex(in: table, isBelow: true)
       table.rows.insert(blankRow(columnCount: table.columnCount), at: insertionIndex)
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: insertionIndex,
         targetColumn: table.selectedColumnIndex
@@ -93,7 +124,7 @@ public struct MarkdownTableEditingService: Sendable {
         max(table.separatorRowIndex + 1, table.selectedRowIndex - 1),
         max(0, table.rows.count - 1)
       )
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: targetRow,
         targetColumn: table.selectedColumnIndex
@@ -106,19 +137,30 @@ public struct MarkdownTableEditingService: Sendable {
       guard table.columnCount > 1 else { return nil }
       let removedColumn = table.selectedColumnIndex
       for rowIndex in table.rows.indices where rowIndex != table.separatorRowIndex {
-        table.rows[rowIndex].cells = paddedCells(
+        table.rows[rowIndex].cells = MarkdownTableRenderer.paddedCells(
           table.rows[rowIndex].cells,
           count: table.columnCount
         )
         table.rows[rowIndex].cells.remove(at: removedColumn)
       }
-      table.alignments = paddedAlignments(table.alignments, count: table.columnCount)
+      table.alignments = MarkdownTableRenderer.paddedAlignments(
+        table.alignments, count: table.columnCount)
       table.alignments.remove(at: removedColumn)
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: table.selectedRowIndex,
         targetColumn: min(removedColumn, max(0, table.columnCount - 1))
       )
+    case .alignColumn(let alignment):
+      return MarkdownTableAdvancedOperations.alignColumn(in: table, alignment: alignment)
+    case .moveRowUp:
+      return MarkdownTableAdvancedOperations.moveRow(in: table, up: true)
+    case .moveRowDown:
+      return MarkdownTableAdvancedOperations.moveRow(in: table, up: false)
+    case .moveColumnLeft:
+      return MarkdownTableAdvancedOperations.moveColumn(in: table, left: true)
+    case .moveColumnRight:
+      return MarkdownTableAdvancedOperations.moveColumn(in: table, left: false)
     }
   }
 
@@ -134,7 +176,7 @@ public struct MarkdownTableEditingService: Sendable {
     let editableCells = table.rows.indices
       .filter { $0 != table.separatorRowIndex }
       .flatMap { rowIndex in
-        (0 ..< table.columnCount).map { (row: rowIndex, column: $0) }
+        (0..<table.columnCount).map { (row: rowIndex, column: $0) }
       }
 
     let current = (row: table.selectedRowIndex, column: table.selectedColumnIndex)
@@ -157,7 +199,8 @@ public struct MarkdownTableEditingService: Sendable {
       return appendingDataRow(to: table)
     case .backward:
       if table.selectedRowIndex == table.separatorRowIndex {
-        guard let lastHeaderCell = editableCells.last(where: { $0.row < table.separatorRowIndex }) else {
+        guard let lastHeaderCell = editableCells.last(where: { $0.row < table.separatorRowIndex })
+        else {
           return nil
         }
         return selectionEdit(for: lastHeaderCell, in: table)
@@ -172,7 +215,7 @@ public struct MarkdownTableEditingService: Sendable {
   private func appendingDataRow(to table: MarkdownTable) -> MarkdownSmartEdit? {
     var updated = table
     updated.rows.append(blankRow(columnCount: table.columnCount))
-    return renderedEdit(
+    return MarkdownTableRenderer.renderedEdit(
       for: updated,
       targetRow: updated.rows.count - 1,
       targetColumn: 0
@@ -184,13 +227,14 @@ public struct MarkdownTableEditingService: Sendable {
     in table: MarkdownTable
   ) -> MarkdownSmartEdit? {
     guard target.row >= 0,
-          target.row < table.rows.count,
-          target.column >= 0,
-          target.column < table.columnCount else {
+      target.row < table.rows.count,
+      target.column >= 0,
+      target.column < table.columnCount
+    else {
       return nil
     }
     guard target.column < table.rows[target.row].sourceCells.count else {
-      return renderedEdit(
+      return MarkdownTableRenderer.renderedEdit(
         for: table,
         targetRow: target.row,
         targetColumn: target.column
@@ -211,15 +255,16 @@ public struct MarkdownTableEditingService: Sendable {
     var updated = table
     let insertionIndex = min(max(0, proposedIndex), table.columnCount)
     for rowIndex in updated.rows.indices where rowIndex != updated.separatorRowIndex {
-      updated.rows[rowIndex].cells = paddedCells(
+      updated.rows[rowIndex].cells = MarkdownTableRenderer.paddedCells(
         updated.rows[rowIndex].cells,
         count: table.columnCount
       )
       updated.rows[rowIndex].cells.insert("", at: insertionIndex)
     }
-    updated.alignments = paddedAlignments(updated.alignments, count: table.columnCount)
+    updated.alignments = MarkdownTableRenderer.paddedAlignments(
+      updated.alignments, count: table.columnCount)
     updated.alignments.insert(.none, at: insertionIndex)
-    return renderedEdit(
+    return MarkdownTableRenderer.renderedEdit(
       for: updated,
       targetRow: table.selectedRowIndex,
       targetColumn: insertionIndex
@@ -242,140 +287,6 @@ public struct MarkdownTableEditingService: Sendable {
     )
   }
 
-  private func renderedEdit(
-    for table: MarkdownTable,
-    targetRow: Int,
-    targetColumn: Int,
-    caretOffset: Int? = nil
-  ) -> MarkdownSmartEdit? {
-    let rendered = render(table)
-    guard targetRow >= 0,
-          targetRow < rendered.cellRanges.count,
-          targetColumn >= 0,
-          targetColumn < rendered.cellRanges[targetRow].count else {
-      return nil
-    }
-
-    let cellRange = rendered.cellRanges[targetRow][targetColumn]
-    let relativeSelection: NSRange
-    if let caretOffset {
-      relativeSelection = NSRange(
-        location: cellRange.location + min(max(0, caretOffset), cellRange.length),
-        length: 0
-      )
-    } else {
-      relativeSelection = cellRange
-    }
-
-    return MarkdownSmartEdit(
-      replacedRange: table.range,
-      replacement: rendered.markdown,
-      selectedRange: NSRange(
-        location: table.range.location + relativeSelection.location,
-        length: relativeSelection.length
-      )
-    )
-  }
-
-  private func render(_ table: MarkdownTable) -> RenderedMarkdownTable {
-    let columnCount = table.columnCount
-    let normalizedRows = table.rows.enumerated().map { rowIndex, row in
-      rowIndex == table.separatorRowIndex
-        ? Array(repeating: "", count: columnCount)
-        : paddedCells(row.cells, count: columnCount)
-    }
-    let alignments = paddedAlignments(table.alignments, count: columnCount)
-    let widths = (0 ..< columnCount).map { columnIndex in
-      max(
-        3,
-        normalizedRows.enumerated()
-          .filter { $0.offset != table.separatorRowIndex }
-          .map { displayWidth(of: $0.element[columnIndex]) }
-          .max() ?? 0
-      )
-    }
-
-    var markdown = ""
-    var cellRanges: [[NSRange]] = []
-    for rowIndex in normalizedRows.indices {
-      if rowIndex > 0 {
-        markdown += table.lineEnding
-      }
-
-      markdown += "| "
-      var ranges: [NSRange] = []
-      for columnIndex in 0 ..< columnCount {
-        let token: String
-        let contentLength: Int
-        if rowIndex == table.separatorRowIndex {
-          token = separatorToken(alignment: alignments[columnIndex], width: widths[columnIndex])
-          contentLength = (token as NSString).length
-        } else {
-          let content = normalizedRows[rowIndex][columnIndex]
-          token = content + String(
-            repeating: " ",
-            count: max(0, widths[columnIndex] - displayWidth(of: content))
-          )
-          contentLength = (content as NSString).length
-        }
-
-        let location = (markdown as NSString).length
-        markdown += token
-        ranges.append(NSRange(location: location, length: contentLength))
-        markdown += " |"
-        if columnIndex + 1 < columnCount {
-          markdown += " "
-        }
-      }
-      cellRanges.append(ranges)
-    }
-
-    return RenderedMarkdownTable(markdown: markdown, cellRanges: cellRanges)
-  }
-
-  private func separatorToken(
-    alignment: MarkdownTableAlignment,
-    width: Int
-  ) -> String {
-    let normalizedWidth = max(3, width)
-    switch alignment {
-    case .none:
-      return String(repeating: "-", count: normalizedWidth)
-    case .left:
-      return ":" + String(repeating: "-", count: normalizedWidth - 1)
-    case .center:
-      return ":" + String(repeating: "-", count: normalizedWidth - 2) + ":"
-    case .right:
-      return String(repeating: "-", count: normalizedWidth - 1) + ":"
-    }
-  }
-
-  private func displayWidth(of value: String) -> Int {
-    value.reduce(into: 0) { width, character in
-      let isNarrow = character.unicodeScalars.allSatisfy { scalar in
-        scalar.value < 0x80 || CharacterSet.nonBaseCharacters.contains(scalar)
-      }
-      width += isNarrow ? 1 : 2
-    }
-  }
-
-  private func paddedCells(_ cells: [String], count: Int) -> [String] {
-    if cells.count >= count {
-      return Array(cells.prefix(count))
-    }
-    return cells + Array(repeating: "", count: count - cells.count)
-  }
-
-  private func paddedAlignments(
-    _ alignments: [MarkdownTableAlignment],
-    count: Int
-  ) -> [MarkdownTableAlignment] {
-    if alignments.count >= count {
-      return Array(alignments.prefix(count))
-    }
-    return alignments + Array(repeating: .none, count: count - alignments.count)
-  }
-
   private func table(
     in markdown: String,
     selectedRange: NSRange
@@ -383,20 +294,23 @@ public struct MarkdownTableEditingService: Sendable {
     let source = markdown as NSString
     guard let selection = clamped(selectedRange, length: source.length) else { return nil }
     let lines = lines(in: source)
-    guard let selectedLineIndex = lineIndex(
-      containing: selection.location,
-      sourceLength: source.length,
-      lines: lines
-    ) else { return nil }
+    guard
+      let selectedLineIndex = lineIndex(
+        containing: selection.location,
+        sourceLength: source.length,
+        lines: lines
+      )
+    else { return nil }
 
-    for separatorLineIndex in 1 ..< lines.count {
+    for separatorLineIndex in 1..<lines.count {
       let headerLineIndex = separatorLineIndex - 1
       guard !isInsideFencedCodeBlock(lines: lines, before: headerLineIndex),
-            let header = parsedRow(line: lines[headerLineIndex]),
-            let separator = parsedRow(line: lines[separatorLineIndex]),
-            header.cells.count == separator.cells.count,
-            !header.cells.isEmpty,
-            let alignments = separatorAlignments(for: separator.cells) else {
+        let header = parsedRow(line: lines[headerLineIndex]),
+        let separator = parsedRow(line: lines[separatorLineIndex]),
+        header.cells.count == separator.cells.count,
+        !header.cells.isEmpty,
+        let alignments = separatorAlignments(for: separator.cells)
+      else {
         continue
       }
 
@@ -404,15 +318,17 @@ public struct MarkdownTableEditingService: Sendable {
       var lastLineIndex = separatorLineIndex
       var nextLineIndex = separatorLineIndex + 1
       while nextLineIndex < lines.count,
-            !lines[nextLineIndex].content.trimmingCharacters(in: .whitespaces).isEmpty,
-            let row = parsedRow(line: lines[nextLineIndex]) {
+        !lines[nextLineIndex].content.trimmingCharacters(in: .whitespaces).isEmpty,
+        let row = parsedRow(line: lines[nextLineIndex])
+      {
         parsedRows.append(row)
         lastLineIndex = nextLineIndex
         nextLineIndex += 1
       }
 
       guard selectedLineIndex >= headerLineIndex,
-            selectedLineIndex <= lastLineIndex else {
+        selectedLineIndex <= lastLineIndex
+      else {
         continue
       }
 
@@ -565,7 +481,8 @@ public struct MarkdownTableEditingService: Sendable {
       if character == 96 {
         var runLength = 1
         while index + runLength < value.length,
-              value.character(at: index + runLength) == 96 {
+          value.character(at: index + runLength) == 96
+        {
           runLength += 1
         }
         if activeBacktickCount == 0 {
@@ -637,11 +554,11 @@ public struct MarkdownTableEditingService: Sendable {
   }
 
   private func firstNonWhitespaceLocation(in value: NSString) -> Int? {
-    (0 ..< value.length).first { !isHorizontalWhitespace(value.character(at: $0)) }
+    (0..<value.length).first { !isHorizontalWhitespace(value.character(at: $0)) }
   }
 
   private func lastNonWhitespaceLocation(in value: NSString) -> Int? {
-    (0 ..< value.length).reversed().first {
+    (0..<value.length).reversed().first {
       !isHorizontalWhitespace(value.character(at: $0))
     }
   }
@@ -690,57 +607,4 @@ public struct MarkdownTableEditingService: Sendable {
       length: min(range.length, length - range.location)
     )
   }
-}
-
-private struct MarkdownTable: Sendable {
-  let range: NSRange
-  var rows: [MarkdownTableRow]
-  var alignments: [MarkdownTableAlignment]
-  let separatorRowIndex: Int
-  let selectedRowIndex: Int
-  let selectedColumnIndex: Int
-  let selectedCellCaretOffset: Int
-  let lineEnding: String
-
-  var columnCount: Int {
-    max(
-      alignments.count,
-      rows.enumerated()
-        .filter { $0.offset != separatorRowIndex }
-        .map { $0.element.cells.count }
-        .max() ?? 0
-    )
-  }
-}
-
-private struct MarkdownTableRow: Sendable {
-  var cells: [String]
-  let sourceCells: [ParsedMarkdownTableCell]
-}
-
-private struct ParsedMarkdownTableRow: Sendable {
-  let cells: [ParsedMarkdownTableCell]
-}
-
-private struct ParsedMarkdownTableCell: Sendable {
-  let content: String
-  let contentRange: NSRange
-}
-
-private struct MarkdownSourceLine: Sendable {
-  let content: String
-  let contentRange: NSRange
-  let fullRange: NSRange
-}
-
-private enum MarkdownTableAlignment: Sendable {
-  case none
-  case left
-  case center
-  case right
-}
-
-private struct RenderedMarkdownTable: Sendable {
-  let markdown: String
-  let cellRanges: [[NSRange]]
 }

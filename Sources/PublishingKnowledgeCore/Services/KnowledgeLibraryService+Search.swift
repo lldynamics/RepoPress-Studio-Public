@@ -137,75 +137,6 @@ extension KnowledgeLibraryService {
     }
   }
 
-  public func relatedChapters(
-    documentID: UUID,
-    anchorChunkID: UUID? = nil,
-    limit: Int = 8
-  ) throws -> [KnowledgeRelatedChapter] {
-    guard limit > 0 else { return [] }
-    let database = try database()
-    let records = try database.semanticIndexRecords()
-    let documentRecords = records.filter { $0.document.id == documentID }
-    guard
-      let anchor = anchorChunkID.flatMap({ chunkID in
-        documentRecords.first { $0.chunk.id == chunkID }
-      }) ?? documentRecords.first
-    else { return [] }
-
-    let anchorText: String
-    if anchorChunkID != nil {
-      anchorText = anchor.searchableText
-    } else {
-      anchorText =
-        ([
-          anchor.document.title,
-          anchor.document.summary,
-          anchor.document.authors.joined(separator: " "),
-          anchor.document.tags.joined(separator: " "),
-        ] + documentRecords.prefix(3).map(\.chunk.content))
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n")
-    }
-
-    var semanticScores: [UUID: Double] = [:]
-    for queryVector in semanticEmbeddingService.vectors(for: anchorText, role: .query) {
-      try ensureSemanticIndex(for: queryVector, database: database)
-      let matches = try database.semanticSearch(
-        queryVector: queryVector,
-        limit: min(max(records.count, limit * 12), 240),
-        onlyRemoteAIAllowed: false
-      )
-      for match in matches {
-        semanticScores[match.chunk.id] = max(
-          semanticScores[match.chunk.id, default: 0],
-          match.score
-        )
-      }
-    }
-
-    return KnowledgeRelatedChapterRankingService().recommendations(
-      anchor: anchor,
-      candidates: records,
-      semanticScores: semanticScores,
-      limit: limit
-    )
-  }
-
-  public func relatedChaptersAsync(
-    documentID: UUID,
-    anchorChunkID: UUID? = nil,
-    limit: Int = 8
-  ) async throws -> [KnowledgeRelatedChapter] {
-    let service = self
-    return try await Task.detached(priority: .utility) {
-      try service.relatedChapters(
-        documentID: documentID,
-        anchorChunkID: anchorChunkID,
-        limit: limit
-      )
-    }.value
-  }
-
   public func context(
     query: String,
     documentIDs: Set<UUID>? = nil,
@@ -571,7 +502,7 @@ extension KnowledgeLibraryService {
         modelIdentifier: modelIdentifier,
         expectedDimension: queryVector.values.count,
         expectedEncodingVersion: queryVector.encodingVersion,
-        offset: 0,
+        afterChunkID: nil,
         maximumScannedRecords: 24
       )
       _ = try backfillSemanticRecords(
@@ -593,9 +524,7 @@ extension KnowledgeLibraryService {
     )
   }
 
-  /// Processes bounded scan/write pages. The offset advances by inspected
-  /// current chunks, not by repaired rows, so one run is linear in library
-  /// size. Interruption safely restarts because each upsert is idempotent.
+  /// Processes cursor pages by stable chunk ID; idempotent writes allow restart.
   func scheduleSemanticBackfill(
     modelIdentifier: String,
     expectedDimension: Int,
@@ -623,13 +552,13 @@ extension KnowledgeLibraryService {
       }
       do {
         let database = try service.database()
-        var scanOffset = 0
+        var afterChunkID: UUID?
         while !Task.isCancelled {
           let page = try database.semanticIndexRepairScanPage(
             modelIdentifier: modelIdentifier,
             expectedDimension: expectedDimension,
             expectedEncodingVersion: expectedEncodingVersion,
-            offset: scanOffset,
+            afterChunkID: afterChunkID,
             maximumScannedRecords: 24
           )
           if !page.records.isEmpty {
@@ -643,7 +572,7 @@ extension KnowledgeLibraryService {
             )
             guard didWrite else { return }
           }
-          guard let nextOffset = page.nextOffset else {
+          guard let nextChunkID = page.nextChunkID else {
             service.markSemanticBackfillComplete(
               modelIdentifier,
               generation: generation,
@@ -651,7 +580,7 @@ extension KnowledgeLibraryService {
             )
             return
           }
-          scanOffset = nextOffset
+          afterChunkID = nextChunkID
         }
       } catch is CancellationError {
         return

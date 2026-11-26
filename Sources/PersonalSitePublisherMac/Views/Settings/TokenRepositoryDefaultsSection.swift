@@ -27,7 +27,7 @@ struct TokenRepositoryDefaultsSection: View {
           Text(localRepositoryDisplayValue)
             .foregroundStyle(
               localRepositoryPath.trimmedForPublishing.isEmpty
-                ? Color.secondary
+                ? WorkbenchTheme.secondaryText
                 : Color.primary
             )
             .lineLimit(1)

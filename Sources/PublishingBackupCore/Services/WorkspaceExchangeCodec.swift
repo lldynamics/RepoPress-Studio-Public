@@ -13,12 +13,17 @@ public enum WorkspaceExchangeCodec {
 
   public static func encode(
     _ payload: WorkspaceExchangePayload,
-    createdAt: Date = Date()
+    createdAt: Date = Date(),
+    version: Int = 1
   ) throws -> Data {
-    try validate(payload)
+    guard (1...3).contains(version) else {
+      throw WorkspaceExchangeError.unsupportedVersion(version)
+    }
+    try validate(payload, version: version)
     let payloadBytes = try encoder().encode(payload)
     let digest = sha256(payloadBytes)
     let manifest = WorkspaceExchangeManifest(
+      version: version,
       createdAt: createdAt,
       payloadSHA256: digest,
       itemCounts: itemCounts(for: payload)
@@ -49,18 +54,27 @@ public enum WorkspaceExchangeCodec {
       throw WorkspaceExchangeError.invalidFormat
     }
     try validateKeys(rawCounts, exactly: ["profiles", "drafts", "attachments"])
-    try validateNestedKeys(payload: rawPayload)
-    try validateDateStrings(in: root)
+    guard let version = manifest["version"] as? Int, (1...3).contains(version) else {
+      throw WorkspaceExchangeError.unsupportedVersion((manifest["version"] as? Int) ?? 0)
+    }
+    try validateNestedKeys(payload: rawPayload, version: version)
+    try validateDateStrings(in: manifest)
+    if let drafts = rawPayload["drafts"] as? [[String: Any]] {
+      for draft in drafts {
+        let dates = draft.filter { ["date", "createdAt", "updatedAt"].contains($0.key) }
+        try validateDateStrings(in: dates)
+      }
+    }
 
     let package: WorkspaceExchangePackage
     do { package = try decoder().decode(WorkspaceExchangePackage.self, from: data) } catch {
       throw WorkspaceExchangeError.invalidFormat
     }
     guard package.manifest.format == format else { throw WorkspaceExchangeError.invalidFormat }
-    guard package.manifest.version == 1 else {
+    guard (1...3).contains(package.manifest.version) else {
       throw WorkspaceExchangeError.unsupportedVersion(package.manifest.version)
     }
-    try validate(package.payload)
+    try validate(package.payload, version: package.manifest.version)
     guard package.manifest.itemCounts == itemCounts(for: package.payload) else {
       throw WorkspaceExchangeError.invalidFormat
     }
@@ -91,11 +105,11 @@ public enum WorkspaceExchangeCodec {
     guard !components.isEmpty else { return false }
     return components.allSatisfy { component in
       component != "." && component != ".." && !component.isEmpty
-        && !component.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        && !containsControlCharacters(String(component))
     }
   }
 
-  private static func validate(_ payload: WorkspaceExchangePayload) throws {
+  private static func validate(_ payload: WorkspaceExchangePayload, version: Int) throws {
     let attachmentCount = payload.drafts.reduce(0) { $0 + $1.attachments.count }
     guard payload.profiles.count <= maximumProfileCount,
       payload.drafts.count <= maximumDraftCount,
@@ -122,6 +136,28 @@ public enum WorkspaceExchangeCodec {
     var allAttachmentIDs = Set<UUID>()
     var totalAttachmentBytes = 0
     for draft in payload.drafts {
+      guard version >= 3 || draft.editingActivity == nil else {
+        throw WorkspaceExchangeError.invalidFormat
+      }
+      _ = try draft.editingActivity?.validated()
+      if version == 1 {
+        guard draft.sourceDraft == nil, draft.origin == nil, draft.frontMatter == nil,
+          draft.customFrontMatterPresetFields == nil
+        else { throw WorkspaceExchangeError.invalidFormat }
+      } else {
+        guard draft.sourceDraft != nil else { throw WorkspaceExchangeError.invalidFormat }
+        if let origin = draft.origin {
+          guard origin.platform == "macos" || origin.platform == "ios" else {
+            throw WorkspaceExchangeError.invalidFormat
+          }
+        }
+        if let source = draft.frontMatter {
+          guard source.syntax == "yaml" || source.syntax == "toml",
+            SiteKind(rawValue: source.sourceSiteKind) != nil,
+            !source.rawBlock.isEmpty
+          else { throw WorkspaceExchangeError.invalidFormat }
+        }
+      }
       guard draft.scope == "site" || draft.scope == "general",
         ArticleVisibility(rawValue: draft.visibility) != nil,
         !containsControlCharacters(draft.slug),
@@ -178,7 +214,7 @@ public enum WorkspaceExchangeCodec {
     guard Set(object.keys) == allowed else { throw WorkspaceExchangeError.invalidFormat }
   }
 
-  private static func validateNestedKeys(payload: [String: Any]) throws {
+  private static func validateNestedKeys(payload: [String: Any], version: Int) throws {
     guard let profiles = payload["profiles"] as? [[String: Any]],
       let drafts = payload["drafts"] as? [[String: Any]]
     else { throw WorkspaceExchangeError.invalidFormat }
@@ -187,13 +223,24 @@ public enum WorkspaceExchangeCodec {
         profile, exactly: ["id", "name", "siteKind", "repoOwner", "repoName", "branch"])
     }
     for draft in drafts {
-      let draftKeys: Set<String> = [
+      var draftKeys: Set<String> = [
         "id", "scope", "title", "date", "slug", "tags", "categories", "authors",
         "visibility", "summary", "bodyMarkdown", "createdAt", "updatedAt", "attachments",
       ]
-      let optionalDraftKeys: Set<String> = [
+      if version >= 2 { draftKeys.insert("sourceDraft") }
+      var optionalDraftKeys: Set<String> = [
         "sourceProfileID", "coverAttachmentID", "targetWordCount",
       ]
+      if version >= 2 {
+        optionalDraftKeys.formUnion(["origin", "frontMatter", "customFrontMatterPresetFields"])
+      }
+      if version >= 3 { optionalDraftKeys.insert("editingActivity") }
+      if let origin = draft["origin"] as? [String: Any] {
+        try validateKeys(origin, exactly: ["platform", "draftID"])
+      }
+      if let source = draft["frontMatter"] as? [String: Any] {
+        try validateKeys(source, exactly: ["syntax", "rawBlock", "sourceSiteKind"])
+      }
       guard Set(draft.keys).isSubset(of: draftKeys.union(optionalDraftKeys)),
         draftKeys.isSubset(of: Set(draft.keys))
       else { throw WorkspaceExchangeError.invalidFormat }
@@ -222,7 +269,11 @@ public enum WorkspaceExchangeCodec {
   }
 
   private static func containsControlCharacters(_ value: String) -> Bool {
-    value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    let controls = CharacterSet.controlCharacters
+    for scalar in value.unicodeScalars {
+      if controls.contains(scalar) { return true }
+    }
+    return false
   }
 
   private static func validateDateStrings(in value: Any) throws {

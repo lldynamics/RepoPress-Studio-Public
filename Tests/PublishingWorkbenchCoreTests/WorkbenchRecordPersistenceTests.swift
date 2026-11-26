@@ -124,6 +124,33 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
       try normalized(snapshot))
   }
 
+  func testSavingAfterPrimaryDocumentDamageUsesFreshGenerationAndKeepsEvidence() throws {
+    let (root, persistence, first) = try fixture(title: "first", body: "recovery body")
+    defer { try? FileManager.default.removeItem(at: root) }
+    _ = try persistence.save(first)
+    var second = first
+    second.drafts[0].bodyMarkdown = "primary body"
+    _ = try persistence.save(second)
+    let oldStoreID = try manifestStoreID(from: persistence.fileURL)
+    let damagedDocument = persistence.recordStoreDirectoryURL.appendingPathComponent(oldStoreID)
+      .appendingPathComponent("Documents")
+      .appendingPathComponent(WorkbenchRecordPayload.digest(Data("primary body".utf8)) + ".md")
+    let evidence = Data("corrupt original bytes".utf8)
+    try evidence.write(to: damagedDocument)
+    let recovery = try persistence.loadWithRecovery()
+    XCTAssertEqual(recovery.snapshot, try normalized(first))
+    XCTAssertNotNil(recovery.recoveryMessage)
+
+    var restored = first
+    restored.drafts[0].bodyMarkdown = "newly saved body"
+    XCTAssertEqual(try persistence.save(restored), .saved)
+    XCTAssertNotEqual(try manifestStoreID(from: persistence.fileURL), oldStoreID)
+    XCTAssertEqual(try persistence.loadPrimarySnapshot(), try normalized(restored))
+    XCTAssertEqual(try Data(contentsOf: damagedDocument), evidence)
+    XCTAssertEqual(
+      try persistence.loadStoredSnapshot(at: persistence.lastKnownGoodURL), try normalized(first))
+  }
+
   func testDatabaseCommittedFailureStillReopensCompleteNewData() throws {
     let (root, persistence, first) = try fixture(title: "first", body: "one")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -204,6 +231,9 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
       WorkbenchRecordManifest.self, from: Data(contentsOf: persistence.fileURL))
     let directory = persistence.recordStoreDirectoryURL.appendingPathComponent(
       manifest.storeID.uuidString)
+    let temporaryBackups = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      .filter { $0.hasPrefix(".recovery-") && $0.hasSuffix(".sqlite") }
+    XCTAssertTrue(temporaryBackups.isEmpty)
     let current = directory.appendingPathComponent("Documents")
     let recovery = directory.appendingPathComponent("RecoveryDocuments")
     XCTAssertTrue(
@@ -328,8 +358,103 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
         return XCTFail("未载入的实例不得覆盖已有记录，实际为：\(error)")
       }
       XCTAssertTrue(message.contains("载入"))
+      XCTAssertFalse(message.contains("另一个写入者"))
     }
     XCTAssertEqual(try persistence.loadPrimarySnapshot().drafts[0].bodyMarkdown, "baseline")
+  }
+
+  func testSavedPrimaryRemovedRefusesSaveWithoutChangingRemainingState() throws {
+    let (root, persistence, first) = try fixture(title: "removed", body: "保留")
+    defer { try? FileManager.default.removeItem(at: root) }
+    _ = try persistence.save(first)
+    let stale = WorkbenchPersistence(fileURL: persistence.fileURL)
+    _ = try stale.load()
+    let manifest = try JSONDecoder().decode(
+      WorkbenchRecordManifest.self, from: Data(contentsOf: persistence.fileURL))
+    let recordsURL = persistence.recordStoreDirectoryURL
+      .appendingPathComponent(manifest.storeID.uuidString)
+      .appendingPathComponent("records.sqlite")
+    let backupBefore = try Data(contentsOf: persistence.lastKnownGoodURL)
+    let recordsBefore = try Data(contentsOf: recordsURL)
+    try FileManager.default.removeItem(at: persistence.fileURL)
+
+    var edit = first
+    edit.drafts[0].title = "不应写入"
+    XCTAssertThrowsError(try stale.save(edit)) { error in
+      guard case WorkbenchRecordStorageError.invalidData(let message) = error else {
+        return XCTFail("主文件删除后必须拒绝保存，实际为：\(error)")
+      }
+      XCTAssertTrue(message.contains("缺失"))
+    }
+    XCTAssertEqual(try Data(contentsOf: persistence.lastKnownGoodURL), backupBefore)
+    XCTAssertEqual(try Data(contentsOf: recordsURL), recordsBefore)
+  }
+
+  func testCorruptOrMissingDatabaseRefusesSaveWithNeutralDiagnostic() throws {
+    do {
+      let (root, persistence, first) = try fixture(title: "corrupt", body: "正文")
+      defer { try? FileManager.default.removeItem(at: root) }
+      _ = try persistence.save(first)
+      _ = try persistence.load()
+      try Data("corrupt".utf8).write(to: persistence.fileURL)
+      XCTAssertThrowsError(try persistence.save(first)) { error in
+        guard case WorkbenchRecordStorageError.invalidData(let message) = error else {
+          return XCTFail("损坏主文件后必须拒绝保存，实际为：\(error)")
+        }
+        XCTAssertFalse(message.contains("另一个写入者"))
+        XCTAssertTrue(message.contains("状态") || message.contains("确认"))
+      }
+    }
+
+    do {
+      let (root, persistence, first) = try fixture(title: "missing-db", body: "正文")
+      defer { try? FileManager.default.removeItem(at: root) }
+      _ = try persistence.save(first)
+      _ = try persistence.load()
+      let manifest = try JSONDecoder().decode(
+        WorkbenchRecordManifest.self, from: Data(contentsOf: persistence.fileURL))
+      let databaseURL = persistence.recordStoreDirectoryURL
+        .appendingPathComponent(manifest.storeID.uuidString)
+        .appendingPathComponent("records.sqlite")
+      try FileManager.default.removeItem(at: databaseURL)
+      XCTAssertThrowsError(try persistence.save(first)) { error in
+        guard case WorkbenchRecordStorageError.invalidData(let message) = error else {
+          return XCTFail("数据库缺失后必须拒绝保存，实际为：\(error)")
+        }
+        XCTAssertFalse(message.contains("另一个写入者"))
+        XCTAssertTrue(message.contains("状态") || message.contains("确认"))
+      }
+    }
+  }
+
+  func testObservedMissingBaselineCannotOverwriteCompetingCreation() throws {
+    let (root, first, snapshot) = try fixture(title: "created", body: "winner")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let stale = WorkbenchPersistence(fileURL: first.fileURL)
+    XCTAssertNil(try stale.load())
+    _ = try first.save(snapshot)
+    let before = try Data(contentsOf: first.fileURL)
+    var edit = snapshot
+    edit.drafts[0].bodyMarkdown = "stale"
+    XCTAssertThrowsError(try stale.save(edit))
+    XCTAssertEqual(try Data(contentsOf: first.fileURL), before)
+    XCTAssertEqual(try first.loadPrimarySnapshot().drafts[0].bodyMarkdown, "winner")
+  }
+
+  func testUnreadablePrimaryIsNotReportedAsMissing() throws {
+    let (root, persistence, snapshot) = try fixture(title: "permissions", body: "preserved")
+    defer { try? FileManager.default.removeItem(at: root) }
+    _ = try persistence.save(snapshot)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0], ofItemAtPath: persistence.fileURL.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: persistence.fileURL.path)
+    }
+    XCTAssertThrowsError(try persistence.save(snapshot)) { error in
+      XCTAssertFalse(error.localizedDescription.contains("缺失"))
+      XCTAssertFalse(error.localizedDescription.contains("另一个写入者"))
+    }
   }
 
   func testRecoveryLoadBaselineStillRejectsStaleWriterAfterAnotherRecoveryInstall() throws {
@@ -354,7 +479,8 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
       guard case WorkbenchRecordStorageError.invalidData(let message) = error else {
         return XCTFail("恢复读取后的旧 writer 必须遵守 CAS，实际为：\(error)")
       }
-      XCTAssertTrue(message.contains("另一个写入者"))
+      XCTAssertFalse(message.contains("另一个写入者"))
+      XCTAssertTrue(message.contains("状态") || message.contains("确认"))
     }
     XCTAssertEqual(try persistence.loadPrimarySnapshot().drafts[0].bodyMarkdown, "修复后的新一代")
   }
@@ -386,6 +512,213 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
       .uuidString
   }
 
+  func testRecordStructureAndIncrementalCommitGuardBranches() throws {
+    // 1. WorkbenchRecordPayload.validateRecordStructure: future formatVersion & unknown collection.
+    let futureWorkspace = WorkbenchStorageRecord(
+      collection: "workspace",
+      id: "singleton",
+      position: 0,
+      data: Data("{\"formatVersion\":\(WorkbenchSnapshot.currentFormatVersion + 1)}".utf8)
+    )
+    XCTAssertThrowsError(
+      try WorkbenchRecordPayload.validateRecordStructure([futureWorkspace])
+    ) { error in
+      guard case WorkbenchRecordStorageError.unsupportedVersion = error else {
+        return XCTFail("Expected unsupportedVersion, got \(error)")
+      }
+    }
+    let validWorkspace = WorkbenchStorageRecord(
+      collection: "workspace",
+      id: "singleton",
+      position: 0,
+      data: Data("{\"formatVersion\":\(WorkbenchSnapshot.currentFormatVersion)}".utf8)
+    )
+    let unknownCollection = WorkbenchStorageRecord(
+      collection: "unexpected_collection",
+      id: "1",
+      position: 0,
+      data: Data("{}".utf8)
+    )
+    XCTAssertThrowsError(
+      try WorkbenchRecordPayload.validateRecordStructure([validWorkspace, unknownCollection])
+    ) { error in
+      guard case WorkbenchRecordStorageError.invalidData = error else {
+        return XCTFail("Expected invalidData, got \(error)")
+      }
+    }
+
+    // 2. WorkbenchRecordPersistence: writeDocumentObject invalid digest, corrupt existing file,
+    //    and installDatabaseBackup revision mismatch.
+    let (root, persistence, snapshot) = try fixture(title: "guards", body: "原始正文内容")
+    defer { try? FileManager.default.removeItem(at: root) }
+    XCTAssertEqual(try persistence.save(snapshot), .saved)
+    let manifest = try JSONDecoder().decode(
+      WorkbenchRecordManifest.self, from: Data(contentsOf: persistence.fileURL))
+    let storeDirectory = persistence.recordStoreDirectoryURL.appendingPathComponent(
+      manifest.storeID.uuidString)
+    let documentsURL = storeDirectory.appendingPathComponent("Documents")
+    let bodyData = Data("原始正文内容".utf8)
+    let validDigest = WorkbenchRecordPayload.digest(bodyData)
+
+    XCTAssertThrowsError(
+      try persistence.writeDocumentObject(digest: "bad-digest", data: bodyData, under: documentsURL)
+    ) { error in
+      guard case WorkbenchRecordStorageError.invalidData = error else {
+        return XCTFail("Expected invalidData, got \(error)")
+      }
+    }
+    let corruptDir = root.appendingPathComponent("corrupt-docs", isDirectory: true)
+    try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+    try Data("tampered".utf8).write(to: corruptDir.appendingPathComponent(validDigest + ".md"))
+    XCTAssertThrowsError(
+      try persistence.writeDocumentObject(digest: validDigest, data: bodyData, under: corruptDir)
+    ) { error in
+      guard case WorkbenchRecordStorageError.invalidData = error else {
+        return XCTFail("Expected invalidData, got \(error)")
+      }
+    }
+
+    let recordsURL = storeDirectory.appendingPathComponent("records.sqlite")
+    let database = try WorkbenchRecordDatabase(url: recordsURL)
+    XCTAssertThrowsError(
+      try persistence.installDatabaseBackup(
+        database, expectedRevision: 9_999, expectedRecordCount: 0, in: corruptDir)
+    ) { error in
+      guard case WorkbenchRecordStorageError.invalidData = error else {
+        return XCTFail("Expected invalidData, got \(error)")
+      }
+    }
+
+    // 3. Incremental commit guards: RecoveryDocuments symlink -> savedWithoutBackup,
+    //    missing retired digest -> savedWithoutBackup, stale revision -> invalidData,
+    //    corrupt primary DB -> probe returns nil, future formatVersion -> probe rethrows unsupportedVersion.
+    let recoveryDocs = storeDirectory.appendingPathComponent("RecoveryDocuments")
+    try FileManager.default.createDirectory(at: recoveryDocs, withIntermediateDirectories: true)
+    let symlinkURL = recoveryDocs.appendingPathComponent(validDigest + ".md")
+    try? FileManager.default.removeItem(at: symlinkURL)
+    try FileManager.default.createSymbolicLink(
+      at: symlinkURL,
+      withDestinationURL: documentsURL.appendingPathComponent(validDigest + ".md")
+    )
+    var updated = snapshot
+    updated.drafts[0].title = "symlink-recovery-check"
+    let symlinkResult = try persistence.save(updated)
+    if case .savedWithoutBackup(let warning) = symlinkResult {
+      XCTAssertTrue(warning.contains("符号链接"))
+    } else {
+      XCTFail("Expected savedWithoutBackup for symlink in RecoveryDocuments, got \(symlinkResult)")
+    }
+    try? FileManager.default.removeItem(at: symlinkURL)
+
+    let payload = try WorkbenchRecordPayload(snapshot: updated)
+    let reusableBase = try XCTUnwrap(
+      try persistence.probeReusablePrimary(manifest: manifest, payload: payload))
+    let missingDigestStore = WorkbenchPersistence.ReusablePrimaryStore(
+      manifest: reusableBase.manifest, directory: reusableBase.directory,
+      database: reusableBase.database, records: reusableBase.records,
+      digests: [String(repeating: "a", count: 64)], revision: reusableBase.revision,
+      verifiedPrimaryDigests: reusableBase.verifiedPrimaryDigests, retiredDocuments: [:]
+    )
+    let missingDigestResult = try persistence.commitReusableRecordsUnlocked(
+      payload, reusable: missingDigestStore, checkpoint: { _ in })
+    if case .savedWithoutBackup(let warning) = missingDigestResult {
+      XCTAssertTrue(warning.contains("文章正文缺失"))
+    } else {
+      XCTFail("Expected savedWithoutBackup for missing digest, got \(missingDigestResult)")
+    }
+
+    let staleRevisionStore = WorkbenchPersistence.ReusablePrimaryStore(
+      manifest: reusableBase.manifest, directory: reusableBase.directory,
+      database: reusableBase.database, records: reusableBase.records,
+      digests: reusableBase.digests, revision: reusableBase.revision + 50,
+      verifiedPrimaryDigests: reusableBase.verifiedPrimaryDigests,
+      retiredDocuments: reusableBase.retiredDocuments
+    )
+    XCTAssertThrowsError(
+      try persistence.commitReusableRecordsUnlocked(
+        payload, reusable: staleRevisionStore, checkpoint: { _ in })
+    ) { error in
+      guard case WorkbenchRecordStorageError.invalidData = error else {
+        return XCTFail("Expected invalidData on revision mismatch, got \(error)")
+      }
+    }
+
+    // Future formatVersion in primary DB causes probeReusablePrimary to rethrow unsupportedVersion.
+    let futureDB = try WorkbenchRecordDatabase(url: recordsURL)
+    _ = try futureDB.replace(with: [futureWorkspace])
+    XCTAssertThrowsError(
+      try persistence.probeReusablePrimary(manifest: manifest, payload: payload)
+    ) { error in
+      guard case WorkbenchRecordStorageError.unsupportedVersion = error else {
+        return XCTFail("Expected unsupportedVersion from probeReusablePrimary, got \(error)")
+      }
+    }
+
+    // Corrupt primary DB causes probeReusablePrimary to return nil so save falls back cleanly.
+    try Data("not-sqlite".utf8).write(to: recordsURL)
+    XCTAssertNil(try persistence.probeReusablePrimary(manifest: manifest, payload: payload))
+  }
+
+  func testReadOnlyProbeAndRecoveryContentVerificationAndSidecarCleanup() throws {
+    let (root, persistence, snapshot1) = try fixture(title: "v1", body: "Alpha-Body-1")
+    defer { try? FileManager.default.removeItem(at: root) }
+    XCTAssertEqual(try persistence.save(snapshot1), .saved)
+
+    let manifest = try JSONDecoder().decode(
+      WorkbenchRecordManifest.self, from: Data(contentsOf: persistence.fileURL))
+    let storeDirectory = persistence.recordStoreDirectoryURL.appendingPathComponent(
+      manifest.storeID.uuidString)
+    let primaryDBURL = storeDirectory.appendingPathComponent("records.sqlite")
+    let recoveryDocuments = storeDirectory.appendingPathComponent("RecoveryDocuments")
+
+    var snapshot2 = snapshot1
+    snapshot2.drafts[0].bodyMarkdown = "Beta-Body-02"
+    XCTAssertEqual(try persistence.save(snapshot2), .saved)
+
+    // Pre-seed RecoveryDocuments/<digest2>.md with same byte count (12) but wrong content.
+    let digest2 = WorkbenchRecordPayload.digest(Data("Beta-Body-02".utf8))
+    let recoveryDoc2 = recoveryDocuments.appendingPathComponent(digest2 + ".md")
+    try Data("CorruptSame!".utf8).write(to: recoveryDoc2)
+
+    // Stale SQLite sidecars must be unlinked when installDatabaseBackup swaps recovery.sqlite.
+    let staleWAL = storeDirectory.appendingPathComponent("recovery.sqlite-wal")
+    let staleSHM = storeDirectory.appendingPathComponent("recovery.sqlite-shm")
+    let staleJournal = storeDirectory.appendingPathComponent("recovery.sqlite-journal")
+    try Data("stale".utf8).write(to: staleWAL)
+    try Data("stale".utf8).write(to: staleSHM)
+    try Data("stale".utf8).write(to: staleJournal)
+
+    var snapshot3 = snapshot2
+    snapshot3.drafts[0].bodyMarkdown = "Gamma-Body-3"
+    XCTAssertEqual(try persistence.save(snapshot3), .saved)
+    XCTAssertEqual(try Data(contentsOf: recoveryDoc2), Data("Beta-Body-02".utf8))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staleWAL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staleSHM.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staleJournal.path))
+
+    // Wrong-sized recovery object is also replaced instead of reused.
+    let digest3 = WorkbenchRecordPayload.digest(Data("Gamma-Body-3".utf8))
+    let recoveryDoc3 = recoveryDocuments.appendingPathComponent(digest3 + ".md")
+    try Data("short".utf8).write(to: recoveryDoc3)
+    var snapshot4 = snapshot3
+    snapshot4.drafts[0].bodyMarkdown = "Delta-Body-4"
+    XCTAssertEqual(try persistence.save(snapshot4), .saved)
+    XCTAssertEqual(try Data(contentsOf: recoveryDoc3), Data("Gamma-Body-3".utf8))
+
+    // Corrupt a primary document while DB file is read-only (0444): readOnly probe fails cleanly without RW open.
+    let digest4 = WorkbenchRecordPayload.digest(Data("Delta-Body-4".utf8))
+    let primaryDoc4 = storeDirectory.appendingPathComponent("Documents/\(digest4).md")
+    try Data("CorruptedPrimary!".utf8).write(to: primaryDoc4)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o444], ofItemAtPath: primaryDBURL.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o644], ofItemAtPath: primaryDBURL.path)
+    }
+    let payload1 = try WorkbenchRecordPayload(snapshot: snapshot1)
+    XCTAssertNil(try persistence.probeReusablePrimary(manifest: manifest, payload: payload1))
+  }
+
   private func normalized(_ snapshot: WorkbenchSnapshot) throws -> WorkbenchSnapshot {
     try JSONDecoder.workbench.decode(
       WorkbenchSnapshot.self, from: JSONEncoder.workbench.encode(snapshot))
@@ -411,3 +744,114 @@ final class WorkbenchRecordPersistenceTests: XCTestCase {
 }
 
 private enum TestFailure: Error { case injected }
+
+/// Opt-in synthetic save timings, comparable only on the same machine/configuration.
+/// This test never opens the default workbench data root.
+final class WorkbenchRecordPersistenceBenchmarkTests: XCTestCase {
+  func testSingleDraftSaveStagesPreserveCurrentAndPreviousGeneration() throws {
+    guard ProcessInfo.processInfo.environment["RUN_WORKBENCH_PERSISTENCE_BENCHMARK"] == "1"
+    else { throw XCTSkip("Set RUN_WORKBENCH_PERSISTENCE_BENCHMARK=1 for synthetic save timing.") }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "record-save-benchmark-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json"))
+    let profile = SiteProfile.defaultProfile
+    let draftCount = 200
+    let bodyBytes = 16 * 1_024
+    let iterations = 10
+    func body(_ index: Int, revision: Int) -> String {
+      let prefix = "synthetic-draft-\(index)-revision-\(revision)\n"
+      return prefix + String(repeating: "x", count: bodyBytes - prefix.utf8.count)
+    }
+    var current = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id,
+      drafts: (0..<draftCount).map { index in
+        ArticleDraft(
+          id: UUID(), siteProfileID: profile.id, title: "Synthetic \(index)",
+          slug: "synthetic-\(index)", bodyMarkdown: body(index, revision: 0))
+      }, releaseRecords: [])
+    XCTAssertTrue(current.drafts.allSatisfy { $0.bodyMarkdown.utf8.count == bodyBytes })
+    XCTAssertEqual(try persistence.save(current), .saved)
+    current.drafts[0].bodyMarkdown = body(0, revision: 1)
+    XCTAssertEqual(try persistence.save(current), .saved)
+    var samples: [String: [Double]] = [:]
+    func milliseconds(_ start: UInt64, _ end: UInt64) -> Double {
+      Double(end - start) / 1_000_000
+    }
+    var previous = current
+    for iteration in 0..<iterations {
+      previous = current
+      current.drafts[0].bodyMarkdown = body(0, revision: iteration + 2)
+      let prepareStart = DispatchTime.now().uptimeNanoseconds
+      let prepared = try persistence.prepareSave(current)
+      let commitStart = DispatchTime.now().uptimeNanoseconds
+      var marks: [(String, UInt64)] = []
+      let result = try persistence.commitRecords(
+        prepared.records, retiredArchives: prepared.retiredFeatureArchives
+      ) { checkpoint in
+        let label: String
+        switch checkpoint {
+        case .documentsWritten: label = "baseline_previous_read_and_documents"
+        case .beforeDatabaseCommit: label = "recovery_copy_backup_and_validation"
+        case .databaseCommitted: label = "database_commit"
+        case .beforeManifestInstall: label = "primary_validation"
+        }
+        marks.append((label, DispatchTime.now().uptimeNanoseconds))
+      }
+      let commitEnd = DispatchTime.now().uptimeNanoseconds
+      samples["prepare", default: []].append(milliseconds(prepareStart, commitStart))
+      samples["commit_total", default: []].append(milliseconds(commitStart, commitEnd))
+      XCTAssertEqual(
+        marks.map { $0.0 },
+        [
+          "baseline_previous_read_and_documents", "recovery_copy_backup_and_validation",
+          "database_commit", "primary_validation",
+        ]
+      )
+      var last = commitStart
+      for (label, time) in marks {
+        samples[label, default: []].append(milliseconds(last, time))
+        last = time
+      }
+      samples["manifest_prune_and_baseline", default: []].append(milliseconds(last, commitEnd))
+      // Whole-snapshot correctness checks are outside the measured interval.
+      XCTAssertEqual(result, .saved)
+      XCTAssertEqual(try persistence.loadPrimarySnapshot(), try normalized(current))
+      XCTAssertEqual(
+        try persistence.loadStoredSnapshot(at: persistence.lastKnownGoodURL),
+        try normalized(previous))
+    }
+    // Fault injection affects only this test's newly-created synthetic directory.
+    try Data("synthetic-corrupt-marker".utf8).write(to: persistence.fileURL, options: .atomic)
+    let recovered = try persistence.loadWithRecovery()
+    XCTAssertNotNil(recovered.recoveryMessage)
+    XCTAssertEqual(recovered.snapshot, try normalized(previous))
+    var timings: [String: [String: Double]] = [:]
+    for (stage, values) in samples {
+      XCTAssertEqual(values.count, iterations)
+      let sorted = values.sorted()
+      timings[stage] = [
+        "median_ms": (sorted[iterations / 2 - 1] + sorted[iterations / 2]) / 2,
+        "max_ms": sorted[iterations - 1],
+      ]
+    }
+    #if DEBUG
+      let configuration = "debug"
+    #else
+      let configuration = "release"
+    #endif
+    let report: [String: Any] = [
+      "benchmark": "synthetic_single_draft_record_save", "configuration": configuration,
+      "draft_count": draftCount, "body_bytes": bodyBytes, "iterations": iterations,
+      "stages": timings,
+    ]
+    let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+    print("WORKBENCH_PERSISTENCE_BENCHMARK " + String(decoding: data, as: UTF8.self))
+  }
+
+  private func normalized(_ snapshot: WorkbenchSnapshot) throws -> WorkbenchSnapshot {
+    try JSONDecoder.workbench.decode(
+      WorkbenchSnapshot.self, from: JSONEncoder.workbench.encode(snapshot))
+  }
+}

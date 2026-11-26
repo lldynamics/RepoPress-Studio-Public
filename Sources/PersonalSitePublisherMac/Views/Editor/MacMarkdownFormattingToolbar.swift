@@ -24,7 +24,7 @@ struct MacMarkdownFormattingToolbar: View {
   var body: some View {
     toolbarContent
       .frame(minHeight: 34)
-      .buttonStyle(WorkbenchFocusRingButtonStyle())
+      .buttonStyle(MarkdownEditorCompactToolbarButtonStyle())
       .padding(.horizontal, presentation == .integrated ? 0 : WorkbenchSpacing.control)
       .padding(.vertical, presentation == .integrated ? 0 : WorkbenchSpacing.icon)
       .background {
@@ -181,6 +181,17 @@ struct MacMarkdownFormattingToolbar: View {
       toolbarButton(title: "表格", systemName: "tablecells", showsTitle: showsTitle) {
         onInsertTable()
       }
+    case .callout:
+      Menu {
+        MarkdownCalloutMenuItems { kind in
+          onApplyAdvancedFormatting(.callout(kind))
+        }
+      } label: {
+        toolbarLabel("提示块", systemName: "exclamationmark.bubble", showsTitle: showsTitle)
+      }
+      .foregroundStyle(.workbenchSecondary)
+      .help("插入或切换提示块 (Note / Tip / Important / Warning / Caution)")
+      .accessibilityLabel(Text("提示块"))
     case .horizontalRule:
       toolbarButton(title: "分隔线", systemName: "minus", showsTitle: showsTitle) {
         onInsertHorizontalRule()
@@ -235,7 +246,9 @@ struct MacMarkdownFormattingToolbar: View {
       // menu button to VoiceOver and UI tests.
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(title))
+      .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .foregroundStyle(.workbenchSecondary)
     .help(help)
@@ -249,22 +262,26 @@ struct MacMarkdownFormattingToolbar: View {
         onApplyMarkdownFormatting(.heading(level: level))
       }
     } label: {
-      if showsTitle {
-        Label("标题", systemImage: "number")
-      } else {
-        HStack(spacing: 2) {
-          Text("H")
-            .font(.workbenchMetadata.weight(.semibold))
-            .monospaced()
-          Image(systemName: "chevron.down")
-            .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-            .foregroundStyle(.workbenchSecondary)
+      Group {
+        if showsTitle {
+          Label("标题", systemImage: "number")
+        } else {
+          HStack(spacing: 2) {
+            Text("H")
+              .font(.workbenchMetadata.weight(.semibold))
+              .monospaced()
+            Image(systemName: "chevron.down")
+              .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .frame(minWidth: 28, minHeight: 28)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("标题层级")
         }
-        .frame(minWidth: 28, minHeight: 28)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("标题层级")
       }
+      .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .foregroundStyle(.workbenchSecondary)
     .help("插入或切换标题 (H1-H6)")
@@ -279,21 +296,25 @@ struct MacMarkdownFormattingToolbar: View {
         onSelectTaskList: { onApplyAdvancedFormatting(.taskList) }
       )
     } label: {
-      if showsTitle {
-        Label("列表", systemImage: "list.bullet")
-      } else {
-        HStack(spacing: 2) {
-          Image(systemName: "list.bullet")
-            .font(.system(size: WorkbenchIconSize.inline, weight: .regular))
-          Image(systemName: "chevron.down")
-            .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
-            .foregroundStyle(.workbenchSecondary)
+      Group {
+        if showsTitle {
+          Label("列表", systemImage: "list.bullet")
+        } else {
+          HStack(spacing: 2) {
+            Image(systemName: "list.bullet")
+              .font(.system(size: WorkbenchIconSize.inline, weight: .regular))
+            Image(systemName: "chevron.down")
+              .font(.system(size: WorkbenchIconSize.indicator, weight: .bold))
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .frame(minWidth: 28, minHeight: 28)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("列表")
         }
-        .frame(minWidth: 28, minHeight: 28)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("列表")
       }
+      .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .foregroundStyle(.workbenchSecondary)
     .help("插入或切换列表（无序、有序、任务列表）")

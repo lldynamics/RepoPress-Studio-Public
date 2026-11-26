@@ -84,7 +84,6 @@ mkdir -p \
 cd "$ROOT_DIR"
 SWIFT_BUILD_ARGUMENTS=(
   build
-  --disable-sandbox \
   --scratch-path "$STRICT_BUILD_SCRATCH_PATH" \
   --cache-path "$SWIFT_PACKAGE_CACHE_PATH" \
   --config-path "$SWIFT_BUILD_HOME/Library/org.swift.swiftpm/configuration" \

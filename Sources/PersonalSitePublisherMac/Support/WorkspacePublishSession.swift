@@ -18,6 +18,15 @@ final class WorkspacePublishSession: ObservableObject {
     let draftID: UUID?
   }
 
+  @MainActor
+  struct FieldReview {
+    let id = UUID()
+    let context: Context
+    let manualRepairID: UUID?
+    let isCompact: Bool
+    let controller = ArticleInfoAssistController()
+  }
+
   enum Target: Equatable {
     case article(UUID)
     case all
@@ -68,14 +77,20 @@ final class WorkspacePublishSession: ObservableObject {
   }
 
   @Published private(set) var phase = Phase.idle
+  @Published private(set) var pendingBuildAuthorization: RepositoryPublishBuildAuthorizationRequest?
+  private var buildAuthorizationContinuation:
+    CheckedContinuation<RepositoryPublishBuildAuthorization?, Never>?
+  private var buildAuthorizationGeneration: UInt64?
+  private var continuesAuthorizedBuild = false
   @Published private(set) var pendingReview: Review?
   @Published private(set) var pendingPushRetry: RepositoryWorktreePushRetryConfirmation?
   @Published var pendingBlockers: Blockers?
   @Published var outcome: Outcome?
   @Published private(set) var isRefreshingChecks = false
+  @Published private(set) var fieldReview: FieldReview?
   private var operationTask: Task<Void, Never>?
   private var generation: UInt64 = 0
-  private var repairTask: Task<Void, Never>?
+  private var repairTask: (id: UUID, task: Task<Void, Never>)?
   private var repairGeneration: UInt64 = 0
   private var observedWindowID: UUID?
   private var contextObservations: Set<AnyCancellable> = []
@@ -85,7 +100,8 @@ final class WorkspacePublishSession: ObservableObject {
 
   var isBusy: Bool { phase != .idle }
   var presentsSheet: Bool {
-    pendingReview != nil || pendingPushRetry != nil || pendingBlockers != nil || outcome != nil
+    (continuesAuthorizedBuild && phase != .idle) || pendingBuildAuthorization != nil
+      || pendingReview != nil || pendingPushRetry != nil || pendingBlockers != nil || outcome != nil
   }
   var isPublishing: Bool {
     switch phase {
@@ -106,8 +122,9 @@ final class WorkspacePublishSession: ObservableObject {
   }
 
   deinit {
+    buildAuthorizationContinuation?.resume(returning: nil)
     operationTask?.cancel()
-    repairTask?.cancel()
+    repairTask?.task.cancel()
   }
 
   /// Switching article or site in this window cancels a preparation that no
@@ -140,6 +157,21 @@ final class WorkspacePublishSession: ObservableObject {
       windowID: window.windowID, profileID: store.activeProfileID, draftID: target.draftID)
   }
 
+  func presentFieldReview(
+    draftID: UUID, target: PublishReadinessTarget, window: WorkspaceWindowSession,
+    store: WorkbenchStore, manualRepairID: UUID?, isCompact: Bool
+  ) {
+    guard let field = target.aiFixField,
+      let context = context(window: window, store: store, target: .article(draftID)),
+      let draft = store.draft(for: draftID), !draft.isGeneralDraft
+    else { return }
+    cancelRepairWork()
+    let review = FieldReview(context: context, manualRepairID: manualRepairID, isCompact: isCompact)
+    review.controller.presentPicker(
+      for: draft, store: store, fields: [field], explicitSingleField: true)
+    fieldReview = review
+  }
+
   // MARK: Store-backed flows
 
   func prepare(
@@ -161,7 +193,8 @@ final class WorkspacePublishSession: ObservableObject {
     draftFlagRestoration.commit()
     let profileID = store.activeProfileID
     publish(review: review) {
-      let result = await store.publishRepositoryWorktree(review.confirmation)
+      let result = await store.publishRepositoryWorktree(
+        review.confirmation, buildConsent: self.buildConsentHandler(store: store))
       store.refreshBatchPublishPlanInBackground()
       if let draftID = review.target.draftID, let draft = store.draft(for: draftID) {
         store.publishing.refreshPublishPreviewInBackground(for: draft)
@@ -183,7 +216,8 @@ final class WorkspacePublishSession: ObservableObject {
     let operationGeneration = generation
     phase = .preparingPushRetry
     operationTask = Task { @MainActor [weak self] in
-      let confirmation = await store.prepareRepositoryWorktreePushRetry()
+      let confirmation = await store.prepareRepositoryWorktreePushRetry(
+        buildConsent: self?.buildConsentHandler(store: store))
       guard let self, self.generation == operationGeneration else { return }
       self.operationTask = nil
       self.phase = .idle
@@ -206,7 +240,8 @@ final class WorkspacePublishSession: ObservableObject {
     let operationGeneration = generation
     phase = .pushingRetry
     operationTask = Task { @MainActor [weak self] in
-      let result = await store.retryRepositoryWorktreePush(confirmation)
+      let result = await store.retryRepositoryWorktreePush(
+        confirmation, buildConsent: self?.buildConsentHandler(store: store))
       store.refreshBatchPublishPlanInBackground()
       guard let self, self.generation == operationGeneration else { return }
       self.operationTask = nil
@@ -226,7 +261,8 @@ final class WorkspacePublishSession: ObservableObject {
     case .all:
       let title = store.activeProfile.name
       return Self.result(
-        await store.prepareAllChangesRepositoryPublish(), target: target, title: title,
+        await store.prepareAllChangesRepositoryPublish(
+          buildConsent: buildConsentHandler(store: store)), target: target, title: title,
         clearedDraftFlag: false, store: store)
     case .article(let draftID):
       guard let draft = store.draft(for: draftID) else {
@@ -235,12 +271,13 @@ final class WorkspacePublishSession: ObservableObject {
       draftFlagRestoration.clearDraftFlag(of: draftID, in: store)
       let cleared = draftFlagRestoration.draftID == draftID
       return Self.result(
-        await store.prepareArticleRepositoryPublish(draftID: draftID), target: target,
+        await store.prepareArticleRepositoryPublish(
+          draftID: draftID, buildConsent: buildConsentHandler(store: store)), target: target,
         title: draft.title, clearedDraftFlag: cleared, store: store)
     }
   }
 
-  private static func result(
+  static func result(
     _ preparation: RepositoryPublishPreparation, target: Target, title: String,
     clearedDraftFlag: Bool, store: WorkbenchStore
   ) -> PreparationResult {
@@ -259,7 +296,7 @@ final class WorkspacePublishSession: ObservableObject {
       return .outcome(
         Outcome(
           message: message, status: status ?? .warning, recordID: nil,
-          offersPushRetry: status == .failure))
+          offersPushRetry: false))
     }
   }
 
@@ -366,7 +403,7 @@ final class WorkspacePublishSession: ObservableObject {
     repairID: UUID,
     currentContext: @escaping @MainActor () -> Context?,
     currentRepairID: @escaping @MainActor () -> UUID?,
-    operation: @escaping @MainActor () async -> Void,
+    operation: @escaping @MainActor (_ isCurrent: @MainActor () -> Bool) async -> Bool,
     onResult: @escaping @MainActor () -> Void
   ) -> Bool {
     guard !isRefreshingChecks,
@@ -376,28 +413,45 @@ final class WorkspacePublishSession: ObservableObject {
     repairGeneration &+= 1
     let refreshGeneration = repairGeneration
     isRefreshingChecks = true
-    repairTask = Task { @MainActor [weak self] in
-      guard !Task.isCancelled, self?.repairGeneration == refreshGeneration else { return }
-      guard currentContext() == context, currentRepairID() == repairID else {
-        self?.cancelRepairRefresh()
+    let task = Task { @MainActor [weak self] in
+      let isCurrent: @MainActor () -> Bool = { [weak self] in
+        !Task.isCancelled && self?.repairGeneration == refreshGeneration
+          && currentContext() == context && currentRepairID() == repairID
+      }
+      guard isCurrent() else {
+        if self?.repairGeneration == refreshGeneration { self?.cancelRepairRefresh() }
         return
       }
-      await operation()
+      let refreshed = await operation(isCurrent)
       guard let self, self.repairGeneration == refreshGeneration else { return }
       self.repairTask = nil
       self.isRefreshingChecks = false
-      guard !Task.isCancelled,
-        currentContext() == context,
-        currentRepairID() == repairID
-      else { return }
-      onResult()
+      if refreshed, isCurrent() { onResult() }
     }
+    repairTask = (id: repairID, task: task)
     return true
+  }
+
+  func dismissFieldReview(_ expectedID: UUID) {
+    guard fieldReview?.id == expectedID else { return }
+    discardFieldReview()
+    if repairTask?.id == expectedID { cancelRepairRefresh() }
+  }
+
+  func cancelRepairWork() {
+    discardFieldReview()
+    cancelRepairRefresh()
+  }
+
+  private func discardFieldReview() {
+    guard let fieldReview else { return }
+    fieldReview.controller.cancel()
+    self.fieldReview = nil
   }
 
   func cancelRepairRefresh() {
     repairGeneration &+= 1
-    repairTask?.cancel()
+    repairTask?.task.cancel()
     repairTask = nil
     isRefreshingChecks = false
   }
@@ -405,8 +459,9 @@ final class WorkspacePublishSession: ObservableObject {
   /// Cancels preparations and pending reviews. A running commit and push is
   /// left to finish; Git, not this window, owns that outcome.
   func cancel() {
-    cancelRepairRefresh()
-    guard !isPublishing else { return }
+    cancelRepairWork()
+    guard !isPublishing || pendingBuildAuthorization != nil else { return }
+    declineBuildAuthorization()
     generation &+= 1
     operationTask?.cancel()
     operationTask = nil
@@ -421,6 +476,7 @@ final class WorkspacePublishSession: ObservableObject {
 
   /// The user closed the publish sheet without choosing an action.
   func sheetDidDismiss(store: WorkbenchStore) {
+    if pendingBuildAuthorization != nil { cancel() }
     pendingBlockers = nil
     outcome = nil
     discardPushRetry()
@@ -428,10 +484,11 @@ final class WorkspacePublishSession: ObservableObject {
   }
 
   private func cancelArticleWork() {
-    cancelRepairRefresh()
+    cancelRepairWork()
     let isArticleWork: Bool
     switch phase {
     case .preparing(.article): isArticleWork = true
+    case .publishing(.article) where pendingBuildAuthorization != nil: isArticleWork = true
     case .idle: isArticleWork = pendingReview?.target.draftID != nil || pendingBlockers != nil
     default: isArticleWork = false
     }
@@ -440,15 +497,76 @@ final class WorkspacePublishSession: ObservableObject {
   }
 
   private func clearPending() {
+    declineBuildAuthorization()
+    continuesAuthorizedBuild = false
     pendingReview = nil
     pendingPushRetry = nil
     pendingBlockers = nil
     outcome = nil
   }
 
+  private func buildConsentHandler(store: WorkbenchStore) -> RepositoryPublishBuildConsentHandler {
+    let operationGeneration = generation
+    let profile = store.activeProfile
+    return { [weak self, weak store] request in
+      guard let self, let store, !Task.isCancelled,
+        self.generation == operationGeneration, store.activeProfile == profile,
+        request.profileID == profile.id
+      else { return nil }
+      let authorization = await self.requestBuildAuthorization(request)
+      guard !Task.isCancelled, self.generation == operationGeneration,
+        store.activeProfile == profile
+      else { return nil }
+      return authorization
+    }
+  }
+
+  /// The sheet owns one continuation. Cancellation and late button events can
+  /// complete it at most once, and a new generation never inherits approval.
+  func requestBuildAuthorization(
+    _ request: RepositoryPublishBuildAuthorizationRequest
+  ) async -> RepositoryPublishBuildAuthorization? {
+    guard !Task.isCancelled, pendingBuildAuthorization == nil else { return nil }
+    let operationGeneration = generation
+    let authorization: RepositoryPublishBuildAuthorization? = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        guard !Task.isCancelled, generation == operationGeneration,
+          pendingBuildAuthorization == nil
+        else {
+          continuation.resume(returning: nil)
+          return
+        }
+        buildAuthorizationContinuation = continuation
+        buildAuthorizationGeneration = operationGeneration
+        pendingBuildAuthorization = request
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in self?.finishBuildAuthorization(request, allow: false) }
+    }
+    return Task.isCancelled ? nil : authorization
+  }
+
+  func finishBuildAuthorization(
+    _ request: RepositoryPublishBuildAuthorizationRequest, allow: Bool
+  ) {
+    guard pendingBuildAuthorization == request else { return }
+    let isCurrent = buildAuthorizationGeneration == generation
+    let continuation = buildAuthorizationContinuation
+    buildAuthorizationContinuation = nil
+    buildAuthorizationGeneration = nil
+    pendingBuildAuthorization = nil
+    continuesAuthorizedBuild = allow && isCurrent
+    continuation?.resume(returning: allow && isCurrent ? request.authorize() : nil)
+  }
+
+  private func declineBuildAuthorization() {
+    guard let request = pendingBuildAuthorization else { return }
+    finishBuildAuthorization(request, allow: false)
+  }
+
   func waitUntilIdle() async {
     let operation = operationTask
-    let repair = repairTask
+    let repair = repairTask?.task
     await operation?.value
     await repair?.value
   }

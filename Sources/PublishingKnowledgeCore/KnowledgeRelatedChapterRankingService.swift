@@ -12,10 +12,29 @@ package struct KnowledgeRelatedChapterRankingService: Sendable {
     semanticScores: [UUID: Double],
     limit: Int
   ) -> [KnowledgeRelatedChapter] {
+    recommendations(
+      anchor: anchor,
+      candidates: candidates,
+      semanticScores: semanticScores,
+      limit: limit,
+      cancellationCheck: {})
+  }
+
+  package func recommendations(
+    anchor: KnowledgeSemanticIndexRecord,
+    candidates: [KnowledgeSemanticIndexRecord],
+    semanticScores: [UUID: Double],
+    limit: Int,
+    cancellationCheck: @escaping @Sendable () throws -> Void
+  ) rethrows -> [KnowledgeRelatedChapter] {
     guard limit > 0 else { return [] }
-    let ranked = candidates.compactMap { candidate -> KnowledgeRelatedChapter? in
+    var ranked: [KnowledgeRelatedChapter] = []
+    ranked.reserveCapacity(candidates.count)
+    for candidate in candidates {
+      try cancellationCheck()
       guard candidate.chunk.id != anchor.chunk.id,
-            candidate.chunk.contentHash != anchor.chunk.contentHash else { return nil }
+        candidate.chunk.contentHash != anchor.chunk.contentHash
+      else { continue }
       let quality = qualityService.assessment(for: candidate.chunk.content)
       let sharedAuthors = sharedValues(anchor.document.authors, candidate.document.authors)
       let sharedTags = sharedValues(anchor.document.tags, candidate.document.tags)
@@ -23,12 +42,14 @@ package struct KnowledgeRelatedChapterRankingService: Sendable {
       let semanticScore = semanticScores[candidate.chunk.id] ?? 0
       let hasStrongSemanticSignal = semanticScore >= 0.3
       let isShortButOtherwiseClean = quality.noiseMarkers == ["内容过短"]
-      guard quality.isEligibleForRecommendation
-              || ((hasMetadataSignal || hasStrongSemanticSignal) && isShortButOtherwiseClean)
-      else { return nil }
+      guard
+        quality.isEligibleForRecommendation
+          || ((hasMetadataSignal || hasStrongSemanticSignal) && isShortButOtherwiseClean)
+      else { continue }
       if candidate.document.id == anchor.document.id,
-         anchor.document.kind == .webpage {
-        return nil
+        anchor.document.kind == .webpage
+      {
+        continue
       }
       var score = 0.0
       var reasons: [KnowledgeRelatedChapterReason] = []
@@ -49,8 +70,9 @@ package struct KnowledgeRelatedChapterRankingService: Sendable {
       }
 
       if let anchorDomain = collectionService.sourceDomain(for: anchor.document),
-         let candidateDomain = collectionService.sourceDomain(for: candidate.document),
-         anchorDomain == candidateDomain {
+        let candidateDomain = collectionService.sourceDomain(for: candidate.document),
+        anchorDomain == candidateDomain
+      {
         score += 0.12
         reasons.append(.sourceDomain(anchorDomain))
       }
@@ -71,25 +93,30 @@ package struct KnowledgeRelatedChapterRankingService: Sendable {
         reasons.append(.semantic)
       }
 
-      guard score >= 0.12, !reasons.isEmpty else { return nil }
-      return KnowledgeRelatedChapter(
-        document: candidate.document,
-        chunk: candidate.chunk,
-        score: score,
-        reasons: reasons
-      )
+      guard score >= 0.12, !reasons.isEmpty else { continue }
+      ranked.append(
+        KnowledgeRelatedChapter(
+          document: candidate.document,
+          chunk: candidate.chunk,
+          score: score,
+          reasons: reasons
+        ))
     }
-    .sorted {
+    try cancellationCheck()
+    try ranked.sort {
+      try cancellationCheck()
       if $0.score != $1.score { return $0.score > $1.score }
       if $0.document.updatedAt != $1.document.updatedAt {
         return $0.document.updatedAt > $1.document.updatedAt
       }
       return $0.chunk.ordinal < $1.chunk.ordinal
     }
+    try cancellationCheck()
 
     var perDocumentCount: [UUID: Int] = [:]
     var output: [KnowledgeRelatedChapter] = []
     for recommendation in ranked {
+      try cancellationCheck()
       guard output.count < limit else { break }
       let count = perDocumentCount[recommendation.document.id, default: 0]
       guard count < 2 else { continue }

@@ -50,12 +50,27 @@ extension MacMarkdownComposerView {
   }
 
   @ViewBuilder
-  func outlinePanelContent() -> some View {
+  func outlinePanelContent(
+    width: CGFloat = 280, dockSide: MarkdownOutlineDockSide = .right,
+    onSetDockSide: ((MarkdownOutlineDockSide) -> Void)? = nil
+  ) -> some View {
     MarkdownOutlinePopover(
       items: outlineItems,
       activeItemID: activeOutlineItemID,
       collapsedItemIDs: $editorSessionState.collapsedOutlineItemIDs,
+      foldedBodyHeadingLocations: foldedBodyHeadingLocations,
+      canFoldBody: canFoldOutlineBody,
+      canPromoteSubtree: canPromoteOutlineSubtree,
+      canDemoteSubtree: canDemoteOutlineSubtree,
       isPinned: isOutlinePinned,
+      width: width,
+      fillsAvailableHeight: true,
+      dockSide: dockSide,
+      onSetDockSide: onSetDockSide,
+      documentID: draft.id,
+      bodyRevision: editorBodyRevision,
+      isSnapshotCurrent: isOutlineSnapshotCurrent,
+      canUseAI: isAIEnabledForDraft && !isSelectionAIActionRunning && frontMatterIssue == nil,
       onSelect: { item in
         selectOutlineItem(item)
         if !isOutlinePinned {
@@ -63,6 +78,7 @@ extension MacMarkdownComposerView {
         }
       },
       onAction: performOutlineAction,
+      onMove: reorderOutlineSection,
       onTogglePinned: toggleOutlinePinned,
       onClose: dismissOutlinePanel
     )
@@ -113,7 +129,10 @@ extension MacMarkdownComposerView {
       if let selectionEditPreview {
         SelectionEditPreviewPanel(
           preview: selectionEditPreview,
+          isRefining: isSelectionAIActionRunning,
+          refiningMessage: selectionActionMessage,
           onApply: applySelectionEditPreview,
+          onRefine: refineSelectionEditPreview,
           onDiscard: discardSelectionEditPreview
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,7 +146,8 @@ extension MacMarkdownComposerView {
 
     case .imageInfo:
       if let metadata = activeInsertedImageMetadataBinding,
-         let activeIndex = activeInsertedImageMetadataIndex {
+        let activeIndex = activeInsertedImageMetadataIndex
+      {
         InsertedImageMetadataPanel(
           metadata: metadata,
           position: activeIndex + 1,
@@ -153,13 +173,13 @@ extension MacMarkdownComposerView {
 
     case .outline:
       outlinePanelContent()
-      .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
   private func writingContextPanelEmptyState(
-    title: String,
-    message: String,
+    title: LocalizedStringKey,
+    message: LocalizedStringKey,
     systemImage: String
   ) -> some View {
     VStack(spacing: 8) {

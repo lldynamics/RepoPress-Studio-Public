@@ -7,6 +7,7 @@ struct MarkdownCursorWorkflowControls: View {
   let lineCount: Int
   let fenceMatch: MarkdownFenceMatch?
   let completion: MarkdownCompletionContext?
+  let showsCompletionMenu: Bool
   let showsTitle: Bool
   let onJumpToLine: (Int) -> Void
   let onJumpToCounterpartFence: () -> Void
@@ -19,12 +20,14 @@ struct MarkdownCursorWorkflowControls: View {
 
   var body: some View {
     HStack(spacing: 5) {
+      if showsCompletionMenu {
+        completionMenu
+      }
+
       if let fenceMatch = MarkdownCursorWorkflowPresentation.codeFenceMatch(
         position: position,
         fenceMatch: fenceMatch
       ) {
-        completionMenu
-
         Button(action: onJumpToCounterpartFence) {
           Label(
             fenceStatus(fenceMatch),
@@ -36,7 +39,9 @@ struct MarkdownCursorWorkflowControls: View {
           .font(.workbenchMetadata)
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(fenceMatch.isClosed ? Color.secondary : WorkbenchTheme.warning)
+        .foregroundStyle(
+          fenceMatch.isClosed ? WorkbenchTheme.secondaryText : WorkbenchTheme.warning
+        )
         .help(
           fenceMatch.isClosed
             ? String(
@@ -72,7 +77,7 @@ struct MarkdownCursorWorkflowControls: View {
     Menu {
       // Slash commands keep their existing menu beside the caret.
       if let completion, completion.kind != .slashCommand {
-        let totalCount = completion.candidates.count
+        let totalCount = completion.totalCandidateCount
         let prefixCount = min(12, totalCount)
         let sectionTitle =
           totalCount > 12
@@ -116,12 +121,14 @@ struct MarkdownCursorWorkflowControls: View {
           .frame(width: 24, height: 24)
       }
     }
-    .menuIndicator(.hidden)
-    .foregroundStyle(completion == nil ? Color.secondary : WorkbenchTheme.success)
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.visible)
+    .fixedSize()
+    .foregroundStyle(completion == nil ? WorkbenchTheme.secondaryText : WorkbenchTheme.success)
     .help(
       completion == nil
         ? String(localized: "智能补全：支持 / 块命令、[[文章]] 和代码语言")
-        : String(localized: "有 \(completion?.candidates.count ?? 0) 个可用补全")
+        : String(localized: "有 \(completion?.totalCandidateCount ?? 0) 个可用补全")
     )
     .accessibilityLabel("Markdown 智能补全")
     .accessibilityValue(
@@ -198,6 +205,10 @@ struct MarkdownCursorWorkflowControls: View {
       String(localized: "文章链接")
     case .codeLanguage:
       String(localized: "代码语言")
+    case .knowledgeReference:
+      String(localized: "资料库引用")
+    case .assetPath:
+      String(localized: "资源路径")
     }
   }
 }

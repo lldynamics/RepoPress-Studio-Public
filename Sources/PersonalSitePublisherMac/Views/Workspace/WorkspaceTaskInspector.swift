@@ -31,6 +31,7 @@ struct WorkspaceTaskInspector: View {
     case .sync:
       RepositoryContextInspectorView(store: store)
     case .library, .rss:
+      // Main-window library/reader inspectors are selection-driven and routed by MetadataColumn.
       EmptyView()
     case .writing, .contentHealth, .images:
       ArticleInspectorTabs(
@@ -119,7 +120,6 @@ struct RepositoryContextInspectorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
-    .background(.bar)
     .accessibilityIdentifier("repository-context-inspector")
     .accessibilityLabel("仓库与发布详情栏")
   }

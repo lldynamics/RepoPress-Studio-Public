@@ -38,6 +38,10 @@ extension WorkbenchAIStore {
     let lane = AIGenerationLane.writingStyle
     let generation = beginAIRequest(lane, showsActionLoading: true)
     let requestAuthorization = bindNonStreamingAuthorization(lane, profile: initialProfile)
+    let modelBudget = modelBudgetForPreview(
+      connectionID: requestAuthorization.connectionID, siteID: initialProfile.id,
+      config: initialConfig
+    )
     defer { finishAIRequest(lane, generation: generation) }
 
     let privacyService = AIOutboundPayloadPrivacyService()
@@ -66,6 +70,7 @@ extension WorkbenchAIStore {
           for: initialRequest.chatRequest,
           config: initialConfig,
           privacyService: privacyService,
+          modelBudget: modelBudget,
           transportVariant: .complete,
           contextBindingValues: ["writing-style", initialProfile.id.uuidString]
         )
@@ -103,6 +108,7 @@ extension WorkbenchAIStore {
           for: refreshedRequest.chatRequest,
           config: currentConfig,
           privacyService: privacyService,
+          modelBudget: modelBudget,
           transportVariant: .complete,
           contextBindingValues: ["writing-style", currentProfile.id.uuidString],
           now: initialTransport.payload.preview.createdAt,
@@ -121,6 +127,9 @@ extension WorkbenchAIStore {
           privacyService: privacyService
         )
         let apiKey = try aiChatAvailableAPIKey(for: currentProfile)
+        try validateModelBudgetCredential(
+          for: authorizedTransport, connectionID: requestAuthorization.connectionID, apiKey: apiKey
+        )
         guard apiKey == initialAPIKey else {
           throw AIOutboundPayloadConfirmationError.drifted
         }
@@ -139,6 +148,14 @@ extension WorkbenchAIStore {
           authorizedTransport,
           apiKey: apiKey
         )
+        recordNonChatUsage(
+          modelID: reply.model?.nilIfEmpty ?? currentConfig.normalizedModel,
+          operationKind: .writingStyle,
+          tokenUsage: reply.tokenUsage,
+          fallbackPromptText: refreshedRequest.chatRequest.messages
+            .map(\.content).joined(separator: "\n"),
+          fallbackCompletionText: reply.content
+        )
         try checkAIRequest(lane, generation: generation)
         guard store.activeProfileID == currentProfile.id,
           privacyService.sanitizedProviderConfig(store.aiProviderConfig(for: store.activeProfile))
@@ -146,6 +163,7 @@ extension WorkbenchAIStore {
         else {
           throw AIOutboundPayloadConfirmationError.drifted
         }
+        guard !reply.isTruncated else { throw AIPublishingTruncatedResultError.incomplete }
         store.flushDraftBodyEditorBuffers()
         let preview = try service.preview(
           response: reply.content,

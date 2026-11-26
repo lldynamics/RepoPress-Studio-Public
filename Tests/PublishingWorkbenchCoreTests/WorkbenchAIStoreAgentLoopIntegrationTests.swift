@@ -95,7 +95,7 @@ final class WorkbenchAIStoreAgentLoopIntegrationTests: XCTestCase {
         fileURL: directory.appendingPathComponent("workbench.json")),
       keychainTokenStore: KeychainTokenStore(
         service: suite, accountPrefix: "retirement", inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),

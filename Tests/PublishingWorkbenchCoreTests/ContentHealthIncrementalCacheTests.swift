@@ -113,8 +113,10 @@ final class ContentHealthIncrementalCacheTests: XCTestCase {
     let firstService = ContentHealthReportService(cache: cache)
     let secondService = ContentHealthReportService(cache: cache)
 
-    _ = firstService.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
-    _ = secondService.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = firstService.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = secondService.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
 
     // Statistics belong to the explicitly shared cache, so both namespace
     // misses are visible from either service while no cross-service hit occurs.
@@ -186,7 +188,7 @@ final class ContentHealthIncrementalCacheTests: XCTestCase {
       firstDraft.id: ContentHealthDraftPresentation(
         title: "Renamed in presentation",
         markdownPath: profile.markdownPath(for: firstDraft)
-      ),
+      )
     ]
     let presentationReport = service.report(
       drafts: [firstDraft, secondDraft],
@@ -212,7 +214,8 @@ final class ContentHealthIncrementalCacheTests: XCTestCase {
 
   func testResourceMetadataChangeInvalidatesArticle() throws {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ContentHealthIncrementalCache-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "ContentHealthIncrementalCache-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -235,13 +238,16 @@ final class ContentHealthIncrementalCacheTests: XCTestCase {
     )
     let service = ContentHealthReportService(cache: ContentHealthReportCache())
 
-    _ = service.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
-    _ = service.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = service.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = service.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
     XCTAssertEqual(service.cacheStatistics.missCount, 1)
     XCTAssertEqual(service.cacheStatistics.hitCount, 1)
 
     try Data(repeating: 2, count: 8_192).write(to: sourceURL)
-    _ = service.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = service.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
     XCTAssertEqual(service.cacheStatistics.missCount, 2)
     XCTAssertEqual(service.cacheStatistics.hitCount, 1)
   }
@@ -264,8 +270,10 @@ final class ContentHealthIncrementalCacheTests: XCTestCase {
     )
     let service = ContentHealthReportService(cache: ContentHealthReportCache())
 
-    _ = service.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
-    _ = service.report(drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = service.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
+    _ = service.report(
+      drafts: [draft], profile: profile, sitePreflightIssues: [], presentations: [:])
 
     XCTAssertEqual(service.cacheStatistics.entryCount, 0)
     XCTAssertEqual(service.cacheStatistics.missCount, 2)

@@ -18,8 +18,7 @@ final class MarkdownEditorVersionHistoryActionsTests: MarkdownEditorAppKitIntera
     second.textDidChange(Notification(name: NSText.didChangeNotification, object: secondView))
     let draftID = UUID()
     let target = MarkdownEditorCommandTarget()
-    target.coordinator = first
-    target.documentID = draftID
+    target.bind(to: first, documentID: draftID)
     var presentedBody: String?
     let action = MarkdownEditorVersionHistoryCommandAction(
       draftID: draftID,
@@ -39,9 +38,8 @@ final class MarkdownEditorVersionHistoryActionsTests: MarkdownEditorAppKitIntera
     let textView = NSTextView()
     coordinator.textView = textView
     let target = MarkdownEditorCommandTarget()
-    target.coordinator = coordinator
     let expectedDraftID = UUID()
-    target.documentID = UUID()
+    target.bind(to: coordinator, documentID: UUID())
     var presentationCount = 0
     let action = MarkdownEditorVersionHistoryCommandAction(
       draftID: expectedDraftID,
@@ -59,9 +57,8 @@ final class MarkdownEditorVersionHistoryActionsTests: MarkdownEditorAppKitIntera
     let textView = HistoryComposingTextView()
     coordinator.textView = textView
     let target = MarkdownEditorCommandTarget()
-    target.coordinator = coordinator
     let draftID = UUID()
-    target.documentID = draftID
+    target.bind(to: coordinator, documentID: draftID)
     var presentationCount = 0
     let action = MarkdownEditorVersionHistoryCommandAction(
       draftID: draftID,

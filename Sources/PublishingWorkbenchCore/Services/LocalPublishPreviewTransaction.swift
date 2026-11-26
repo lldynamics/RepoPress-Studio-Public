@@ -129,33 +129,50 @@ extension LocalPublishPreviewService {
     beforeDestinationIsolation: ((URL) throws -> Void)? = nil,
     afterDestinationIsolation: ((URL) throws -> Void)? = nil
   ) throws {
+    try withRepositoryWriteLock(at: rootURL) {
+      try recoverInterruptedTransactionWhileLocked(
+        at: rootURL,
+        beforeDestinationIsolation: beforeDestinationIsolation,
+        afterDestinationIsolation: afterDestinationIsolation
+      )
+    }
+  }
+
+  func recoverInterruptedTransactionWhileLocked(
+    at rootURL: URL,
+    beforeDestinationIsolation: ((URL) throws -> Void)? = nil,
+    afterDestinationIsolation: ((URL) throws -> Void)? = nil
+  ) throws {
     let transactionURL = localPublishTransactionURL(for: rootURL)
-    guard fileManager.fileExists(atPath: transactionURL.path) else { return }
     do {
       guard !isSymbolicLink(transactionURL) else {
         throw LocalPublishPreviewError.recoveryFailed("事务日志不能是符号链接")
       }
+      guard fileManager.fileExists(atPath: transactionURL.path) else { return }
       let data = try BoundedFileReader.data(
         at: transactionURL,
         maximumByteCount: Self.maximumTransactionByteCount
       )
-      let transaction = try JSONDecoder().decode(LocalPublishTransaction.self, from: data)
+      var transaction = try JSONDecoder().decode(LocalPublishTransaction.self, from: data)
       let root = rootURL.standardizedFileURL
-      let rollbackDirectory = URL(fileURLWithPath: transaction.rollbackDirectoryPath)
-        .standardizedFileURL
-      guard rollbackDirectory.deletingLastPathComponent() == root,
-        rollbackDirectory.lastPathComponent.hasPrefix(".repopress-local-publish-rollback-"),
-        !isSymbolicLink(rollbackDirectory)
+      let recordedRollbackDirectory = URL(
+        fileURLWithPath: transaction.rollbackDirectoryPath, isDirectory: true
+      )
+      .standardizedFileURL
+      let recordedParent = recordedRollbackDirectory.deletingLastPathComponent()
+      guard transaction.rollbackDirectoryPath.hasPrefix("/"),
+        recordedRollbackDirectory.lastPathComponent.hasPrefix(".repopress-local-publish-rollback-"),
+        try LocalPublishRepositoryIdentity(rootURL: recordedParent, fileManager: fileManager)
+          == LocalPublishRepositoryIdentity(rootURL: root, fileManager: fileManager)
       else {
         throw LocalPublishPreviewError.recoveryFailed("恢复目录不在本地仓库内")
       }
-      if fileManager.fileExists(atPath: rollbackDirectory.path),
-        try fileManager.contentsOfDirectory(atPath: rollbackDirectory.path)
-          .contains(where: { $0.hasPrefix("recovery-current-") })
-      {
-        // A crash or concurrent save during isolation must keep both copies.
-        // Never let an apparently restored target silently discard evidence.
-        throw LocalPublishPreviewError.recoveryFailed("恢复隔离文件待核对：\(rollbackDirectory.path)")
+      let rollbackDirectory = root.appendingPathComponent(
+        recordedRollbackDirectory.lastPathComponent, isDirectory: true)
+      let rollbackDirectoryExists = try validatedRollbackDirectoryExists(rollbackDirectory)
+      let needsRollback = transaction.phase == .applying
+      guard !needsRollback || rollbackDirectoryExists else {
+        throw LocalPublishPreviewError.recoveryFailed("恢复目录缺失：\(rollbackDirectory.path)")
       }
 
       // Validate the complete journal and every referenced backup before
@@ -176,7 +193,8 @@ extension LocalPublishPreviewService {
         }
         let backupURL: URL?
         if let backupFileName = entry.backupFileName {
-          guard !backupFileName.contains("/"),
+          guard !backupFileName.isEmpty, backupFileName != ".",
+            !backupFileName.contains("/"),
             !backupFileName.contains("\\"),
             !backupFileName.contains("..")
           else {
@@ -184,40 +202,39 @@ extension LocalPublishPreviewService {
           }
           let candidate = rollbackDirectory.appendingPathComponent(backupFileName)
             .standardizedFileURL
-          guard candidate.deletingLastPathComponent() == rollbackDirectory,
-            fileManager.fileExists(atPath: candidate.path),
-            !isSymbolicLink(candidate)
-          else {
+          guard candidate.deletingLastPathComponent().path == rollbackDirectory.path else {
+            throw LocalPublishPreviewError.recoveryFailed("恢复备份路径不安全")
+          }
+          if let type = try localPublishItemTypeIfPresent(candidate) {
+            guard type == .typeRegular else {
+              throw LocalPublishPreviewError.recoveryFailed("恢复备份文件不是普通文件：\(entry.repositoryPath)")
+            }
+          } else if needsRollback {
             throw LocalPublishPreviewError.recoveryFailed("恢复备份文件缺失：\(entry.repositoryPath)")
           }
-          var backupIsDirectory: ObjCBool = false
-          guard fileManager.fileExists(atPath: candidate.path, isDirectory: &backupIsDirectory),
-            !backupIsDirectory.boolValue
-          else {
+          if isSymbolicLink(candidate) {
             throw LocalPublishPreviewError.recoveryFailed("恢复备份文件不是普通文件：\(entry.repositoryPath)")
           }
           backupURL = candidate
         } else {
           backupURL = nil
         }
-        // Committed journals only need validated cleanup paths; content may
-        // legitimately have changed since the completed publish.
-        guard transaction.phase == .applying else { continue }
+        // Terminal journals only need validated cleanup paths. Backups may
+        // already be gone, and the destination may have been edited since.
+        guard needsRollback else { continue }
         let backupSourceState = try backupURL.map {
           try localPublishSourceFileState(at: $0, repositoryPath: entry.repositoryPath)
         }
         let originalState: LocalPublishFileState =
           backupSourceState.map { .fileDigest($0.sha256) } ?? .missing
         let observedState = try localPublishFileState(at: destinationURL, fileManager: fileManager)
-        if transaction.phase == .applying {
-          // Check the entire transaction before touching any file. A legacy
-          // journal has no proof of what it wrote, so changed files are kept.
-          guard entry.originalState == nil || entry.originalState == originalState,
-            observedState == originalState
-              || (entry.originalState != nil && observedState == entry.intendedState)
-          else {
-            throw LocalPublishPreviewError.rollbackConflict(entry.repositoryPath)
-          }
+        // Check the entire transaction before touching any file. A legacy
+        // journal has no proof of what it wrote, so changed files are kept.
+        guard entry.originalState == nil || entry.originalState == originalState,
+          observedState == originalState
+            || (entry.originalState != nil && observedState == entry.intendedState)
+        else {
+          throw LocalPublishPreviewError.rollbackConflict(entry.repositoryPath)
         }
         preparedRecoveries.append(
           PreparedLocalPublishRecovery(
@@ -228,14 +245,6 @@ extension LocalPublishPreviewService {
             backupSourceState: backupSourceState
           )
         )
-      }
-
-      if transaction.phase == .committed {
-        if fileManager.fileExists(atPath: rollbackDirectory.path) {
-          try fileManager.removeItem(at: rollbackDirectory)
-        }
-        try fileManager.removeItem(at: transactionURL)
-        return
       }
 
       for recovery in preparedRecoveries.reversed() {
@@ -292,12 +301,56 @@ extension LocalPublishPreviewService {
           throw error
         }
       }
-      try fileManager.removeItem(at: rollbackDirectory)
-      try fileManager.removeItem(at: transactionURL)
+      if needsRollback {
+        transaction.phase = .rolledBack
+        try persistLocalPublishTransaction(transaction, at: transactionURL)
+      }
+      try cleanUpFinishedTransaction(at: transactionURL, rollbackDirectory: rollbackDirectory)
     } catch let error as LocalPublishPreviewError {
       throw error
     } catch {
       throw LocalPublishPreviewError.recoveryFailed(error.localizedDescription)
+    }
+  }
+
+  func cleanUpFinishedTransaction(at transactionURL: URL, rollbackDirectory: URL) throws {
+    try removeRollbackDirectoryIfPresent(rollbackDirectory)
+    try fileManager.removeItem(at: transactionURL)
+  }
+
+  func removeRollbackDirectoryIfPresent(_ directory: URL) throws {
+    if try validatedRollbackDirectoryExists(directory) {
+      try fileManager.removeItem(at: directory)
+    }
+  }
+
+  private func validatedRollbackDirectoryExists(_ directory: URL) throws -> Bool {
+    guard !isSymbolicLink(directory) else {
+      throw LocalPublishPreviewError.recoveryFailed("恢复目录不在本地仓库内")
+    }
+    guard let type = try localPublishItemTypeIfPresent(directory) else { return false }
+    guard type == .typeDirectory else {
+      throw LocalPublishPreviewError.recoveryFailed("恢复目录不在本地仓库内")
+    }
+    // A crash or concurrent save during isolation must keep both copies.
+    guard
+      try !fileManager.contentsOfDirectory(atPath: directory.path)
+        .contains(where: { $0.hasPrefix("recovery-current-") })
+    else {
+      throw LocalPublishPreviewError.recoveryFailed("恢复隔离文件待核对：\(directory.path)")
+    }
+    return true
+  }
+
+  private func localPublishItemTypeIfPresent(_ url: URL) throws -> FileAttributeType? {
+    do {
+      let attributes = try fileManager.attributesOfItem(atPath: url.path)
+      guard let type = attributes[.type] as? FileAttributeType else {
+        throw LocalPublishPreviewError.unsafePath(url.path)
+      }
+      return type
+    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+      return nil
     }
   }
 
@@ -322,6 +375,8 @@ extension LocalPublishPreviewService {
           CoreL10n.text("检测到上一次写入中断；再次写入前会先自动恢复原文件。")
         case .committed:
           CoreL10n.text("上一次文件写入已完成，但事务清理尚未完成；再次写入前会先清理。")
+        case .rolledBack:
+          CoreL10n.text("上一次写入已回滚，但事务清理尚未完成；再次写入前会先清理。")
         }
       return PreflightIssue(
         severity: .warning,
@@ -336,26 +391,6 @@ extension LocalPublishPreviewService {
         message: CoreL10n.format("事务日志读取失败，已阻止继续写入：%@", error.localizedDescription),
         field: "repository"
       )
-    }
-  }
-
-  func rollbackLocalPublishWrites(_ entries: [LocalPublishRollbackEntry]) throws {
-    for entry in entries.reversed() {
-      guard entry.didMutateDestination else { continue }
-      guard let appliedState = entry.appliedState else {
-        throw LocalPublishPreviewError.rollbackConflict(entry.destinationURL.path)
-      }
-      let currentState = try localPublishFileState(
-        at: entry.destinationURL, fileManager: fileManager)
-      guard currentState == appliedState else {
-        throw LocalPublishPreviewError.rollbackConflict(entry.destinationURL.path)
-      }
-      if fileManager.fileExists(atPath: entry.destinationURL.path) {
-        try fileManager.removeItem(at: entry.destinationURL)
-      }
-      if let backupURL = entry.backupURL {
-        try fileManager.copyItem(at: backupURL, to: entry.destinationURL)
-      }
     }
   }
 

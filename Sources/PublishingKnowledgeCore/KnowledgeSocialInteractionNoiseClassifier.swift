@@ -22,8 +22,10 @@ package struct KnowledgeSocialInteractionNoiseClassifier {
     let wrappedNumber = "(?:[（(]\\s*)?\(number)(?:\\s*[)）])?"
     let chineseLabels = "(?:查看|浏览|阅读|回复|评论|点赞|喜欢|收藏|转发|分享|互动)"
     let chineseUnit = "(?:\\s*(?:次|条|个|人次?))?"
-    let englishLabels = "(?:views?|repl(?:y|ies)|responses?|comments?|likes?|reactions?|engagements?|shares?|reposts?|retweets?|bookmarks?|impressions?)"
-    let englishActions = "(?:views?|repl(?:y|ies)|responses?|comments?|likes?|reactions?|engagements?|shares?|reposts?|retweets?|bookmarks?|more)"
+    let englishLabels =
+      "(?:views?|repl(?:y|ies)|responses?|comments?|likes?|reactions?|engagements?|shares?|reposts?|retweets?|bookmarks?|impressions?)"
+    let englishActions =
+      "(?:views?|repl(?:y|ies)|responses?|comments?|likes?|reactions?|engagements?|shares?|reposts?|retweets?|bookmarks?|more)"
 
     markdownLinkExpression = try? NSRegularExpression(
       pattern: "\\[([^\\]]+)\\]\\([^\\n)]*\\)",
@@ -41,7 +43,8 @@ package struct KnowledgeSocialInteractionNoiseClassifier {
       options: [.caseInsensitive]
     )
     qualifierExpression = try? NSRegularExpression(
-      pattern: "(?:和|与|及|全部|更多|所有|展开|显示|加载|数量|数据|情况|详情)|\\b(?:and|all|more|show|load|counts?|details?)\\b",
+      pattern:
+        "(?:和|与|及|全部|更多|所有|展开|显示|加载|数量|数据|情况|详情)|\\b(?:and|all|more|show|load|counts?|details?)\\b",
       options: [.caseInsensitive]
     )
     separatorExpression = try? NSRegularExpression(
@@ -53,15 +56,18 @@ package struct KnowledgeSocialInteractionNoiseClassifier {
       options: [.caseInsensitive]
     )
     revealRepliesExpression = try? NSRegularExpression(
-      pattern: "^(?:(?:查看|展开|显示|加载)(?:全部|更多|所有)?(?:\\s*\(number)\\s*条?)?(?:回复|评论|互动)(?:详情)?|(?:view|show|load)(?:\\s+(?:all|more))?(?:\\s+\(number))?\\s+(?:replies|comments|reactions))$",
+      pattern:
+        "^(?:(?:查看|展开|显示|加载)(?:全部|更多|所有)?(?:\\s*\(number)\\s*条?)?(?:回复|评论|互动)(?:详情)?|(?:view|show|load)(?:\\s+(?:all|more))?(?:\\s+\(number))?\\s+(?:replies|comments|reactions))$",
       options: [.caseInsensitive]
     )
     replyPermissionExpression = try? NSRegularExpression(
-      pattern: "^(?:谁可以回复(?:此|这)?(?:帖子|帖文|动态)?|仅限(?:你关注的人|关注者|被提及的人|帖子提及的人|指定用户|部分用户|好友|粉丝)可以?回复|可以回复(?:此|这)?(?:帖子|帖文|动态)?(?:的人|的用户)?|(?:任何人|所有人|每个人|大家|所有(?:用户|账号|帐户))(?:都|均)?(?:可以|可)回复|你可以回复|回复权限|(?:who|people|accounts?|everyone|you)\\s+(?:can|may)\\s+repl(?:y|ies)|only\\s+(?:people|accounts?|users?)\\s+(?:you\\s+)?(?:mention(?:ed)?|follow)\\s+can\\s+reply|who can reply|replies are (?:limited|restricted))$",
+      pattern:
+        "^(?:谁可以回复(?:此|这)?(?:帖子|帖文|动态)?|仅限(?:你关注的人|关注者|被提及的人|帖子提及的人|指定用户|部分用户|好友|粉丝)可以?回复|可以回复(?:此|这)?(?:帖子|帖文|动态)?(?:的人|的用户)?|(?:任何人|所有人|每个人|大家|所有(?:用户|账号|帐户))(?:都|均)?(?:可以|可)回复|你可以回复|回复权限|(?:who|people|accounts?|everyone|you)\\s+(?:can|may)\\s+repl(?:y|ies)|only\\s+(?:people|accounts?|users?)\\s+(?:you\\s+)?(?:mention(?:ed)?|follow)\\s+can\\s+reply|who can reply|replies are (?:limited|restricted))$",
       options: [.caseInsensitive]
     )
     newPostsExpression = try? NSRegularExpression(
-      pattern: "^(?:(?:查看|显示|加载|展开)?\\s*(?:\(wrappedNumber))?\\s*(?:条|个)?\\s*(?:新帖子|新帖文|新贴文|新推文|新动态|新内容)(?:\\s*\(wrappedNumber))?|(?:有|又有)\\s*(?:\(wrappedNumber))?\\s*(?:条|个)?\\s*(?:新帖子|新帖文|新贴文|新推文|新动态|新内容)|(?:view|show|see|load)?\\s*(?:\(wrappedNumber))?\\s*new\\s+(?:posts?|updates?)(?:\\s*\(wrappedNumber))?)$",
+      pattern:
+        "^(?:(?:查看|显示|加载|展开)?\\s*(?:\(wrappedNumber))?\\s*(?:条|个)?\\s*(?:新帖子|新帖文|新贴文|新推文|新动态|新内容)(?:\\s*\(wrappedNumber))?|(?:有|又有)\\s*(?:\(wrappedNumber))?\\s*(?:条|个)?\\s*(?:新帖子|新帖文|新贴文|新推文|新动态|新内容)|(?:view|show|see|load)?\\s*(?:\(wrappedNumber))?\\s*new\\s+(?:posts?|updates?)(?:\\s*\(wrappedNumber))?)$",
       options: [.caseInsensitive]
     )
     standaloneInteractionCountExpression = try? NSRegularExpression(
@@ -77,7 +83,8 @@ package struct KnowledgeSocialInteractionNoiseClassifier {
     if hasFullMatch(exactActionExpression, in: remaining)
       || hasFullMatch(revealRepliesExpression, in: remaining)
       || hasFullMatch(replyPermissionExpression, in: remaining)
-      || hasFullMatch(newPostsExpression, in: remaining) {
+      || hasFullMatch(newPostsExpression, in: remaining)
+    {
       return true
     }
 

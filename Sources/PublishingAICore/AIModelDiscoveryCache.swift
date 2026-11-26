@@ -2,8 +2,7 @@ import Foundation
 
 /// A small in-memory cache for model discovery results.
 ///
-/// The cache deliberately accepts only an opaque key. `AIModelDiscoveryService`
-/// derives that key from the endpoint/configuration and a one-way credential
+/// Discovery entries use the catalog configuration and a keyed credential
 /// digest, so raw API keys are never retained by this type. Entries are
 /// bounded by both age and count and are safe to access from concurrent
 /// discovery tasks.
@@ -13,15 +12,19 @@ public actor AIModelDiscoveryCache {
   public static let defaultMaximumEntryCount = 16
 
   public struct InsertionToken: Hashable, Sendable {
-    fileprivate let rawValue: UUID
+    private let id = UUID()
 
-    fileprivate init() {
-      rawValue = UUID()
-    }
+    fileprivate init() {}
+  }
+
+  private enum Key: Hashable, Sendable {
+    case opaque(String)
+    case catalog(AIModelCatalogIdentity)
   }
 
   private struct Entry: Sendable {
     let models: [AIModelDescriptor]
+    let budgetSnapshot: AIModelBudgetSnapshot?
     let expiresAt: Date
     var lastAccess: UInt64
     let insertionToken: InsertionToken
@@ -30,7 +33,10 @@ public actor AIModelDiscoveryCache {
   private let ttl: TimeInterval
   private let maximumEntryCount: Int
   private let insertionBarrier: (@Sendable () async -> Void)?
-  private var entries: [String: Entry] = [:]
+  private var entries: [Key: Entry] = [:]
+  // Only the newest active refresh may publish. An evicted entry has no
+  // persistent version record; superseded refresh tokens stay ineligible.
+  private var activeRefreshes: [Key: InsertionToken] = [:]
   private var accessCounter: UInt64 = 0
 
   public init(
@@ -56,15 +62,27 @@ public actor AIModelDiscoveryCache {
   }
 
   public func value(for key: String, now: Date = Date()) -> [AIModelDescriptor]? {
+    entry(for: .opaque(key), now: now)?.models
+  }
+
+  func models(for identity: AIModelCatalogIdentity) -> [AIModelDescriptor]? {
+    entry(for: .catalog(identity), now: Date())?.models
+  }
+
+  func budgetSnapshot(
+    for identity: AIModelCatalogIdentity,
+    now: Date = Date()
+  ) -> AIModelBudgetSnapshot? {
+    entry(for: .catalog(identity), now: now)?.budgetSnapshot
+  }
+
+  private func entry(for key: Key, now: Date) -> Entry? {
     removeExpiredEntries(now: now)
-    guard var entry = entries[key], now < entry.expiresAt else {
-      entries[key] = nil
-      return nil
-    }
+    guard var entry = entries[key] else { return nil }
     accessCounter &+= 1
     entry.lastAccess = accessCounter
     entries[key] = entry
-    return entry.models
+    return entry
   }
 
   public func insert(
@@ -72,38 +90,92 @@ public actor AIModelDiscoveryCache {
     for key: String,
     now: Date = Date()
   ) async -> InsertionToken? {
-    guard ttl > 0, !Task.isCancelled else { return nil }
-    removeExpiredEntries(now: now)
+    let cacheKey = Key.opaque(key)
+    let insertion = beginRefresh(for: cacheKey)
+    defer { finishRefresh(for: cacheKey, insertion: insertion) }
+    do {
+      let didPublish = try await publish(models, for: cacheKey, now: now, insertion: insertion)
+      return didPublish ? insertion : nil
+    } catch {
+      // This nonthrowing cache API treats cancellation before publication as a miss.
+      return nil
+    }
+  }
+
+  private func beginRefresh(for key: Key) -> InsertionToken {
+    let insertion = InsertionToken()
+    activeRefreshes[key] = insertion
+    return insertion
+  }
+
+  func refreshCatalog(
+    for identity: AIModelCatalogIdentity,
+    now: Date? = nil,
+    fetch: @Sendable () async throws -> (models: [AIModelDescriptor], isComplete: Bool)
+  ) async throws -> [AIModelDescriptor] {
+    try Task.checkCancellation()
+    let key = Key.catalog(identity)
+    let insertion = beginRefresh(for: key)
+    defer { finishRefresh(for: key, insertion: insertion) }
+    let result = try await fetch()
+    try Task.checkCancellation()
+    if result.isComplete {
+      _ = try await publish(result.models, for: key, now: now ?? Date(), insertion: insertion)
+    }
+    return result.models
+  }
+
+  private func publish(
+    _ models: [AIModelDescriptor],
+    for key: Key,
+    now: Date,
+    insertion: InsertionToken
+  ) async throws -> Bool {
+    try Task.checkCancellation()
+    guard ttl > 0, activeRefreshes[key] == insertion else { return false }
     if let insertionBarrier {
       await insertionBarrier()
     }
-    // Cancellation can happen while an injected/test barrier or another
-    // actor hop is pending. Check immediately before mutating the entry so a
-    // cancelled discovery cannot publish its result.
-    guard !Task.isCancelled else { return nil }
+    let expiresAt = now.addingTimeInterval(ttl)
+    let snapshot: AIModelBudgetSnapshot? =
+      if case .catalog(let identity) = key {
+        AIModelBudgetSnapshot(models: models, identity: identity, expiresAt: expiresAt)
+      } else {
+        nil
+      }
+    // Commit the descriptor list and its budget together. Cancellation
+    // before this point leaves the previous publication in place.
+    try Task.checkCancellation()
+    guard activeRefreshes[key] == insertion else { return false }
+    removeExpiredEntries(now: now)
     accessCounter &+= 1
-    let insertionToken = InsertionToken()
     entries[key] = Entry(
       models: models,
-      expiresAt: now.addingTimeInterval(ttl),
+      budgetSnapshot: snapshot,
+      expiresAt: expiresAt,
       lastAccess: accessCounter,
-      insertionToken: insertionToken
+      insertionToken: insertion
     )
     evictLeastRecentlyUsedEntriesIfNeeded()
-    return insertionToken
+    return true
+  }
+
+  private func finishRefresh(for key: Key, insertion: InsertionToken) {
+    guard activeRefreshes[key] == insertion else { return }
+    activeRefreshes[key] = nil
   }
 
   package func removeValue(
     for key: String,
     ifGeneration insertionToken: InsertionToken
   ) {
-    guard entries[key]?.insertionToken == insertionToken else {
-      return
-    }
-    entries[key] = nil
+    let cacheKey = Key.opaque(key)
+    guard entries[cacheKey]?.insertionToken == insertionToken else { return }
+    entries[cacheKey] = nil
   }
 
   public func removeAll() {
+    activeRefreshes.removeAll(keepingCapacity: true)
     entries.removeAll(keepingCapacity: true)
   }
 

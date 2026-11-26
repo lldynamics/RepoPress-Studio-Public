@@ -80,6 +80,13 @@ private struct WritingDraftFolderEntriesCacheKey: Equatable {
 }
 
 struct WritingDraftListCache {
+  private struct RepositoryEntry {
+    let draft: ArticleDraft
+    let profile: SiteProfile
+    let state: DraftRepositorySyncState
+  }
+  private var repositoryEntries: [UUID: RepositoryEntry] = [:]
+  private(set) var repositoryStateBuildCount = 0
   var sourceMetadataRevision: UInt64?
   var sourceProfileID: UUID?
   var sourceContentScope: DraftListContentScope?
@@ -102,14 +109,33 @@ struct WritingDraftListCache {
   var filter: DraftListFilter = .all
   var sortOrder: WritingDraftSortOrder = .updatedNewest
   var draftTaskQueueStateVersion = 0
+  var articleStatusRevision: UInt64 = 0
+  var filterTaskStates: [UUID: DraftTaskQueueState] = [:]
   var lastLoadMoreTriggerCount = -1
 
   mutating func replaceRenderedSourceDrafts(_ drafts: [ArticleDraft]) {
     sourceDraftIDs = drafts.map(\.id)
+    let retainedIDs = Set(sourceDraftIDs)
+    repositoryEntries = repositoryEntries.filter { retainedIDs.contains($0.key) }
     renderedDraftsByID = Dictionary(
       drafts.map { ($0.id, $0) },
       uniquingKeysWith: { _, latest in latest }
     )
+  }
+
+  /// Keep the last value snapshots (Swift copy-on-write). Equality avoids
+  /// hashing or rendering an unchanged body when search, paging or checks update.
+  /// Comparing the whole input also covers import/restore with reused revisions.
+  mutating func repositoryState(for draft: ArticleDraft, profile: SiteProfile)
+    -> DraftRepositorySyncState
+  {
+    if let entry = repositoryEntries[draft.id], entry.draft == draft, entry.profile == profile {
+      return entry.state
+    }
+    let state = draft.repositorySyncState(for: profile)
+    repositoryEntries[draft.id] = RepositoryEntry(draft: draft, profile: profile, state: state)
+    repositoryStateBuildCount += 1
+    return state
   }
 
   func renderedDraft(for draftID: UUID) -> ArticleDraft? {
@@ -123,6 +149,12 @@ struct WritingDraftListCache {
 
   mutating func resetPaginationTrigger() {
     lastLoadMoreTriggerCount = -1
+  }
+
+  /// Status changes can grow a filtered result without a metadata refresh.
+  /// Fill the first page while retaining any later pages already loaded.
+  static func reconciledPageLimit(currentLimit: Int, resultCount: Int, pageSize: Int) -> Int {
+    min(resultCount, max(currentLimit, pageSize))
   }
 
   /// Updates the folder projections only when fields that can affect folder
@@ -240,7 +272,6 @@ struct WritingDraftListCache {
     folderEntriesKey = key
     folderEntriesBuildCount += 1
   }
-
 
   /// Reconciles only rows that can be rendered in the current page. The key is
   /// intentionally cheap (and excludes body text), so body-only edits can keep

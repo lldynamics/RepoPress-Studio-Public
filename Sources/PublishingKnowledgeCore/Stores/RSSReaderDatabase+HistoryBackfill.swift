@@ -210,7 +210,8 @@ extension RSSReaderDatabase {
     let statement = try prepareUnlocked(
       """
       SELECT id, feed_id, title, link, cover_url, author, published_at, summary_html,
-             content_html, web_page_snapshot_html, fetched_at, read_at, is_starred, tags_json
+             content_html, web_page_snapshot_html, fetched_at, read_at, is_starred,
+             tags_json, enclosures_json
       FROM rss_articles WHERE feed_id = ?;
       """
     )

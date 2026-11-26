@@ -170,7 +170,7 @@ struct AIChatToolRunCard: View {
     case .failed:
       return WorkbenchTheme.risk
     case .cancelled:
-      return .secondary
+      return WorkbenchTheme.secondaryText
     case .rejected:
       return WorkbenchTheme.risk
     }

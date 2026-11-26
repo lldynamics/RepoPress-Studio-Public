@@ -89,10 +89,22 @@ package struct KnowledgeSemanticIndexRecord: Sendable {
 package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
   package static let fallbackModelIdentifier = "local-semantic-hash-v2"
 
-  private let additionalProviders: [any KnowledgeSemanticEmbeddingProvider]
+  private var additionalProviders: [any KnowledgeSemanticEmbeddingProvider]
 
   package init(providers: [any KnowledgeSemanticEmbeddingProvider] = []) {
     self.additionalProviders = providers
+  }
+
+  package func updateProviders(_ providers: [any KnowledgeSemanticEmbeddingProvider]) {
+    lock.lock()
+    additionalProviders = providers
+    lock.unlock()
+  }
+
+  private func snapshotProviders() -> [any KnowledgeSemanticEmbeddingProvider] {
+    lock.lock()
+    defer { lock.unlock() }
+    return additionalProviders
   }
 
   private let lock = NSLock()
@@ -110,7 +122,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     guard !normalizedText.isEmpty else { return [] }
 
     var output = [fallbackVector(for: normalizedText)]
-    for provider in additionalProviders where provider.descriptor.availability == .available {
+    for provider in snapshotProviders() where provider.descriptor.availability == .available {
       guard !Task.isCancelled else { return [] }
       if let vector = provider.vector(
         for: KnowledgeSemanticEmbeddingInput(text: normalizedText, role: role)
@@ -176,7 +188,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
 
   package func encodingVersion(for modelIdentifier: String) -> String? {
     if modelIdentifier == Self.fallbackModelIdentifier { return "features-v2" }
-    if let provider = additionalProviders.first(where: {
+    if let provider = snapshotProviders().first(where: {
       $0.descriptor.modelIdentifier == modelIdentifier
     }) {
       return provider.descriptor.encodingVersion
@@ -188,7 +200,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     -> KnowledgeSemanticProviderAvailability
   {
     if modelIdentifier == Self.fallbackModelIdentifier { return .available }
-    if let provider = additionalProviders.first(where: {
+    if let provider = snapshotProviders().first(where: {
       $0.descriptor.modelIdentifier == modelIdentifier
     }) {
       return provider.descriptor.availability

@@ -176,10 +176,17 @@ public struct AIChatImageAttachment: Codable, Hashable, Sendable {
 }
 
 public struct AIChatCompletionRequest: Codable, Hashable, Sendable {
+  /// Selects the wire key without changing the shared output-budget value.
+  public enum OutputTokenParameter: String, Hashable, Sendable {
+    case maxTokens = "max_tokens"
+    case maxCompletionTokens = "max_completion_tokens"
+  }
+
   public var model: String
   public var messages: [AIChatMessage]
   public var temperature: Double?
   public var maximumOutputTokens: Int?
+  public var outputTokenParameter: OutputTokenParameter
   public var thinking: AIProviderThinkingOption?
   public var reasoningEffort: String?
   public var stream: Bool?
@@ -193,6 +200,7 @@ public struct AIChatCompletionRequest: Codable, Hashable, Sendable {
     messages: [AIChatMessage],
     temperature: Double? = nil,
     maximumOutputTokens: Int? = nil,
+    outputTokenParameter: OutputTokenParameter = .maxTokens,
     thinking: AIProviderThinkingOption? = nil,
     reasoningEffort: String? = nil,
     stream: Bool? = nil,
@@ -205,6 +213,7 @@ public struct AIChatCompletionRequest: Codable, Hashable, Sendable {
     self.messages = messages
     self.temperature = temperature
     self.maximumOutputTokens = maximumOutputTokens
+    self.outputTokenParameter = outputTokenParameter
     self.thinking = thinking
     self.reasoningEffort = reasoningEffort
     self.stream = stream
@@ -219,6 +228,7 @@ public struct AIChatCompletionRequest: Codable, Hashable, Sendable {
     case messages
     case temperature
     case maximumOutputTokens = "max_tokens"
+    case maximumCompletionTokens = "max_completion_tokens"
     case thinking
     case reasoningEffort = "reasoning_effort"
     case stream
@@ -227,6 +237,48 @@ public struct AIChatCompletionRequest: Codable, Hashable, Sendable {
     case toolChoice = "tool_choice"
     case responseFormat = "response_format"
   }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let completionTokens = try container.decodeIfPresent(Int.self, forKey: .maximumCompletionTokens)
+    let legacyTokens = try container.decodeIfPresent(Int.self, forKey: .maximumOutputTokens)
+    self.init(
+      model: try container.decode(String.self, forKey: .model),
+      messages: try container.decode([AIChatMessage].self, forKey: .messages),
+      temperature: try container.decodeIfPresent(Double.self, forKey: .temperature),
+      maximumOutputTokens: completionTokens ?? legacyTokens,
+      outputTokenParameter: completionTokens == nil ? .maxTokens : .maxCompletionTokens,
+      thinking: try container.decodeIfPresent(AIProviderThinkingOption.self, forKey: .thinking),
+      reasoningEffort: try container.decodeIfPresent(String.self, forKey: .reasoningEffort),
+      stream: try container.decodeIfPresent(Bool.self, forKey: .stream),
+      streamOptions: try container.decodeIfPresent(
+        AIChatStreamOptions.self, forKey: .streamOptions),
+      tools: try container.decodeIfPresent([AIToolDefinition].self, forKey: .tools),
+      toolChoice: try container.decodeIfPresent(AIToolChoice.self, forKey: .toolChoice),
+      responseFormat: try container.decodeIfPresent(
+        AIStructuredOutputFormat.self, forKey: .responseFormat)
+    )
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(model, forKey: .model)
+    try container.encode(messages, forKey: .messages)
+    try container.encodeIfPresent(temperature, forKey: .temperature)
+    try container.encodeIfPresent(
+      maximumOutputTokens,
+      forKey: outputTokenParameter == .maxCompletionTokens
+        ? .maximumCompletionTokens : .maximumOutputTokens
+    )
+    try container.encodeIfPresent(thinking, forKey: .thinking)
+    try container.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
+    try container.encodeIfPresent(stream, forKey: .stream)
+    try container.encodeIfPresent(streamOptions, forKey: .streamOptions)
+    try container.encodeIfPresent(tools, forKey: .tools)
+    try container.encodeIfPresent(toolChoice, forKey: .toolChoice)
+    try container.encodeIfPresent(responseFormat, forKey: .responseFormat)
+  }
+
 }
 
 public struct AIChatStreamOptions: Codable, Hashable, Sendable {
@@ -246,17 +298,22 @@ public struct AIChatCompletionResult: Hashable, Sendable {
   public var toolCalls: [AIToolCall]
   public var rawModel: String?
   public var tokenUsage: AIChatTokenUsage?
+  public var finishReason: AIChatFinishReason?
+
+  public var isTruncated: Bool { finishReason?.isTruncated == true }
 
   public init(
     content: String,
     toolCalls: [AIToolCall] = [],
     rawModel: String? = nil,
-    tokenUsage: AIChatTokenUsage? = nil
+    tokenUsage: AIChatTokenUsage? = nil,
+    finishReason: AIChatFinishReason? = nil
   ) {
     self.content = content
     self.toolCalls = toolCalls
     self.rawModel = rawModel
     self.tokenUsage = tokenUsage
+    self.finishReason = finishReason
   }
 }
 
@@ -267,19 +324,24 @@ public struct AIChatStreamUpdate: Hashable, Sendable {
   public var toolCalls: [AIToolCall]
   public var tokenUsage: AIChatTokenUsage?
   public var isFinished: Bool
+  public var finishReason: AIChatFinishReason?
+
+  public var isTruncated: Bool { finishReason?.isTruncated == true }
 
   public init(
     contentDelta: String,
     toolCallDeltas: [AIToolCallDelta] = [],
     toolCalls: [AIToolCall] = [],
     tokenUsage: AIChatTokenUsage? = nil,
-    isFinished: Bool = false
+    isFinished: Bool = false,
+    finishReason: AIChatFinishReason? = nil
   ) {
     self.contentDelta = contentDelta
     self.toolCallDeltas = toolCallDeltas
     self.toolCalls = toolCalls
     self.tokenUsage = tokenUsage
     self.isFinished = isFinished
+    self.finishReason = finishReason
   }
 }
 

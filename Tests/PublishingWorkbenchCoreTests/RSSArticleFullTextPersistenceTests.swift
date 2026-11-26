@@ -584,21 +584,26 @@ final class RSSArticleFullTextPersistenceTests: XCTestCase {
     guard openResult == SQLITE_OK, let handle else {
       let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
       if let handle { sqlite3_close(handle) }
-      throw NSError(domain: "RSSArticleFullTextPersistenceTests", code: 1, userInfo: [
-        NSLocalizedDescriptionKey: message
-      ])
+      throw NSError(
+        domain: "RSSArticleFullTextPersistenceTests", code: 1,
+        userInfo: [
+          NSLocalizedDescriptionKey: message
+        ])
     }
     defer { sqlite3_close(handle) }
 
     var errorMessage: UnsafeMutablePointer<CChar>?
     let result = sqlite3_exec(handle, sql, nil, nil, &errorMessage)
     guard result == SQLITE_OK else {
-      let message = errorMessage.map { String(cString: $0) }
+      let message =
+        errorMessage.map { String(cString: $0) }
         ?? String(cString: sqlite3_errmsg(handle))
       sqlite3_free(errorMessage)
-      throw NSError(domain: "RSSArticleFullTextPersistenceTests", code: 2, userInfo: [
-        NSLocalizedDescriptionKey: message
-      ])
+      throw NSError(
+        domain: "RSSArticleFullTextPersistenceTests", code: 2,
+        userInfo: [
+          NSLocalizedDescriptionKey: message
+        ])
     }
   }
 
@@ -614,7 +619,8 @@ final class RSSArticleFullTextPersistenceTests: XCTestCase {
   private func querySQLiteText(_ sql: String, at fileURL: URL) throws -> String {
     try withSQLiteStatement(sql, at: fileURL) { statement in
       guard sqlite3_step(statement) == SQLITE_ROW,
-            let value = sqlite3_column_text(statement, 0) else {
+        let value = sqlite3_column_text(statement, 0)
+      else {
         throw NSError(domain: "RSSArticleFullTextPersistenceTests", code: 4)
       }
       return String(cString: value)
@@ -641,7 +647,8 @@ final class RSSArticleFullTextPersistenceTests: XCTestCase {
 
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
-          let statement else {
+      let statement
+    else {
       throw NSError(domain: "RSSArticleFullTextPersistenceTests", code: 6)
     }
     defer { sqlite3_finalize(statement) }

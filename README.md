@@ -15,7 +15,8 @@ and release lifecycle.
 - Repository-aware publishing for Zola, Hugo, Astro, Jekyll, and Hexo, including
   GitHub and GitLab imports and two publish actions: one article with its
   images, or every change. Both review the exact file list first and push with
-  local Git, no API token needed.
+  local Git. These two actions do not require an API token; your Git remote may
+  still require credentials or other authentication.
 - Preflight checks, front matter and path validation, publish diffs, SEO and
   social previews, deployment status, release history, and rollback tools.
 - A local knowledge library, PDF and web imports, macOS Share Sheet and Shortcuts intake, semantic search, RSS reading,
@@ -25,6 +26,8 @@ and release lifecycle.
   and Site Checks live inside the site workspace.
 - Optional bring-your-own-key AI workflows for article-aware chat, editing,
   metadata suggestions, reviews, and release copy.
+
+For a user walkthrough, see the [English quick start](docs/quick-start.en.md).
 
 ## Product and privacy boundary
 
@@ -50,9 +53,12 @@ released iOS app.
 - Full Xcode with a toolchain compatible with `Package.swift` for app-bundle workflows
 - A Swift 6-compatible toolchain for SwiftPM-only builds and tests
 - Python 3 and the macOS development tools for quality scripts
-- Git, Hugo, Zola, Codex CLI, and Node.js/npm as required by the selected local
-  publishing, preview, or ChatGPT workflow. RepoPress resolves these from the
+- Git, Hugo, Zola, and Node.js/npm as required by the selected local
+  publishing or preview workflow. RepoPress resolves these from the
   system, Homebrew, or `PATH` and does not embed them in the app bundle.
+
+Optional AI uses an API key or a local model connection; see the
+[quick start](docs/quick-start.en.md#optional-ai).
 
 The authoritative deployment target, Swift tools version, language modes, and
 dependencies are in [Package.swift](Package.swift). CI pins its Xcode environment

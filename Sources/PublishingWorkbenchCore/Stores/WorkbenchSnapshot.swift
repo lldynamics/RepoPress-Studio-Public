@@ -3,7 +3,7 @@ import PublishingDomainContracts
 
 public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
   /// Bump this only together with a backwards-compatible decode migration.
-  public static let currentFormatVersion = 17
+  public static let currentFormatVersion = 18
 
   public var formatVersion: Int
   public var profiles: [SiteProfile]
@@ -441,7 +441,7 @@ public struct WorkbenchSnapshot: Codable, Equatable, Sendable {
     ) ?? []
   }
 
-  private static func limitedMetadataApplicationRecords(
+  static func limitedMetadataApplicationRecords(
     _ records: [AIPublishingMetadataApplicationRecord]
   ) -> [AIPublishingMetadataApplicationRecord] {
     Array(records.sorted { $0.createdAt > $1.createdAt }.prefix(120))

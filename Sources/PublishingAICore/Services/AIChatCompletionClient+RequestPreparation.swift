@@ -9,11 +9,13 @@ extension AIChatCompletionClient {
     apiKey: String?,
     purpose: AIProviderRequestPurpose = .utilityTask
   ) async throws -> AIChatCompletionResult {
+    let modelBudget = await modelDiscoveryService.cachedBudgetSnapshot(for: config, apiKey: apiKey)
     let prepared = try prepareRequest(
       completionRequest,
       config: config,
       purpose: purpose,
-      mode: .nonStreaming
+      mode: .nonStreaming,
+      modelBudget: modelBudget
     )
     return try await completePrepared(
       prepared,
@@ -30,6 +32,7 @@ extension AIChatCompletionClient {
     config: AIProviderConfig,
     purpose: AIProviderRequestPurpose,
     mode: AIChatTransportMode,
+    modelBudget: AIModelBudgetSnapshot? = nil,
     transformMessages: (@Sendable ([AIChatMessage]) throws -> [AIChatMessage])? = nil
   ) throws -> AIPreparedAIChatCompletionRequest {
     let url = try validatedRequestURL(config: config, apiKey: nil)
@@ -39,20 +42,19 @@ extension AIChatCompletionClient {
     {
       throw AIChatCompletionClientError.streamingUnsupported
     }
+    let matchingModelBudget = modelBudget.flatMap {
+      $0.matchesConfiguration(config) ? $0 : nil
+    }
+    let modelLimits = matchingModelBudget?.limits(
+      for: config.requestModel(resolving: completionRequest.model)
+    )
     var normalized = try normalizedRequest(
       completionRequest,
       config: config,
-      purpose: purpose
+      purpose: purpose,
+      modelLimits: modelLimits,
+      transformMessages: transformMessages
     )
-    if let transformMessages {
-      normalized.messages = try sanitizedMessages(
-        transformMessages(normalized.messages),
-        canSendTools: purpose == .capabilityProbe
-          || config.capabilitySupport(for: .toolCalling) == .supported,
-        canSendVision: purpose == .capabilityProbe
-          || config.capabilitySupport(for: .visionInput) == .supported
-      )
-    }
     switch mode {
     case .nonStreaming:
       normalized.stream = nil
@@ -70,7 +72,8 @@ extension AIChatCompletionClient {
       purpose: purpose,
       capabilitySupportSnapshot: capabilitySupportSnapshot(for: config),
       capabilityEvidenceSnapshot: config.capabilityProbeEvidence ?? [:],
-      configurationFingerprint: try configurationFingerprint(for: config)
+      configurationFingerprint: try configurationFingerprint(for: config),
+      modelBudget: modelLimits == nil ? nil : matchingModelBudget
     )
   }
 
@@ -79,6 +82,9 @@ extension AIChatCompletionClient {
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIChatCompletionResult {
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
     guard prepared.mode == .nonStreaming else {
       throw AIChatCompletionClientError.preparedRequestModeMismatch
     }
@@ -97,13 +103,6 @@ extension AIChatCompletionClient {
     apiKey: String?
   ) async throws -> AIChatCompletionResult {
     try validatePrepared(prepared, against: config, apiKey: apiKey)
-    if config.usesCodexAppServer {
-      return try await completeWithCodexAppServer(
-        prepared: prepared,
-        config: config
-      )
-    }
-
     var completedRetryCount = 0
     while true {
       try Task.checkCancellation()
@@ -190,10 +189,19 @@ extension AIChatCompletionClient {
       throw AIChatNonStreamingAttemptError.afterResponse(.invalidResponse)
     }
     guard (200..<300).contains(httpResponse.statusCode) else {
-      let body = HTTPErrorResponseSanitizer.sanitize(
-        data: data,
-        sensitiveValues: [apiKey].compactMap { $0 }
-      )
+      // The response is already byte-bounded. Read allowlisted identifiers
+      // before redacting or truncating prose can invalidate the JSON.
+      let status = httpResponse.statusCode
+      let diagnosesParameters =
+        prepared.purpose == .connectionTest && [400, 405, 422].contains(status)
+      let diagnosticBody =
+        status == 429 || diagnosesParameters
+        ? AIProviderHTTPErrorIdentifiers(data: data).diagnosticBody(status: status)
+        : nil
+      let body =
+        diagnosticBody
+        ?? HTTPErrorResponseSanitizer.sanitize(
+          data: data, sensitiveValues: [apiKey].compactMap { $0 })
       throw AIChatNonStreamingAttemptError.beforeResponse(
         httpError(statusResponse: httpResponse, body: body)
       )
@@ -206,19 +214,23 @@ extension AIChatCompletionClient {
       }
 
       let payload = try decoder.decode(AIChatCompletionResponse.self, from: data)
-      guard let message = payload.choices.first?.message else {
+      guard let choice = payload.choices.first else {
         throw AIChatCompletionClientError.emptyContent
       }
-      let content = message.contentText
-      let toolCalls = message.toolCalls ?? []
+      let content = choice.message.contentText
+      let toolCalls = choice.message.toolCalls ?? []
+      let finishReason = AIChatFinishReason(providerValue: choice.finishReason)
       guard content.nilIfEmpty != nil || !toolCalls.isEmpty else {
-        throw AIChatCompletionClientError.emptyContent
+        throw finishReason?.isTruncated == true
+          ? AIChatCompletionClientError.outputLimitReachedBeforeContent
+          : AIChatCompletionClientError.emptyContent
       }
       return AIChatCompletionResult(
         content: content,
         toolCalls: toolCalls,
         rawModel: payload.model,
-        tokenUsage: payload.usage?.tokenUsage
+        tokenUsage: payload.usage?.tokenUsage,
+        finishReason: finishReason
       )
     } catch let error as AIChatCompletionClientError {
       throw AIChatNonStreamingAttemptError.afterResponse(error)
@@ -280,6 +292,9 @@ extension AIChatCompletionClient {
     else {
       return nil
     }
+    // Preserve raw positive metadata here: unusable hints must remain distinct
+    // from missing hints. Error presentation and retry scheduling validate them
+    // through AIRetryAfterPolicy before treating them as a duration.
     if let seconds = TimeInterval(value), seconds >= 0 {
       return seconds
     }
@@ -293,6 +308,9 @@ extension AIChatCompletionClient {
   }
 
   func validatedRequestURL(config: AIProviderConfig, apiKey: String?) throws -> URL {
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
     guard let url = config.chatCompletionsURL else {
       throw AIChatCompletionClientError.invalidBaseURL(config.normalizedBaseURL)
     }
@@ -378,6 +396,7 @@ extension AIChatCompletionClient {
       capabilitySupportSnapshot: prepared.capabilitySupportSnapshot,
       capabilityEvidenceSnapshot: prepared.capabilityEvidenceSnapshot,
       configurationFingerprint: prepared.configurationFingerprint,
+      modelBudget: prepared.modelBudget,
       authorizationExpiresAt: prepared.authorizationExpiresAt
     )
   }
@@ -401,7 +420,10 @@ extension AIChatCompletionClient {
       content:
         "Continue directly from the assistant checkpoint above. Do not repeat any text already shown; write only the missing continuation."
     )
-    let tokenBudget = AIChatRequestTokenBudget(model: normalized.model)
+    let tokenBudget = AIChatRequestTokenBudget(
+      model: normalized.model,
+      modelLimits: prepared.modelBudget?.limits(for: normalized.model)
+    )
     let initialOutputBudget = tokenBudget.fit(
       messages: [],
       requestedOutputTokens: normalized.maximumOutputTokens
@@ -410,25 +432,40 @@ extension AIChatCompletionClient {
       AIChatMessage(role: "assistant", content: ""),
       continuationInstruction,
     ])
+    let promptOverhead =
+      tokenBudget.requiredPromptTokens(for: normalized.messages)
+      + continuationOverhead
+    let minimumCheckpoint = String(checkpoint.suffix(1))
+    let minimumCheckpointCost = tokenBudget.tokenizer.tokenCount(minimumCheckpoint)
+    let contextAfterMargin = tokenBudget.contextWindow - tokenBudget.safetyMargin
+    guard
+      min(tokenBudget.promptTokenLimit, contextAfterMargin - 1) - promptOverhead
+        >= minimumCheckpointCost
+    else {
+      throw AIChatCompletionClientError.requestContextWindowExceeded(
+        contextWindow: tokenBudget.contextWindow
+      )
+    }
+    let continuationOutputBudget = min(
+      initialOutputBudget, contextAfterMargin - promptOverhead - minimumCheckpointCost)
     let boundedCheckpoint = tokenBudget.fitTextSuffix(
       checkpoint,
-      maximumTokens: max(
-        1,
-        tokenBudget.contextWindow
-          - tokenBudget.safetyMargin
-          - initialOutputBudget
-          - continuationOverhead
-          - 32
-      )
+      maximumTokens: min(
+        tokenBudget.promptTokenLimit,
+        contextAfterMargin - continuationOutputBudget
+      ) - promptOverhead
     )
+    let checkpointText =
+      boundedCheckpoint.isEmpty || boundedCheckpoint == "…"
+      ? minimumCheckpoint : boundedCheckpoint
     let continuationMessages = [
-      AIChatMessage(role: "assistant", content: boundedCheckpoint),
+      AIChatMessage(role: "assistant", content: checkpointText),
       continuationInstruction,
     ]
     let continuationTokens = tokenBudget.tokenCount(of: continuationMessages)
     let boundedOriginal = tokenBudget.fit(
       messages: normalized.messages,
-      requestedOutputTokens: normalized.maximumOutputTokens,
+      requestedOutputTokens: continuationOutputBudget,
       additionalPromptTokens: continuationTokens
     )
     guard boundedOriginal.fitsContextWindow else {
@@ -457,6 +494,7 @@ extension AIChatCompletionClient {
       capabilitySupportSnapshot: prepared.capabilitySupportSnapshot,
       capabilityEvidenceSnapshot: prepared.capabilityEvidenceSnapshot,
       configurationFingerprint: prepared.configurationFingerprint,
+      modelBudget: prepared.modelBudget,
       authorizationExpiresAt: prepared.authorizationExpiresAt
     )
   }
@@ -489,7 +527,8 @@ extension AIChatCompletionClient {
     let url = try validatedRequestURL(config: config, apiKey: apiKey)
     guard prepared.endpointIdentity == config.capabilityEndpointIdentity,
       prepared.endpointURL == url,
-      prepared.configurationFingerprint == (try configurationFingerprint(for: config))
+      prepared.configurationFingerprint == (try configurationFingerprint(for: config)),
+      prepared.modelBudget?.matches(config: config, apiKey: apiKey) != false
     else {
       throw AIChatCompletionClientError.preparedRequestConfigurationMismatch
     }

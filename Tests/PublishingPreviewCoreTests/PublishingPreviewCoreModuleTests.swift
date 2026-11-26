@@ -1,0 +1,244 @@
+import Foundation
+import PublishingDomainContracts
+import PublishingPreviewCore
+import XCTest
+
+private actor ProbeCallRecorder {
+  private var count = 0
+
+  func record() {
+    count += 1
+  }
+
+  func currentCount() -> Int {
+    count
+  }
+}
+
+final class PublishingPreviewCoreModuleTests: XCTestCase {
+  func testDiagnosticsInfersReadinessBlockingMessagesAndStatusTitle() {
+    let clean = LocalSitePreviewDiagnostics(
+      siteKind: .astro,
+      rootPath: "/tmp/astro-site",
+      dependencies: [
+        LocalSitePreviewDependencyDiagnostic(
+          id: "node",
+          name: "Node.js",
+          requirement: ">= 20",
+          status: .available,
+          resolvedPath: "/usr/local/bin/node",
+          detail: "Node.js 22.4.0"
+        )
+      ]
+    )
+    XCTAssertTrue(clean.isReadyToStart)
+    XCTAssertTrue(clean.blockingMessages.isEmpty)
+    XCTAssertEqual(clean.statusTitle(locale: Locale(identifier: "zh-Hans")), "依赖检查通过")
+    XCTAssertEqual(clean.statusTitle(locale: Locale(identifier: "en")), "Dependency checks passed")
+    XCTAssertFalse(clean.statusTitle.isEmpty)
+
+    let withWarning = LocalSitePreviewDiagnostics(
+      siteKind: .hugo,
+      rootPath: "/tmp/hugo-site",
+      issues: [
+        LocalSitePreviewIssue(
+          id: "port-hint",
+          title: "动态端口",
+          message: "将使用空闲本地端口",
+          severity: .warning
+        )
+      ]
+    )
+    XCTAssertTrue(withWarning.isReadyToStart)
+    XCTAssertTrue(withWarning.blockingMessages.isEmpty)
+    XCTAssertEqual(withWarning.statusTitle(locale: Locale(identifier: "zh-Hans")), "可以启动（有提示）")
+    XCTAssertEqual(withWarning.statusTitle(locale: Locale(identifier: "en")), "Ready with warnings")
+    XCTAssertFalse(withWarning.statusTitle.isEmpty)
+
+    let blocked = LocalSitePreviewDiagnostics(
+      siteKind: .jekyll,
+      rootPath: "/tmp/jekyll-site",
+      dependencies: [
+        LocalSitePreviewDependencyDiagnostic(
+          id: "bundle",
+          name: "Bundler",
+          requirement: ">= 2.4",
+          status: .missing,
+          detail: "未找到 bundle 可执行文件"
+        )
+      ],
+      issues: [
+        LocalSitePreviewIssue(
+          id: "config",
+          title: "缺少配置",
+          message: "未找到 _config.yml",
+          severity: .error
+        )
+      ]
+    )
+    XCTAssertFalse(blocked.isReadyToStart)
+    XCTAssertEqual(blocked.blockingMessages, ["未找到 bundle 可执行文件", "未找到 _config.yml"])
+    XCTAssertEqual(blocked.statusTitle(locale: Locale(identifier: "zh-Hans")), "需要处理启动问题")
+    XCTAssertEqual(
+      blocked.statusTitle(locale: Locale(identifier: "en")),
+      "Startup issues require attention"
+    )
+    XCTAssertFalse(blocked.statusTitle.isEmpty)
+  }
+
+  func testPreviewPlanCodableRoundTripAndLegacyDefaults() throws {
+    let previewURL = try XCTUnwrap(URL(string: "http://127.0.0.1:4321/posts/hello"))
+    let plan = LocalSitePreviewPlan(
+      siteKind: .astro,
+      rootPath: "/tmp/site",
+      executablePath: "/usr/local/bin/npm",
+      arguments: ["run", "dev", "--", "--port", "4321"],
+      command: "npm run dev -- --port 4321",
+      previewURL: previewURL,
+      notes: ["本地回环预览"],
+      usesDynamicPort: true
+    )
+    XCTAssertEqual(plan.port, 4321)
+
+    let encoded = try JSONEncoder().encode(plan)
+    let decoded = try JSONDecoder().decode(LocalSitePreviewPlan.self, from: encoded)
+    XCTAssertEqual(decoded, plan)
+
+    let legacyJSON = """
+      {
+        "siteKind": "hugo",
+        "rootPath": "/tmp/hugo",
+        "executablePath": "/opt/homebrew/bin/hugo",
+        "arguments": ["server"],
+        "command": "hugo server",
+        "previewURL": "http://127.0.0.1:1313",
+        "notes": []
+      }
+      """
+    let legacyPlan = try JSONDecoder().decode(
+      LocalSitePreviewPlan.self,
+      from: Data(legacyJSON.utf8)
+    )
+    XCTAssertFalse(legacyPlan.usesDynamicPort)
+    XCTAssertTrue(legacyPlan.diagnostics.isReadyToStart)
+    XCTAssertEqual(legacyPlan.port, 1313)
+  }
+
+  func testExecutionFingerprintTracksManifestChangesAndArguments() throws {
+    let rootURL = try makeTemporaryDirectory(prefix: "preview-fingerprint")
+    defer { removeTemporaryDirectory(rootURL) }
+
+    XCTAssertEqual(
+      LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: .astro),
+      ["package.json"]
+    )
+    XCTAssertEqual(
+      LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: .jekyll),
+      ["Gemfile", "Gemfile.lock"]
+    )
+    XCTAssertTrue(LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: .zola).isEmpty)
+
+    let packageURL = rootURL.appendingPathComponent("package.json")
+    try Data("{\"scripts\":{\"dev\":\"astro dev\"}}\n".utf8).write(to: packageURL, options: .atomic)
+
+    let profileID = UUID()
+    let initialIdentity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "dev"],
+      command: "npm run dev"
+    )
+    let changedArgsIdentity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "preview"],
+      command: "npm run preview"
+    )
+    XCTAssertNotEqual(initialIdentity.fingerprint, changedArgsIdentity.fingerprint)
+
+    try Data("{\"scripts\":{\"dev\":\"astro dev --host 127.0.0.1\"}}\n".utf8)
+      .write(to: packageURL, options: .atomic)
+    let updatedManifestIdentity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "dev"],
+      command: "npm run dev"
+    )
+    XCTAssertNotEqual(initialIdentity.manifestDigest, updatedManifestIdentity.manifestDigest)
+    XCTAssertNotEqual(initialIdentity.fingerprint, updatedManifestIdentity.fingerprint)
+  }
+
+  func testTrustStoreOneTimeAuthorizationConsumptionAndInvalidation() throws {
+    let rootURL = try makeTemporaryDirectory(prefix: "preview-trust")
+    defer { removeTemporaryDirectory(rootURL) }
+
+    let store = LocalSitePreviewTrustStore(
+      fileURL: rootURL.appendingPathComponent("trust/local-site-preview-trust.json"),
+      maximumRecordCount: 4
+    )
+    let identity = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: UUID(),
+      rootPath: rootURL.path,
+      siteKind: .hugo,
+      executablePath: "/usr/bin/true",
+      arguments: ["server"],
+      command: "hugo server"
+    )
+
+    XCTAssertFalse(store.isAuthorized(identity))
+    XCTAssertThrowsError(try store.consume(identity))
+
+    try store.authorize(identity)
+    XCTAssertTrue(store.isAuthorized(identity))
+
+    try store.consume(identity)
+    XCTAssertFalse(store.isAuthorized(identity))
+    XCTAssertThrowsError(try store.consume(identity))
+
+    try store.authorize(identity)
+    XCTAssertTrue(store.isAuthorized(identity))
+    store.invalidate(identity)
+    XCTAssertFalse(store.isAuthorized(identity))
+  }
+
+  func testPageReadinessRejectsNonNumericLoopbackWithoutProbing() async throws {
+    let recorder = ProbeCallRecorder()
+    let service = LocalSitePreviewPageReadinessService { request in
+      await recorder.record()
+      return LocalSitePreviewPageProbeResult(statusCode: 200, responseURL: request.url)
+    }
+
+    let hostnameLoopback = try XCTUnwrap(URL(string: "http://localhost:4321/"))
+    let remoteHTTPS = try XCTUnwrap(URL(string: "https://example.com/"))
+
+    let localhostReady = await service.waitUntilReady(hostnameLoopback, maxAttempts: 2)
+    let remoteReady = await service.waitUntilReady(remoteHTTPS, maxAttempts: 2)
+    let probeCount = await recorder.currentCount()
+
+    XCTAssertFalse(localhostReady)
+    XCTAssertFalse(remoteReady)
+    XCTAssertEqual(probeCount, 0)
+  }
+
+  private func makeTemporaryDirectory(prefix: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+  }
+
+  private func removeTemporaryDirectory(_ url: URL) {
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    do {
+      try FileManager.default.removeItem(at: url)
+    } catch {
+      return
+    }
+  }
+}

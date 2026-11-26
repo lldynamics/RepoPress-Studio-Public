@@ -53,7 +53,7 @@ struct KnowledgePopOutWindowView: View {
         VStack(alignment: .leading, spacing: 12) {
           Label("参考资料读取失败", systemImage: "exclamationmark.triangle")
             .font(.workbenchHeadline)
-            .foregroundStyle(.red)
+            .foregroundStyle(WorkbenchTheme.risk)
           Text(message)
             .foregroundStyle(.workbenchSecondary)
             .textSelection(.enabled)
@@ -151,7 +151,7 @@ struct KnowledgePopOutWindowView: View {
         .padding(.leading, WorkbenchSpacing.content)
         .overlay(alignment: .leading) {
           Rectangle()
-            .fill(Color.secondary.opacity(0.5))
+            .fill(WorkbenchBorderStyle.stroke)
             .frame(width: 2)
         }
 

@@ -8,11 +8,13 @@ final class GitRepositoryOutputParserTests: XCTestCase {
 
   func testParsesCurrentNoncurrentAndMissingBranchFields() {
     let current = parser.parseBranchListLine("  main | * | origin/main  ")
-    XCTAssertEqual(current, RepositoryBranch(
-      name: "main",
-      isCurrent: true,
-      upstreamName: "origin/main"
-    ))
+    XCTAssertEqual(
+      current,
+      RepositoryBranch(
+        name: "main",
+        isCurrent: true,
+        upstreamName: "origin/main"
+      ))
 
     let noncurrent = parser.parseBranchListLine("feature/read-me| | ")
     XCTAssertEqual(noncurrent, RepositoryBranch(name: "feature/read-me"))
@@ -62,7 +64,8 @@ final class GitRepositoryOutputParserTests: XCTestCase {
 
     for (text, expectedEpoch) in dates {
       let date = parser.parseGitDate(text, fallbackDate: .distantPast)
-      XCTAssertEqual(date.timeIntervalSince1970, expectedEpoch, accuracy: 0.001, "Failed to parse \(text)")
+      XCTAssertEqual(
+        date.timeIntervalSince1970, expectedEpoch, accuracy: 0.001, "Failed to parse \(text)")
     }
   }
 
@@ -76,7 +79,8 @@ final class GitRepositoryOutputParserTests: XCTestCase {
 
     for (text, expectedEpoch) in dates {
       let date = parser.parseGitDate(text, fallbackDate: .distantPast)
-      XCTAssertEqual(date.timeIntervalSince1970, expectedEpoch, accuracy: 0.001, "Failed to parse \(text)")
+      XCTAssertEqual(
+        date.timeIntervalSince1970, expectedEpoch, accuracy: 0.001, "Failed to parse \(text)")
     }
   }
 
@@ -108,13 +112,18 @@ final class GitRepositoryOutputParserTests: XCTestCase {
       "2024-01-02T03:04:05-07:60",
       "2024-02-30T03:04:05Z",
     ] {
-      XCTAssertEqual(parser.parseGitDate(invalidDate, fallbackDate: fallback), fallback, invalidDate)
+      XCTAssertEqual(
+        parser.parseGitDate(invalidDate, fallbackDate: fallback), fallback, invalidDate)
     }
 
     XCTAssertNil(parser.parseRecentCommitLine("too-few-fields", fallbackDate: fallback))
-    XCTAssertNil(parser.parseRecentCommitLine("\tAlice\t2024-01-02T03:04:05Z\tMessage", fallbackDate: fallback))
-    XCTAssertNil(parser.parseRecentCommitLine("sha\t\t2024-01-02T03:04:05Z\tMessage", fallbackDate: fallback))
-    XCTAssertNil(parser.parseRecentCommitLine("sha\tAlice\t2024-01-02T03:04:05Z\t", fallbackDate: fallback))
+    XCTAssertNil(
+      parser.parseRecentCommitLine("\tAlice\t2024-01-02T03:04:05Z\tMessage", fallbackDate: fallback)
+    )
+    XCTAssertNil(
+      parser.parseRecentCommitLine("sha\t\t2024-01-02T03:04:05Z\tMessage", fallbackDate: fallback))
+    XCTAssertNil(
+      parser.parseRecentCommitLine("sha\tAlice\t2024-01-02T03:04:05Z\t", fallbackDate: fallback))
   }
 
   func testParsesDetachedNoCommitAndSynchronizationStatusBranches() {

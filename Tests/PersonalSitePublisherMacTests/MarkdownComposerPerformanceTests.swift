@@ -16,16 +16,25 @@ final class MarkdownComposerPerformanceTests: XCTestCase {
       publicationCount += 1
     }
 
+    XCTAssertTrue(state.isPending)
     state.update(.empty)
-    XCTAssertEqual(publicationCount, 0)
+    XCTAssertFalse(state.isPending)
+    XCTAssertEqual(publicationCount, 1)
+    state.update(.empty)
+    XCTAssertEqual(publicationCount, 1)
 
     let updated = MarkdownEditorStatistics.make(for: "正文 words")
     state.update(updated)
     XCTAssertEqual(state.value, updated)
-    XCTAssertEqual(publicationCount, 1)
+    XCTAssertEqual(publicationCount, 2)
 
     state.update(updated)
-    XCTAssertEqual(publicationCount, 1)
+    XCTAssertEqual(publicationCount, 2)
+    state.reset()
+    XCTAssertTrue(state.isPending)
+    XCTAssertEqual(publicationCount, 3)
+    state.reset()
+    XCTAssertEqual(publicationCount, 3)
     withExtendedLifetime(cancellable) {}
   }
 
@@ -117,7 +126,9 @@ final class MarkdownComposerPerformanceTests: XCTestCase {
   func testKnowledgeQueryCoordinatorPreservesSnapshotUntilIdleRefresh() async throws {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("knowledge-query-coordinator-" + UUID().uuidString + ".json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var draft = try XCTUnwrap(store.selectedDraft)
     draft.title = "初始标题"
     let initialBuffer = store.draftBodyEditorBuffer(for: draft.id)
@@ -268,40 +279,6 @@ final class MarkdownEditorStatusBarPresentationTests: XCTestCase {
       )
     )
   }
-
-  private func makeStore() throws -> (WorkbenchStore, URL) {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    addTeardownBlock { try FileManager.default.removeItem(at: root) }
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workspace.json")),
-      safeMode: true
-    )
-    var profile = store.activeProfile
-    profile.rememberLocalRepositoryRoot(root)
-    store.setProfiles([profile])
-    return (store, root)
-  }
-
-  private func report(
-    root: URL, branch: String?, hasGit: Bool = true, isDetached: Bool = false
-  ) -> RepositoryScanReport {
-    RepositoryScanReport(
-      rootPath: root.path,
-      detectedKind: .zola,
-      expectedKind: .zola,
-      hasGitDirectory: hasGit,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      branchStatus: RepositoryBranchStatus(
-        branchName: branch, upstreamName: nil, isDetached: isDetached
-      ),
-      changedFiles: [],
-      preflightIssues: []
-    )
-  }
 }
 
 @MainActor
@@ -335,5 +312,35 @@ final class MarkdownDuplicateTitleRemovalAdmissionTests: XCTestCase {
     changedBuffer = buffer
     changedBuffer.draftID = UUID()
     XCTAssertFalse(admits(body: changedBuffer))
+  }
+}
+
+extension MarkdownComposerPerformanceTests {
+  @MainActor
+  func testCompletionArticleCatalogReusesDestinationsAndTracksRoutingAndDocumentChanges() throws {
+    let catalog = MarkdownCompletionArticleCatalog()
+    var profile = SiteProfile(name: "Site", markdownPathPattern: "content/posts/{slug}.md")
+    let current = ArticleDraft(siteProfileID: profile.id, title: "Current", slug: "current")
+    var target = ArticleDraft(siteProfileID: profile.id, title: "Target", slug: "target")
+    let drafts = [current, target]
+    let first = catalog.articles(among: drafts, currentDraft: current, profile: profile)
+    for _ in 0..<10 {
+      XCTAssertEqual(
+        catalog.articles(among: drafts, currentDraft: current, profile: profile), first)
+    }
+    XCTAssertEqual(catalog.destinationBuildCount, 1)
+    target.permalink = "/changed/"
+    XCTAssertEqual(
+      catalog.articles(among: [current, target], currentDraft: current, profile: profile)
+        .first?.destination, "/changed/")
+    XCTAssertEqual(catalog.destinationBuildCount, 2)
+    profile.contentRoot = "other"
+    _ = catalog.articles(among: [current, target], currentDraft: current, profile: profile)
+    XCTAssertEqual(catalog.destinationBuildCount, 3)
+    let switched = catalog.articles(
+      among: [current, target], currentDraft: target, profile: profile)
+    XCTAssertEqual(switched.map(\.id), [current.id])
+    XCTAssertEqual(catalog.destinationBuildCount, 4)
+    XCTAssertTrue(catalog.articles(among: [], currentDraft: target, profile: profile).isEmpty)
   }
 }

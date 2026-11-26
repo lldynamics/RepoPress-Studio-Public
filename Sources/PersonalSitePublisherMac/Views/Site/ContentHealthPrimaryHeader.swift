@@ -19,8 +19,11 @@ struct ContentHealthPrimaryHeader: View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
       HStack(alignment: .top, spacing: WorkbenchSpacing.card) {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-          Text("站点检查")
-            .font(.workbenchPageTitle)
+          HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.control) {
+            Text("站点检查")
+              .font(.workbenchPageTitle)
+            passedArticlesBadge
+          }
           Text(
             String(
               localized:
@@ -37,27 +40,13 @@ struct ContentHealthPrimaryHeader: View {
           }
         }
         Spacer(minLength: 0)
-        HStack(spacing: WorkbenchSpacing.tight) {
-          Button(action: recheck) {
-            Label("重新检查", systemImage: "arrow.clockwise")
-          }
-          .accessibilityIdentifier("content-health-recheck")
-          Menu {
-            Button("强制重新核验外部链接", action: recheckExternalLinks)
-          } label: {
-            Image(systemName: "chevron.down")
-              .font(.system(size: WorkbenchIconSize.indicator))
-          }
-          .menuIndicator(.hidden)
-          .accessibilityLabel("重新检查选项")
-          .accessibilityIdentifier("content-health-recheck-options")
-        }
-        .controlSize(.small)
-        .fixedSize()
-        .disabled(isRefreshing)
+        recheckSplitControl
       }
 
-      HStack(spacing: WorkbenchSpacing.control) {
+      LazyVGrid(
+        columns: [GridItem(.adaptive(minimum: 132), spacing: WorkbenchSpacing.control)],
+        spacing: WorkbenchSpacing.control
+      ) {
         countCard("错误", value: summary.errorCount, section: .errors, filter: .errors)
         countCard("警告", value: summary.warningCount, section: .warnings, filter: .warnings)
         countCard(
@@ -65,15 +54,6 @@ struct ContentHealthPrimaryHeader: View {
           filter: .optimizations)
         countCard(
           "维护", value: summary.maintenanceCount, section: .maintenance, filter: .maintenance)
-        metric(
-          "已通过", value: summary.passingDraftCount, systemImage: "checkmark.circle",
-          color: WorkbenchTheme.success, isSelected: false
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("已通过，文章统计")
-        .accessibilityValue("\(summary.passingDraftCount)")
-        .accessibilityIdentifier("content-health-count-passed")
-        .help(String(localized: "通过是当前站点没有错误或警告的文章统计，不能作为筛选条件。"))
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel("内容健康摘要")
@@ -94,6 +74,70 @@ struct ContentHealthPrimaryHeader: View {
         }
       }
     }
+  }
+
+  private var passedArticlesBadge: some View {
+    HStack(spacing: WorkbenchSpacing.tight) {
+      Label("已通过", systemImage: "checkmark.circle.fill")
+        .foregroundStyle(WorkbenchTheme.success)
+      Text("\(summary.passingDraftCount)")
+        .monospacedDigit()
+        .fontWeight(.semibold)
+        .foregroundStyle(.primary)
+    }
+    .font(.workbenchMetadata)
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .padding(.vertical, 2)
+    .background(
+      WorkbenchTheme.success.opacity(WorkbenchOpacity.accentBackground),
+      in: Capsule()
+    )
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("已通过，文章统计")
+    .accessibilityValue("\(summary.passingDraftCount)")
+    .accessibilityIdentifier("content-health-count-passed")
+    .help(String(localized: "通过是当前站点没有错误或警告的文章统计，不能作为筛选条件。"))
+  }
+
+  private var recheckSplitControl: some View {
+    let shape = RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
+    return HStack(spacing: 0) {
+      Button(action: recheck) {
+        Label("重新检查", systemImage: "arrow.clockwise")
+          .font(.workbenchButtonLabel)
+          .padding(.horizontal, WorkbenchSpacing.control)
+          .frame(minHeight: 28)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .accessibilityIdentifier("content-health-recheck")
+
+      Rectangle()
+        .fill(Color(nsColor: .separatorColor).opacity(0.6))
+        .frame(width: 1, height: 16)
+        .accessibilityHidden(true)
+
+      Menu {
+        Button("强制重新核验外部链接", action: recheckExternalLinks)
+      } label: {
+        Image(systemName: "chevron.down")
+          .font(.system(size: WorkbenchIconSize.indicator, weight: .semibold))
+          .foregroundStyle(.workbenchSecondary)
+          .frame(width: 24, height: 28)
+          .contentShape(Rectangle())
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .accessibilityLabel("重新检查选项")
+      .accessibilityIdentifier("content-health-recheck-options")
+    }
+    .background(WorkbenchBackgroundStyle.control, in: shape)
+    .overlay {
+      shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
+    }
+    .clipShape(shape)
+    .fixedSize()
+    .disabled(isRefreshing)
   }
 
   private var searchField: some View {

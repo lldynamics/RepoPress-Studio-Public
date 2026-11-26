@@ -6,6 +6,10 @@ import PublishingSyncCore
 
 @MainActor
 public final class WorkbenchStore: ObservableObject {
+  // Session boundary must precede lazy activity facade initialization.
+  let sessionStartedAt = Date()
+  let newArticleFrontMatterPreset: @MainActor () -> String
+  @Published public internal(set) var newArticleFrontMatterPresetWarnings: [UUID: String] = [:]
   private let imageWorkbenchService: SiteImageWorkbenchService
   let aiCredentialStore: AICredentialStore
   private let aiPublishingAssistantService: AIPublishingAssistantService
@@ -41,8 +45,6 @@ public final class WorkbenchStore: ObservableObject {
   let repositoryDeploymentCoordinator: RepositoryDeploymentCoordinator
 
   public lazy var ai: WorkbenchAIFeatureFacade = WorkbenchAIFeatureFacade(store: self)
-  public lazy var rssListTitleTranslation: WorkbenchRSSListTitleTranslationFeatureFacade =
-    WorkbenchRSSListTitleTranslationFeatureFacade(store: self)
   public lazy var repository: WorkbenchRepositoryFeatureFacade = WorkbenchRepositoryFeatureFacade(
     store: self)
   public lazy var publishing: WorkbenchPublishingFeatureFacade = WorkbenchPublishingFeatureFacade(
@@ -80,9 +82,8 @@ public final class WorkbenchStore: ObservableObject {
     WorkbenchOperationLogFeatureFacade(store: self)
   public lazy var workspaceLayout: WorkbenchWorkspaceLayoutFeatureFacade =
     WorkbenchWorkspaceLayoutFeatureFacade(store: self)
-  public lazy var repositoryWorkspaceObservation:
-    WorkbenchRepositoryWorkspaceObservationFacade =
-      WorkbenchRepositoryWorkspaceObservationFacade(store: self)
+  public lazy var repositoryWorkspaceObservation: WorkbenchRepositoryWorkspaceObservationFacade =
+    WorkbenchRepositoryWorkspaceObservationFacade(store: self)
   public lazy var releaseHistoryObservation: WorkbenchReleaseHistoryObservationFacade =
     WorkbenchReleaseHistoryObservationFacade(store: self)
   public lazy var publishDrawerObservation: WorkbenchPublishDrawerObservationFacade =
@@ -196,23 +197,9 @@ public final class WorkbenchStore: ObservableObject {
   }
   public var imageWorkbenchReport: ImageWorkbenchReport? { publishingStore.imageWorkbenchReport }
 
-  private static func normalizedLegacyCodexConfig(
-    _ config: AIProviderConfig
-  ) -> AIProviderConfig? {
-    guard
-      config.preset == .custom,
-      config.baseURL == AIProviderPreset.codexAppServer.defaultBaseURL,
-      !config.requiresAPIKey
-    else {
-      return nil
-    }
-    var normalized = config
-    normalized.preset = .codexAppServer
-    return normalized
-  }
-
   public init(
     persistence: WorkbenchPersistence = WorkbenchPersistence(),
+    operationLedgerPersistence: WorkbenchOperationLedgerPersistence? = nil,
     initialSnapshotSource: WorkbenchInitialSnapshotSource = .persistence,
     safeMode: Bool = false,
     freshWorkspaceSeedPolicy: FreshWorkspaceSeedPolicy = .blank,
@@ -250,10 +237,17 @@ public final class WorkbenchStore: ObservableObject {
       service: KeychainCredentialServices.deployment, accountPrefix: "deployment-provider"),
     aiPublishingAssistantService: AIPublishingAssistantService = AIPublishingAssistantService(),
     aiConnectionTestService: AIConnectionTestService = AIConnectionTestService(),
-    aiDataSharingConsentStore: AIDataSharingConsentStore = AIDataSharingConsentStore()
+    aiDataSharingConsentStore: AIDataSharingConsentStore = AIDataSharingConsentStore(),
+    newArticleFrontMatterPreset: @escaping @MainActor () -> String = {
+      UserDefaults.standard.string(forKey: NewArticleFrontMatterPreset.preferenceKey)
+        ?? NewArticleFrontMatterPreset.recommended
+    }
   ) {
+    self.newArticleFrontMatterPreset = newArticleFrontMatterPreset
     self.isSafeMode = safeMode
-    let draftRecoveryJournal = DraftRecoveryJournal(fileURL: persistence.draftRecoveryJournalURL)
+    let draftRecoveryJournal = DraftRecoveryJournal(
+      fileURL: persistence.draftRecoveryJournalURL
+    )
     let loadedDraftRecoveryRecords: [DraftRecoveryRecord]
     let draftRecoveryLoadErrorMessage: String?
     do {
@@ -276,9 +270,10 @@ public final class WorkbenchStore: ObservableObject {
     }
     self.persistenceStore = WorkbenchPersistenceStore(persistence: persistence)
     let operationHistory = WorkbenchOperationHistoryStore(
-      persistence: WorkbenchOperationLedgerPersistence(
-        fileURL: persistence.operationLedgerURL
-      )
+      persistence: operationLedgerPersistence
+        ?? WorkbenchOperationLedgerPersistence(
+          fileURL: persistence.operationLedgerURL
+        )
     )
     self.operationHistory = operationHistory
     self.imageWorkbenchService = imageWorkbenchService
@@ -295,7 +290,8 @@ public final class WorkbenchStore: ObservableObject {
     self.workspaceBackupDirectoryURL = workspaceBackupDirectoryURL
     self.siteDraftFileStore = SiteDraftFileStore(
       packageBuilder: publishPackageBuilder, previewService: localPublishPreviewService,
-      moveJournalURL: persistence.fileURL.appendingPathExtension("article-moves")
+      moveJournalURL: persistence.fileURL.appendingPathExtension("article-moves"),
+      managedAttachmentRootURL: managedAttachmentFileStore.rootDirectoryURL
     )
     self.draftRecoveryJournal = draftRecoveryJournal
     self.draftRecoveryRecords = Self.mergedRecoveryRecords(from: loadedDraftRecoveryRecords)
@@ -334,58 +330,9 @@ public final class WorkbenchStore: ObservableObject {
       requiresPersistenceRecoveryDecision = true
     }
     let snapshot = snapshotLoad.snapshot
-    let snapshotProfiles = snapshot?.profiles ?? []
-    let restoredProfiles =
-      snapshotProfiles.isEmpty ? [SiteProfile.defaultProfile] : snapshotProfiles
-    var initialProfiles =
-      restoredProfiles.contains(where: { $0.purpose == .publishing })
-      ? restoredProfiles
-      : restoredProfiles + [SiteProfile.defaultProfile]
+    var initialProfiles = Self.restoredProfilesEnsuringPublishingSite(snapshot?.profiles ?? [])
     var initialAIConnectionProfiles = snapshot?.aiConnectionProfiles ?? []
     var didMigrateAIConnectionProfiles = false
-    var normalizedConnectionProfileIDs = Set<UUID>()
-    for index in initialAIConnectionProfiles.indices {
-      guard
-        let normalizedConfig = Self.normalizedLegacyCodexConfig(
-          initialAIConnectionProfiles[index].config
-        )
-      else {
-        continue
-      }
-      initialAIConnectionProfiles[index].config = normalizedConfig
-      normalizedConnectionProfileIDs.insert(initialAIConnectionProfiles[index].id)
-      didMigrateAIConnectionProfiles = true
-    }
-    var normalizedInlineProfileIDs = Set<UUID>()
-    for index in initialProfiles.indices {
-      guard
-        let normalizedConfig = Self.normalizedLegacyCodexConfig(
-          initialProfiles[index].aiProviderConfig
-        )
-      else {
-        continue
-      }
-      initialProfiles[index].aiProviderConfig = normalizedConfig
-      normalizedInlineProfileIDs.insert(initialProfiles[index].id)
-      didMigrateAIConnectionProfiles = true
-    }
-    // A selected reusable connection is the source of truth. Keep its legacy
-    // inline compatibility field in lockstep when either side was repaired so
-    // older exports cannot reintroduce the malformed Codex shape.
-    for index in initialProfiles.indices {
-      guard
-        let selectedID = initialProfiles[index].aiConnectionProfileID,
-        let connection = initialAIConnectionProfiles.first(where: { $0.id == selectedID }),
-        normalizedConnectionProfileIDs.contains(selectedID)
-          || normalizedInlineProfileIDs.contains(initialProfiles[index].id)
-      else {
-        continue
-      }
-      if initialProfiles[index].aiProviderConfig != connection.config {
-        initialProfiles[index].aiProviderConfig = connection.config
-        didMigrateAIConnectionProfiles = true
-      }
-    }
     for index in initialProfiles.indices {
       let siteProfile = initialProfiles[index]
       if let selectedID = siteProfile.aiConnectionProfileID,
@@ -411,7 +358,8 @@ public final class WorkbenchStore: ObservableObject {
     }
     self.aiConnectionProfiles = Array(initialAIConnectionProfiles.prefix(64))
     self.aiCredentialStore.initializeStorageModes(
-      forConnectionProfileIDs: initialAIConnectionProfiles.prefix(64).map(\.id)
+      forConnectionProfileIDs: initialAIConnectionProfiles.prefix(64)
+        .filter { !$0.config.isRetiredAccountConnection }.map(\.id)
     )
     let initialPublishingProfiles = initialProfiles.filter { $0.purpose == .publishing }
     let restoredActiveProfileID = (snapshot?.activeProfileID).flatMap { candidate in
@@ -467,9 +415,11 @@ public final class WorkbenchStore: ObservableObject {
       if snapshotDrafts.isEmpty {
         return true
       }
-      guard let previousDraft = draftsBeforeSoftwareGuideSeed.first(where: {
-        $0.id == draft.id
-      }) else {
+      guard
+        let previousDraft = draftsBeforeSoftwareGuideSeed.first(where: {
+          $0.id == draft.id
+        })
+      else {
         return true
       }
       return previousDraft.bodyMarkdown != draft.bodyMarkdown
@@ -690,12 +640,15 @@ public final class WorkbenchStore: ObservableObject {
     repositoryDeploymentCoordinator.refreshTokenAvailability(store: self)
     aiStore.refreshAIKeyAvailability()
     for failure in snapshot?.deferredProjectFileWrites ?? [] {
-      guard initialDrafts.contains(where: {
-        $0.id == failure.draftID && $0.siteProfileID == failure.profileID
-          && !$0.isGeneralDraft
-          && ($0.repositoryPath ?? initialProfiles.first { $0.id == failure.profileID }?.markdownPath(for: $0))?
-            .normalizedRelativePath() == failure.repositoryPath.normalizedRelativePath()
-      }) else { continue }
+      guard
+        initialDrafts.contains(where: {
+          $0.id == failure.draftID && $0.siteProfileID == failure.profileID
+            && !$0.isGeneralDraft
+            && ($0.repositoryPath
+              ?? initialProfiles.first { $0.id == failure.profileID }?.markdownPath(for: $0))?
+              .normalizedRelativePath() == failure.repositoryPath.normalizedRelativePath()
+        })
+      else { continue }
       siteDraftFileSaveFailures[failure.draftID] = failure
       siteDraftFileSaveStates[failure.draftID] = .failed(
         repositoryPath: failure.repositoryPath, message: failure.message)
@@ -727,20 +680,6 @@ public final class WorkbenchStore: ObservableObject {
       resumeArticlePublishTracking()
     }
   }
-
-  public var activeProfile: SiteProfile { publishingStore.activeProfile }
-
-  public var selectedDraft: ArticleDraft? { publishingStore.selectedDraft }
-
-  public var visibleDrafts: [ArticleDraft] { publishingStore.visibleDrafts }
-
-  public var writingDrafts: [ArticleDraft] { publishingStore.writingDrafts }
-
-  public func profile(for draft: ArticleDraft) -> SiteProfile {
-    publishingStore.profile(for: draft)
-  }
-
-  func profile(for package: PublishPackage) -> SiteProfile { publishingStore.profile(for: package) }
 
   public func save() {
     #if DEBUG
@@ -809,9 +748,11 @@ public final class WorkbenchStore: ObservableObject {
         try await Task.sleep(nanoseconds: 250_000_000)
         try Task.checkCancellation()
         guard self?.draftRecoveryWriteGeneration == generation else { return }
-        guard let records = self?.draftRecoveryRecords.values.sorted(
-          by: { $0.capturedAt > $1.capturedAt }
-        ) else { return }
+        guard
+          let records = self?.draftRecoveryRecords.values.sorted(
+            by: { $0.capturedAt > $1.capturedAt }
+          )
+        else { return }
         try Task.checkCancellation()
         _ = try await Task.detached(priority: .utility) {
           try coordinator.save(records, to: journal, generation: generation)
@@ -934,10 +875,6 @@ public final class WorkbenchStore: ObservableObject {
     draftList.invalidateTaskQueueState()
   }
 
-  func imageWorkbenchBackgroundStateDidChange() {
-    objectWillChange.send()
-  }
-
   func invalidateSiteMaintenanceSnapshot() {
     siteMaintenanceRefreshGeneration &+= 1
     siteMaintenanceRefreshTask?.cancel()
@@ -997,70 +934,37 @@ public final class WorkbenchStore: ObservableObject {
           return (draft.id, cached)
         }
 
-        let preflightErrors: [PreflightIssue]
+        let preflightIssues: [PreflightIssue]
         if let linkAuditReport {
-          preflightErrors = publishingStore.preflightIssues(
+          preflightIssues = publishingStore.preflightIssues(
             for: draft,
             includeRepositoryReadiness: true,
             allDrafts: preflightDrafts,
             duplicateIndex: preflightDuplicateIndex,
             linkAuditReport: linkAuditReport,
             store: self
-          ).filter { $0.severity == .error }
+          )
         } else {
           // The list deliberately consumes completed link snapshots only. A
           // cache miss has already scheduled the shared audit above; until it
           // completes, retain the inexpensive local preflight projection.
-          preflightErrors = publishingStore.preflightService.run(
+          preflightIssues = publishingStore.preflightService.run(
             draft: draft,
             allDrafts: preflightDrafts,
             profile: profile(for: draft),
             repositoryReport: repositoryReport(for: draft),
             includeRepositoryReadiness: true,
             duplicateIndex: preflightDuplicateIndex
-          ).filter { $0.severity == .error }
+          )
         }
         let state = DraftTaskQueueState(
           draftID: draft.id,
           signature: signature,
-          hasPreflightErrors: !preflightErrors.isEmpty,
-          hasImageIssues: imageIssueCount > 0,
-          articleErrorCount: preflightErrors.filter { !$0.isSiteSetupIssue }.count
+          preflightIssues: preflightIssues,
+          hasImageIssues: imageIssueCount > 0
         )
         draftTaskQueueStateCache[draft.id] = state
         return (draft.id, state)
-      }
-    )
-  }
-
-  func isSiteMaintenanceSnapshotStaleState() -> Bool {
-    siteMaintenanceStore.isStale()
-  }
-
-  func replaceSiteMaintenanceSnapshot(
-    report: SiteMaintenanceReport,
-    inputSignature: SiteMaintenanceReportInputSignature
-  ) {
-    siteMaintenanceStore.replaceSnapshot(
-      report: report,
-      profileID: activeProfileID,
-      profileName: activeProfile.name,
-      draftCount: visibleDrafts.count,
-      inputSignature: inputSignature
-    )
-  }
-
-  public func draft(for draftID: UUID) -> ArticleDraft? {
-    publishingStore.draft(for: draftID)
-  }
-
-  static func mergedRecoveryRecords(from records: [DraftRecoveryRecord]) -> [UUID:
-    DraftRecoveryRecord]
-  {
-    Dictionary(
-      records.map { ($0.draftID, $0) },
-      uniquingKeysWith: { lhs, rhs in
-        lhs.capturedAt >= rhs.capturedAt ? lhs : rhs
       }
     )
   }

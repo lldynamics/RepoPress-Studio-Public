@@ -38,6 +38,11 @@ struct PublishingConsoleCommands: Commands {
     }
 
     CommandGroup(after: .importExport) {
+      Button(String(localized: "复制到公众号/知乎富文本")) {
+        markdownEditorCommands?.copyForWeChatAndZhihu?()
+      }
+      .disabled(markdownEditorCommands?.copyForWeChatAndZhihu == nil)
+
       Menu(String(localized: "导出文章")) {
         Button(String(localized: "Markdown…")) {
           markdownEditorCommands?.exportDocument?(.markdown)
@@ -74,9 +79,6 @@ struct PublishingConsoleCommands: Commands {
           importArticlesFromSiteRepository()
         }
 
-        Button(String(localized: "复制同步建议命令")) {
-          copyRepositorySyncCommands()
-        }
       }
     }
 
@@ -87,7 +89,6 @@ struct PublishingConsoleCommands: Commands {
     }
 
     PublishingConsoleMarkdownCommands(
-      store: store,
       installSoftwareGuides: { installSoftwareGuidesFromHelp() },
       exportRedactedDiagnostics: { exportRedactedDiagnostics() }
     )
@@ -581,145 +582,5 @@ struct PublishingConsoleCommands: Commands {
 
     store.runPreflight()
     store.selectSection(.contentHealth)
-  }
-
-  private func copyRepositorySyncCommands() {
-    guard let plan = store.repositorySyncCommandPlan else {
-      store.setPublishActionMessage(
-        String(localized: "选择本地仓库后才能生成同步建议命令。"),
-        status: .warning
-      )
-      return
-    }
-    copyToPasteboard(plan.commandText, successMessage: String(localized: "已复制同步建议命令。"))
-  }
-
-  private func copyToPasteboard(_ value: String, successMessage: String) {
-    ClipboardWriter.copy(value, successMessage: successMessage) { message, status in
-      store.setPublishActionMessage(message, status: status)
-    }
-  }
-}
-
-/// Kept in its own Commands value so the main scene command builder stays
-/// within SwiftUI's top-level command count limit.
-struct PublishingConsoleMarkdownCommands: Commands {
-  let store: WorkbenchStore
-  let installSoftwareGuides: () -> Void
-  let exportRedactedDiagnostics: () -> Void
-  @ObservedObject private var presentation: WorkbenchCommandPresentationFeatureFacade
-  @FocusedObject private var commandRouter: WorkspaceSceneCommandRouter?
-
-  init(
-    store: WorkbenchStore,
-    installSoftwareGuides: @escaping () -> Void,
-    exportRedactedDiagnostics: @escaping () -> Void
-  ) {
-    self.store = store
-    self.installSoftwareGuides = installSoftwareGuides
-    self.exportRedactedDiagnostics = exportRedactedDiagnostics
-    _presentation = ObservedObject(wrappedValue: store.commandPresentation)
-  }
-
-  var body: some Commands {
-    CommandMenu(String(localized: "格式")) {
-      markdownEditingCommands
-        .disabled(markdownEditorCommands == nil)
-    }
-
-    CommandGroup(after: .help) {
-      Button(String(localized: "打开设置向导…")) {
-        commandRouter?.workspaceFirstRunSetupCommandAction?.open()
-      }
-      .disabled(commandRouter?.workspaceFirstRunSetupCommandAction == nil)
-
-      Button(String(localized: "查看快捷键说明")) {
-        if let showShortcutHelp = commandRouter?.showShortcutHelp {
-          showShortcutHelp()
-        } else {
-          markdownEditorCommands?.showKeyboardShortcuts()
-        }
-      }
-      .keyboardShortcut("/", modifiers: [.command, .option])
-      .disabled(commandRouter?.showShortcutHelp == nil && markdownEditorCommands == nil)
-
-      Divider()
-
-      Button(String(localized: "添加软件使用指南")) {
-        installSoftwareGuides()
-      }
-
-      Button(String(localized: "导出脱敏诊断包…")) {
-        exportRedactedDiagnostics()
-      }
-    }
-  }
-
-  private var markdownEditorCommands: MarkdownEditorCommandActions? {
-    commandRouter?.markdownEditorCommandActions
-  }
-
-  @ViewBuilder
-  private var markdownEditingCommands: some View {
-    Button(String(localized: "Markdown 加粗")) {
-      markdownEditorCommands?.applyFormatting(.bold)
-    }
-    .keyboardShortcut("b", modifiers: [.command])
-
-    Button(String(localized: "Markdown 斜体")) {
-      markdownEditorCommands?.applyFormatting(.italic)
-    }
-    .keyboardShortcut("i", modifiers: [.command])
-
-    Button(String(localized: "插入 Markdown 链接")) {
-      markdownEditorCommands?.applyFormatting(.link)
-    }
-    .keyboardShortcut("k", modifiers: [.command])
-
-    Menu(String(localized: "Markdown 标题")) {
-      Button(String(localized: "一级标题")) {
-        markdownEditorCommands?.applyFormatting(.heading(level: 1))
-      }
-      .keyboardShortcut("1", modifiers: [.command, .option])
-
-      Button(String(localized: "二级标题")) {
-        markdownEditorCommands?.applyFormatting(.heading(level: 2))
-      }
-      .keyboardShortcut("2", modifiers: [.command, .option])
-
-      Button(String(localized: "三级标题")) {
-        markdownEditorCommands?.applyFormatting(.heading(level: 3))
-      }
-      .keyboardShortcut("3", modifiers: [.command, .option])
-    }
-
-    Divider()
-
-    Button(String(localized: "插入图片到当前文章")) {
-      markdownEditorCommands?.insertImages()
-    }
-    .keyboardShortcut(commandRouter?.knowledgeLibraryCommandActions == nil ? .insertImages : nil)
-
-    Button(String(localized: "模板与片段")) {
-      markdownEditorCommands?.showSnippets()
-    }
-    .keyboardShortcut("s", modifiers: [.command, .option])
-  }
-}
-
-struct PublishingConsoleSettingsCommands: Commands {
-  @Environment(\.openSettings) private var openSettings
-
-  var body: some Commands {
-    // ⌘, follows the macOS convention and always opens the Settings window;
-    // site configuration is reached from the site menu in the main window.
-    CommandGroup(replacing: .appSettings) {
-      Button(String(localized: "设置…")) {
-        SettingsNavigation.open(destination: nil) {
-          openSettings()
-        }
-      }
-      .keyboardShortcut(",", modifiers: [.command])
-    }
   }
 }

@@ -1,5 +1,5 @@
-import PublishingCoreSupport
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 
 struct RSSPrepareInput: Equatable {
@@ -13,6 +13,7 @@ struct RSSPrepareInput: Equatable {
   let dateRange: String
   let sortOrder: String
   let groupsByDate: Bool
+  let deduplicateLinks: Bool
   let displayLimit: Int
 }
 
@@ -29,6 +30,7 @@ extension RSSArticleList {
       dateRange: presentation.dateRange.rawValue,
       sortOrder: presentation.sortOrder.rawValue,
       groupsByDate: presentation.groupsByDate,
+      deduplicateLinks: store.crossFeedDeduplicationEnabled && !isSingleFeedScope,
       displayLimit: presentation.articleDisplayLimit
     )
   }
@@ -45,9 +47,10 @@ extension RSSArticleList {
     let dateRange = presentation.dateRange
     let sortOrder = presentation.sortOrder
     let groupsByDate = presentation.groupsByDate
+    let deduplicateLinks = store.crossFeedDeduplicationEnabled && !isSingleFeedScope
     let displayLimit = presentation.articleDisplayLimit
     let requiresArchiveQuery =
-      sourceID != nil || author != nil || tag != nil
+      deduplicateLinks || sourceID != nil || author != nil || tag != nil
       || dateRange != .all || sortOrder != .newest
     // Secondary filters/sorts are still applied in memory. They must inspect
     // the complete SQL-matched set before filtering/reordering; applying the
@@ -87,6 +90,7 @@ extension RSSArticleList {
         dateRange: dateRange,
         sortOrder: sortOrder,
         groupsByDate: groupsByDate,
+        deduplicateLinks: deduplicateLinks,
         displayLimit: displayLimit
       )
     }
@@ -174,9 +178,10 @@ extension RSSPreparedPresentationSnapshot {
     dateRange: RSSArticleDateRange,
     sortOrder: RSSArticleSortOrder,
     groupsByDate: Bool,
+    deduplicateLinks: Bool = false,
     displayLimit: Int
   ) throws -> Self {
-    let matching = try RSSArticlePresentationSupport.applyFiltersAndSortCheckingCancellation(
+    let rawMatching = try RSSArticlePresentationSupport.applyFiltersAndSortCheckingCancellation(
       to: base,
       sourceID: sourceID,
       author: author,
@@ -184,6 +189,7 @@ extension RSSPreparedPresentationSnapshot {
       dateRange: dateRange,
       sortOrder: sortOrder
     )
+    let matching = deduplicateLinks ? RSSReaderStore.deduplicatedHeaders(rawMatching) : rawMatching
     let visible = Array(matching.prefix(displayLimit))
     let sections = RSSArticlePresentationSupport.sections(
       for: visible,

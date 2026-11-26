@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingMarkdownCore
 
 final class MarkdownSyntaxHighlightRangeServiceTests: XCTestCase {
@@ -163,7 +164,8 @@ final class MarkdownSyntaxHighlightRangeServiceTests: XCTestCase {
   }
 
   func testDeletingClosingFenceResynchronizesThroughLaterMatchingClosingFence() throws {
-    let previous = "intro\n```swift\nlet first = 1\n```\nmiddle\n```python\nprint(2)\n```\nbetween\n```json\n{\"value\": 3}\n```\ntail\n"
+    let previous =
+      "intro\n```swift\nlet first = 1\n```\nmiddle\n```python\nprint(2)\n```\nbetween\n```json\n{\"value\": 3}\n```\ntail\n"
     let previousSource = previous as NSString
     let initialPlan = MarkdownSyntaxHighlightRangeService.resolvingCodeBlockRanges(
       in: previous,
@@ -556,7 +558,8 @@ final class MarkdownSyntaxHighlightRangeServiceTests: XCTestCase {
   }
 
   func testChangingFenceMarkerResynchronizesFromAffectedFenceWithMultipleBlocks() throws {
-    let previous = "prefix\n```swift\nlet first = 1\n```\nseparator\n~~~python\nprint(2)\n~~~\nsuffix\n"
+    let previous =
+      "prefix\n```swift\nlet first = 1\n```\nseparator\n~~~python\nprint(2)\n~~~\nsuffix\n"
     let previousSource = previous as NSString
     let initialPlan = MarkdownSyntaxHighlightRangeService.resolvingCodeBlockRanges(
       in: previous,
@@ -839,7 +842,8 @@ final class MarkdownSyntaxHighlightRangeServiceTests: XCTestCase {
       visibleRange: visibleRange
     )
 
-    XCTAssertGreaterThan(visibleRange.length, MarkdownSyntaxHighlightRangeService.maximumViewportUTF16Length)
+    XCTAssertGreaterThan(
+      visibleRange.length, MarkdownSyntaxHighlightRangeService.maximumViewportUTF16Length)
     XCTAssertLessThanOrEqual(paddedRange.location, visibleRange.location)
     XCTAssertGreaterThanOrEqual(NSMaxRange(paddedRange), NSMaxRange(visibleRange))
     XCTAssertEqual(paddedRange, visibleRange)
@@ -964,7 +968,8 @@ final class MarkdownSyntaxHighlightRangeServiceTests: XCTestCase {
       repeating: "stable paragraph with no syntax markers.\n",
       count: 15_000
     )
-    let previous = stableSegment
+    let previous =
+      stableSegment
       + "```swift\nlet value = 1\n```\n"
       + stableSegment
     let previousSource = previous as NSString

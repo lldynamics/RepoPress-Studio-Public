@@ -33,7 +33,18 @@ extension RSSReaderDatabase {
             refresh_failure_count INTEGER NOT NULL DEFAULT 0,
             next_retry_at REAL,
             last_refresh_duration REAL,
-            last_issue_json TEXT
+            last_issue_json TEXT,
+            folder TEXT,
+            custom_title TEXT,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            is_paused INTEGER NOT NULL DEFAULT 0,
+            is_muted_from_unread_counts INTEGER NOT NULL DEFAULT 0,
+            is_vip INTEGER NOT NULL DEFAULT 0,
+            auto_full_text_override INTEGER,
+            auto_translate_override INTEGER,
+            custom_refresh_interval_minutes INTEGER,
+            pending_permanent_redirect_url TEXT,
+            next_page_url TEXT
           );
           CREATE TABLE IF NOT EXISTS rss_articles (
             id TEXT PRIMARY KEY NOT NULL,
@@ -49,7 +60,8 @@ extension RSSReaderDatabase {
             fetched_at REAL NOT NULL,
             read_at REAL,
             is_starred INTEGER NOT NULL DEFAULT 0,
-            tags_json TEXT NOT NULL DEFAULT '[]'
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            enclosures_json TEXT NOT NULL DEFAULT '[]'
           );
           CREATE TABLE IF NOT EXISTS rss_article_full_text (
             article_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_articles(id) ON DELETE CASCADE,
@@ -86,6 +98,7 @@ extension RSSReaderDatabase {
             text TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             tags_json TEXT NOT NULL DEFAULT '[]',
+            color TEXT NOT NULL DEFAULT 'amber',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
           );
@@ -107,6 +120,9 @@ extension RSSReaderDatabase {
             title,
             summary,
             content,
+            author,
+            tags,
+            highlights,
             tokenize = 'unicode61 remove_diacritics 2'
           );
           """)
@@ -132,34 +148,7 @@ extension RSSReaderDatabase {
             "ALTER TABLE rss_articles ADD COLUMN cover_url TEXT;"
           )
         }
-        if version == 0 {
-          try executeUnlocked(
-            """
-            INSERT OR IGNORE INTO rss_articles_fts(article_id, title, summary, content)
-            SELECT id, title, summary_html, content_html FROM rss_articles;
-            """)
-        }
-        if version < 7 {
-          // Rebuild rather than preserving historical FTS rows: v6 indexed a
-          // ready extraction by article ID alone, which could retain text from
-          // an earlier URL when a publisher updated a stable GUID in place.
-          try executeUnlocked(
-            """
-            DELETE FROM rss_articles_fts;
-            INSERT INTO rss_articles_fts(article_id, title, summary, content)
-            SELECT article.id, article.title, article.summary_html,
-                   article.content_html || CASE
-                     WHEN full_text.status = 'ready'
-                          AND full_text.plain_text != ''
-                          AND full_text.source_url = article.link
-                       THEN ' ' || full_text.plain_text
-                     ELSE ''
-                   END
-            FROM rss_articles AS article
-            LEFT JOIN rss_article_full_text AS full_text
-              ON full_text.article_id = article.id;
-            """)
-        }
+        try applySchemaV8Unlocked(from: version)
         try validateSchemaContractUnlocked()
         try validateMigrationIntegrityUnlocked()
         try executeUnlocked("PRAGMA user_version = \(Self.currentSchemaVersion);")
@@ -177,6 +166,9 @@ extension RSSReaderDatabase {
       "rss_article_full_text",
       "rss_article_highlights",
       "rss_media_assets",
+      "rss_article_ai_summaries",
+      "rss_smart_views",
+      "rss_automation_rules",
       "rss_articles_fts",
     ]
     let tableList = requiredTables.map { "'\($0)'" }.joined(separator: ", ")
@@ -226,6 +218,7 @@ extension RSSReaderDatabase {
     where try !columnExistsUnlocked(table: table, column: column) {
       throw RSSReaderError.persistence(CoreL10n.format("RSS 数据库结构不完整：%@ 缺少 %@ 列", table, column))
     }
+    try validateSchemaV8ContractUnlocked()
   }
 
   private func validateMigrationIntegrityUnlocked() throws {

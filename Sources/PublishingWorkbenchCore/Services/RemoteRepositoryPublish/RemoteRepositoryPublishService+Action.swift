@@ -17,6 +17,8 @@ extension RemoteRepositoryPublishService {
     }
     check.targetBranch = repository.branch
     check.publishStrategy = profile.repositoryPublishStrategy
+    RemoteRepositoryAccessEvidenceSanitizer.sanitize(
+      &check, token: token, requestedRepositoryName: repository.displayName)
     return check
   }
 
@@ -60,6 +62,8 @@ extension RemoteRepositoryPublishService {
     let token = try requiredToken(token)
     let repository = try remoteRepository(from: profile)
 
+    _ = try RemoteRepositoryPublishBranchPolicy.destination(
+      package: package, targetBranch: repository.branch, mode: mode)
     onProgress?(
       .init(
         stage: .preparing,

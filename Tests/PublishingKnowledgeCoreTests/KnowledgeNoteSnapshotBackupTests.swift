@@ -472,39 +472,29 @@ final class KnowledgeNoteSnapshotBackupTests: XCTestCase {
   }
 }
 
-private final class SnapshotTestClock: @unchecked Sendable {
-  private let lock = NSLock()
-  private var date: Date
+private final class SnapshotTestClock: Sendable {
+  private let date: OSAllocatedUnfairLock<Date>
 
-  init(_ date: Date) { self.date = date }
+  init(_ date: Date) { self.date = OSAllocatedUnfairLock(initialState: date) }
 
   var value: Date {
-    lock.lock()
-    defer { lock.unlock() }
-    return date
+    date.withLock { $0 }
   }
 
   func advance(by interval: TimeInterval) {
-    lock.lock()
-    date = date.addingTimeInterval(interval)
-    lock.unlock()
+    date.withLock { $0 = $0.addingTimeInterval(interval) }
   }
 }
 
-private final class SnapshotTestCounter: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
+private final class SnapshotTestCounter: Sendable {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
 
   var value: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    count.withLock { $0 }
   }
 
   func increment() {
-    lock.lock()
-    count += 1
-    lock.unlock()
+    count.withLock { $0 += 1 }
   }
 }
 

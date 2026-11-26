@@ -13,16 +13,19 @@ public struct ImageWorkbenchMarkdownReferenceSignature: Hashable, Sendable {
   public init(markdown: String) {
     let range = NSRange(markdown.startIndex..<markdown.endIndex, in: markdown)
     let matches = Self.markdownImageRegex?.matches(in: markdown, range: range) ?? []
-    let counts = matches
+    let counts =
+      matches
       .reduce(into: [String: Int]()) { result, match in
         guard let matchRange = Range(match.range(at: 1), in: markdown) else { return }
         let path = String(markdown[matchRange])
         guard !path.hasPrefix("http://"),
-              !path.hasPrefix("https://"),
-              !path.hasPrefix("data:") else { return }
+          !path.hasPrefix("https://"),
+          !path.hasPrefix("data:")
+        else { return }
         result[path, default: 0] += 1
       }
-    references = counts
+    references =
+      counts
       .map { Reference(path: $0.key, count: $0.value) }
       .sorted { $0.path < $1.path }
   }
@@ -39,24 +42,16 @@ public struct ImageWorkbenchMarkdownReferenceSignature: Hashable, Sendable {
 /// outside Markdown image references does not invalidate file-backed scans.
 public struct ImageWorkbenchReportInputSignature: Hashable, Sendable {
   public let draftID: UUID
-
-  private let visibility: ArticleVisibility
-  private let coverAttachmentID: UUID?
-  private let attachments: [DraftAttachment]
+  let content: ImageWorkbenchReportContentSignature
   private let attachmentFiles: [AttachmentFileInput]
-  private let markdownImageReferences: ImageWorkbenchMarkdownReferenceSignature
-  private let profile: ProfileInput
 
   public init(draft: ArticleDraft, profile: SiteProfile) {
     self.draftID = draft.id
-    self.visibility = draft.visibility
-    self.coverAttachmentID = draft.coverAttachmentID
-    self.attachments = draft.attachments
-    self.attachmentFiles = draft.attachments.map(AttachmentFileInput.init)
-    self.markdownImageReferences = ImageWorkbenchMarkdownReferenceSignature(
-      markdown: draft.bodyMarkdown
+    self.content = ImageWorkbenchReportContentSignature(
+      draft: draft, profile: profile,
+      markdownReferences: ImageWorkbenchMarkdownReferenceSignature(markdown: draft.bodyMarkdown)
     )
-    self.profile = ProfileInput(profile: profile)
+    self.attachmentFiles = draft.attachments.map(AttachmentFileInput.init)
   }
 
   private struct AttachmentFileInput: Hashable, Sendable {
@@ -83,16 +78,30 @@ public struct ImageWorkbenchReportInputSignature: Hashable, Sendable {
     }
   }
 
-  private struct ProfileInput: Hashable, Sendable {
-    let siteKind: SiteKind
-    let includeCoverInFrontMatter: Bool
+}
 
-    init(profile: SiteProfile) {
-      self.siteKind = profile.siteKind
-      self.includeCoverInFrontMatter = profile.includeCoverInFrontMatter
-    }
+/// Pure in-memory report inputs; file freshness belongs to the refresh path.
+struct ImageWorkbenchReportContentSignature: Hashable, Sendable {
+  let draftID: UUID
+  let visibility: ArticleVisibility
+  let coverAttachmentID: UUID?
+  let attachments: [DraftAttachment]
+  let markdownReferences: ImageWorkbenchMarkdownReferenceSignature
+  let siteKind: SiteKind
+  let includeCoverInFrontMatter: Bool
+
+  init(
+    draft: ArticleDraft, profile: SiteProfile,
+    markdownReferences: ImageWorkbenchMarkdownReferenceSignature
+  ) {
+    draftID = draft.id
+    visibility = draft.visibility
+    coverAttachmentID = draft.coverAttachmentID
+    attachments = draft.attachments
+    self.markdownReferences = markdownReferences
+    siteKind = profile.siteKind
+    includeCoverInFrontMatter = profile.includeCoverInFrontMatter
   }
-
 }
 
 /// The image-sensitive input for a site summary. Article titles are included
@@ -100,6 +109,7 @@ public struct ImageWorkbenchReportInputSignature: Hashable, Sendable {
 /// remains excluded through ``ImageWorkbenchReportInputSignature``.
 public struct ImageWorkbenchSiteSummaryInputSignature: Hashable, Sendable {
   private let drafts: [DraftInput]
+  let content: [ImageWorkbenchSiteSummaryContentInput]
 
   public init(drafts: [ArticleDraft], profile: SiteProfile) {
     self.drafts = drafts.map { draft in
@@ -108,10 +118,18 @@ public struct ImageWorkbenchSiteSummaryInputSignature: Hashable, Sendable {
         report: ImageWorkbenchReportInputSignature(draft: draft, profile: profile)
       )
     }
+    content = self.drafts.map {
+      ImageWorkbenchSiteSummaryContentInput(title: $0.title, report: $0.report.content)
+    }
   }
 
   private struct DraftInput: Hashable, Sendable {
     let title: String
     let report: ImageWorkbenchReportInputSignature
   }
+}
+
+struct ImageWorkbenchSiteSummaryContentInput: Hashable, Sendable {
+  let title: String
+  let report: ImageWorkbenchReportContentSignature
 }

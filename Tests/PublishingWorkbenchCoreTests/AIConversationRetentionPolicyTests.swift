@@ -8,7 +8,8 @@ final class AIConversationRetentionPolicyTests: XCTestCase {
   func testEqualTimestampConversationsHaveStableOrderAcrossScopeGrouping() {
     let date = Date(timeIntervalSince1970: 1_000)
     let conversations = (0..<20).map { index in
-      AIConversation(draftID: UUID(), title: "Conversation \(index)", createdAt: date, updatedAt: date)
+      AIConversation(
+        draftID: UUID(), title: "Conversation \(index)", createdAt: date, updatedAt: date)
     }
     let forward = AIConversationRetentionPolicy.limited(conversations)
     let reversed = AIConversationRetentionPolicy.limited(Array(conversations.reversed()))
@@ -101,7 +102,8 @@ final class AIConversationRetentionPolicyTests: XCTestCase {
       try? FileManager.default.removeItem(at: temporaryDirectory)
     }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 

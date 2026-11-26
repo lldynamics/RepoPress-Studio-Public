@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingAICore
 
 final class AIChatCodeBlockServiceTests: XCTestCase {
@@ -9,9 +10,10 @@ final class AIChatCodeBlockServiceTests: XCTestCase {
     let segments = AIChatCodeBlockPresentationService.segments(in: markdown)
 
     XCTAssertEqual(segments.count, 3)
-    guard case let .text(_, leading) = segments[0],
-          case let .code(block) = segments[1],
-          case let .text(_, trailing) = segments[2] else {
+    guard case .text(_, let leading) = segments[0],
+      case .code(let block) = segments[1],
+      case .text(_, let trailing) = segments[2]
+    else {
       return XCTFail("expected text, code, text segments")
     }
     XCTAssertEqual(leading, "前文\n\n")
@@ -27,7 +29,7 @@ final class AIChatCodeBlockServiceTests: XCTestCase {
     let segments = AIChatCodeBlockPresentationService.segments(in: markdown)
 
     XCTAssertEqual(segments.count, 1)
-    guard case let .text(_, text) = segments[0] else {
+    guard case .text(_, let text) = segments[0] else {
       return XCTFail("an unclosed fence should not become an action card")
     }
     XCTAssertEqual(text, markdown)

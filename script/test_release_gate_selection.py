@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
+import os
 from pathlib import Path
 
 from check_swift_module_boundaries import EXPECTED_PRODUCTION_TARGET_TYPES
+from release_gate_runner import select_tooling_checks, tooling_changed_paths
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,10 +28,17 @@ EXCLUDED_QUICK_IDS = {
     "release-performance-tests",
     "release-performance-trace-tests",
     "ci-quality",
+    "swift-tests",
+    "test-isolation-tests",
+    "localization-tests",
+    "swift-coverage",
+    "release-performance",
+    "swift-module-build-benchmark",
     "swift-strict-build",
 }
 
 REQUIRED_QUICK_PRODUCT_IDS = {
+    "ui-product-contract",
     "repository-source-boundary",
     "shared-repopress-source-lock",
     "localization",
@@ -37,7 +47,6 @@ REQUIRED_QUICK_PRODUCT_IDS = {
     "swift-format-lint",
     "swift-safety",
     "swift-module-boundaries",
-    "swift-tests",
 }
 
 
@@ -77,12 +86,170 @@ def has_test_command(check: dict[str, object]) -> bool:
     return any(Path(value).name.startswith("test_") for value in command if isinstance(value, str))
 
 
+def test_tooling_dependency_selection(checks, policy):
+    tooling = [check for check in checks if has_test_command(check)]
+    ids = lambda selected: {check["id"] for check in selected}
+    expected = {
+        "script/check_accessibility.sh": {"ui-product-contract-tests"},
+        "script/check_ui_product_contract.sh": {"ui-product-contract-tests"},
+        "script/test_ui_product_contract.py": {"ui-product-contract-tests"},
+        "script/check_swift_accessibility_fields.py": {"accessibility-field-tests", "ui-product-contract-tests"},
+        "script/test_swift_accessibility_fields.py": {"accessibility-field-tests"},
+        "script/test_release_artifact_manifest.py": {"release-artifact-manifest-tests"},
+        "script/check_localization_gate.sh": {"localization-tests"},
+        "script/sync_ui_localizations.py": {"localization-tests"},
+        "script/test_sync_ui_localizations.py": {"localization-tests"},
+    }
+    assert {path: set(value) for path, value in policy.items()} == expected
+    for path, selected in expected.items():
+        assert ids(select_tooling_checks(tooling, policy, {path})) == selected, path
+    assert ids(select_tooling_checks(tooling, policy, set(expected))) == set.union(*expected.values())
+    for changes in (None, set(), {"Sources/New.swift"}, {"Package.swift"},
+                    {"script/release_gate_runner.py"}, {".github/workflows/tooling.yml"},
+                    {"script/check_accessibility.sh", "unknown-file"}):
+        assert select_tooling_checks(tooling, policy, changes) == tooling, changes
+    for invalid in (None, {}, {"script/example.py": []}, {"script/example.py": ["unknown-check"]}):
+        assert select_tooling_checks(tooling, invalid, {"script/example.py"}) == tooling
+    with tempfile.TemporaryDirectory(prefix="tooling-diff-fixture-") as temporary:
+        root = Path(temporary)
+        env = os.environ | {"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                            "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+        def git(*arguments):
+            return subprocess.check_output(["git", *arguments], cwd=root, env=env, stderr=subprocess.PIPE)
+        git("init", "-q")
+        (root / "known").write_text("before")
+        git("add", "."); git("commit", "-qm", "fixture baseline")
+        base = git("rev-parse", "HEAD").decode().strip()
+        assert tooling_changed_paths(root, base) is None
+        git("mv", "known", "renamed")
+        git("commit", "-qm", "fixture rename")
+        (root / "untracked").write_text("new input")
+        (root / "renamed").write_text("local edit")
+        (root / "staged").write_text("staged input")
+        git("add", "staged")
+        assert tooling_changed_paths(root, base) == {"known", "renamed", "untracked", "staged"}
+        assert tooling_changed_paths(root, "missing-ref") is None
+        assert tooling_changed_paths(root, "") is None
+    # Run the actual CLI with a small complete manifest. This verifies that
+    # dependency selection, executed checks, mode and sidecar evidence agree.
+    with tempfile.TemporaryDirectory(prefix="tooling-cli-fixture-") as temporary:
+        root = Path(temporary)
+        scripts = root / "script"; scripts.mkdir()
+        (scripts / "release_gate_runner.py").write_bytes((ROOT / "script/release_gate_runner.py").read_bytes())
+        fixture_checks = []
+        for name in ("one", "two"):
+            (scripts / f"test_{name}.py").write_text('print("fixture passed")\n')
+            fixture_checks.append({"id": name, "title": name, "source": ["script/reviewed.py"],
+                                   "evidence": ["fixture"], "strictness": "always",
+                                   "command": ["python3", f"script/test_{name}.py"]})
+        (scripts / "release_checks.json").write_text(json.dumps({
+            "schemaVersion": 2, "defaultTimeoutSeconds": 10, "checks": fixture_checks,
+            "profiles": {"common": ["one", "two"], "direct": []},
+            "toolingChangeDependencies": {"script/reviewed.py": ["one"]},
+        }))
+        (scripts / "reviewed.py").write_text("before")
+        (root / ".gitignore").write_text(".build/\n")
+        (root / "Packaging").mkdir()
+        (root / "Packaging/BuildVersion.xcconfig").write_text(
+            "MARKETING_VERSION = 1.0\nCURRENT_PROJECT_VERSION = 1\n")
+        environment = os.environ | {"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                                    "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                                    "SWIFT_BUILD_HOME": str(root / ".build/swift-home")}
+        for arguments in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+            subprocess.run(["git", *arguments], cwd=root, env=environment, check=True, capture_output=True)
+        (scripts / "reviewed.py").write_text("changed")
+        for unknown, expected in ((False, {"one"}), (True, {"one", "two"})):
+            if unknown: (root / "unknown-path").write_text("unknown")
+            result_path = root / ".build/result.json"
+            result = subprocess.run(["python3", str(scripts / "release_gate_runner.py"),
+                                     "--tooling", "--changed-from", "HEAD", "--result-json", str(result_path)],
+                                    cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+            assert result.returncode == 0, result.stdout + result.stderr
+            payload = json.loads(result_path.read_text())
+            selection = json.loads(result_path.with_name("result.selection.json").read_text())
+            assert payload["mode"] == "selected"
+            assert {check["id"] for check in payload["checks"]} == expected
+            assert set(selection["selectedCheckIds"]) == expected
+            assert selection["usedFullSuite"] == unknown
+    full = subprocess.run([str(GATE), "--tooling", "--changed-from", "missing-ref", "--list"],
+                          cwd=ROOT, capture_output=True, text=True, check=True)
+    assert {line.split("\t")[0] for line in full.stdout.splitlines()} == ids(tooling)
+    invalid = subprocess.run([str(GATE), "--quick", "--changed-from", "HEAD", "--list"],
+                             cwd=ROOT, capture_output=True, text=True)
+    assert invalid.returncode != 0 and "requires --tooling" in invalid.stderr
+
+
+def test_quick_and_release_execution():
+    """Real CLI, stub checks: quick starts no matrix; release still starts each once."""
+    with tempfile.TemporaryDirectory(prefix="workflow-selection-fixture-") as temporary:
+        root = Path(temporary).resolve()
+        scripts = root / "script"
+        scripts.mkdir()
+        (scripts / "release_gate_runner.py").write_bytes(
+            (ROOT / "script/release_gate_runner.py").read_bytes())
+        (scripts / "fixture_check.py").write_text(
+            'import json,os,sys\n'
+            'from pathlib import Path\n'
+            'p=Path("calls.jsonl")\n'
+            'with p.open("a") as f: f.write(json.dumps({"id":sys.argv[1],'
+            '"coverage":os.environ.get("SWIFT_TEST_ENABLE_COVERAGE"),'
+            '"result":os.environ.get("SWIFT_COVERAGE_TEST_RESULT")})+"\\n")\n')
+        ids = ["swift-coverage", "swift-tests", "fast", "release-performance",
+               "swift-module-build-benchmark", "swift-strict-build"]
+        checks = [{"id": name, "title": name, "source": ["fixture"],
+                   "evidence": ["stub invocation only"], "strictness": "always",
+                   "command": ["python3", "script/fixture_check.py", name]}
+                  for name in ids]
+        for check in checks:
+            if check["id"] == "fast": check["groups"] = ["quick"]
+            elif "performance" in check["id"] or "benchmark" in check["id"]:
+                check["groups"] = ["performance"]
+        (scripts / "release_checks.json").write_text(json.dumps({
+            "schemaVersion": 2, "defaultTimeoutSeconds": 10, "checks": checks,
+            "profiles": {"common": ids[:-1], "direct": [ids[-1]]},
+        }))
+        (root / "Packaging").mkdir()
+        (root / "Packaging/BuildVersion.xcconfig").write_text(
+            "MARKETING_VERSION = 1.0\nCURRENT_PROJECT_VERSION = 1\n")
+        environment = os.environ | {"SWIFT_BUILD_HOME": str(root / ".build/swift-home")}
+        for mode, expected in ((["--quick"], {"fast"}),
+                               ([], set(ids) - {"release-performance", "swift-module-build-benchmark"}),
+                               (["--profile", "direct"], set(ids))):
+            calls_path = root / "calls.jsonl"
+            calls_path.unlink(missing_ok=True)
+            report_path = root / ".build/result.json"
+            completed = subprocess.run(
+                ["python3", str(scripts / "release_gate_runner.py"), *mode,
+                 "--result-json", str(report_path)], cwd=root, env=environment,
+                capture_output=True, text=True)
+            report = json.loads(report_path.read_text())
+            calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
+            assert {call["id"] for call in calls} == expected, calls
+            assert len(calls) == len(expected), calls
+            assert all(check["status"] == "passed" for check in report["checks"]), report
+            if "--quick" in mode:
+                assert completed.returncode == 0, completed.stderr
+            else:
+                assert completed.returncode == 0, completed.stderr
+                if "--profile" in mode:
+                    assert report["profile"] == "direct", report
+                names = [call["id"] for call in calls]
+                assert names.index("swift-tests") < names.index("swift-coverage"), names
+                tests = next(call for call in calls if call["id"] == "swift-tests")
+                coverage = next(call for call in calls if call["id"] == "swift-coverage")
+                assert tests["coverage"] == "1", calls
+                assert coverage["result"] == str(root / ".build/swift-test-shards/result.json"), calls
+            print("fixture selection", mode or ["standard"], [call["id"] for call in calls])
+
+
 def main() -> int:
+    test_quick_and_release_execution()
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     checks = manifest.get("checks")
     profiles = manifest.get("profiles")
     if not isinstance(checks, list) or not isinstance(profiles, dict):
         fail("manifest must contain checks and profiles")
+    test_tooling_dependency_selection(checks, manifest.get("toolingChangeDependencies"))
 
     checks_by_id: dict[str, dict[str, object]] = {}
     for check in checks:
@@ -121,6 +288,7 @@ def main() -> int:
         check_id
         for check_id, check in checks_by_id.items()
         if "quick" in check.get("groups", []) and check.get("strictness") != "strict"
+        and not has_test_command(check)
     }
     expected_tooling_ids = {
         check_id

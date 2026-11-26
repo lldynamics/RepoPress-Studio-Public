@@ -113,10 +113,11 @@ enum RSSWorkspacePaletteSearchPresentation {
     let text = [
       article.title,
       article.author ?? "",
+      article.tags.joined(separator: " "),
       RSSHTMLTextSanitizer.plainText(from: article.summaryHTML),
       RSSHTMLTextSanitizer.plainText(from: article.contentHTML),
     ].joined(separator: "\n")
-    return text.localizedCaseInsensitiveContains(query)
+    return RSSReaderFTSQueryBuilder.matches(searchableText: text, query: query)
   }
 
   static func newestFirst(_ lhs: RSSArticle, _ rhs: RSSArticle) -> Bool {
@@ -137,13 +138,20 @@ enum RSSWorkspacePaletteSearchPresentation {
     let sources = [cachedText, feedBodyText, summary, title]
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
+    let parsed = RSSReaderFTSQueryBuilder.parse(query)
+    let searchNeedle = parsed.positiveGroups.first?.first?.value ?? query
     let source =
-      sources.first(where: { $0.localizedCaseInsensitiveContains(query) })
+      sources.first(where: {
+        RSSReaderFTSQueryBuilder.matches(searchableText: $0, query: searchNeedle)
+      })
       ?? sources.first
       ?? ""
     guard source.count > maximumCharacters else { return source }
 
-    let range = source.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+    let range = source.range(
+      of: searchNeedle,
+      options: [.caseInsensitive, .diacriticInsensitive]
+    )
     let start: String.Index
     if let range {
       start =
@@ -165,7 +173,7 @@ enum RSSWorkspacePaletteSearchPresentation {
   }
 
   static func containsMatch(query: String, sources: [String]) -> Bool {
-    sources.contains { $0.localizedCaseInsensitiveContains(query) }
+    sources.contains { RSSReaderFTSQueryBuilder.matches(searchableText: $0, query: query) }
   }
 
   static func preferredFeedBodyText(
@@ -177,8 +185,122 @@ enum RSSWorkspacePaletteSearchPresentation {
       RSSHTMLTextSanitizer.plainText(from: contentHTML),
       RSSHTMLTextSanitizer.plainText(from: snapshotHTML ?? ""),
     ]
-    return sources.first(where: { $0.localizedCaseInsensitiveContains(query) })
+    return sources.first(where: {
+      RSSReaderFTSQueryBuilder.matches(searchableText: $0, query: query)
+    })
       ?? sources.first(where: { !$0.isEmpty })
       ?? ""
+  }
+}
+
+enum RSSArticleSearchSupport {
+  static func articleHeaders(
+    _ headers: [RSSArticleHeader],
+    scope: RSSArticleScope,
+    searchText: String,
+    unreadOnly: Bool,
+    database: RSSReaderDatabase?,
+    legacyArticles: [RSSArticle],
+    feeds: [RSSFeed] = [],
+    smartViews: [RSSSmartView] = RSSSmartView.builtInViews,
+    highlightedArticleIDs: Set<String> = []
+  ) -> [RSSArticleHeader] {
+    let normalizedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let searchIDs: Set<String>?
+    do {
+      searchIDs = try matchingArticleIDs(
+        query: normalizedSearch,
+        database: database,
+        legacyArticles: legacyArticles
+      )
+    } catch is CancellationError {
+      return []
+    } catch {
+      // Preserve the previous graceful fallback when an FTS query fails.
+      searchIDs = nil
+    }
+
+    let feedByID = Dictionary(uniqueKeysWithValues: feeds.map { ($0.id, $0) })
+    let smartViewsByID = Dictionary(
+      RSSReaderBootstrap.mergedSmartViews(stored: smartViews).map { ($0.id, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
+    let trimmedScopeFolder: String? =
+      if case .folder(let folder) = scope {
+        folder.trimmingCharacters(in: .whitespacesAndNewlines)
+      } else {
+        nil
+      }
+
+    return
+      headers
+      .filter { header in
+        switch scope {
+        case .all:
+          true
+        case .unread:
+          !header.isRead
+        case .starred:
+          header.isStarred
+        case .feed(let feedID):
+          header.feedID == feedID
+        case .folder:
+          feedByID[header.feedID]?.normalizedFolder == trimmedScopeFolder
+        case .smartView(let smartViewID):
+          smartViewsByID[smartViewID].map { view in
+            RSSSmartViewEvaluator.matches(
+              view,
+              header: header,
+              feedByID: feedByID,
+              highlightedArticleIDs: highlightedArticleIDs
+            )
+          } ?? false
+        }
+      }
+      .filter { header in
+        guard unreadOnly else { return true }
+        return !header.isRead
+      }
+      .filter { header in
+        guard !normalizedSearch.isEmpty else { return true }
+        if let searchIDs { return searchIDs.contains(header.id) }
+        let searchableText = [
+          header.title,
+          header.author ?? "",
+          header.readableSummary,
+          header.tags.joined(separator: " "),
+        ].joined(separator: "\n")
+        return RSSReaderFTSQueryBuilder.matches(
+          searchableText: searchableText,
+          query: normalizedSearch
+        )
+      }
+      .sorted { lhs, rhs in
+        let leftDate = lhs.publishedAt ?? lhs.fetchedAt
+        let rightDate = rhs.publishedAt ?? rhs.fetchedAt
+        if leftDate != rightDate { return leftDate > rightDate }
+        return lhs.id < rhs.id
+      }
+  }
+
+  static func matchingArticleIDs(
+    query: String,
+    database: RSSReaderDatabase?,
+    legacyArticles: [RSSArticle]
+  ) throws -> Set<String>? {
+    guard !query.isEmpty else { return nil }
+    if let database {
+      return try database.matchingArticleIDs(query: query)
+    }
+    return Set(
+      legacyArticles.lazy.filter { article in
+        let searchableText = [
+          article.title,
+          article.author ?? "",
+          article.tags.joined(separator: " "),
+          article.readableText,
+        ].joined(separator: "\n")
+        return RSSReaderFTSQueryBuilder.matches(searchableText: searchableText, query: query)
+      }.map(\.id))
   }
 }

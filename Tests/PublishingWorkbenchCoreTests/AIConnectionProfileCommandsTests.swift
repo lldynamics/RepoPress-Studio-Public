@@ -1,5 +1,8 @@
+import Foundation
 import Security
 import XCTest
+
+@testable import PublishingAICore
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -8,9 +11,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: testTokenStore()
+      keychainTokenStore: testTokenStore(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let originalConnections = store.aiConnectionProfiles
     var unknown = store.activeAIConnectionProfile
@@ -28,7 +33,8 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json")),
-      safeMode: true, keychainTokenStore: tokenStore
+      safeMode: true, keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var connection = store.activeAIConnectionProfile
     connection.config = configuredTestProvider()
@@ -55,7 +61,8 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json")),
-      safeMode: true, keychainTokenStore: tokenStore
+      safeMode: true, keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var connection = store.activeAIConnectionProfile
     connection.config = configuredTestProvider()
@@ -86,7 +93,8 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workbench.json")),
-      safeMode: true, keychainTokenStore: tokenStore
+      safeMode: true, keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var connection = store.activeAIConnectionProfile
     connection.config = configuredTestProvider()
@@ -120,9 +128,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initialConnection = store.activeAIConnectionProfile
     initialConnection.config = configuredTestProvider()
@@ -148,9 +158,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initialConnection = store.activeAIConnectionProfile
     initialConnection.config = AIProviderConfig(
@@ -176,9 +188,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initialConnection = store.activeAIConnectionProfile
     initialConnection.config = configuredTestProvider()
@@ -200,14 +214,17 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
 
   func testLegacyInlineConfigEditUpdatesSelectedReusableConnection() throws {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: testTokenStore()
+      keychainTokenStore: testTokenStore(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let connectionID = store.activeAIConnectionProfile.id
     var profile = store.activeProfile
@@ -230,15 +247,18 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
 
   func testDeleteRequiresAnUnusedAlternativeConnectionProfile() throws {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
 
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let selectedID = store.activeAIConnectionProfile.id
 
@@ -246,7 +266,7 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     XCTAssertFalse(store.deleteAIConnectionProfile(selectedID))
     XCTAssertTrue(store.aiConnectionProfiles.contains { $0.id == selectedID })
 
-    let unused = store.createAIConnectionProfile(named: "备用连接", preset: .custom)
+    let unused = try XCTUnwrap(store.createAIConnectionProfile(named: "备用连接", preset: .custom))
     XCTAssertTrue(store.canDeleteAIConnectionProfile(unused.id))
     try tokenStore.saveAIToken("unused-secret", forConnectionProfileID: unused.id)
     XCTAssertEqual(
@@ -271,11 +291,13 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
       deletionStatusOverrideForTesting: { _ in errSecAuthFailed }
     )
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
-    let unused = store.createAIConnectionProfile(named: "删除失败连接", preset: .custom)
+    let unused = try XCTUnwrap(store.createAIConnectionProfile(named: "删除失败连接", preset: .custom))
     try tokenStore.saveAIToken("must-survive", forConnectionProfileID: unused.id)
 
     XCTAssertFalse(store.deleteAIConnectionProfile(unused.id))
@@ -297,9 +319,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initial = store.activeAIConnectionProfile
     initial.config = configuredTestProvider()
@@ -308,7 +332,7 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     legacyProfile.aiConnectionProfileID = nil
     try tokenStore.saveAIToken("legacy-site-key", for: legacyProfile)
 
-    var replacement = store.createAIConnectionProfile(named: "新连接", preset: .custom)
+    var replacement = try XCTUnwrap(store.createAIConnectionProfile(named: "新连接", preset: .custom))
     replacement.config = AIProviderConfig(
       preset: .custom,
       baseURL: "https://replacement.example/v1",
@@ -327,9 +351,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStoreFailingLegacyDeletion()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initial = store.activeAIConnectionProfile
     initial.config = configuredTestProvider()
@@ -338,7 +364,7 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     var legacyProfile = store.activeProfile
     legacyProfile.aiConnectionProfileID = nil
     try tokenStore.saveAIToken("legacy-site-key", for: legacyProfile)
-    let replacement = store.createAIConnectionProfile(named: "新连接", preset: .custom)
+    let replacement = try XCTUnwrap(store.createAIConnectionProfile(named: "新连接", preset: .custom))
 
     XCTAssertFalse(store.selectAIConnectionProfile(replacement.id))
 
@@ -352,9 +378,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStoreFailingLegacyDeletion()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var initial = store.activeAIConnectionProfile
     initial.config = configuredTestProvider()
@@ -376,50 +404,27 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     )
   }
 
-  func testChangingMalformedCodexSentinelToCodexDeletesSharedKey() throws {
+  func testChangingAPIConnectionToRetiredAccountKeepsSharedKeyAndConfig() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
+    var connection = store.activeAIConnectionProfile
+    connection.config = configuredTestProvider()
+    XCTAssertTrue(store.updateAIConnectionProfile(connection))
+    try tokenStore.saveAIToken("retained-key", forConnectionProfileID: connection.id)
+    var retired = connection
+    retired.config = AIProviderConfig(preset: .codexAppServer)
 
-    var malformed = store.activeAIConnectionProfile
-    malformed.config = malformedCodexSentinelConfig()
-    XCTAssertTrue(store.updateAIConnectionProfile(malformed))
-    let connectionID = malformed.id
-    try tokenStore.saveAIToken("shared-codex-transition-key", forConnectionProfileID: connectionID)
-
-    var codex = malformed
-    codex.config.preset = .codexAppServer
-
-    XCTAssertTrue(store.updateAIConnectionProfile(codex))
-    XCTAssertEqual(store.activeAIConnectionProfile.config.preset, .codexAppServer)
-    XCTAssertNil(try tokenStore.aiToken(forConnectionProfileID: connectionID))
-    XCTAssertFalse(store.aiActionMessage?.contains("HTTPS") == true)
-  }
-
-  func testChangingMalformedCodexSentinelWithoutLegacyKeyDoesNotReportHTTPSFailure() throws {
-    let directory = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
-      safeMode: true,
-      keychainTokenStore: testTokenStore()
-    )
-
-    var malformed = store.activeAIConnectionProfile
-    malformed.config = malformedCodexSentinelConfig()
-    XCTAssertTrue(store.updateAIConnectionProfile(malformed))
-
-    var codex = malformed
-    codex.config.preset = .codexAppServer
-
-    XCTAssertTrue(store.updateAIConnectionProfile(codex))
-    XCTAssertEqual(store.activeAIConnectionProfile.config.preset, .codexAppServer)
-    XCTAssertFalse(store.aiActionMessage?.contains("HTTPS") == true)
+    XCTAssertFalse(store.updateAIConnectionProfile(retired))
+    XCTAssertEqual(store.activeAIConnectionProfile.config, connection.config)
+    XCTAssertEqual(try tokenStore.aiToken(forConnectionProfileID: connection.id), "retained-key")
   }
 
   func testChangingNonCodexInvalidOriginFailsClosedAndKeepsSharedKey() throws {
@@ -427,9 +432,11 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory) }
     let tokenStore = testTokenStore()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json")),
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
       safeMode: true,
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     var invalid = store.activeAIConnectionProfile
@@ -476,7 +483,8 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
 
   private func temporaryDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "AIConnectionProfileCommandsTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
   }
@@ -509,15 +517,204 @@ final class AIConnectionProfileCommandsTests: XCTestCase {
     )
   }
 
-  private func malformedCodexSentinelConfig() -> AIProviderConfig {
-    AIProviderConfig(
-      preset: .custom,
-      baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
-      model: "codex-transition-model",
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(
-        reasoningEffortOverride: "high"
-      )
+}
+
+extension AIModelDiscoveryServiceTests {
+  @MainActor
+  func testStoreRejectsUnappliedEndpointBeforeReadingCredentialOrTransport() async throws {
+    let store = try makeStore(prefix: "AIModelDiscoveryIdentityTests")
+    let connection = store.activeAIConnectionProfile
+    var requestedConfig = connection.config
+    requestedConfig.baseURL = "https://different.example/v1"
+    let endpoint = URL(string: "https://different.example/v1/models")!
+    let transport = ModelDiscoveryStubTransport(
+      data: Data(#"{"data":[]}"#.utf8),
+      response: httpResponse(url: endpoint)
     )
+    let service = AIModelDiscoveryService(transport: transport)
+
+    do {
+      _ = try await store.aiStore.discoverAIModels(
+        forConnectionProfileID: connection.id,
+        requestedConfig: requestedConfig,
+        service: service
+      )
+      XCTFail("Expected credential destination mismatch")
+    } catch let error as AIModelDiscoveryError {
+      XCTAssertEqual(error, .configurationChanged)
+      XCTAssertNil(transport.lastRequest)
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+  }
+
+  @MainActor
+  func testStoreUsesAppliedProxyWhenRequestedConfigOmitsAdvancedSettings() async throws {
+    let store = try makeStore(prefix: "AIModelDiscoveryProxyBindingTests")
+    var connection = store.activeAIConnectionProfile
+    let expectedProxy = "socks5://127.0.0.1:1080"
+    connection.config = AIProviderConfig(
+      preset: .local,
+      baseURL: "http://127.0.0.1:11434/v1",
+      model: "llama3.2",
+      requiresAPIKey: false,
+      advancedSettings: AIProviderAdvancedSettings(proxyURL: expectedProxy)
+    )
+    guard store.updateAIConnectionProfile(connection) else {
+      XCTFail("The isolated fixture must apply the proxy configuration")
+      return
+    }
+
+    var requestedConfig = connection.config
+    requestedConfig.advancedSettings = nil
+    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
+    let transport = ModelDiscoveryStubTransport(
+      data: Data(#"{"models":[{"name":"proxy-model"}]}"#.utf8),
+      response: httpResponse(url: endpoint)
+    )
+    let service = AIModelDiscoveryService(
+      cache: AIModelDiscoveryCache(),
+      defaultTransportFactory: { proxyURL in
+        guard proxyURL == expectedProxy else {
+          throw ModelDiscoveryStubError.invalidProxyConfiguration
+        }
+        return transport
+      }
+    )
+
+    let models = try await store.aiStore.discoverAIModels(
+      forConnectionProfileID: connection.id,
+      requestedConfig: requestedConfig,
+      service: service
+    )
+
+    XCTAssertEqual(models.map(\.id), ["proxy-model"])
+    XCTAssertNotNil(transport.lastRequest)
+  }
+
+  @MainActor
+  func testStoreRejectsResultWhenAppliedProxyChangesDuringRequest() async throws {
+    let store = try makeStore(prefix: "AIModelDiscoveryProxyDriftTests")
+    var connection = store.activeAIConnectionProfile
+    let initialProxy = "socks5://127.0.0.1:1080"
+    connection.config = AIProviderConfig(
+      preset: .local,
+      baseURL: "http://127.0.0.1:11434/v1",
+      model: "llama3.2",
+      requiresAPIKey: false,
+      advancedSettings: AIProviderAdvancedSettings(proxyURL: initialProxy)
+    )
+    guard store.updateAIConnectionProfile(connection) else {
+      XCTFail("The isolated fixture must apply the initial proxy configuration")
+      return
+    }
+
+    var requestedConfig = connection.config
+    requestedConfig.advancedSettings = nil
+    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
+    let barrier = ModelDiscoveryRequestBarrier()
+    let transport = BlockingModelDiscoveryStubTransport(
+      barrier: barrier,
+      data: Data(#"{"models":[{"name":"stale-proxy-result"}]}"#.utf8),
+      response: httpResponse(url: endpoint)
+    )
+    let service = AIModelDiscoveryService(
+      transport: transport,
+      cache: AIModelDiscoveryCache()
+    )
+
+    let requestTask = Task {
+      try await store.aiStore.discoverAIModels(
+        forConnectionProfileID: connection.id,
+        requestedConfig: requestedConfig,
+        service: service
+      )
+    }
+    await barrier.waitUntilEntered()
+
+    var changedConnection = store.activeAIConnectionProfile
+    changedConnection.config.advancedSettings = AIProviderAdvancedSettings(
+      proxyURL: "socks5://127.0.0.1:1081"
+    )
+    guard store.updateAIConnectionProfile(changedConnection) else {
+      await barrier.release()
+      XCTFail("The isolated fixture must apply the changed proxy configuration")
+      return
+    }
+    await barrier.release()
+
+    do {
+      _ = try await requestTask.value
+      XCTFail("Expected applied proxy drift rejection")
+    } catch let error as AIModelDiscoveryError {
+      XCTAssertEqual(error, .configurationChanged)
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+  }
+
+  @MainActor
+  private func makeStore(prefix: String) throws -> WorkbenchStore {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.\(prefix).\(UUID().uuidString)",
+      accountPrefix: "ai-model-discovery-tests",
+      inMemory: true
+    )
+    let credentialStore = AICredentialStore(keychainTokenStore: tokenStore)
+    return WorkbenchStore(
+      persistence: try TestWorkbenchFactory.persistence(prefix: prefix),
+      keychainTokenStore: tokenStore,
+      aiCredentialStore: credentialStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
+    )
+  }
+}
+
+private final class BlockingModelDiscoveryStubTransport: @unchecked Sendable,
+  AIModelDiscoveryTransport
+{
+  private let barrier: ModelDiscoveryRequestBarrier
+  private let dataValue: Data
+  private let response: URLResponse
+
+  init(barrier: ModelDiscoveryRequestBarrier, data: Data, response: URLResponse) {
+    self.barrier = barrier
+    dataValue = data
+    self.response = response
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    await barrier.waitForRelease()
+    return (dataValue, response)
+  }
+}
+
+private actor ModelDiscoveryRequestBarrier {
+  private var hasEntered = false
+  private var isReleased = false
+  private var enteredContinuation: CheckedContinuation<Void, Never>?
+  private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+  func waitForRelease() async {
+    hasEntered = true
+    enteredContinuation?.resume()
+    enteredContinuation = nil
+    guard !isReleased else { return }
+    await withCheckedContinuation { continuation in
+      releaseContinuation = continuation
+    }
+  }
+
+  func waitUntilEntered() async {
+    guard !hasEntered else { return }
+    await withCheckedContinuation { continuation in
+      enteredContinuation = continuation
+    }
+  }
+
+  func release() {
+    isReleased = true
+    releaseContinuation?.resume()
+    releaseContinuation = nil
   }
 }

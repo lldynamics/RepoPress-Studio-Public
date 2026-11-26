@@ -24,7 +24,9 @@ struct WorkbenchDataRootInitializationTests {
 
     #expect(manifest.dataID == dataID)
     #expect(manifest.createdAt == createdAt)
-    #expect(manifest.components == WorkbenchDataRootComponent.allCases.sorted { $0.rawValue < $1.rawValue })
+    #expect(
+      manifest.components
+        == WorkbenchDataRootComponent.allCases.sorted { $0.rawValue < $1.rawValue })
     #expect(WorkbenchDataRootInspector().probe(at: rootURL) == .existing(manifest))
     let snapshot = try #require(try WorkbenchPersistence(fileURL: layout.workbenchFileURL).load())
     #expect(snapshot.profiles.count == 1)
@@ -39,7 +41,9 @@ struct WorkbenchDataRootInitializationTests {
     let rssStatistics = try RSSReaderDatabase(fileURL: layout.rssReaderDatabaseURL).statistics()
     #expect(rssStatistics.feedCount == 0)
     #expect(rssStatistics.articleCount == 0)
-    #expect(try layout.managedAttachmentsURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+    #expect(
+      try layout.managedAttachmentsURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory
+        == true)
     let stagingNames = try FileManager.default.contentsOfDirectory(atPath: rootURL.path)
       .filter { $0.contains("repopress-initialization") }
     #expect(stagingNames.isEmpty)

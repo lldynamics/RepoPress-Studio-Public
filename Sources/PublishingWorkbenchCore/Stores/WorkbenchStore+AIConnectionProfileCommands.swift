@@ -32,7 +32,11 @@ extension WorkbenchStore {
   public func createAIConnectionProfile(
     named name: String,
     preset: AIProviderPreset
-  ) -> AIConnectionProfile {
+  ) -> AIConnectionProfile? {
+    guard preset != .codexAppServer else {
+      setAIActionMessage(AIChatCompletionClientError.retiredAccountConnection.localizedDescription)
+      return nil
+    }
     let profile = AIConnectionProfile.template(named: name, preset: preset)
     aiConnectionProfiles.append(profile)
     aiCredentialStore.initializeStorageModes(forConnectionProfileIDs: [profile.id])
@@ -44,6 +48,7 @@ extension WorkbenchStore {
   @discardableResult
   public func duplicateAIConnectionProfile(_ connectionID: UUID) -> AIConnectionProfile? {
     guard let original = aiConnectionProfile(for: connectionID),
+      !original.config.isRetiredAccountConnection,
       aiConnectionProfiles.count < 64
     else { return nil }
     var config = original.config
@@ -69,7 +74,8 @@ extension WorkbenchStore {
     -> AIConnectionProfile?
   {
     guard activeProfile.aiConnectionProfileID == connectionID,
-      let original = aiConnectionProfile(for: connectionID)
+      let original = aiConnectionProfile(for: connectionID),
+      !original.config.isRetiredAccountConnection
     else {
       setAIActionMessage(CoreL10n.text("当前站点的 AI 连接已变化，请重新选择后再复制。"))
       return nil
@@ -100,7 +106,7 @@ extension WorkbenchStore {
       forConnectionProfileID: copy.id
     )
     aiStore.cancelNonStreamingAuthorization(profileID: site.id)
-    refreshAIKeyAvailability()
+    aiStore.refreshAIKeyAvailability(forConnectionProfileID: copy.id)
     setAIActionMessage(
       copy.config.requiresAPIKey
         ? CoreL10n.text("已为当前站点复制配置，请为副本单独保存 API Key。")
@@ -133,6 +139,12 @@ extension WorkbenchStore {
   @discardableResult
   public func updateAIConnectionProfile(_ connection: AIConnectionProfile) -> Bool {
     guard let index = aiConnectionProfiles.firstIndex(where: { $0.id == connection.id }) else {
+      return false
+    }
+    guard !aiConnectionProfiles[index].config.isRetiredAccountConnection,
+      !connection.config.isRetiredAccountConnection
+    else {
+      setAIActionMessage(AIChatCompletionClientError.retiredAccountConnection.localizedDescription)
       return false
     }
     var normalized = connection
@@ -171,23 +183,37 @@ extension WorkbenchStore {
     }
     setProfiles(updatedSites)
     save()
-    refreshAIKeyAvailability()
+    aiStore.refreshAIKeyAvailability(forConnectionProfileID: normalized.id)
     return true
   }
 
   @discardableResult
-  public func selectAIConnectionProfile(_ connectionID: UUID) -> Bool {
-    guard let connection = aiConnectionProfiles.first(where: { $0.id == connectionID }) else {
+  public func selectAIConnectionProfile(
+    _ connectionID: UUID, forProfileID profileID: UUID? = nil
+  ) -> Bool {
+    guard
+      let profileIndex = profiles.firstIndex(where: { $0.id == (profileID ?? activeProfileID) }),
+      let connection = aiConnectionProfiles.first(where: { $0.id == connectionID })
+    else {
       return false
     }
-    let previousProfile = activeProfile
+    let previousProfile = profiles[profileIndex]
+    let previousConnection = aiConnectionProfile(for: previousProfile)
     guard previousProfile.aiConnectionProfileID != connectionID else { return true }
-    if aiConnectionProfile(for: previousProfile).canUseLegacyCredentials,
+    guard !connection.config.isRetiredAccountConnection else {
+      setAIActionMessage(AIChatCompletionClientError.retiredAccountConnection.localizedDescription)
+      return false
+    }
+    if !previousConnection.config.isRetiredAccountConnection,
+      previousConnection.canUseLegacyCredentials,
       previousProfile.aiProviderConfig.chatCompletionsURL != nil
     {
+      defer {
+        aiStore.invalidateChatCredentialAvailability(forConnectionProfileID: previousConnection.id)
+      }
       do {
         try aiCredentialStore.deleteLegacyTokenIfKeychainIsSelected(
-          for: previousProfile, connectionProfileID: aiConnectionProfile(for: previousProfile).id
+          for: previousProfile, connectionProfileID: previousConnection.id
         )
       } catch KeychainTokenStoreError.invalidCredentialOrigin(_) {
         // No origin-bound legacy credential can exist for an address that the
@@ -201,18 +227,27 @@ extension WorkbenchStore {
         return false
       }
     }
-    var updatedProfile = activeProfile
+    var updatedProfile = previousProfile
     updatedProfile.aiConnectionProfileID = connection.id
     updatedProfile.aiProviderConfig = connection.config
     aiStore.cancelNonStreamingAuthorization(profileID: previousProfile.id)
-    updateActiveProfile(updatedProfile)
+    aiStore.cancelArticleStreamingAuthorization(profileID: previousProfile.id)
+    var updatedProfiles = profiles
+    updatedProfiles[profileIndex] = updatedProfile
+    setProfiles(updatedProfiles)
     save()
-    refreshAIKeyAvailability()
+    if previousProfile.id == activeProfileID {
+      aiStore.refreshAIKeyAvailability(forConnectionProfileID: connection.id)
+    }
     return true
   }
 
   @discardableResult
   public func deleteAIConnectionProfile(_ connectionID: UUID) -> Bool {
+    guard aiConnectionProfile(for: connectionID)?.config.isRetiredAccountConnection != true else {
+      setAIActionMessage(AIChatCompletionClientError.retiredAccountConnection.localizedDescription)
+      return false
+    }
     guard canDeleteAIConnectionProfile(connectionID) else {
       if aiConversations.contains(where: {
         $0.scope == .general && $0.connectionProfileID == connectionID
@@ -224,6 +259,8 @@ extension WorkbenchStore {
       return false
     }
 
+    defer { aiStore.invalidateChatCredentialAvailability(forConnectionProfileID: connectionID) }
+    aiStore.aiModelBudgetSnapshots.removeValue(forKey: connectionID)
     do {
       try aiCredentialStore.deleteToken(forConnectionProfileID: connectionID)
     } catch {
@@ -249,7 +286,8 @@ extension WorkbenchStore {
   }
 
   public func canDeleteAIConnectionProfile(_ connectionID: UUID) -> Bool {
-    aiConnectionProfiles.count > 1
+    aiConnectionProfile(for: connectionID)?.config.isRetiredAccountConnection == false
+      && aiConnectionProfiles.count > 1
       && !profiles.contains(where: { $0.aiConnectionProfileID == connectionID })
       && !aiConversations.contains {
         $0.scope == .general && $0.connectionProfileID == connectionID
@@ -265,14 +303,25 @@ extension WorkbenchStore {
     to updatedConfig: AIProviderConfig,
     connectionProfileID: UUID
   ) -> Bool {
+    guard !previousConfig.isRetiredAccountConnection,
+      !updatedConfig.isRetiredAccountConnection
+    else {
+      setAIActionMessage(AIChatCompletionClientError.retiredAccountConnection.localizedDescription)
+      return false
+    }
     guard
       previousConfig.dataSharingConsentIdentifier
         != updatedConfig.dataSharingConsentIdentifier
     else {
+      aiStore.invalidateModelBudgetForConfig(updatedConfig, connectionID: connectionProfileID)
       return true
     }
 
+    aiStore.aiModelBudgetSnapshots.removeValue(forKey: connectionProfileID)
     let isActiveConnection = activeAIConnectionProfile.id == connectionProfileID
+    defer {
+      aiStore.invalidateChatCredentialAvailability(forConnectionProfileID: connectionProfileID)
+    }
     do {
       let legacyProfiles =
         aiConnectionProfile(for: connectionProfileID)?.canUseLegacyCredentials == false
@@ -286,7 +335,7 @@ extension WorkbenchStore {
         legacyProfiles: legacyProfiles
       )
       if isActiveConnection {
-        refreshAIKeyAvailability()
+        aiStore.refreshAIKeyAvailability(for: activeProfile)
         setAIActionMessage(CoreL10n.text("服务商或 API 地址已更改，旧 API Key 已移除，请重新保存。"))
         setAIChatMessage(CoreL10n.text("服务商或 API 地址已更改，请重新保存 API Key 后再发送消息。"))
       }

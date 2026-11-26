@@ -43,11 +43,14 @@ package struct KnowledgeContentExtractionService {
   private let htmlExtractor: @Sendable (Data, String) throws -> KnowledgeContentExtraction
   private let pdfOCRService = KnowledgePDFOCRService()
   private let imageOCRService = KnowledgeImageOCRService()
+  private let pdfTextRecognizer: ((PDFPage) throws -> String)?
 
   package init(
-    htmlExtractor: @escaping @Sendable (Data, String) throws -> KnowledgeContentExtraction
+    htmlExtractor: @escaping @Sendable (Data, String) throws -> KnowledgeContentExtraction,
+    pdfTextRecognizer: ((PDFPage) throws -> String)? = nil
   ) {
     self.htmlExtractor = htmlExtractor
+    self.pdfTextRecognizer = pdfTextRecognizer
   }
 
   package func extract(
@@ -55,7 +58,8 @@ package struct KnowledgeContentExtractionService {
     sourceName: String,
     fileExtension: String,
     preferredKind: KnowledgeDocumentKind?,
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeContentExtraction {
     switch fileExtension.lowercased() {
     case "md", "markdown", "mdx":
@@ -65,9 +69,37 @@ package struct KnowledgeContentExtractionService {
     case "html", "htm":
       return try htmlExtractor(data, sourceName)
     case "pdf":
-      return try extractPDF(data: data, sourceName: sourceName, options: options)
+      return try extractPDF(
+        data: data, sourceName: sourceName, options: options, execution: execution
+      )
     case "jpg", "jpeg", "png", "heic", "heif", "webp":
       return try extractImage(data: data, sourceName: sourceName, options: options)
+    case "epub":
+      return try KnowledgeExtendedDocumentExtraction.extractEPUB(
+        data: data,
+        sourceName: sourceName,
+        htmlExtractor: htmlExtractor
+      )
+    case "docx":
+      return try KnowledgeExtendedDocumentExtraction.extractDOCX(
+        data: data,
+        sourceName: sourceName
+      )
+    case "rtf":
+      return try KnowledgeExtendedDocumentExtraction.extractRTF(
+        data: data,
+        sourceName: sourceName
+      )
+    case "bib", "bibtex":
+      return try KnowledgeExtendedDocumentExtraction.extractBibTeX(
+        data: data,
+        sourceName: sourceName
+      )
+    case "ris":
+      return try KnowledgeExtendedDocumentExtraction.extractRIS(
+        data: data,
+        sourceName: sourceName
+      )
     default:
       if preferredKind == .webpage {
         return try htmlExtractor(data, sourceName)
@@ -105,12 +137,14 @@ package struct KnowledgeContentExtractionService {
     )
   }
 
-  private func extractMarkdown(data: Data, sourceName: String) throws -> KnowledgeContentExtraction {
+  private func extractMarkdown(data: Data, sourceName: String) throws -> KnowledgeContentExtraction
+  {
     guard let source = String(data: data, encoding: .utf8) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
     }
     let parsed = markdownFrontMatter(source)
-    let title = parsed.values["title"]?.nilIfEmpty
+    let title =
+      parsed.values["title"]?.nilIfEmpty
       ?? firstMarkdownHeading(parsed.body)
       ?? humanizedFilename(sourceName)
     let authors = listValue(parsed.values["authors"] ?? parsed.values["author"])
@@ -128,7 +162,8 @@ package struct KnowledgeContentExtractionService {
     )
   }
 
-  private func extractPlainText(data: Data, sourceName: String) throws -> KnowledgeContentExtraction {
+  private func extractPlainText(data: Data, sourceName: String) throws -> KnowledgeContentExtraction
+  {
     guard let text = String(data: data, encoding: .utf8) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
     }
@@ -147,7 +182,8 @@ package struct KnowledgeContentExtractionService {
   private func extractPDF(
     data: Data,
     sourceName: String,
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution?
   ) throws -> KnowledgeContentExtraction {
     guard let document = PDFDocument(data: data) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
@@ -157,9 +193,12 @@ package struct KnowledgeContentExtractionService {
     var ocrAttemptCount = 0
     var ocrRecognizedCount = 0
     var ocrFailureCount = 0
+    var ocrFailureDiagnostics: [String] = []
     var ocrLimitSkippedCount = 0
+    var pdfOCRSession = pdfOCRService.makeSession()
     for index in 0..<document.pageCount {
       try Task.checkCancellation()
+      try execution?.checkCancellation()
       guard let page = document.page(at: index) else {
         emptyPageCount += 1
         continue
@@ -181,46 +220,77 @@ package struct KnowledgeContentExtractionService {
       }
 
       ocrAttemptCount += 1
+      let progress = KnowledgeImportProgress.recognizingPDFPage(
+        sourceName: sourceName, pageNumber: index + 1, pageCount: document.pageCount, isRetry: false
+      )
+      execution?.report(progress)
       do {
         // Release Vision/PDF intermediates after every page; batching five pages
         // would retain several large rendered images and recognition results.
         let recognizedText = try autoreleasepool {
-          try pdfOCRService.recognizeText(in: page).trimmedForPublishing
+          if let pdfTextRecognizer { return try pdfTextRecognizer(page).trimmedForPublishing }
+          return try pdfOCRService.recognizeText(
+            in: page, session: &pdfOCRSession, execution: execution,
+            onRetry: {
+              execution?.report(
+                .recognizingPDFPage(
+                  sourceName: sourceName, pageNumber: index + 1,
+                  pageCount: document.pageCount, isRetry: true
+                ))
+            }
+          ).trimmedForPublishing
         }
         try Task.checkCancellation()
+        try execution?.checkCancellation()
         if recognizedText.isEmpty {
           emptyPageCount += 1
         } else {
           ocrRecognizedCount += 1
-          sections.append(KnowledgeExtractedSection(
-            locator: "第 \(index + 1) 页（OCR）",
-            text: recognizedText
-          ))
+          sections.append(
+            KnowledgeExtractedSection(
+              locator: "第 \(index + 1) 页（OCR）",
+              text: recognizedText
+            ))
         }
       } catch is CancellationError {
         throw CancellationError()
       } catch {
+        try execution?.checkCancellation()
         emptyPageCount += 1
         ocrFailureCount += 1
+        if ocrFailureDiagnostics.count < 3 {
+          let diagnostic = KnowledgePDFOCRRecoveryPolicy.diagnosticSummary(for: error)
+          ocrFailureDiagnostics.append(CoreL10n.format("第 %@ 页：%@", "\(index + 1)", diagnostic))
+        }
       }
     }
+    withExtendedLifetime(pdfOCRSession) {}
     var warnings: [String] = []
     if ocrRecognizedCount > 0 {
       warnings.append("已在本机使用 Vision OCR 识别 \(ocrRecognizedCount) 页；原始 PDF 保持不变。")
     }
     if ocrFailureCount > 0 {
       warnings.append("有 \(ocrFailureCount) 页 OCR 处理失败，未加入检索文本。")
+      warnings.append(CoreL10n.format("OCR 错误详情：%@", ocrFailureDiagnostics.joined(separator: "；")))
     }
     if ocrLimitSkippedCount > 0 {
-      warnings.append("OCR 最多处理 \(options.maximumPDFOCRPageCount) 页；另有 \(ocrLimitSkippedCount) 个无文字层页面未识别。")
+      warnings.append(
+        "OCR 最多处理 \(options.maximumPDFOCRPageCount) 页；另有 \(ocrLimitSkippedCount) 个无文字层页面未识别。")
     }
     if emptyPageCount > 0 {
       let reason = options.performsPDFOCR ? "OCR 后仍没有可识别文字" : "未启用 OCR"
       warnings.append("有 \(emptyPageCount) 页\(reason)，这些页面暂时不能检索。")
     }
-    let title = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?.nilIfEmpty
+    if sections.isEmpty, ocrFailureCount > 0 {
+      throw KnowledgePDFOCRExtractionFailure(
+        failedPageCount: ocrFailureCount, diagnostics: ocrFailureDiagnostics
+      )
+    }
+    let title =
+      (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?.nilIfEmpty
       ?? humanizedFilename(sourceName)
-    let author = (document.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String)?.nilIfEmpty
+    let author = (document.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String)?
+      .nilIfEmpty
     return KnowledgeContentExtraction(
       kind: .pdf,
       title: title,
@@ -238,9 +308,11 @@ package struct KnowledgeContentExtractionService {
     guard lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) == "---" else {
       return ([:], source)
     }
-    guard let end = lines.dropFirst().firstIndex(where: {
-      $0.trimmingCharacters(in: .whitespacesAndNewlines) == "---"
-    }) else {
+    guard
+      let end = lines.dropFirst().firstIndex(where: {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines) == "---"
+      })
+    else {
       return ([:], source)
     }
     var values: [String: String] = [:]
@@ -265,10 +337,11 @@ package struct KnowledgeContentExtractionService {
       buffer = []
       guard !text.isEmpty else { return }
       let path = headings.keys.sorted().compactMap { headings[$0] }.joined(separator: " › ")
-      sections.append(KnowledgeExtractedSection(
-        headingPath: path.nilIfEmpty,
-        text: text
-      ))
+      sections.append(
+        KnowledgeExtractedSection(
+          headingPath: path.nilIfEmpty,
+          text: text
+        ))
     }
 
     for line in source.components(separatedBy: .newlines) {
@@ -303,24 +376,14 @@ package struct KnowledgeContentExtractionService {
   private func listValue(_ value: String?) -> [String] {
     guard let value else { return [] }
     let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-    return trimmed
+    return
+      trimmed
       .components(separatedBy: CharacterSet(charactersIn: ",，"))
       .map {
         $0.trimmingCharacters(in: .whitespacesAndNewlines)
           .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
       }
       .filter { !$0.isEmpty }
-  }
-
-  private func firstCapture(in text: String, pattern: String) -> String? {
-    guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-          let match = expression.firstMatch(
-            in: text,
-            range: NSRange(text.startIndex..<text.endIndex, in: text)
-          ),
-          match.numberOfRanges > 1,
-          let range = Range(match.range(at: 1), in: text) else { return nil }
-    return String(text[range]).trimmedForPublishing.nilIfEmpty
   }
 
   private func firstNonEmptyLine(_ text: String) -> String? {
@@ -332,7 +395,8 @@ package struct KnowledgeContentExtractionService {
 
   package static func humanizedFilename(_ name: String) -> String {
     let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
-    let humanized = stem
+    let humanized =
+      stem
       .replacingOccurrences(of: "[-_]", with: " ", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return humanized.nilIfEmpty ?? "未命名资料"
@@ -340,5 +404,17 @@ package struct KnowledgeContentExtractionService {
 
   package func humanizedFilename(_ name: String) -> String {
     Self.humanizedFilename(name)
+  }
+}
+
+struct KnowledgePDFOCRExtractionFailure: LocalizedError {
+  let failedPageCount: Int
+  let diagnostics: [String]
+
+  var errorDescription: String? {
+    CoreL10n.format(
+      "PDF OCR 处理失败，未提取到可检索文本。原始 PDF 未修改，请稍后重试。失败页数：%@；错误详情：%@",
+      "\(failedPageCount)", diagnostics.joined(separator: "；")
+    )
   }
 }

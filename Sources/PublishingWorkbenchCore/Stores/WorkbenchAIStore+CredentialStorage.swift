@@ -16,12 +16,18 @@ extension WorkbenchAIStore {
   public func setAICredentialStorageMode(
     _ mode: AICredentialStorageMode, connectionProfileID id: UUID
   ) {
-    guard store.aiConnectionProfile(for: id) != nil,
+    guard let connection = store.aiConnectionProfile(for: id) else { return }
+    guard !connection.config.isRetiredAccountConnection else {
+      aiActionMessage = AIChatCompletionClientError.retiredAccountConnection.localizedDescription
+      return
+    }
+    guard
       mode != aiCredentialStore.storageMode(forConnectionProfileID: id)
     else { return }
     aiCredentialStore.setStorageMode(mode, forConnectionProfileID: id)
+    aiModelBudgetSnapshots.removeValue(forKey: id)
     cancelNonStreamingAuthorization(connectionID: id, requiresAPIKeyOnly: true)
-    refreshAIKeyAvailability()
+    refreshAIKeyAvailability(forConnectionProfileID: id)
     aiActionMessage = CoreL10n.format(
       "API Key 保存位置已切换为 %@。不同保存位置之间不会自动复制或删除 Key。",
       credentialStorageModeName(mode)

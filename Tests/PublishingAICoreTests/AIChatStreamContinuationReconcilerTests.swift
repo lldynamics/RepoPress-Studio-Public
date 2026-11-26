@@ -1,7 +1,6 @@
 import Foundation
-import XCTest
-
 import PublishingAICore
+import XCTest
 
 final class AIChatStreamContinuationReconcilerTests: XCTestCase {
   func testReconcilerOnlyRemovesProvenSuffixOverlap() {

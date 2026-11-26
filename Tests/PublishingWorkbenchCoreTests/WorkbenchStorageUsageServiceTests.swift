@@ -19,9 +19,12 @@ struct WorkbenchStorageUsageServiceTests {
     )
     let layout = WorkbenchDataRootLayout(rootURL: rootURL)
 
-    try writeFixture(bytes: 1_000, to: layout.knowledgeLibraryURL.appendingPathComponent("captured.bin"))
-    try writeFixture(bytes: 2_000, to: layout.rssReaderURL.appendingPathComponent("RSSMedia/image.bin"))
-    try writeFixture(bytes: 3_000, to: layout.managedAttachmentsURL.appendingPathComponent("draft/file.bin"))
+    try writeFixture(
+      bytes: 1_000, to: layout.knowledgeLibraryURL.appendingPathComponent("captured.bin"))
+    try writeFixture(
+      bytes: 2_000, to: layout.rssReaderURL.appendingPathComponent("RSSMedia/image.bin"))
+    try writeFixture(
+      bytes: 3_000, to: layout.managedAttachmentsURL.appendingPathComponent("draft/file.bin"))
     try writeFixture(
       bytes: 4_000,
       to: layout.rootURL
@@ -50,10 +53,10 @@ struct WorkbenchStorageUsageServiceTests {
     #expect(
       afterLink.totalByteCount
         == afterLink.knowledgeLibraryByteCount
-          + afterLink.rssReaderByteCount
-          + afterLink.managedAttachmentsByteCount
-          + afterLink.automaticBackupsByteCount
-          + afterLink.otherByteCount
+        + afterLink.rssReaderByteCount
+        + afterLink.managedAttachmentsByteCount
+        + afterLink.automaticBackupsByteCount
+        + afterLink.otherByteCount
     )
   }
 

@@ -2,8 +2,6 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct DefaultRuleExpansionState: Equatable {
-  var advancedFrontMatter = false
-  var frontMatterPreview = false
   var pathRules = false
 
   mutating func revealPathRules(
@@ -90,45 +88,75 @@ private struct DefaultRuleBasicsFocusedSection: View {
   let activeProfileBinding: Binding<SiteProfile>
   let siteKindBinding: Binding<SiteKind>
   var subsectionAnchor: SettingsSubsection? = nil
+  @State private var presetReview = SiteRulePresetReviewState()
 
   var body: some View {
     Section {
-      Picker("站点类型", selection: siteKindBinding) {
-        ForEach(SiteKind.allCases) { kind in
-          Text(kind.localizedDisplayName).tag(kind)
-        }
+      LabeledContent("站点类型") {
+        WorkbenchScaledMenuPicker(
+          title: String(localized: "站点类型"),
+          selection: Binding(
+            get: { siteKindBinding.wrappedValue.rawValue },
+            set: { value in
+              if let kind = SiteKind(rawValue: value) { siteKindBinding.wrappedValue = kind }
+            }
+          ),
+          options: SiteKind.allCases.map {
+            .init(value: $0.rawValue, title: $0.localizedDisplayName)
+          },
+          accessibilityIdentifier: "settings-site-kind-picker"
+        )
       }
-      .accessibilityLabel("站点类型")
-      .accessibilityValue(activeProfile.siteKind.localizedDisplayName)
 
-      HStack(spacing: 8) {
+      HStack(spacing: WorkbenchSpacing.control) {
         Text("快捷套用框架规范：")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
 
-        Button("Hexo 规范") {
-          activeProfileBinding.frontMatterStyle.wrappedValue = .yaml
-          activeProfileBinding.dateFormat.wrappedValue = "yyyy-MM-dd HH:mm:ss"
-          activeProfileBinding.slugValidationRule.wrappedValue = .lowercaseKebab
-          activeProfileBinding.includeDraftFlagInFrontMatter.wrappedValue = false
-        }
-
-        Button("Hugo 规范") {
-          activeProfileBinding.frontMatterStyle.wrappedValue = .yaml
-          activeProfileBinding.dateFormat.wrappedValue = "yyyy-MM-dd'T'HH:mm:ssXXX"
-          activeProfileBinding.includeDraftFlagInFrontMatter.wrappedValue = true
-        }
-
-        if activeProfile.siteKind == .astro {
-          Button("Starlight 文档") {
-            var profile = activeProfileBinding.wrappedValue
-            profile.applyPublishingDefaults(SiteProfile.starlightPublishingDefaults)
-            activeProfileBinding.wrappedValue = profile
+        ForEach(
+          SiteRulePreset.allCases.filter { $0 != .starlight || activeProfile.siteKind == .astro }
+        ) { preset in
+          Button {
+            presetReview.begin(preset, profile: activeProfile)
+          } label: {
+            HStack(spacing: WorkbenchSpacing.tight) {
+              Image(systemName: "wand.and.stars")
+                .font(.workbenchMetadata)
+              Text(preset.title)
+                .font(.workbenchMetadata.weight(.medium))
+            }
+            .padding(.horizontal, WorkbenchSpacing.control)
+            .padding(.vertical, WorkbenchSpacing.tight)
+            .background(
+              Color(nsColor: .controlBackgroundColor),
+              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            )
           }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+          .accessibilityIdentifier("site-rule-preset-\(preset.rawValue)")
         }
       }
-      .buttonStyle(.borderless)
       .accessibilityElement(children: .contain)
+
+      if presetReview.recovery != nil {
+        HStack(spacing: WorkbenchSpacing.control) {
+          Text("已应用框架规范；继续编辑前可以撤销。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+          Button("撤销套用") {
+            if let restored = presetReview.undo(current: activeProfile) {
+              activeProfileBinding.wrappedValue = restored
+            }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .accessibilityIdentifier("site-rule-preset-undo")
+        }
+      }
 
       TextField("默认作者", text: activeProfileBinding.defaultAuthor)
         .accessibilityLabel("默认作者")
@@ -149,6 +177,26 @@ private struct DefaultRuleBasicsFocusedSection: View {
     } header: {
       Text("常用默认")
         .settingsSubsectionAnchor(subsectionAnchor)
+    }
+    .onChange(of: activeProfile) { _, profile in
+      presetReview.observe(profile)
+    }
+    .sheet(
+      item: Binding(
+        get: { presetReview.pending },
+        set: { if $0 == nil { presetReview.cancel() } }
+      )
+    ) { confirmation in
+      SiteRulePresetConfirmationView(
+        confirmation: confirmation,
+        canApply: presetReview.canApply(to: activeProfile),
+        cancelAction: { presetReview.cancel() },
+        confirmAction: {
+          if let proposed = presetReview.confirm(current: activeProfile) {
+            activeProfileBinding.wrappedValue = proposed
+          }
+        }
+      )
     }
   }
 
@@ -207,6 +255,16 @@ private struct DefaultRuleFrontMatterFocusedSection: View {
       Toggle("包含封面图字段", isOn: activeProfileBinding.includeCoverInFrontMatter)
         .accessibilityLabel("文章头信息包含封面图字段")
         .accessibilityValue(activeProfile.includeCoverInFrontMatter ? "开启" : "关闭")
+
+      Toggle(
+        "提示正文 H1 与标题重复",
+        isOn: Binding(
+          get: { activeProfile.resolvedWarnsWhenBodyH1DuplicatesTitle },
+          set: { activeProfileBinding.wrappedValue.warnsWhenBodyH1DuplicatesTitle = $0 }
+        )
+      )
+      .help("启用后，正文 H1 与 Front Matter title 相同会在 SEO 检查中显示一条非阻断建议。")
+      .accessibilityIdentifier("site-h1-duplicate-warning")
     } header: {
       Text("文章头信息")
         .settingsSubsectionAnchor(subsectionAnchor)
@@ -214,7 +272,7 @@ private struct DefaultRuleFrontMatterFocusedSection: View {
     .accessibilityIdentifier("default-rule-advanced-front-matter")
 
     Section("Front Matter 预览") {
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
         Text(generatedFrontMatterPreview)
           .font(.workbenchMetadata.monospaced())
           .textSelection(.enabled)
@@ -224,13 +282,11 @@ private struct DefaultRuleFrontMatterFocusedSection: View {
             Color(nsColor: .textBackgroundColor),
             in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
 
-        VStack(alignment: .leading, spacing: 4) {
-          Text("模拟发布路径与 URL")
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+          Text("模拟发布 URL")
             .font(.workbenchMetadata.weight(.medium))
             .foregroundStyle(.workbenchSecondary)
 
-          Text("文件: \(simulatedFilePath)")
-            .font(.workbenchMetadata.monospaced())
           Text("URL: \(simulatedURLPath)")
             .font(.workbenchMetadata.monospaced())
             .foregroundStyle(.primary)
@@ -250,10 +306,6 @@ private struct DefaultRuleFrontMatterFocusedSection: View {
 
   private var generatedFrontMatterPreview: String {
     frontMatterPreview.frontMatter
-  }
-
-  private var simulatedFilePath: String {
-    frontMatterPreview.markdownPath
   }
 
   private var simulatedURLPath: String {

@@ -11,20 +11,24 @@ public struct AIChatRequestTokenBudget: Sendable {
   public let model: String
   public let contextWindow: Int
   public let safetyMargin: Int
+  public let modelLimits: AIModelTokenLimits?
   public let tokenizer: LocalBPETokenizer
 
   public var promptTokenLimit: Int {
-    max(1, contextWindow - safetyMargin)
+    max(1, min(modelLimits?.maxInputTokens ?? Int.max, contextWindow - safetyMargin))
   }
 
   public init(
     model: String,
     contextWindow: Int? = nil,
+    modelLimits: AIModelTokenLimits? = nil,
     safetyMargin: Int = Self.defaultSafetyMargin,
     tokenizer: LocalBPETokenizer? = nil
   ) {
     self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-    self.contextWindow = max(1, contextWindow ?? Self.contextWindow(forModel: model))
+    self.modelLimits = modelLimits
+    self.contextWindow = max(
+      1, contextWindow ?? modelLimits?.contextWindow ?? Self.contextWindow(forModel: model))
     self.safetyMargin = min(max(0, safetyMargin), max(0, self.contextWindow - 1))
     self.tokenizer = tokenizer ?? LocalBPETokenizer(model: model)
   }
@@ -92,11 +96,14 @@ public struct AIChatRequestTokenBudget: Sendable {
     public let outputTokenBudget: Int
     public let contextWindow: Int
     public let safetyMargin: Int
+    public let maximumInputTokens: Int?
     public let didTrim: Bool
     public let tokenizerPrecision: LocalBPETokenizer.Precision
 
     public var fitsContextWindow: Bool {
-      promptTokenCount + outputTokenBudget + safetyMargin <= contextWindow
+      promptTokenCount <= (maximumInputTokens ?? Int.max)
+        && promptTokenCount <= contextWindow - safetyMargin
+        && outputTokenBudget <= contextWindow - safetyMargin - promptTokenCount
     }
   }
 
@@ -110,10 +117,16 @@ public struct AIChatRequestTokenBudget: Sendable {
     requestedOutputTokens: Int? = nil,
     additionalPromptTokens: Int = 0
   ) -> Result {
-    let outputBudget = resolvedOutputBudget(requestedOutputTokens)
+    let requiredPrompt = addingTokens(
+      requiredPromptTokens(for: messages), max(0, additionalPromptTokens))
+    let outputBudget = min(
+      resolvedOutputBudget(requestedOutputTokens),
+      max(1, contextWindow - safetyMargin - min(requiredPrompt, contextWindow - safetyMargin))
+    )
     let promptLimit = max(
       1,
-      contextWindow - safetyMargin - outputBudget - max(0, additionalPromptTokens)
+      min(promptTokenLimit, contextWindow - safetyMargin - outputBudget)
+        - min(Int.max - 1, max(0, additionalPromptTokens))
     )
     guard !messages.isEmpty else {
       return Result(
@@ -125,6 +138,7 @@ public struct AIChatRequestTokenBudget: Sendable {
         ),
         contextWindow: contextWindow,
         safetyMargin: safetyMargin,
+        maximumInputTokens: modelLimits?.maxInputTokens,
         didTrim: false,
         tokenizerPrecision: tokenizer.precision
       )
@@ -141,7 +155,10 @@ public struct AIChatRequestTokenBudget: Sendable {
     if let firstSystemIndex {
       let first = messages[firstSystemIndex]
       let fullCost = messageTokenCount(first)
-      let reserveForLatest = latestUserIndex == nil ? 0 : minimumMessageTokens
+      let reserveForLatest =
+        latestUserIndex.map {
+          messageTokenCount(clippedMessage(messages[$0], maximumTokens: minimumMessageTokens))
+        } ?? 0
       let allowance = max(minimumMessageTokens, promptLimit - reserveForLatest)
       let fitted =
         fullCost <= allowance
@@ -225,21 +242,22 @@ public struct AIChatRequestTokenBudget: Sendable {
 
     let boundedMessages = selected.keys.sorted().compactMap { selected[$0] }
     let promptTokenCount =
-      boundedMessages.reduce(0) { $0 + messageTokenCount($1) }
-      + max(0, additionalPromptTokens)
+      addingTokens(
+        boundedMessages.reduce(0) { $0 + messageTokenCount($1) },
+        max(0, additionalPromptTokens))
     let didModifyMessage = selected.contains { index, message in
       message != messages[index]
     }
     let didTrim =
       boundedMessages.count != messages.count
       || didModifyMessage
-      || promptTokenCount + outputBudget + safetyMargin > contextWindow
+      || promptTokenCount > contextWindow - safetyMargin - outputBudget
 
     // A conservative token limit is the final invariant. The clipping logic
     // above works in whole messages first; this last pass handles a mandatory
     // system/user pair whose overhead alone exceeds a tiny test window.
     let finalMessages: [AIChatMessage]
-    if promptTokenCount <= promptLimit + max(0, additionalPromptTokens) {
+    if promptTokenCount <= addingTokens(promptLimit, max(0, additionalPromptTokens)) {
       finalMessages = boundedMessages
     } else {
       finalMessages = finalClip(
@@ -248,8 +266,9 @@ public struct AIChatRequestTokenBudget: Sendable {
       )
     }
     let finalPromptTokenCount =
-      finalMessages.reduce(0) { $0 + messageTokenCount($1) }
-      + max(0, additionalPromptTokens)
+      addingTokens(
+        finalMessages.reduce(0) { $0 + messageTokenCount($1) },
+        max(0, additionalPromptTokens))
     let finalOutputBudget = max(
       1,
       min(
@@ -264,9 +283,21 @@ public struct AIChatRequestTokenBudget: Sendable {
       outputTokenBudget: finalOutputBudget,
       contextWindow: contextWindow,
       safetyMargin: safetyMargin,
+      maximumInputTokens: modelLimits?.maxInputTokens,
       didTrim: didTrim || finalMessages.count != messages.count,
       tokenizerPrecision: tokenizer.precision
     )
+  }
+
+  func requiredPromptTokens(for messages: [AIChatMessage]) -> Int {
+    let requiredIndexes = Set(
+      [
+        messages.firstIndex { $0.role.lowercased() == "system" },
+        messages.lastIndex { $0.role.lowercased() == "user" },
+      ].compactMap { $0 })
+    return requiredIndexes.reduce(0) {
+      $0 + messageTokenCount(clippedMessage(messages[$1], maximumTokens: minimumMessageTokens))
+    }
   }
 
   public func tokenCount(of messages: [AIChatMessage]) -> Int {
@@ -332,9 +363,28 @@ public struct AIChatRequestTokenBudget: Sendable {
   private let messageOverhead = 4
   private let minimumMessageTokens = 5
 
+  private func addingTokens(_ lhs: Int, _ rhs: Int) -> Int {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? Int.max : sum
+  }
+
+  private func toolTokenCount(_ calls: [AIToolCall]) -> Int {
+    calls.reduce(0) {
+      $0
+        + max(
+          128,
+          tokenizer.tokenCount($1.id) + tokenizer.tokenCount($1.function.name)
+            + tokenizer.tokenCount($1.function.arguments) + 16)
+    }
+  }
+
   private func resolvedOutputBudget(_ requested: Int?) -> Int {
     let fallback = min(2_048, max(256, contextWindow / 8))
-    return max(1, min(requested ?? fallback, max(1, contextWindow - safetyMargin - 1)))
+    return max(
+      1,
+      min(
+        requested ?? fallback, modelLimits?.maxOutputTokens ?? Int.max,
+        max(1, contextWindow - safetyMargin - 1)))
   }
 
   private func messageTokenCount(_ message: AIChatMessage) -> Int {
@@ -358,7 +408,7 @@ public struct AIChatRequestTokenBudget: Sendable {
       }
     }
     if let toolCalls = message.toolCalls {
-      count += toolCalls.count * 128
+      count += toolTokenCount(toolCalls)
     }
     if let toolCallID = message.toolCallID {
       count += tokenizer.tokenCount(toolCallID)
@@ -383,9 +433,11 @@ public struct AIChatRequestTokenBudget: Sendable {
         }
       }
     }
-    if let calls = message.toolCalls, !calls.isEmpty {
+    let calls = result.flatMap { messages[$0].toolCalls ?? [] }
+    if !calls.isEmpty {
       let callIDs = Set(calls.map(\.id))
-      for candidate in messages.indices where candidate > index {
+      let firstCallIndex = result.min() ?? index
+      for candidate in messages.indices where candidate > firstCallIndex {
         guard messages[candidate].role.lowercased() == "tool",
           let toolCallID = messages[candidate].toolCallID,
           callIDs.contains(toolCallID)
@@ -405,7 +457,7 @@ public struct AIChatRequestTokenBudget: Sendable {
       partial + (part.type == .imageURL ? 1_536 : 0)
     }
     let toolAllowance =
-      (message.toolCalls?.count ?? 0) * 128
+      toolTokenCount(message.toolCalls ?? [])
       + (message.toolCallID.map { tokenizer.tokenCount($0) } ?? 0)
     let contentLimit = max(
       1,
@@ -448,7 +500,13 @@ public struct AIChatRequestTokenBudget: Sendable {
     while index < messages.count {
       let message = messages[index]
       let remaining = maximumTokens - used
-      guard remaining >= minimumMessageTokens else { break }
+      let isMandatory =
+        index == messages.firstIndex(where: { $0.role.lowercased() == "system" })
+        || index == messages.lastIndex(where: { $0.role.lowercased() == "user" })
+      if remaining < minimumMessageTokens && !isMandatory {
+        index += 1
+        continue
+      }
       let group = protocolGroup(containing: index, in: messages)
       if group.count > 1 {
         let groupCost = group.reduce(0) { $0 + messageTokenCount(messages[$1]) }
@@ -459,16 +517,12 @@ public struct AIChatRequestTokenBudget: Sendable {
         index = (group.last ?? index) + 1
         continue
       }
-      let isMandatory =
-        index == 0
-        || message.role.lowercased() == "user"
-          && index == messages.lastIndex(where: { $0.role.lowercased() == "user" })
       let candidate =
         isMandatory || messageTokenCount(message) > remaining
         ? clippedMessage(message, maximumTokens: remaining)
         : message
       let cost = messageTokenCount(candidate)
-      guard cost <= remaining, cost > messageOverhead else {
+      guard isMandatory || (cost <= remaining && cost > messageOverhead) else {
         index += 1
         continue
       }

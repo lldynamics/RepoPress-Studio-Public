@@ -1,6 +1,8 @@
+import AppKit
 import Foundation
 import PublishingMarkdownCore
 import PublishingWorkbenchCore
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -125,6 +127,32 @@ final class MarkdownFindReplaceScopeTests: XCTestCase {
     XCTAssertNil(pending.rebasedSelection(bodyRevision: 7, body: "前缀😀甲后缀"))
     XCTAssertNil(pending.rebasedSelection(bodyRevision: 6, body: "前缀乙甲后缀"))
   }
+
+  func testPreviewReplaceAllPreservesCallerSelectionAndMinimalChangedSpan() throws {
+    let id = UUID()
+    let body = "固定头部\n旧词 中间光标处 旧词\n固定尾部"
+    let ns = body as NSString
+    let caretLocation = ns.range(of: "中间光标处").location + 2
+    let preview = try MarkdownFindReplaceScopePlanner.previewReplaceAll(
+      in: body,
+      draftID: id,
+      bodyRevision: 9,
+      scope: .body,
+      scopeRange: NSRange(location: 0, length: ns.length),
+      query: "旧词",
+      replacement: "替换新词",
+      options: MarkdownFindOptions(),
+      selectedRange: NSRange(location: caretLocation, length: 0),
+      service: service
+    )
+    XCTAssertEqual(preview.replacementCount, 2)
+    XCTAssertGreaterThan(preview.edit.replacedRange.location, 0)
+    XCTAssertLessThan(NSMaxRange(preview.edit.replacedRange), ns.length)
+    let applied = ns.replacingCharacters(
+      in: preview.edit.replacedRange, with: preview.edit.replacement)
+    let expectedCaret = (applied as NSString).range(of: "中间光标处").location + 2
+    XCTAssertEqual(preview.edit.selectedRange, NSRange(location: expectedCaret, length: 0))
+  }
 }
 
 final class MarkdownOutlinePresentationPolicyTests: XCTestCase {
@@ -132,7 +160,7 @@ final class MarkdownOutlinePresentationPolicyTests: XCTestCase {
     let items = [
       item(title: "一", level: 1, location: 0),
       item(title: "一点一", level: 2, location: 10),
-      item(title: "二", level: 1, location: 20)
+      item(title: "二", level: 1, location: 20),
     ]
 
     XCTAssertEqual(
@@ -143,26 +171,27 @@ final class MarkdownOutlinePresentationPolicyTests: XCTestCase {
       items[1].id
     )
     XCTAssertEqual(
-      MarkdownOutlinePresentationPolicy.visibleItems(items, collapsedItemIDs: [items[0].id]).map(\.id),
+      MarkdownOutlinePresentationPolicy.visibleItems(items, collapsedItemIDs: [items[0].id]).map(
+        \.id),
       [items[0].id, items[2].id]
     )
   }
 
-  func testPinnedOutlineUsesDockOnlyWhenEditorHasEnoughWidth() {
+  func testPresentedOutlineUsesDockOnlyWhenEditorHasEnoughWidth() {
     XCTAssertTrue(
       MarkdownOutlinePresentationPolicy.usesDockedLayout(
-        isPinned: true,
+        isPresented: true,
         availableWidth: MarkdownOutlinePresentationPolicy.dockMinimumWidth
       )
     )
     XCTAssertFalse(
       MarkdownOutlinePresentationPolicy.usesDockedLayout(
-        isPinned: true,
+        isPresented: true,
         availableWidth: MarkdownOutlinePresentationPolicy.dockMinimumWidth - 1
       )
     )
     XCTAssertFalse(
-      MarkdownOutlinePresentationPolicy.usesDockedLayout(isPinned: false, availableWidth: 2_000)
+      MarkdownOutlinePresentationPolicy.usesDockedLayout(isPresented: false, availableWidth: 2_000)
     )
   }
 
@@ -176,5 +205,136 @@ final class MarkdownOutlinePresentationPolicyTests: XCTestCase {
       sectionLength: 8,
       publicRiskSummary: PublicRiskSummary(issues: [])
     )
+  }
+}
+
+final class MarkdownOutlineStateTests: XCTestCase {
+  private let service = MarkdownOutlineService()
+
+  func testTailInputKeepsCollapsedStateAndUnicodeOffsets() {
+    let old = service.outline(in: "# 项目🙂\n## 进度\n正文")
+    let updated = service.outline(in: "# 项目🙂\n## 进度\n正文\n普通输入")
+    let collapsed = Set([old[0].id, old[1].id])
+
+    XCTAssertEqual(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: collapsed
+      ),
+      Set(updated.map(\.id))
+    )
+  }
+
+  func testInsertionAboveHeadingRemapsLocationBasedID() {
+    let old = service.outline(in: "# 第一章\n正文\n# 第二章\n内容")
+    let updated = service.outline(in: "前置🙂\n# 第一章\n正文\n# 第二章\n内容")
+
+    let remapped = MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+      oldItems: old, newItems: updated, collapsedItemIDs: [old[1].id]
+    )
+
+    XCTAssertEqual(remapped, [updated[1].id])
+    XCTAssertNotEqual(old[1].id, updated[1].id)
+  }
+
+  func testDeletedHeadingReleasesCollapsedState() {
+    let old = service.outline(in: "# 保留\n内容\n## 删除")
+    let updated = service.outline(in: "# 保留\n内容")
+
+    XCTAssertTrue(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: [old[1].id]
+      ).isEmpty
+    )
+  }
+
+  func testDuplicateTitlesAreNotInheritedWhenMatchIsAmbiguous() {
+    let old = service.outline(in: "# 相同\n## 子\n# 相同\n## 子")
+    let updated = service.outline(in: "# 相同\n## 子\n# 相同\n## 子")
+
+    XCTAssertTrue(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: [old[1].id, old[3].id]
+      ).isEmpty
+    )
+  }
+
+  func testSameTitleUnderDifferentParentDoesNotCrossInherit() {
+    let old = service.outline(in: "# 甲\n## 目标\n# 乙\n## 其他")
+    let updated = service.outline(in: "# 甲\n## 新增\n# 乙\n## 目标\n## 其他")
+
+    let remapped = MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+      oldItems: old, newItems: updated, collapsedItemIDs: [old[1].id]
+    )
+
+    XCTAssertTrue(remapped.isEmpty)
+  }
+
+  func testOldDuplicateTitleDoesNotCollapseWhenNewOutlineBecomesUnique() {
+    let old = service.outline(in: "# 父\n## 目标\n## 目标")
+    let updated = service.outline(in: "# 父\n## 目标")
+
+    XCTAssertTrue(
+      MarkdownOutlinePresentationPolicy.remappedCollapsedItemIDs(
+        oldItems: old, newItems: updated, collapsedItemIDs: [old[1].id, old[2].id]
+      ).isEmpty
+    )
+  }
+
+  func testPendingRefreshRetainsSameDraftDisplayButRejectsActions() {
+    let draftID = UUID()
+    var state = MarkdownComposerAnalysisState()
+    state.markdownAnalysisDraftID = draftID
+    state.markdownAnalysis = MarkdownEditorAnalysisSnapshot(
+      diagnostics: [], outlineItems: service.outline(in: "# 标题")
+    )
+    state.markdownAnalysisGeneration = 2
+    state.appliedMarkdownAnalysisGeneration = 1
+
+    XCTAssertFalse(state.isOutlineSnapshotCurrent(for: draftID))
+    XCTAssertFalse(state.isOutlineSnapshotCurrent(for: UUID()))
+    XCTAssertEqual(state.displayedOutlineItems(for: draftID).count, 1)
+    XCTAssertTrue(state.displayedOutlineItems(for: UUID()).isEmpty)
+  }
+}
+
+@MainActor
+final class MarkdownOutlineLongContentLayoutTests: XCTestCase {
+  func testLongOutlineScrollsAtMinimumWidthWithoutShowingAWindow() throws {
+    let markdown = (0..<200).map { "## Synthetic long chapter \($0) with a detailed title\nBody" }
+      .joined(separator: "\n")
+    let items = MarkdownOutlineService().outline(in: markdown, scansPublicRisk: false)
+    let outline = MarkdownOutlinePopover(
+      items: items, activeItemID: items.last?.id, collapsedItemIDs: .constant([]),
+      isPinned: true, width: 220, fillsAvailableHeight: true,
+      dockSide: .right, onSetDockSide: { _ in }, onSelect: { _ in },
+      onAction: { _, _ in }, onTogglePinned: {}, onClose: {})
+    _ = NSApplication.shared
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 220, height: 600),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: outline.frame(width: 220, height: 600))
+    window.contentView = host
+    defer {
+      window.contentView = nil
+      window.close()
+    }
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+    host.layoutSubtreeIfNeeded()
+    let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+    let document = try XCTUnwrap(scroll.documentView)
+    XCTAssertGreaterThan(document.frame.height, scroll.contentView.bounds.height * 3)
+    scroll.contentView.scroll(
+      to: NSPoint(x: 0, y: document.frame.height - scroll.contentView.bounds.height))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, 0)
+    XCTAssertLessThanOrEqual(scroll.convert(scroll.bounds, to: host).maxX, 220)
+    XCTAssertFalse(window.isVisible)
+    XCTAssertFalse(window.isKeyWindow)
+  }
+
+  private func descendants(_ view: NSView) -> [NSView] {
+    view.subviews.flatMap { [$0] + descendants($0) }
   }
 }

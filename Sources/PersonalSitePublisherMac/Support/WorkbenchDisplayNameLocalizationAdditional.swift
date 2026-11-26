@@ -15,12 +15,6 @@ extension ArticleProvenance: WorkbenchDisplayNameLocalizable {
   var fallbackDisplayName: String { displayName }
 }
 
-extension CodexAppServerModel {
-  /// App Server owns this dynamic, account-specific model name. It is already
-  /// presentation content rather than one of RepoPress Studio's catalog keys.
-  var localizedDisplayName: String { displayName }
-}
-
 extension AIPublishingActionKind {
   var workbenchDisplayNameSemanticKey: String {
     switch self {
@@ -42,7 +36,8 @@ extension AIPublishingActionKind {
     case .draftStepByStepGuide: "display.ai-publishing-action-kind.draft-step-by-step-guide"
     case .draftTutorialVersion: "display.ai-publishing-action-kind.draft-tutorial-version"
     case .draftChecklistSection: "display.ai-publishing-action-kind.draft-checklist-section"
-    case .draftTroubleshootingSection: "display.ai-publishing-action-kind.draft-troubleshooting-section"
+    case .draftTroubleshootingSection:
+      "display.ai-publishing-action-kind.draft-troubleshooting-section"
     case .draftCodeExample: "display.ai-publishing-action-kind.draft-code-example"
     case .draftMermaidDiagram: "display.ai-publishing-action-kind.draft-mermaid-diagram"
     case .draftGlossary: "display.ai-publishing-action-kind.draft-glossary"
@@ -52,7 +47,8 @@ extension AIPublishingActionKind {
     case .draftCounterpointSection: "display.ai-publishing-action-kind.draft-counterpoint-section"
     case .draftCaseStudySection: "display.ai-publishing-action-kind.draft-case-study-section"
     case .extractArticleKeyPoints: "display.ai-publishing-action-kind.extract-article-key-points"
-    case .extractArticleActionItems: "display.ai-publishing-action-kind.extract-article-action-items"
+    case .extractArticleActionItems:
+      "display.ai-publishing-action-kind.extract-article-action-items"
     case .rewriteSelection: "display.ai-publishing-action-kind.rewrite-selection"
     case .polishSelection: "display.ai-publishing-action-kind.polish-selection"
     case .expandSelection: "display.ai-publishing-action-kind.expand-selection"
@@ -64,11 +60,14 @@ extension AIPublishingActionKind {
     case .explainSelection: "display.ai-publishing-action-kind.explain-selection"
     case .simplifySelection: "display.ai-publishing-action-kind.simplify-selection"
     case .summarizeSelection: "display.ai-publishing-action-kind.summarize-selection"
-    case .translateSelectionToChinese: "display.ai-publishing-action-kind.translate-selection-to-chinese"
-    case .translateSelectionToEnglish: "display.ai-publishing-action-kind.translate-selection-to-english"
+    case .translateSelectionToChinese:
+      "display.ai-publishing-action-kind.translate-selection-to-chinese"
+    case .translateSelectionToEnglish:
+      "display.ai-publishing-action-kind.translate-selection-to-english"
     case .draftBilingualRewrite: "display.ai-publishing-action-kind.draft-bilingual-rewrite"
     case .fixSelectionGrammar: "display.ai-publishing-action-kind.fix-selection-grammar"
-    case .rewriteSelectionReaderFriendly: "display.ai-publishing-action-kind.rewrite-selection-reader-friendly"
+    case .rewriteSelectionReaderFriendly:
+      "display.ai-publishing-action-kind.rewrite-selection-reader-friendly"
     case .rewriteSelectionFormal: "display.ai-publishing-action-kind.rewrite-selection-formal"
     case .rewriteSelectionCasual: "display.ai-publishing-action-kind.rewrite-selection-casual"
     case .rewriteSelectionTechnical: "display.ai-publishing-action-kind.rewrite-selection-technical"
@@ -97,7 +96,8 @@ extension AIPublishingActionKind {
     case .draftPublishNote: "display.ai-publishing-action-kind.draft-publish-note"
     case .draftNewsletterSummary: "display.ai-publishing-action-kind.draft-newsletter-summary"
     case .draftCoverImagePrompt: "display.ai-publishing-action-kind.draft-cover-image-prompt"
-    case .draftCrossPlatformAnnouncement: "display.ai-publishing-action-kind.draft-cross-platform-announcement"
+    case .draftCrossPlatformAnnouncement:
+      "display.ai-publishing-action-kind.draft-cross-platform-announcement"
     case .draftShortVideoScript: "display.ai-publishing-action-kind.draft-short-video-script"
     case .suggestSeriesPlan: "display.ai-publishing-action-kind.suggest-series-plan"
     case .draftContentRefreshPlan: "display.ai-publishing-action-kind.draft-content-refresh-plan"
@@ -318,6 +318,8 @@ extension DraftListFilter {
   var workbenchDisplayNameSemanticKey: String {
     switch self {
     case .all: "display.draft-list-filter.all"
+    case .pendingChanges: "display.draft-list-filter.pending-changes"
+    case .attention: "display.draft-list-filter.attention"
     case .draft: "display.draft-list-filter.draft"
     case .checkFailed: "display.draft-list-filter.check-failed"
     case .ready: "display.draft-list-filter.ready"

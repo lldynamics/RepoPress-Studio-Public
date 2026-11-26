@@ -22,7 +22,8 @@ public struct RepositoryMergeConflictIndexParser: Sendable {
       let header = record[..<tabIndex]
       let path = String(record[record.index(after: tabIndex)...])
       guard let normalizedPath = RepositoryMergeConflictPolicy.normalizedRepositoryPath(path),
-            let entry = parseHeader(String(header), repositoryPath: normalizedPath) else {
+        let entry = parseHeader(String(header), repositoryPath: normalizedPath)
+      else {
         continue
       }
       entries.append(entry)
@@ -36,12 +37,13 @@ public struct RepositoryMergeConflictIndexParser: Sendable {
   ) -> RepositoryMergeConflictIndexEntry? {
     let parts = header.split(separator: " ", omittingEmptySubsequences: true)
     guard parts.count == 3,
-          parts[0].count == 6,
-          parts[0].allSatisfy({ $0.isNumber }),
-          (parts[1].count == 40 || parts[1].count == 64),
-          parts[1].allSatisfy({ $0.isHexDigit }),
-          let rawStage = Int(parts[2]),
-          let stage = RepositoryMergeConflictStage(rawValue: rawStage) else {
+      parts[0].count == 6,
+      parts[0].allSatisfy({ $0.isNumber }),
+      parts[1].count == 40 || parts[1].count == 64,
+      parts[1].allSatisfy({ $0.isHexDigit }),
+      let rawStage = Int(parts[2]),
+      let stage = RepositoryMergeConflictStage(rawValue: rawStage)
+    else {
       return nil
     }
     return RepositoryMergeConflictIndexEntry(
@@ -53,8 +55,8 @@ public struct RepositoryMergeConflictIndexParser: Sendable {
   }
 }
 
-public extension RepositoryMergeConflictPolicy {
-  static func stageSpecifier(
+extension RepositoryMergeConflictPolicy {
+  public static func stageSpecifier(
     _ stage: RepositoryMergeConflictStage,
     repositoryPath: String
   ) -> String? {

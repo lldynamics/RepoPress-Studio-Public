@@ -6,6 +6,27 @@ import XCTest
 
 @MainActor
 final class ArticlePublishTrackingStoreTests: XCTestCase {
+  func testCloudflareRepositoryCheckRequiresScopedCredentialsAndConfiguration() throws {
+    let tokens = KeychainTokenStore(
+      service: "tracking-test", accountPrefix: "repository-provider", inMemory: true)
+    let deployment = DeploymentStore(
+      deploymentTokenStore: .inMemoryDeployment(), repositoryTokenStore: tokens)
+    var profile = SiteProfile.defaultProfile
+    profile.repositoryProvider = .github
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.deploymentProvider = .cloudflarePages
+    profile.deploymentAccountID = "account"
+    profile.deploymentProjectID = "site"
+    XCTAssertFalse(deployment.repositoryCloudflareCheckAvailable(profile: profile))
+    try tokens.saveRepositoryToken("fixture-token", for: profile)
+    XCTAssertTrue(deployment.repositoryCloudflareCheckAvailable(profile: profile))
+    profile.deploymentProjectID = nil
+    XCTAssertFalse(deployment.repositoryCloudflareCheckAvailable(profile: profile))
+    profile.deploymentProjectID = "site"
+    profile.repositoryBaseURL = "https://github.example"
+    XCTAssertFalse(deployment.repositoryCloudflareCheckAvailable(profile: profile))
+  }
+
   func testAutomaticFollowupWorksWithSitePollingDisabledAndPersistsCompletion() async throws {
     let (store, transport, url) = try fixture()
     defer { stop(store) }
@@ -340,9 +361,8 @@ final class ArticlePublishTrackingStoreTests: XCTestCase {
     WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: url),
       deploymentStatusService: DeploymentStatusService(transport: transport),
-      deploymentTokenStore: KeychainTokenStore(
-        service: "ArticleTrackingTests.\(UUID())", accountPrefix: "deployment-provider",
-        inMemory: true))
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
   }
 
   private func trackedRecord(_ store: WorkbenchStore) -> ReleaseRecord {
@@ -395,5 +415,158 @@ private actor ArticleTrackingTransport: RemoteRepositoryHTTPTransport {
         url: url, statusCode: !isStatus && mode == .articleMissing ? 404 : 200,
         httpVersion: nil, headerFields: nil))
     return (Data(body.utf8), response)
+  }
+}
+
+@MainActor
+final class ExternalPublicationRecordingTests: XCTestCase {
+  func testTwoDifferentArticleTargetsAtTheSameCommitAreBothRecorded() throws {
+    let (store, profile) = try fixture()
+    defer { stop(store) }
+    let commit = "commit-shared"
+    let first = target(path: "content/first.md", digest: "digest-first")
+    let second = target(path: "content/second.md", digest: "digest-second")
+    let result = result(commit: commit, paths: [first.markdownPath, second.markdownPath])
+
+    store.recordConfirmedWorktreePush(result, profile: profile, article: first)
+    store.recordConfirmedWorktreePush(result, profile: profile, article: second)
+
+    XCTAssertEqual(store.releaseRecords.count, 2)
+    XCTAssertEqual(
+      Set(store.releaseRecords.compactMap(\.draftID)), [first.draftID, second.draftID])
+    XCTAssertTrue(store.releaseRecords.allSatisfy { $0.commitSHA == commit })
+  }
+
+  func testRepeatedSameArticleTargetAtTheSameCommitIsDeduplicated() throws {
+    let (store, profile) = try fixture()
+    defer { stop(store) }
+    let article = target(path: "content/repeated.md", digest: "digest-repeated")
+    let result = result(commit: "commit-repeat", paths: [article.markdownPath])
+
+    store.recordConfirmedWorktreePush(result, profile: profile, article: article)
+    let firstID = try XCTUnwrap(store.releaseRecords.first?.id)
+    store.recordConfirmedWorktreePush(result, profile: profile, article: article)
+
+    XCTAssertEqual(store.releaseRecords.count, 1)
+    XCTAssertEqual(store.releaseRecords.first?.id, firstID)
+  }
+
+  func testRepeatedArticleReconciliationPersistsRepairedBinding() async throws {
+    let (store, profile) = try fixture()
+    defer { stop(store) }
+    let article = target(path: "content/repaired.md", digest: "digest-repaired")
+    let draft = ArticleDraft(
+      id: article.draftID, siteProfileID: profile.id, title: "Repair", draft: false,
+      bodyMarkdown: "Body", status: .ready, repositoryPath: article.markdownPath)
+    store.publishingStore.drafts.append(draft)
+    let result = result(commit: "commit-repair", paths: [article.markdownPath])
+    store.recordConfirmedWorktreePush(result, profile: profile, article: article)
+    let index = try XCTUnwrap(store.publishingStore.drafts.firstIndex { $0.id == article.draftID })
+    store.publishingStore.drafts[index] = draft
+    store.save()
+    store.recordConfirmedWorktreePush(result, profile: profile, article: article)
+    await store.waitForPendingSave()
+    let snapshot = try XCTUnwrap(store.persistenceStore.persistence.load())
+    XCTAssertNotNil(snapshot.drafts.first { $0.id == article.draftID }?.repositoryBinding)
+    XCTAssertEqual(store.releaseRecords.count, 1)
+  }
+
+  func testMatchingLocalWriteRetiresItsPublishActionButLaterDifferentDigestRemains() throws {
+    let (store, profile) = try fixture()
+    defer { stop(store) }
+    let article = target(path: "content/article.md", digest: "frozen-digest")
+    let result = result(commit: "commit-retirement", paths: [article.markdownPath])
+    store.recordConfirmedWorktreePush(
+      result, profile: profile, article: article, trackingRequested: true)
+    let remote = try XCTUnwrap(store.releaseRecords.first)
+    let frozenDigest = try XCTUnwrap(remote.sourceDocumentDigest)
+    let matching = localWrite(
+      from: remote, digest: frozenDigest, createdAt: Date(timeIntervalSince1970: 1))
+    let later = localWrite(
+      from: remote, digest: "later-digest", createdAt: Date().addingTimeInterval(10))
+
+    let ledger = ReleaseLedgerService().ledger(
+      releaseRecords: [matching, later, remote], deploymentStatusSnapshots: [:])
+
+    XCTAssertTrue(ledger.entries.contains { $0.id == matching.id && $0.status == .localOnly })
+    XCTAssertTrue(
+      ledger.actionItems.contains { $0.recordID == later.id && $0.kind == .publishLocalChanges })
+    XCTAssertFalse(ledger.actionItems.contains { $0.recordID == matching.id })
+    XCTAssertEqual(ledger.summary.localPendingCount, 1)
+  }
+
+  func testDraftRemainsUnpublishedWithoutVerifiedArticleSnapshot() throws {
+    let (store, profile) = try fixture()
+    defer { stop(store) }
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Unverified draft", draft: true,
+      bodyMarkdown: "Body", status: .ready, repositoryPath: "content/unverified.md")
+    store.publishingStore.drafts.append(draft)
+    let result = result(commit: "commit-without-target", paths: ["content/unverified.md"])
+
+    store.recordConfirmedWorktreePush(result, profile: profile, article: nil)
+
+    let recorded = try XCTUnwrap(store.releaseRecords.first)
+    let recordedDraft = try XCTUnwrap(
+      store.publishingStore.drafts.first(where: { $0.id == draft.id }))
+    XCTAssertNil(recorded.draftID)
+    XCTAssertNil(recorded.markdownPath)
+    XCTAssertEqual(recordedDraft.status, .ready)
+    XCTAssertTrue(recordedDraft.draft)
+  }
+
+  private func fixture() throws -> (WorkbenchStore, SiteProfile) {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("external-publication-recording-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
+    )
+    store.updateActiveProfile {
+      $0.name = "External recording test"
+      $0.branch = "main"
+      $0.repoOwner = "owner"
+      $0.repoName = "site"
+      $0.deploymentProvider = nil
+      $0.deploymentSiteURL = nil
+      $0.deploymentStatusEndpointURL = nil
+    }
+    return (store, store.activeProfile)
+  }
+
+  private func target(path: String, digest: String) -> RepositoryWorktreeArticleVerificationTarget {
+    RepositoryWorktreeArticleVerificationTarget(
+      draftID: UUID(), title: path, summary: "Summary", markdownPath: path,
+      sourceDocumentDigest: digest, repositoryBlobOID: "blob-\(digest)")
+  }
+
+  private func result(commit: String, paths: [String]) -> RepositoryWorktreePublishResult {
+    RepositoryWorktreePublishResult(
+      commitSHA: commit, branch: "main", pushed: true, remoteCommitSHA: commit,
+      committedPaths: paths)
+  }
+
+  private func localWrite(from remote: ReleaseRecord, digest: String, createdAt: Date)
+    -> ReleaseRecord
+  {
+    ReleaseRecord(
+      kind: .localWrite, title: "Local edit", summary: "",
+      siteProfileID: remote.siteProfileID, draftID: remote.draftID,
+      sourceDocumentDigest: digest,
+      markdownPath: remote.markdownPath, changedPaths: remote.changedPaths,
+      repositoryProvider: remote.repositoryProvider,
+      repositoryBaseURL: remote.repositoryBaseURL, repoOwner: remote.repoOwner,
+      repoName: remote.repoName, branchName: remote.branchName, createdAt: createdAt)
+  }
+
+  private func stop(_ store: WorkbenchStore) {
+    store.operationalPollingClientIDs.removeAll()
+    store.operationalPollingTask?.cancel()
+    store.operationalPollingTask = nil
+    store.operationalPollingTickTask?.cancel()
+    store.operationalPollingTickTask = nil
   }
 }

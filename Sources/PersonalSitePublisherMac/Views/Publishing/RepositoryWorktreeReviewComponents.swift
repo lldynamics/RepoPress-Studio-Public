@@ -119,7 +119,9 @@ struct RepositoryPublishConfirmationFeedback: View {
             systemImage: Self.needsReview(feedback) ? "exclamationmark.triangle" : "info.circle"
           )
           .font(.workbenchBody)
-          .foregroundStyle(Self.needsReview(feedback) ? WorkbenchTheme.warning : .secondary)
+          .foregroundStyle(
+            Self.needsReview(feedback) ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText
+          )
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
           .accessibilityIdentifier("publish-confirmation-feedback")

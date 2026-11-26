@@ -21,7 +21,25 @@ from script.run_swift_test_process import (
     ensure_swift_test_cache_workspace,
     parse_inventory,
     run_all,
+    swift_test_configuration,
 )
+
+
+class SwiftTestConfigurationTests(unittest.TestCase):
+    def test_default_and_explicit_configurations(self) -> None:
+        self.assertEqual(swift_test_configuration({}), "debug")
+        for configuration in ("debug", "release"):
+            with self.subTest(configuration=configuration):
+                self.assertEqual(
+                    swift_test_configuration({"SWIFT_TEST_CONFIGURATION": configuration}),
+                    configuration,
+                )
+
+    def test_invalid_configuration_fails_closed(self) -> None:
+        for configuration in ("", "Release", " release ", "profile", "--skip-build"):
+            with self.subTest(configuration=configuration):
+                with self.assertRaisesRegex(ValueError, "must be debug or release"):
+                    swift_test_configuration({"SWIFT_TEST_CONFIGURATION": configuration})
 
 
 class InventoryPatternTests(unittest.TestCase):
@@ -278,6 +296,102 @@ class SwiftTestCacheWorkspaceTests(unittest.TestCase):
             self.assertTrue(calls)
             self.assertTrue(preflight_state)
             self.assertTrue(all(not stale and marker for stale, marker in preflight_state))
+            result_payload = json.loads(
+                (root / ".build" / "swift-test-shards" / "result.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(
+                result_payload["coverage"], {"enabled": False, "status": "disabled"}
+            )
+
+
+class ContinueOnFailureTests(unittest.TestCase):
+    def test_diagnostic_mode_preserves_failure_and_skips_incomplete_coverage(self) -> None:
+        cases = [
+            (False, "exit", False),
+            (True, "exit", False),
+            (True, "count", False),
+            (True, "timeout", False),
+            (True, "exit", True),
+            (True, "pass", True),
+        ]
+        for continuing, failure, coverage in cases:
+            with self.subTest(continuing=continuing, failure=failure, coverage=coverage):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    (root / "Package.swift").write_text(
+                        'let package = Package(name: "Fixture", targets: '
+                        '[.testTarget(name: "PersonalSitePublisherMacTests")])\n'
+                    )
+                    (root / "script").mkdir()
+                    (root / "script" / "quality_baselines.json").write_text(
+                        '{"swiftTestMinimumCountsByTarget":{"PersonalSitePublisherMacTests":3}}'
+                    )
+                    inventory = "".join(
+                        "PersonalSitePublisherMacTests.SettingsSearchAndSavePresentationTests/"
+                        f"testCase{index}\n" for index in range(3)
+                    )
+                    calls: list[list[str]] = []
+
+                    def fake_child(command: list[str], **kwargs: object) -> ProcessResult:
+                        if command[-1] == "list":
+                            return ProcessResult(0, False, 0.0, inventory)
+                        if "--build-tests" in command:
+                            return ProcessResult(0, False, 0.0, "")
+                        index = len(calls)
+                        calls.append(command)
+                        count = 0 if index == 0 and failure == "count" else 1
+                        log = f"Executed {count} test, with 0 failures (0 unexpected)\n"
+                        log_path = kwargs["log_path"]
+                        assert isinstance(log_path, Path)
+                        log_path.write_text(log)
+                        code = 0
+                        timed_out = False
+                        if failure != "pass":
+                            if index == 0 and failure in ("exit", "timeout"):
+                                code = 124 if failure == "timeout" else 7
+                                timed_out = failure == "timeout"
+                            elif index == 2:
+                                code = 9
+                        return ProcessResult(code, timed_out, 0.0, log)
+
+                    module = "script.run_swift_test_process"
+                    with mock.patch.dict(os.environ, {
+                        "SWIFT_BIN": "fixture-swift",
+                        "SWIFT_TEST_SHARD_RETRIES": "0",
+                        "SWIFT_TEST_ENABLE_COVERAGE": "1" if coverage else "0",
+                    }, clear=True), mock.patch(
+                        f"{module}.run_child", side_effect=fake_child
+                    ), mock.patch(
+                        f"{module}.coverage_tools.prepare_sharded_coverage",
+                        return_value={"enabled": True, "status": "running"},
+                    ), mock.patch(
+                        f"{module}.coverage_tools.set_sharded_coverage_artifacts"
+                    ), mock.patch(
+                        f"{module}.coverage_tools.clear_sharded_coverage_profiles"
+                    ), mock.patch(
+                        f"{module}.coverage_tools.capture_sharded_coverage", return_value=1
+                    ), mock.patch(
+                        f"{module}.coverage_tools.finish_sharded_coverage"
+                    ) as finish:
+                        code = run_all(root, continue_on_failure=continuing)
+                    result = json.loads((root / ".build/swift-test-shards/result.json").read_text())
+                    if failure == "pass":
+                        self.assertEqual(code, 0)
+                        self.assertEqual(result["status"], "passed")
+                        finish.assert_called_once()
+                    else:
+                        self.assertEqual(code, {"exit": 7, "timeout": 124, "count": 2}[failure])
+                        self.assertEqual(result["returnCode"], code)
+                        self.assertNotEqual(result["status"], "passed")
+                        self.assertEqual(len(result["failedShards"]), 2 if continuing else 1)
+                        self.assertEqual(result["failedShard"], result["failedShards"][0])
+                        finish.assert_not_called()
+                        if coverage:
+                            self.assertEqual(result["coverage"]["status"], "failed")
+                    self.assertEqual(len(calls), 3 if continuing else 1)
+                    self.assertEqual(result["continueOnFailure"], continuing)
 
 
 if __name__ == "__main__":

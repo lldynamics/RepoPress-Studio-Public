@@ -2,6 +2,17 @@ import Foundation
 import PublishingDomainContracts
 import PublishingKnowledgeCore
 
+public enum PrivateRemoteAIError: LocalizedError, Equatable, Sendable {
+  case privateDraftRequiresLocalModel
+
+  public var errorDescription: String? {
+    switch self {
+    case .privateDraftRequiresLocalModel:
+      return CoreL10n.text("私密文章默认禁止发送到远端 AI 服务；请改用本机模型，或先调整文章可见性。")
+    }
+  }
+}
+
 extension WorkbenchAIStore {
   @discardableResult
   public func applyAIMetadataSuggestion(
@@ -44,61 +55,11 @@ extension WorkbenchAIStore {
     else {
       return nil
     }
-    var updated = currentDraft
-    var fields: [AIPublishingMetadataField] = []
-    var previousTitle: String?
-    var newTitle: String?
-    var previousSlug: String?
-    var newSlug: String?
-    var previousSummary: String?
-    var newSummary: String?
-    var previousTags: [String]?
-    var newTags: [String]?
-
-    if let title = suggestion.titles.first?.trimmedForPublishing.nilIfEmpty,
-      title != updated.title
-    {
-      previousTitle = updated.title
-      newTitle = title
-      updated.title = title
-      fields.append(.title)
-    }
-    if let rawSlug = suggestion.slugs.first?.trimmedForPublishing.nilIfEmpty {
-      let slug = SlugService.slug(
-        from:
-          rawSlug
-          .replacingOccurrences(of: ".markdown", with: "")
-          .replacingOccurrences(of: ".md", with: "")
+    guard
+      let application = AIPublishingMetadataApplicationRecord.applying(
+        suggestion, to: currentDraft
       )
-      if !slug.isEmpty, slug != updated.slug {
-        previousSlug = updated.slug
-        newSlug = slug
-        updated.slug = slug
-        fields.append(.slug)
-      }
-    }
-    if let rawSummary = suggestion.summary {
-      let summary = rawSummary.trimmedForPublishing
-      if !summary.isEmpty, summary != updated.summary {
-        previousSummary = updated.summary
-        newSummary = summary
-        updated.summary = summary
-        fields.append(.summary)
-      }
-    }
-    let tags =
-      suggestion.tags.isEmpty
-      ? []
-      : AIPublishingMetadataSuggestionParser.parseTagCandidates(
-        suggestion.tags.joined(separator: "\n"))
-    if !tags.isEmpty, tags != updated.tags {
-      previousTags = updated.tags
-      newTags = tags
-      updated.tags = tags
-      fields.append(.tags)
-    }
-
-    guard !fields.isEmpty else {
+    else {
       if suggestion.summary?.trimmedForPublishing.isEmpty == true,
         suggestion.titles.isEmpty,
         suggestion.slugs.isEmpty,
@@ -111,27 +72,13 @@ extension WorkbenchAIStore {
       return nil
     }
 
+    var updated = application.draft
     updated.updatedAt = Date()
     store.updateDraft(updated)
     consumeAIMetadataSuggestion(suggestion, for: updated)
-    aiMetadataApplicationRecords.insert(
-      AIPublishingMetadataApplicationRecord(
-        siteProfileID: updated.siteProfileID,
-        draftID: updated.id,
-        draftTitle: updated.title,
-        fields: fields,
-        previousTitle: previousTitle,
-        newTitle: newTitle,
-        previousSlug: previousSlug,
-        newSlug: newSlug,
-        previousSummary: previousSummary,
-        newSummary: newSummary,
-        previousTags: previousTags,
-        newTags: newTags
-      ),
-      at: 0
-    )
-    aiActionMessage = "已应用 AI 元数据建议：\(fields.map(\.displayName).joined(separator: "、"))。"
+    aiMetadataApplicationRecords.insert(application.record, at: 0)
+    aiActionMessage =
+      "已应用 AI 元数据建议：\(application.record.fields.map(\.displayName).joined(separator: "、"))。"
     refreshSEOSocialPreview(
       for: updated,
       message: "AI 元数据变更后，SEO 社交预览已同步刷新。"
@@ -170,37 +117,48 @@ extension WorkbenchAIStore {
           return nil
         }
         try checkAIRequest(lane, generation: generation)
+        guard !baseline.draft.isPrivate || authorization.config.isLocalEndpoint else {
+          throw PrivateRemoteAIError.privateDraftRequiresLocalModel
+        }
         let profile = store.profile(for: baseline.draft)
         bindAIRequest(lane, baseline: baseline, profile: profile)
         let token = try aiChatAvailableAPIKey(for: profile)
         try checkNonStreamingAuthorization(
           authorization, apiKey: token, lane: lane, generation: generation
         )
-        let artifacts = await store.aiPublishingRequestArtifacts(for: baseline.draft)
-        try checkAIRequest(lane, generation: generation)
-        let knowledgeContext = await store.knowledgeContext(
-          query: knowledgeQuery(
-            draft: artifacts.draft,
-            selectedText: selectedText,
-            instruction: actionName
-          ),
-          policy: knowledgePolicy
+        var request = AIPublishingActionRequest(
+          kind: effectiveKind,
+          draft: baseline.draft,
+          profile: profile,
+          convergence: convergence,
+          selectedText: selectedText
         )
+        let recipe = request.contextRecipe
+        if recipe.requiresPublishingArtifacts {
+          let artifacts = await store.aiPublishingRequestArtifacts(for: baseline.draft)
+          try checkAIRequest(lane, generation: generation)
+          request.draft = artifacts.draft
+          request.profile = artifacts.profile
+          request.preflightIssues = artifacts.preflightIssues
+          request.publishPackage = artifacts.publishPackage
+          request.remoteReviewDraft = artifacts.remoteReviewDraft
+          request.workflowContext = artifacts.workflowContext
+        }
+        let knowledgeContext =
+          request.sendsKnowledgeContext
+          ? await store.knowledgeContext(
+            query: knowledgeQuery(
+              draft: request.draft,
+              selectedText: selectedText,
+              instruction: actionName
+            ),
+            policy: knowledgePolicy
+          ) : nil
+        try checkAIRequest(lane, generation: generation)
         try await checkPublishingKnowledgeAuthorization(
           knowledgeContext, policy: knowledgePolicy, lane: lane, generation: generation
         )
-        let request = AIPublishingActionRequest(
-          kind: effectiveKind,
-          draft: artifacts.draft,
-          profile: artifacts.profile,
-          convergence: convergence,
-          selectedText: selectedText,
-          preflightIssues: artifacts.preflightIssues,
-          publishPackage: artifacts.publishPackage,
-          remoteReviewDraft: artifacts.remoteReviewDraft,
-          workflowContext: artifacts.workflowContext,
-          knowledgeContext: knowledgeContext
-        )
+        request.knowledgeContext = knowledgeContext
         let assistant = aiPublishingAssistantService.authorizingNonStreamingRequests {
           @MainActor [weak self] in
           guard let self else { throw CancellationError() }
@@ -217,23 +175,34 @@ extension WorkbenchAIStore {
           apiKey: token
         )
       }
-      guard let result else { return nil }
-      if let suggestion = AIPublishingMetadataActionSuggestionFactory.suggestion(from: result),
+      guard var result else { return nil }
+      recordNonChatUsage(
+        modelID: result.model.nilIfEmpty ?? authorization.config.normalizedModel,
+        operationKind: effectiveKind.producesMetadataSuggestion ? .metadataSuggestion : .other,
+        tokenUsage: result.tokenUsage,
+        fallbackPromptText: draft.bodyMarkdown,
+        fallbackCompletionText: result.content
+      )
+      if let parsed = AIPublishingMetadataActionSuggestionFactory.suggestion(from: result),
         effectiveKind.producesMetadataSuggestion
       {
-        guard
-          installAIMetadataSuggestion(
-            suggestion,
-            for: draft.id,
-            generation: generation
-          )
-        else {
-          return nil
+        let suggestion = convergence?.filteringMetadataSuggestion(parsed) ?? parsed
+        if suggestion.hasSuggestions {
+          let reviewID = UUID()
+          guard
+            installAIMetadataSuggestion(
+              suggestion, for: draft.id, generation: generation, reviewID: reviewID
+            )
+          else { return nil }
+          result.metadataSuggestionReviewID = reviewID
         }
       }
       if canPresentAIRequest(lane, generation: generation) {
         aiActionResult = result
-        aiActionMessage = CoreL10n.text("AI 操作已完成。")
+        aiActionMessage =
+          result.isTruncated
+          ? AIPublishingTruncationNotice.actionCompleted
+          : CoreL10n.text("AI 操作已完成。")
       }
       return result
     } catch {
@@ -254,30 +223,36 @@ extension WorkbenchAIStore {
     target: RSSArticleTranslationTarget
   ) async throws -> RSSArticleTranslationResult {
 
+    try Task.checkCancellation()
+    let lane = AIGenerationLane.rssTranslation(UUID())
+    let generation = beginAIRequest(lane, updatesPresentation: false)
     let profile = store.activeProfile
-    let config = store.aiProviderConfig(for: profile)
-    let apiKey = try aiChatAvailableAPIKey(for: profile)
-    return try await aiPublishingAssistantService.translateRSSArticle(
-      article: article,
-      target: target,
-      config: config,
-      apiKey: apiKey
-    )
-  }
-
-  public func translateRSSTitles(
-    _ titles: [RSSArticleTranslationTextRequest],
-    target: RSSArticleTranslationTarget
-  ) async throws -> [String: String] {
-    let profile = store.activeProfile
-    let config = store.aiProviderConfig(for: profile)
-    let apiKey = try aiChatAvailableAPIKey(for: profile)
-    return try await aiPublishingAssistantService.translateRSSTitles(
-      titles,
-      target: target,
-      config: config,
-      apiKey: apiKey
-    )
+    let authorization = bindNonStreamingAuthorization(lane, profile: profile)
+    defer { finishAIRequest(lane, generation: generation) }
+    return try await awaitAIRequest(lane, generation: generation) { [self] in
+      let apiKey = try aiChatAvailableAPIKey(for: profile)
+      let assistant = aiPublishingAssistantService.authorizingNonStreamingRequests {
+        @MainActor [weak self] in
+        guard let self else { throw CancellationError() }
+        try self.checkNonStreamingAuthorization(
+          authorization, apiKey: apiKey, lane: lane, generation: generation
+        )
+      }
+      let translated = try await assistant.translateRSSArticle(
+        article: article,
+        target: target,
+        config: authorization.config,
+        apiKey: apiKey
+      )
+      recordNonChatUsage(
+        modelID: translated.model.nilIfEmpty ?? authorization.config.normalizedModel,
+        operationKind: .translation,
+        tokenUsage: nil,
+        fallbackPromptText: article.title + "\n" + article.readableSummary,
+        fallbackCompletionText: translated.translatedTitle + "\n" + translated.translatedContentHTML
+      )
+      return translated
+    }
   }
 
   @discardableResult

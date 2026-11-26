@@ -45,14 +45,15 @@ extension WorkbenchDataRootMigrator {
       )
       guard !payloadItems.isEmpty else { continue }
 
-      let hasExpectedType = payloadItems.allSatisfy { item in
-        switch item.expectedKind {
-        case .regularFile:
-          return isRegularFile(at: item.url)
-        case .directory:
-          return isDirectory(at: item.url)
-        }
-      } && (component != .rssReader || isRegularFile(at: layout.rssReaderDatabaseURL))
+      let hasExpectedType =
+        payloadItems.allSatisfy { item in
+          switch item.expectedKind {
+          case .regularFile:
+            return isRegularFile(at: item.url)
+          case .directory:
+            return isDirectory(at: item.url)
+          }
+        } && (component != .rssReader || isRegularFile(at: layout.rssReaderDatabaseURL))
       guard hasExpectedType else {
         throw WorkbenchDataRootMigrationError.sourceComponentHasUnexpectedType(component)
       }
@@ -93,16 +94,18 @@ extension WorkbenchDataRootMigrator {
     fileManager: FileManager
   ) throws {
     guard fileManager.fileExists(atPath: recoveryRootURL.path) else { return }
-    guard let enumerator = fileManager.enumerator(
-      at: recoveryRootURL,
-      includingPropertiesForKeys: [.isRegularFileKey],
-      options: []
-    ) else {
+    guard
+      let enumerator = fileManager.enumerator(
+        at: recoveryRootURL,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: []
+      )
+    else {
       return
     }
     let snapshotNames = Set([
       "workbench.json",
-      "workbench.last-known-good.json"
+      "workbench.last-known-good.json",
     ])
     for case let url as URL in enumerator where snapshotNames.contains(url.lastPathComponent) {
       try rewriteAttachmentPathsIfValidSnapshot(
@@ -132,11 +135,13 @@ extension WorkbenchDataRootMigrator {
     else {
       return
     }
-    guard rewriteSnapshotAttachmentPaths(
-      in: &object,
-      from: sourceRootURL,
-      to: destinationRootURL
-    ) else {
+    guard
+      rewriteSnapshotAttachmentPaths(
+        in: &object,
+        from: sourceRootURL,
+        to: destinationRootURL
+      )
+    else {
       return
     }
 
@@ -168,18 +173,20 @@ extension WorkbenchDataRootMigrator {
       from: sourceRootURL,
       to: destinationRootURL
     )
-    changed = rewriteNestedDrafts(
-      in: &snapshot,
-      key: "recycledDrafts",
-      from: sourceRootURL,
-      to: destinationRootURL
-    ) || changed
-    changed = rewriteNestedDrafts(
-      in: &snapshot,
-      key: "draftVersions",
-      from: sourceRootURL,
-      to: destinationRootURL
-    ) || changed
+    changed =
+      rewriteNestedDrafts(
+        in: &snapshot,
+        key: "recycledDrafts",
+        from: sourceRootURL,
+        to: destinationRootURL
+      ) || changed
+    changed =
+      rewriteNestedDrafts(
+        in: &snapshot,
+        key: "draftVersions",
+        from: sourceRootURL,
+        to: destinationRootURL
+      ) || changed
     return changed
   }
 
@@ -192,11 +199,12 @@ extension WorkbenchDataRootMigrator {
     guard var drafts = snapshot[key] as? [[String: Any]] else { return false }
     var changed = false
     for index in drafts.indices {
-      changed = rewriteDraftAttachmentPaths(
-        in: &drafts[index],
-        from: sourceRootURL,
-        to: destinationRootURL
-      ) || changed
+      changed =
+        rewriteDraftAttachmentPaths(
+          in: &drafts[index],
+          from: sourceRootURL,
+          to: destinationRootURL
+        ) || changed
     }
     snapshot[key] = drafts
     return changed
@@ -233,11 +241,12 @@ extension WorkbenchDataRootMigrator {
     var changed = false
     for index in attachments.indices {
       guard let path = attachments[index]["sourceFilePath"] as? String,
-            let relocatedPath = relocatedAppOwnedPath(
-              path,
-              from: sourceRootURL,
-              to: destinationRootURL
-            ) else {
+        let relocatedPath = relocatedAppOwnedPath(
+          path,
+          from: sourceRootURL,
+          to: destinationRootURL
+        )
+      else {
         continue
       }
       attachments[index]["sourceFilePath"] = relocatedPath
@@ -259,11 +268,12 @@ extension WorkbenchDataRootMigrator {
     guard standardizedPath.hasPrefix(sourcePrefix) else { return nil }
     let relativePath = String(standardizedPath.dropFirst(sourcePrefix.count))
     guard let firstComponent = relativePath.split(separator: "/").first,
-          firstComponent == "ManagedAttachments" || firstComponent == "OptimizedImages"
+      firstComponent == "ManagedAttachments" || firstComponent == "OptimizedImages"
     else {
       return nil
     }
-    return destinationRootURL
+    return
+      destinationRootURL
       .appendingPathComponent(relativePath, isDirectory: false)
       .standardizedFileURL
       .path

@@ -184,7 +184,6 @@ struct InsertedImageMetadataPanel: View {
         }
       }
       .workbenchProminentActionStyle()
-      .keyboardShortcut(.return, modifiers: [.command])
     }
     .controlSize(.small)
   }

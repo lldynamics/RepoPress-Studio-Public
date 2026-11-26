@@ -6,8 +6,8 @@ struct TokenDeploymentAutomationSection: View {
   @ObservedObject var automationSettings: WorkbenchAutomationSettingsFeatureFacade
 
   var body: some View {
-    Section("当前工作区远端发布自动化") {
-      Toggle("启用 PR/MR 与部署状态自动检查", isOn: deploymentPollingEnabledBinding)
+    Section("发布状态轮询") {
+      Toggle("自动检查 PR/MR 与部署状态", isOn: deploymentPollingEnabledBinding)
         .toggleStyle(.switch)
         .accessibilityLabel("启用当前工作区 PR/MR 与部署状态自动检查")
         .accessibilityValue(
@@ -15,7 +15,7 @@ struct TokenDeploymentAutomationSection: View {
         )
         .accessibilityIdentifier("token-deployment-polling-enabled")
 
-      Picker("当前工作区最短检查间隔", selection: deploymentPollingIntervalBinding) {
+      Picker("最短检查间隔", selection: deploymentPollingIntervalBinding) {
         ForEach(TokenDeploymentAutomationSettingsSupport.intervalOptions, id: \.self) { minutes in
           Text("\(minutes) 分钟").tag(minutes)
         }
@@ -28,7 +28,7 @@ struct TokenDeploymentAutomationSection: View {
       )
       .accessibilityIdentifier("token-deployment-polling-interval")
 
-      Text("这些选项只作用于当前工作区；App 保持前台时会持续检查 PR/MR 是否合并，再验证对应部署。所选分钟数限制远端请求的最短间隔。")
+      Text("仅作用于当前站点工作区；应用在前台时按最短间隔轮询 PR/MR 与部署状态。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
     }

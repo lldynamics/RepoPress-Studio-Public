@@ -8,7 +8,7 @@ package enum HTTPResponseLimitError: Error, Equatable, LocalizedError, Sendable 
     switch self {
     case .invalidLimit:
       return CoreL10n.text("网络响应上限必须大于 0。")
-    case let .responseTooLarge(maximumByteCount):
+    case .responseTooLarge(let maximumByteCount):
       return CoreL10n.format("远端响应超过允许的 %@ 字节，已停止读取。", String(maximumByteCount))
     }
   }
@@ -17,7 +17,7 @@ package enum HTTPResponseLimitError: Error, Equatable, LocalizedError, Sendable 
     switch self {
     case .invalidLimit:
       return 0
-    case let .responseTooLarge(maximumByteCount):
+    case .responseTooLarge(let maximumByteCount):
       return maximumByteCount
     }
   }
@@ -68,8 +68,10 @@ package enum BoundedHTTPResponseLoader {
     maximumByteCount: Int
   ) throws {
     let expectedLength = response.expectedContentLength
-    guard expectedLength == NSURLSessionTransferSizeUnknown
-      || expectedLength <= Int64(maximumByteCount) else {
+    guard
+      expectedLength == NSURLSessionTransferSizeUnknown
+        || expectedLength <= Int64(maximumByteCount)
+    else {
       throw HTTPResponseLimitError.responseTooLarge(maximumByteCount: maximumByteCount)
     }
   }

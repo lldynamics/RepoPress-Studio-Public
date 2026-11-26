@@ -3,6 +3,7 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct EditorCenterColumn: View {
+  @Environment(\.workspaceWindowSession) private var windowSession
   let store: WorkbenchStore
   let selectedSection: WorkspaceSection
   let selectedDraftID: UUID?
@@ -18,6 +19,7 @@ struct EditorCenterColumn: View {
   let rssPresentation: RSSReaderPresentationState
   @Binding var knowledgeInspectorPresentation: KnowledgeLibraryInspectorPresentationState
   @ObservedObject private var knowledge: KnowledgeStore
+  @StateObject private var fallbackTabsState = WorkspaceWritingTabsState()
 
   init(
     store: WorkbenchStore,
@@ -100,49 +102,408 @@ struct EditorCenterColumn: View {
         inspectorActions: healthInspectorActions
       )
     case .editor:
-      writingEditorDetail
+      WritingMultiDocumentWorkspaceView(
+        store: store,
+        selectedDraftID: selectedDraftID,
+        windowSession: windowSession,
+        tabsState: windowSession?.writingTabsState ?? fallbackTabsState
+      )
+    }
+  }
+}
+
+struct WritingMultiDocumentWorkspaceView: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @SceneStorage("workspace.focusMode") private var isFocusModeActive = false
+  @AppStorage("workspace.markdownCompactHeader") private var isCompactHeaderEnabled = false
+  let store: WorkbenchStore
+  let selectedDraftID: UUID?
+  let windowSession: WorkspaceWindowSession?
+  @ObservedObject var tabsState: WorkspaceWritingTabsState
+  private let draftList: DraftListStore
+  @State private var scrollRelay = DualEditorScrollRelay()
+  @State private var dragStartFraction: Double?
+
+  init(
+    store: WorkbenchStore,
+    selectedDraftID: UUID?,
+    windowSession: WorkspaceWindowSession?,
+    tabsState: WorkspaceWritingTabsState
+  ) {
+    self.store = store
+    self.selectedDraftID = selectedDraftID
+    self.windowSession = windowSession
+    _tabsState = ObservedObject(wrappedValue: tabsState)
+    draftList = store.draftList
+  }
+
+  private var effectivePrimaryDraftID: UUID? {
+    tabsState.primaryDraftID ?? selectedDraftID
+  }
+
+  private var effectiveSecondaryDraftID: UUID? {
+    guard let secondary = tabsState.secondaryDraftID,
+      secondary != effectivePrimaryDraftID,
+      store.draft(for: secondary) != nil
+    else { return nil }
+    return secondary
+  }
+
+  var body: some View {
+    let _ = draftList.presentationRevision
+    VStack(spacing: 0) {
+      if !isFocusModeActive,
+        tabDisplayItems.count > 1 || effectiveSecondaryDraftID != nil || isCompactHeaderEnabled
+      {
+        WritingWorkspaceTabBarView(
+          items: tabDisplayItems,
+          comparisonCandidates: comparisonCandidates,
+          isSplitActive: effectiveSecondaryDraftID != nil,
+          isDualScrollSyncEnabled: $tabsState.isDualScrollSyncEnabled,
+          isCompactHeaderEnabled: $isCompactHeaderEnabled,
+          onSelectTab: { draftID in
+            tabsState.activateTab(draftID)
+            syncWindowSelection()
+          },
+          onTogglePin: { draftID in
+            tabsState.togglePin(draftID)
+          },
+          onCloseTab: { draftID in
+            tabsState.closeTab(draftID)
+            syncWindowSelection()
+          },
+          onCloseUnpinned: {
+            tabsState.closeUnpinnedTabs()
+            syncWindowSelection()
+          },
+          onCloseOthers: { draftID in
+            tabsState.closeOtherTabs(keeping: draftID)
+            syncWindowSelection()
+          },
+          onOpenInSplit: { draftID in
+            tabsState.openInSecondaryPane(draftID)
+            syncWindowSelection()
+          },
+          onSwapSplitPanes: {
+            tabsState.swapPanes()
+            syncWindowSelection()
+          },
+          onCloseSplit: {
+            tabsState.closeSecondaryPane()
+            syncWindowSelection()
+          }
+        )
+        Divider()
+      }
+
+      if let primaryID = effectivePrimaryDraftID,
+        let primaryFallback = store.draft(for: primaryID)
+      {
+        dualOrSingleEditorContent(primaryID: primaryID, primaryFallback: primaryFallback)
+      } else {
+        emptyWritingState
+      }
+    }
+    .onAppear {
+      synchronizeTabsWithStore()
+    }
+    .onChange(of: selectedDraftID) { _, nextDraftID in
+      guard tabsState.activeDraftID != nextDraftID else { return }
+      tabsState.selectDraft(nextDraftID)
+    }
+    .onChange(of: draftList.presentationRevision) { _, _ in
+      synchronizeTabsWithStore()
     }
   }
 
-  @ViewBuilder
-  private var writingEditorDetail: some View {
-    if let selectedDraftID, let fallbackDraft = store.draft(for: selectedDraftID) {
-      let draft = Binding<ArticleDraft>(
-        get: { store.draft(for: selectedDraftID) ?? fallbackDraft },
-        set: { store.updateDraftFromEditor($0) }
+  private func dualOrSingleEditorContent(
+    primaryID: UUID,
+    primaryFallback: ArticleDraft
+  ) -> some View {
+    let secondaryID = effectiveSecondaryDraftID
+    let secondaryFallback = secondaryID.flatMap { store.draft(for: $0) }
+    let isSplit = secondaryID != nil && secondaryFallback != nil
+
+    return GeometryReader { geometry in
+      let sideBySide = WritingDualEditorLayoutPolicy.usesSideBySide(
+        availableWidth: geometry.size.width
       )
+      let primaryWidth = WritingDualEditorLayoutPolicy.primaryWidth(
+        availableWidth: geometry.size.width,
+        fraction: tabsState.splitFraction
+      )
+
+      VStack(spacing: 0) {
+        HStack(spacing: 0) {
+          editorPaneContainer(
+            draftID: primaryID,
+            fallbackDraft: primaryFallback,
+            pane: .primary,
+            isSplit: isSplit
+          )
+          .frame(
+            width: isSplit && sideBySide ? primaryWidth : nil
+          )
+          .frame(maxWidth: isSplit && sideBySide ? nil : .infinity, maxHeight: .infinity)
+
+          if isSplit, sideBySide, let secondaryID, let secondaryFallback {
+            dualEditorDivider(availableWidth: geometry.size.width)
+            editorPaneContainer(
+              draftID: secondaryID,
+              fallbackDraft: secondaryFallback,
+              pane: .comparison,
+              isSplit: true
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        if isSplit, !sideBySide, let secondaryID, let secondaryFallback {
+          Divider()
+          editorPaneContainer(
+            draftID: secondaryID,
+            fallbackDraft: secondaryFallback,
+            pane: .comparison,
+            isSplit: true
+          )
+          .frame(maxWidth: .infinity)
+          .frame(height: max(220, geometry.size.height * 0.48))
+        }
+      }
+    }
+  }
+
+  private func editorPaneContainer(
+    draftID: UUID,
+    fallbackDraft: ArticleDraft,
+    pane: WritingEditorPane,
+    isSplit: Bool
+  ) -> some View {
+    let isPaneActive = !isSplit || tabsState.activePane == pane
+    let draftBinding = Binding<ArticleDraft>(
+      get: { store.draft(for: draftID) ?? fallbackDraft },
+      set: {
+        tabsState.promotePreviewTabIfNeeded($0.id)
+        store.updateDraftFromEditor($0)
+      }
+    )
+
+    return VStack(spacing: 0) {
+      if isSplit {
+        Rectangle()
+          .fill(isPaneActive ? workbenchAccentColor : Color(nsColor: .separatorColor).opacity(0.25))
+          .frame(height: 2)
+          .accessibilityHidden(true)
+      }
 
       MacMarkdownComposerView(
-        draft: draft,
-        store: store
+        draft: draftBinding,
+        store: store,
+        isActiveEditorPane: isPaneActive,
+        onActivateEditorPane: {
+          guard tabsState.activePane != pane else { return }
+          tabsState.setActivePane(pane)
+          syncWindowSelection()
+        },
+        onPeerScrollPositionChanged: { position in
+          let primaryBody =
+            effectivePrimaryDraftID.flatMap { store.draftBodyEditorBuffer(for: $0).bodyMarkdown }
+            ?? draftBinding.wrappedValue.bodyMarkdown
+          let secondaryBody =
+            effectiveSecondaryDraftID.flatMap { store.draftBodyEditorBuffer(for: $0).bodyMarkdown }
+            ?? draftBinding.wrappedValue.bodyMarkdown
+          if pane == .primary {
+            scrollRelay.handlePrimaryScroll(
+              position,
+              primaryBody: primaryBody,
+              secondaryBody: secondaryBody,
+              isEnabled: tabsState.isDualScrollSyncEnabled
+            )
+          } else {
+            scrollRelay.handleSecondaryScroll(
+              position,
+              primaryBody: primaryBody,
+              secondaryBody: secondaryBody,
+              isEnabled: tabsState.isDualScrollSyncEnabled
+            )
+          }
+        },
+        onCommandTargetReady: { target in
+          if pane == .primary {
+            scrollRelay.primaryCommandTarget = target
+          } else {
+            scrollRelay.secondaryCommandTarget = target
+          }
+        }
       )
-    } else {
-      GuidedEmptyStateView(
-        title: "创作你的首篇文章",
-        message: "新建草稿，或从本地站点文件夹导入已有文章。",
-        systemImage: "square.and.pencil",
-        actions: [
-          GuidedEmptyStateAction(
-            id: "create-markdown-draft",
-            title: "新建 Markdown 草稿",
-            subtitle: "创建本地空白文章，开始文字与图文排版",
-            systemImage: "doc.badge.plus",
-            action: {
-              store.createDraft()
-            }
-          ),
-          GuidedEmptyStateAction(
-            id: "select-local-site-repository",
-            title: "选择本地站点仓库",
-            subtitle: "前往站点页选择本地文件夹，再导入已有文章",
-            systemImage: "arrow.triangle.2.circlepath",
-            action: {
-              store.selectSection(.sync)
-            }
-          ),
-        ]
+      .simultaneousGesture(
+        TapGesture().onEnded {
+          guard isSplit, tabsState.activePane != pane else { return }
+          tabsState.setActivePane(pane)
+          syncWindowSelection()
+        }
+      )
+    }
+    .accessibilityIdentifier(
+      pane == .primary ? "writing-primary-editor-pane" : "writing-secondary-editor-pane"
+    )
+  }
+
+  private func dualEditorDivider(availableWidth: CGFloat) -> some View {
+    ZStack {
+      Rectangle()
+        .fill(Color(nsColor: .separatorColor))
+        .frame(width: 1)
+      Color.clear
+        .frame(width: WorkbenchSpacing.control)
+        .contentShape(Rectangle())
+    }
+    .frame(width: WorkbenchSpacing.control)
+    .frame(maxHeight: .infinity)
+    .gesture(
+      DragGesture(minimumDistance: 1)
+        .onChanged { value in
+          let base =
+            dragStartFraction
+            ?? WritingDualEditorLayoutPolicy.clampedFraction(tabsState.splitFraction)
+          if dragStartFraction == nil {
+            dragStartFraction = base
+          }
+          guard availableWidth > 1 else { return }
+          let delta = Double(value.translation.width / availableWidth)
+          tabsState.splitFraction = WritingDualEditorLayoutPolicy.clampedFraction(base + delta)
+        }
+        .onEnded { _ in
+          dragStartFraction = nil
+        }
+    )
+    .accessibilityElement()
+    .accessibilityLabel(String(localized: "调整双文档对照宽度"))
+    .accessibilityAdjustableAction { direction in
+      let step = direction == .increment ? 0.05 : -0.05
+      tabsState.splitFraction = WritingDualEditorLayoutPolicy.clampedFraction(
+        tabsState.splitFraction + step
+      )
+    }
+    .accessibilityIdentifier("writing-dual-editor-divider")
+  }
+
+  private var tabDisplayItems: [WritingTabDisplayItem] {
+    let activeID = tabsState.activeDraftID ?? selectedDraftID
+    return tabsState.tabs.compactMap { tab in
+      guard let draft = store.draft(for: tab.draftID) else { return nil }
+      return WritingTabDisplayItem(
+        id: tab.draftID,
+        title: displayTitle(for: draft),
+        isPinned: tab.isPinned,
+        isPreview: tab.isPreview,
+        isPrimaryPane: tab.draftID == effectivePrimaryDraftID,
+        isSecondaryPane: tab.draftID == effectiveSecondaryDraftID,
+        isActive: tab.draftID == activeID
       )
     }
   }
 
+  private var comparisonCandidates: [WritingSplitComparisonCandidate] {
+    let primaryID = effectivePrimaryDraftID
+    let primaryDraft = primaryID.flatMap { store.draft(for: $0) }
+    let translationKey = primaryDraft?.translationKey?.trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    var seen = Set<UUID>()
+    if let primaryID { seen.insert(primaryID) }
+
+    var candidates: [WritingSplitComparisonCandidate] = []
+    if let primaryDraft, let translationKey, !translationKey.isEmpty {
+      for peer in store.drafts
+      where peer.id != primaryDraft.id
+        && peer.siteProfileID == primaryDraft.siteProfileID
+        && peer.translationKey?.trimmingCharacters(in: .whitespacesAndNewlines) == translationKey
+        && seen.insert(peer.id).inserted
+      {
+        candidates.append(
+          WritingSplitComparisonCandidate(
+            id: peer.id,
+            title: displayTitle(for: peer),
+            isLinkedTranslation: true
+          )
+        )
+      }
+    }
+
+    for tab in tabsState.tabs where seen.insert(tab.draftID).inserted {
+      if let draft = store.draft(for: tab.draftID) {
+        candidates.append(
+          WritingSplitComparisonCandidate(
+            id: draft.id,
+            title: displayTitle(for: draft),
+            isLinkedTranslation: false
+          )
+        )
+      }
+    }
+
+    for draft in store.visibleDrafts.prefix(12) where seen.insert(draft.id).inserted {
+      candidates.append(
+        WritingSplitComparisonCandidate(
+          id: draft.id,
+          title: displayTitle(for: draft),
+          isLinkedTranslation: false
+        )
+      )
+    }
+    return candidates
+  }
+
+  private func displayTitle(for draft: ArticleDraft) -> String {
+    let display = store.privateContentDisplay(for: draft)
+    let trimmed = display.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? String(localized: "未命名文章") : trimmed
+  }
+
+  private func synchronizeTabsWithStore() {
+    let validIDs = Set(store.drafts.map(\.id))
+    tabsState.reconcile(validDraftIDs: validIDs, fallbackDraftID: selectedDraftID)
+    if tabsState.primaryDraftID == nil, let selectedDraftID, validIDs.contains(selectedDraftID) {
+      tabsState.selectDraft(selectedDraftID)
+    }
+  }
+
+  private func syncWindowSelection() {
+    if let windowSession {
+      windowSession.synchronizeActiveTabSelection { nextDraftID in
+        _ = store.activateDraftSelectionContext(nextDraftID)
+      }
+    } else {
+      store.selectDraft(tabsState.activeDraftID)
+    }
+  }
+
+  private var emptyWritingState: some View {
+    GuidedEmptyStateView(
+      title: "创作你的首篇文章",
+      message: "新建草稿，或从本地站点文件夹导入已有文章。",
+      systemImage: "square.and.pencil",
+      actions: [
+        GuidedEmptyStateAction(
+          id: "create-markdown-draft",
+          title: "新建 Markdown 草稿",
+          subtitle: "创建本地空白文章，开始文字与图文排版",
+          systemImage: "doc.badge.plus",
+          action: {
+            store.createDraft()
+          }
+        ),
+        GuidedEmptyStateAction(
+          id: "select-local-site-repository",
+          title: "选择本地站点仓库",
+          subtitle: "前往站点页选择本地文件夹，再导入已有文章",
+          systemImage: "arrow.triangle.2.circlepath",
+          action: {
+            store.selectSection(.sync)
+          }
+        ),
+      ]
+    )
+  }
 }

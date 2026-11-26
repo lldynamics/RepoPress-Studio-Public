@@ -15,6 +15,8 @@ struct MetadataColumn: View {
   let onRequestAIFix: (UUID, PublishReadinessTarget) -> Void
   @ObservedObject private var publishStatus: WorkbenchPublishStatusFeatureFacade
   let rssStore: RSSReaderStore
+  let rssPresentation: RSSReaderPresentationState
+  let windowSession: WorkspaceWindowSession
   @Binding private var repositoryChangedFileSelection: RepositoryChangedFileSelection?
   @Binding private var aiChatSurfaceState: AIChatSurfaceState
   @Binding private var knowledgeInspectorPresentation: KnowledgeLibraryInspectorPresentationState
@@ -29,6 +31,7 @@ struct MetadataColumn: View {
     imageBrowserSession: RepositoryImageBrowserSession,
     onOpenImageDraft: @escaping (UUID) -> Void,
     rssStore: RSSReaderStore,
+    rssPresentation: RSSReaderPresentationState,
     windowSession: WorkspaceWindowSession,
     selectedHealthIssue: ContentHealthIssueSelection?,
     healthInspectorActions: ContentHealthInspectorActions,
@@ -54,6 +57,8 @@ struct MetadataColumn: View {
     self.onRequestAIFix = onRequestAIFix
     _publishStatus = ObservedObject(wrappedValue: store.publishStatus)
     self.rssStore = rssStore
+    self.rssPresentation = rssPresentation
+    self.windowSession = windowSession
     _repositoryChangedFileSelection = repositoryChangedFileSelection
     _aiChatSurfaceState = aiChatSurfaceState
     _knowledgeInspectorPresentation = knowledgeInspectorPresentation
@@ -65,19 +70,25 @@ struct MetadataColumn: View {
   var body: some View {
     VStack(spacing: 0) {
       Picker("检查器", selection: $selectedTab) {
-        ForEach(WorkspaceInspectorTab.allCases) { tab in
+        ForEach(visibleTabs) { tab in
           if tab == .publish, pendingCount > 0 {
             Text("发布检查 · \(pendingCount)").tag(tab)
           } else {
-            Text(tab.title).tag(tab)
+            Text(tabTitle(for: tab)).tag(tab)
           }
         }
       }
+      .labelsHidden()
       .pickerStyle(.segmented)
       .padding(WorkbenchSpacing.control)
       .accessibilityLabel("检查器标签")
-      .accessibilityValue(selectedTab.title)
+      .accessibilityValue(tabTitle(for: selectedTab))
       .accessibilityIdentifier("workspace-inspector-tabs")
+      .onChange(of: selectedSection, initial: true) { _, _ in
+        if !visibleTabs.contains(selectedTab) {
+          selectedTab = .information
+        }
+      }
       Divider()
       ZStack {
         switch selectedTab {
@@ -85,13 +96,17 @@ struct MetadataColumn: View {
           informationContent
             .environment(\.showPublishChecks) { selectedTab = .publish }
         case .assistant:
-          AIChatContextInspectorView(
-            store: store,
-            selectedDraftID: selectedDraftID,
-            usesWindowDraftSelection: true,
-            surfaceState: $aiChatSurfaceState,
-            operationSession: aiChatOperationSession
-          )
+          GeometryReader { geometry in
+            AIChatContextInspectorView(
+              store: store,
+              selectedDraftID: selectedDraftID,
+              usesWindowDraftSelection: true,
+              surfaceState: $aiChatSurfaceState,
+              operationSession: aiChatOperationSession
+            )
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            .clipped()
+          }
         case .publish:
           // Checks only; publishing runs in the window's publish session, so
           // nothing here has to outlive the tab while it is hidden.
@@ -121,6 +136,31 @@ struct MetadataColumn: View {
     ArticlePublishAttention.make(store: store, draftID: selectedDraftID)?.pendingCount ?? 0
   }
 
+  private var visibleTabs: [WorkspaceInspectorTab] {
+    switch selectedSection {
+    case .library, .rss:
+      return [.information, .assistant]
+    case .writing, .sync, .contentHealth, .images:
+      return WorkspaceInspectorTab.allCases
+    }
+  }
+
+  private func tabTitle(for tab: WorkspaceInspectorTab) -> String {
+    guard tab == .information else { return tab.title }
+    switch selectedSection {
+    case .writing, .images:
+      return String(localized: "信息")
+    case .library:
+      return String(localized: "资料详情")
+    case .rss:
+      return String(localized: "阅读详情")
+    case .sync:
+      return String(localized: "仓库详情")
+    case .contentHealth:
+      return String(localized: "问题详情")
+    }
+  }
+
   @ViewBuilder
   private var informationContent: some View {
     if selectedSection == .contentHealth {
@@ -139,10 +179,16 @@ struct MetadataColumn: View {
           presentation: $knowledgeInspectorPresentation
         )
       case .rssLibrary:
-        ScrollView {
-          RSSLibraryInspectorPanel(rssStore: rssStore, workbenchStore: store)
-            .padding(WorkbenchSpacing.content)
-        }
+        RSSReaderInspectorPanel(
+          rssStore: rssStore, presentation: rssPresentation, workbenchStore: store,
+          selectedDraftID: selectedDraftID, onOpenDraft: onOpenImageDraft,
+          onOpenDocument: { documentID in
+            guard store.knowledge.revealDocument(documentID) else { return }
+            windowSession.selectContext(section: .library, draftID: selectedDraftID) { section, _ in
+              store.selectSection(section)
+            }
+          }
+        )
       case .articleImages:
         RepositoryImageInspectorHost(
           store: store, session: imageBrowserSession, onOpenDraft: onOpenImageDraft
@@ -195,7 +241,6 @@ private struct KnowledgeInspectorContentView: View {
           )
         }
       )
-      .background(.bar)
     } else {
       EmptyStateView(
         title: "没有选中的资料",
@@ -203,7 +248,6 @@ private struct KnowledgeInspectorContentView: View {
         systemImage: "sidebar.right",
         density: .compactPane
       )
-      .background(.bar)
     }
   }
 
@@ -245,7 +289,6 @@ extension MetadataColumn {
           store.selectSection(.writing)
         }
       )
-      .background(.bar)
     }
   }
 

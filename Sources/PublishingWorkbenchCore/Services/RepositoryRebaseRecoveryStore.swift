@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 import PublishingSyncCore
 
 enum RepositoryRebaseRecoveryStoreError: Error, LocalizedError, Sendable, Equatable {
@@ -9,11 +10,11 @@ enum RepositoryRebaseRecoveryStoreError: Error, LocalizedError, Sendable, Equata
   var errorDescription: String? {
     switch self {
     case .invalidDirectory:
-      "变基恢复记录目录不可用。"
+      CoreL10n.text("变基恢复记录目录不可用。")
     case .invalidRecord:
-      "变基恢复记录已损坏或不是普通文件。"
+      CoreL10n.text("变基恢复记录已损坏或不是普通文件。")
     case .recordTooLarge:
-      "变基恢复记录超过安全大小限制。"
+      CoreL10n.text("变基恢复记录超过安全大小限制。")
     }
   }
 }
@@ -25,7 +26,8 @@ struct RepositoryRebaseRecoveryStore: Sendable {
   private let directoryURL: URL
 
   init(recoveryArchiveDirectoryURL: URL) {
-    directoryURL = recoveryArchiveDirectoryURL
+    directoryURL =
+      recoveryArchiveDirectoryURL
       .appendingPathComponent("RepositoryRebaseRecovery", isDirectory: true)
   }
 

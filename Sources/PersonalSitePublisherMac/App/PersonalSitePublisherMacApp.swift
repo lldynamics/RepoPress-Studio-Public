@@ -4,17 +4,16 @@ import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
 
-@main
 struct PersonalSitePublisherMacApp: App {
   @NSApplicationDelegateAdaptor(PersonalSitePublisherMacAppDelegate.self) private var appDelegate
   @StateObject private var launchCoordinator: WorkbenchLaunchCoordinator
   @StateObject private var appUpdateController = AppUpdateController()
   @AppStorage(WorkbenchAccentPalette.storageKey)
-  private var accentPaletteRawValue = WorkbenchAccentPalette.system.rawValue
+  private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
   @AppStorage(WorkbenchAppearanceMode.storageKey)
   private var appearanceModeRawValue = WorkbenchAppearanceMode.system.rawValue
-  @AppStorage(WorkbenchInterfaceDensity.storageKey)
-  private var interfaceDensityRawValue = WorkbenchInterfaceDensity.comfortable.rawValue
+  @AppStorage(RSSReaderUserPreferences.menuBarPeekEnabledKey)
+  private var menuBarPeekEnabled = RSSReaderUserPreferences.defaultMenuBarPeekEnabled
 
   init() {
     // A background Git writer must report EPIPE rather than terminate the app.
@@ -31,53 +30,16 @@ struct PersonalSitePublisherMacApp: App {
       UserDefaults.standard.removeObject(forKey: "ApplePersistenceIgnoreState")
       UserDefaults.standard.removeObject(forKey: "NSQuitAlwaysKeepsWindows")
     #endif
-    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      if ScreenshotDemoDataService.isEnabledFromEnvironment {
-        let persistence = ScreenshotDemoDataService.preparePersistenceIfEnabled()
-        let demoRootURL = persistence.fileURL.deletingLastPathComponent()
-        let knowledgeLibraryRoot = demoRootURL.appendingPathComponent(
-          "KnowledgeLibrary", isDirectory: true
-        )
-        try? FileManager.default.createDirectory(
-          at: knowledgeLibraryRoot, withIntermediateDirectories: true
-        )
-        let knowledgeLibraryService =
-          ScreenshotDemoDataService.requestedSurfaceFromEnvironment == .knowledgeLibrary
-          ? ScreenshotDemoDataService.prepareKnowledgeLibraryServiceIfEnabled()
-          : KnowledgeLibraryService(rootURL: knowledgeLibraryRoot)
-        _launchCoordinator = StateObject(
-          wrappedValue: WorkbenchLaunchCoordinator(
-            persistence: persistence,
-            knowledgeLibraryService: knowledgeLibraryService,
-            rssReaderFileURL:
-              demoRootURL
-              .appendingPathComponent("RSSReader", isDirectory: true)
-              .appendingPathComponent("reader.sqlite", isDirectory: false),
-            managedAttachmentFileStore: ManagedAttachmentFileStore(
-              rootDirectoryURL: demoRootURL.appendingPathComponent(
-                "ManagedAttachments",
-                isDirectory: true
-              )
-            ),
-            workspaceBackupDirectoryURL: demoRootURL.appendingPathComponent(
-              WorkspaceBackupService.automaticBackupDirectoryName,
-              isDirectory: true
-            )
-          )
-        )
-      } else {
-        _launchCoordinator = StateObject(wrappedValue: WorkbenchLaunchCoordinator.production())
-      }
-    #else
-      _launchCoordinator = StateObject(wrappedValue: WorkbenchLaunchCoordinator.production())
-    #endif
+    _launchCoordinator = StateObject(wrappedValue: WorkbenchLaunchCoordinator.forCurrentLaunch())
+  }
+
+  init(launchCoordinator: WorkbenchLaunchCoordinator) {
+    _launchCoordinator = StateObject(wrappedValue: launchCoordinator)
   }
   @ViewBuilder
   private var mainWorkbenchRoot: some View {
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      if CodexAccountOfflineFixture.isEnabled {
-        CodexAccountOfflineFixture()
-      } else if let dynamicTypeSize = ScreenshotCaptureWindowBridge.dynamicTypeSizeOverride {
+      if let dynamicTypeSize = ScreenshotCaptureWindowBridge.dynamicTypeSizeOverride {
         workbenchLaunchRoot
           .environment(\.dynamicTypeSize, dynamicTypeSize)
       } else {
@@ -90,17 +52,19 @@ struct PersonalSitePublisherMacApp: App {
   private var workbenchLaunchRoot: some View {
     WorkbenchLaunchRootView(
       coordinator: launchCoordinator,
-      onReady: { store in
-        appDelegate.workbenchStore = store
-        if SharedInboxAccessPolicy.isEnabled {
-          ExternalKnowledgeImportCoordinator.shared.install(store: store)
-        }
-      }
+      onReady: installReadyWorkbenchStore
     )
     .environmentObject(launchCoordinator)
   }
+
+  private func installReadyWorkbenchStore(_ store: WorkbenchStore) {
+    appDelegate.workbenchStore = store
+    if SharedInboxAccessPolicy.isEnabled {
+      ExternalKnowledgeImportCoordinator.shared.install(store: store)
+    }
+  }
   var body: some Scene {
-    WindowGroup("RepoPress Studio", id: "main-workbench") {
+    WindowGroup(AppBuildIdentity.current.applicationTitle, id: "main-workbench") {
       mainWorkbenchRoot
         .workbenchTypography()
         .frame(
@@ -117,8 +81,8 @@ struct PersonalSitePublisherMacApp: App {
         )
         .tint(selectedAccentPalette.tint)
         .environment(\.workbenchAccentColor, selectedAccentPalette.color)
+        .environment(\.workbenchProminentActionFill, selectedAccentPalette.prominentActionFill)
         .preferredColorScheme(selectedAppearanceMode.colorScheme)
-        .controlSize(selectedInterfaceDensity.controlSize)
     }
     .defaultSize(
       width: WorkbenchLayoutMode.defaultWindowWidth,
@@ -135,8 +99,7 @@ struct PersonalSitePublisherMacApp: App {
     LocalSitePreviewWindowScene(
       coordinator: launchCoordinator,
       accentPalette: selectedAccentPalette,
-      appearanceMode: selectedAppearanceMode,
-      interfaceDensity: selectedInterfaceDensity
+      appearanceMode: selectedAppearanceMode
     )
 
     WindowGroup("独立内容", id: "content-popout", for: PopOutWindowTarget.self) { target in
@@ -163,8 +126,8 @@ struct PersonalSitePublisherMacApp: App {
       .workbenchTypography()
       .tint(selectedAccentPalette.tint)
       .environment(\.workbenchAccentColor, selectedAccentPalette.color)
+      .environment(\.workbenchProminentActionFill, selectedAccentPalette.prominentActionFill)
       .preferredColorScheme(selectedAppearanceMode.colorScheme)
-      .controlSize(selectedInterfaceDensity.controlSize)
       .task {
         await launchCoordinator.start()
       }
@@ -172,16 +135,14 @@ struct PersonalSitePublisherMacApp: App {
         guard case .ready = launchCoordinator.phase,
           let store = launchCoordinator.store,
           let rssStore = launchCoordinator.rssStore
-        else { return }
-        appDelegate.workbenchStore = store
-        if SharedInboxAccessPolicy.isEnabled {
-          ExternalKnowledgeImportCoordinator.shared.install(store: store)
+        else {
+          return
         }
-        guard launchCoordinator.beginReadyServicesIfNeeded() else { return }
-        if !launchCoordinator.isSafeMode {
-          store.workspaceBackupScheduler.start()
-          launchCoordinator.startBackgroundRefreshIfNeeded(for: rssStore)
-        }
+        launchCoordinator.activateReadyRuntimeIfNeeded(
+          rssStore: rssStore,
+          startBackupScheduler: { store.workspaceBackupScheduler.start() },
+          onReady: { installReadyWorkbenchStore(store) }
+        )
       }
     }
     .defaultSize(width: 900, height: 680)
@@ -208,8 +169,8 @@ struct PersonalSitePublisherMacApp: App {
       .workbenchTypography()
       .tint(selectedAccentPalette.tint)
       .environment(\.workbenchAccentColor, selectedAccentPalette.color)
+      .environment(\.workbenchProminentActionFill, selectedAccentPalette.prominentActionFill)
       .preferredColorScheme(selectedAppearanceMode.colorScheme)
-      .controlSize(selectedInterfaceDensity.controlSize)
     }
     .defaultSize(
       width: WorkbenchSettingsMetrics.idealWidth,
@@ -218,15 +179,18 @@ struct PersonalSitePublisherMacApp: App {
     .commands {
       PublishingConsoleSettingsCommands()
     }
+    RSSMenuBarPeekScene(
+      coordinator: launchCoordinator,
+      accentPalette: selectedAccentPalette,
+      isInserted: $menuBarPeekEnabled,
+      openWorkbench: appDelegate.openWorkbenchWindow
+    )
   }
   private var selectedAccentPalette: WorkbenchAccentPalette {
     WorkbenchAccentPalette.resolved(rawValue: accentPaletteRawValue)
   }
   private var selectedAppearanceMode: WorkbenchAppearanceMode {
     WorkbenchAppearanceMode.resolved(rawValue: appearanceModeRawValue)
-  }
-  private var selectedInterfaceDensity: WorkbenchInterfaceDensity {
-    WorkbenchInterfaceDensity.resolved(rawValue: interfaceDensityRawValue)
   }
 }
 
@@ -276,7 +240,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
   }
 
   func applicationDidBecomeActive(_ notification: Notification) {
-    Task { await CodexConnectionController.shared.refreshOnForeground() }
     requestPersistentWindowCommandReconciliation()
     scheduleMainWindowRecoveryIfNeeded()
     if SharedInboxAccessPolicy.isEnabled {
@@ -334,7 +297,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       }
     }
   }
-
   @objc
   private func windowDidBecomeKey(_ notification: Notification) {
     guard let window = notification.object as? NSWindow,
@@ -347,7 +309,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     mainWindowRestoreRequestState.markCompleted()
     requestPersistentWindowCommandReconciliation()
   }
-
   private enum MainWindowRestoreAttempt {
     case restoredExistingWindow
     case dispatchedOpenAction
@@ -367,7 +328,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     openMainWindowAction()
     return .dispatchedOpenAction
   }
-
   private func scheduleMainWindowRecoveryIfNeeded() {
     // AppKit finishes restoring SwiftUI scene windows after the application
     // delegate launch callbacks. A previously closed or hidden restoration
@@ -382,12 +342,10 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       self.requestPersistentWindowCommandReconciliation()
     }
   }
-
   private func requestMainWindowRestore() {
     guard mainWindowRestoreRequestState.request() else { return }
     enqueueMainWindowRestoreAfterMenuTracking()
   }
-
   private func enqueueMainWindowRestoreAfterMenuTracking() {
     RunLoop.main.perform(inModes: [.default]) { [weak self] in
       MainActor.assumeIsolated {
@@ -408,7 +366,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       }
     }
   }
-
   private func scheduleMainWindowRestoreRetry(
     _ retry: WindowLifecycleRetrySchedule?
   ) {
@@ -420,7 +377,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       self.enqueueMainWindowRestoreAfterMenuTracking()
     }
   }
-
   private func isMainWorkbenchWindow(_ window: NSWindow) -> Bool {
     if let identifier = window.identifier?.rawValue,
       identifier.contains("main-workbench")
@@ -429,12 +385,10 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     }
     return window.title == "RepoPress Studio" || window.title == "RepoPress"
   }
-
   private func requestPersistentWindowCommandReconciliation() {
     guard persistentWindowCommandRequestState.request() else { return }
     enqueuePersistentWindowCommandReconciliation()
   }
-
   private func enqueuePersistentWindowCommandReconciliation() {
     // AppKit tracks menus in NSEventTrackingRunLoopMode. Scheduling all menu
     // mutations in the default mode guarantees that this block cannot run
@@ -448,7 +402,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       }
     }
   }
-
   private func reconcilePersistentWindowCommand() {
     pruneClosedMainWindowIdentifiers()
     guard let windowMenu = resolveWindowMenu() else {
@@ -467,7 +420,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       commandExists: existingItem != nil,
       isMenuTracking: false
     )
-
     switch decision {
     case .noChange:
       return
@@ -481,7 +433,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     case .install:
       break
     }
-
     let reopenItem = NSMenuItem(
       title: String(localized: "显示 RepoPress Studio"),
       action: #selector(showMainWindow(_:)),
@@ -492,7 +443,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     reopenItem.target = self
     windowMenu.insertItem(reopenItem, at: 0)
   }
-
   private func schedulePersistentWindowCommandReconciliationRetry(
     _ retry: WindowLifecycleRetrySchedule?
   ) {
@@ -509,12 +459,10 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       isLiveMainWorkbenchWindow(window) && (window.isVisible || window.isMiniaturized)
     }
   }
-
   private func isLiveMainWorkbenchWindow(_ window: NSWindow) -> Bool {
     isMainWorkbenchWindow(window)
       && !closingMainWindowIdentifiers.contains(ObjectIdentifier(window))
   }
-
   private func pruneClosedMainWindowIdentifiers() {
     let knownWindowIdentifiers = Set(NSApp.windows.map(ObjectIdentifier.init))
     closingMainWindowIdentifiers.formIntersection(knownWindowIdentifiers)
@@ -536,11 +484,11 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
 
   private func normalizeVisibleApplicationName() {
     guard let applicationMenuItem = NSApp.mainMenu?.items.first else { return }
-    if applicationMenuItem.title != "RepoPress Studio" {
-      applicationMenuItem.title = "RepoPress Studio"
+    if applicationMenuItem.title != AppBuildIdentity.current.applicationTitle {
+      applicationMenuItem.title = AppBuildIdentity.current.applicationTitle
     }
-    if applicationMenuItem.submenu?.title != "RepoPress Studio" {
-      applicationMenuItem.submenu?.title = "RepoPress Studio"
+    if applicationMenuItem.submenu?.title != AppBuildIdentity.current.applicationTitle {
+      applicationMenuItem.submenu?.title = AppBuildIdentity.current.applicationTitle
     }
   }
 
@@ -606,26 +554,34 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
               confirmation.messageText = String(localized: "恢复包已保存并校验")
               confirmation.informativeText =
                 String(localized: "原保存位置仍有问题。下次打开软件后，可从工作区备份中导入此恢复包继续编辑。") + "\n" + savedURL.path
+              if workbenchStore.safeTerminationRecoveryOmittedRSS {
+                confirmation.messageText = String(localized: "草稿恢复包已校验，RSS 未包含")
+                confirmation.informativeText +=
+                  "\n"
+                  + String(
+                    localized: "RSS 数据库确实缺失，恢复包未包含 RSS 订阅与阅读数据；草稿和可用附件已保全。此包不是完整工作区备份。")
+              }
               confirmation.addButton(withTitle: String(localized: "退出"))
               confirmation.addButton(withTitle: String(localized: "继续编辑"))
               mayExit =
                 await WindowSheetPresenter.response(to: confirmation) == .alertFirstButtonReturn
               usedRecoveryExport = mayExit
             } catch {
-              let failure = NSAlert()
-              failure.messageText = String(localized: "恢复包未能完成")
-              failure.informativeText = error.localizedDescription
+              let failure = SafeTerminationFailurePresentation.recoveryExport(error).makeAlert()
               failure.addButton(withTitle: String(localized: "继续编辑"))
               _ = await WindowSheetPresenter.response(to: failure)
             }
           }
         }
       }
-      if mayExit && !workbenchStore.validatePreparedSafeTermination() {
+      var validationFailure: WorkbenchSafeTerminationValidationFailure?
+      let validateSavedState = {
+        validationFailure = workbenchStore.preparedSafeTerminationFailure()
+        return validationFailure == nil
+      }
+      if mayExit && !MacMarkdownEditorTerminationFlushRegistry.validate(validateSavedState) {
         mayExit = false
-        let changed = NSAlert()
-        changed.messageText = String(localized: "确认期间内容发生变化")
-        changed.informativeText = String(localized: "最新内容仍保留在软件中，请再次退出以保存这些修改。")
+        let changed = SafeTerminationFailurePresentation.validation(validationFailure).makeAlert()
         changed.addButton(withTitle: String(localized: "继续编辑"))
         _ = await WindowSheetPresenter.response(to: changed)
       }
@@ -635,7 +591,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     }
     return .terminateLater
   }
-
   private func finishTerminationRequest(_ sender: NSApplication, mayExit: Bool) {
     isWaitingForTerminationLedgerFlush = false
     sender.reply(toApplicationShouldTerminate: mayExit)
@@ -649,23 +604,4 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     }
   }
 
-}
-
-private struct ApplicationSettingsWindowView: View {
-  let store: WorkbenchStore
-  let rssStore: RSSReaderStore?
-  @ObservedObject var launchCoordinator: WorkbenchLaunchCoordinator
-
-  var body: some View {
-    SettingsView(
-      store: store,
-      rssStore: rssStore,
-      launchCoordinator: launchCoordinator
-    )
-    .disabled(launchCoordinator.phase != .ready)
-    .workbenchSettingsWindowSize()
-    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      .background(ScreenshotCaptureWindowBridge(role: .settings))
-    #endif
-  }
 }

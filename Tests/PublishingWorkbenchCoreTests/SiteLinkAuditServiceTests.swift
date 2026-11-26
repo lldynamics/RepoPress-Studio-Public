@@ -1,9 +1,38 @@
 import PublishingDomainContracts
+import PublishingKnowledgeCore
 import XCTest
 
 @testable import PublishingWorkbenchCore
 
 final class SiteLinkAuditServiceTests: XCTestCase {
+  func testRelativeRoutesHandleUnicodeAndMalformedPercentEncodingWithoutCrashing() {
+    var profile = SiteProfile.defaultProfile
+    profile.siteKind = .vitePress
+    profile.contentRoot = "docs"
+    profile.markdownPathPattern = "docs/{slug}.md"
+    for prefix in ["中文", "[draft]", "bad%ZZ", "emoji😀"] {
+      let sibling = ArticleDraft(
+        siteProfileID: profile.id, title: "Sibling", slug: "\(prefix)/sibling", bodyMarkdown: ""
+      )
+      let child = ArticleDraft(
+        siteProfileID: profile.id, title: "Child", slug: "\(prefix)/source/child", bodyMarkdown: ""
+      )
+      let source = ArticleDraft(
+        siteProfileID: profile.id, title: "Source", slug: "\(prefix)/source",
+        bodyMarkdown: "[sibling](../sibling/) [child](./child/) [missing](../missing-page/)"
+      )
+      let report = SiteLinkAuditService().report(
+        drafts: [source, sibling, child], profile: profile
+      )
+      XCTAssertEqual(report.references.count, 3, prefix)
+      XCTAssertEqual(report.references[0].resolvedDraftID, sibling.id, prefix)
+      XCTAssertEqual(report.references[0].resolution, .validInternal, prefix)
+      XCTAssertEqual(report.references[1].resolvedDraftID, child.id, prefix)
+      XCTAssertEqual(report.references[1].resolution, .validInternal, prefix)
+      XCTAssertNil(report.references[2].resolvedDraftID, prefix)
+    }
+  }
+
   func testResolvesRelativeMarkdownRoutesAliasesAndPendingSlugRoutes() throws {
     var profile = SiteProfile.defaultProfile
     profile.siteKind = .vitePress
@@ -207,5 +236,303 @@ final class SiteUnpublishImpactServiceTests: XCTestCase {
     editedSource.bodyMarkdown += "\n变化"
     XCTAssertFalse(
       preview.remainsValid(target: target, sources: [target, editedSource], profile: profile))
+  }
+}
+
+final class SiteBrokenLinkReviewTests: XCTestCase {
+  private var profile: SiteProfile {
+    var value = SiteProfile.defaultProfile
+    value.markdownPathPattern = "content/posts/{slug}.md"
+    return value
+  }
+
+  private func fixtures() -> [ArticleDraft] {
+    [
+      ArticleDraft(
+        siteProfileID: profile.id, title: "Source", slug: "source",
+        bodyMarkdown: "😀 [one](/missing/#part) and [two](/missing/#part) `[/missing/]`"),
+      ArticleDraft(siteProfileID: profile.id, title: "Target", slug: "target"),
+    ]
+  }
+
+  private func review(_ drafts: [ArticleDraft]) throws -> SiteBrokenLinkReview {
+    guard
+      let result = SiteBrokenLinkReviewService().prepare(
+        sourceID: drafts[0].id, replacementID: drafts[1].id, brokenTarget: "/missing/#part",
+        sourceRevision: 7, replacementRevision: 3, drafts: drafts, profile: profile)
+    else { throw NSError(domain: "SyntheticReviewRejected", code: 1) }
+    return result
+  }
+
+  func testConfirmationPreservesUnicodeFragmentLabelAndCodeWithoutMutatingInputs() throws {
+    let drafts = fixtures()
+    let proposal = try review(drafts)
+    let plan = try XCTUnwrap(
+      SiteBrokenLinkReviewService().confirm(
+        proposal, sourceRevision: 7, replacementRevision: 3,
+        drafts: Array(drafts.reversed()), profile: profile))
+    XCTAssertEqual(plan.replacedCount, 2)
+    XCTAssertEqual(plan.expectedBodyRevision, 7)
+    XCTAssertEqual(plan.expectedBody, drafts[0].bodyMarkdown)
+    XCTAssertEqual(
+      plan.proposedBody,
+      "😀 [one](/posts/target/#part) and [two](/posts/target/#part) `[/missing/]`")
+    XCTAssertTrue(drafts[0].bodyMarkdown.contains("/missing/"))
+  }
+
+  func testRejectsSourceAndReplacementRevisionChangesEvenWithIdenticalBody() throws {
+    let drafts = fixtures()
+    let proposal = try review(drafts)
+    for pair: (UInt64, UInt64) in [(8, 3), (7, 4)] {
+      XCTAssertNil(
+        SiteBrokenLinkReviewService().confirm(
+          proposal, sourceRevision: pair.0, replacementRevision: pair.1,
+          drafts: drafts, profile: profile))
+    }
+  }
+
+  func testRejectsPrivacySiteBodyAndRouteChangesAfterReview() throws {
+    let original = fixtures()
+    let proposal = try review(original)
+    let mutations: [(inout ArticleDraft) -> Void] = [
+      { $0.visibility = .private }, { $0.assignToSite(UUID()) },
+      { $0.bodyMarkdown += " changed" }, { $0.slug += "-changed" },
+      { $0.updatedAt = $0.updatedAt.addingTimeInterval(1) },
+    ]
+    for index in original.indices {
+      for mutate in mutations {
+        var changed = original
+        mutate(&changed[index])
+        XCTAssertNil(
+          SiteBrokenLinkReviewService().confirm(
+            proposal, sourceRevision: 7, replacementRevision: 3,
+            drafts: changed, profile: profile))
+      }
+    }
+  }
+
+  func testRejectsMissingDuplicateForeignPrivateOrSelfCandidates() throws {
+    let original = fixtures()
+    for index in original.indices {
+      var drafts = original
+      drafts[index].visibility = .private
+      XCTAssertThrowsError(try review(drafts))
+      drafts = original
+      drafts[index].assignToSite(UUID())
+      XCTAssertThrowsError(try review(drafts))
+    }
+    XCTAssertThrowsError(try review(original + [original[1]]))
+    XCTAssertNil(
+      SiteBrokenLinkReviewService().prepare(
+        sourceID: original[0].id, replacementID: original[0].id, brokenTarget: "/missing/#part",
+        sourceRevision: 7, replacementRevision: 3, drafts: original, profile: profile))
+    XCTAssertNil(
+      SiteBrokenLinkReviewService().confirm(
+        try review(original), sourceRevision: 7, replacementRevision: 3,
+        drafts: [original[0]], profile: profile))
+  }
+
+  func testRejectsProfileChangesAndNewRouteCollisions() throws {
+    let drafts = fixtures()
+    let proposal = try review(drafts)
+    var changed = profile
+    changed.markdownPathPattern = "docs/{slug}.md"
+    XCTAssertNil(
+      SiteBrokenLinkReviewService().confirm(
+        proposal, sourceRevision: 7, replacementRevision: 3, drafts: drafts, profile: changed))
+    let collision = ArticleDraft(siteProfileID: profile.id, title: "Other", slug: "target")
+    XCTAssertNil(
+      SiteBrokenLinkReviewService().confirm(
+        proposal, sourceRevision: 7, replacementRevision: 3,
+        drafts: drafts + [collision], profile: profile))
+  }
+
+  func testDoesNotRewriteValidOrExternalTargets() {
+    let drafts = fixtures()
+    for target in ["https://example.invalid/", "/posts/target/"] {
+      var changed = drafts
+      changed[0].bodyMarkdown = "[link](\(target))"
+      XCTAssertNil(
+        SiteBrokenLinkReviewService().prepare(
+          sourceID: changed[0].id, replacementID: changed[1].id, brokenTarget: target,
+          sourceRevision: 7, replacementRevision: 3, drafts: changed, profile: profile))
+    }
+  }
+}
+
+@MainActor
+final class SiteBrokenLinkStoreReviewTests: XCTestCase {
+  private func fixture() throws -> (WorkbenchStore, WorkbenchPersistence, [ArticleDraft]) {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "BrokenLinkReview")
+    var profile = SiteProfile.defaultProfile
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    let drafts = [
+      ArticleDraft(
+        siteProfileID: profile.id, title: "Source", slug: "source",
+        bodyMarkdown: "[link](/missing/)"),
+      ArticleDraft(siteProfileID: profile.id, title: "Target", slug: "target"),
+    ]
+    let persistence = WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json"))
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id,
+      drafts: drafts, releaseRecords: [])
+    let store = WorkbenchStore(
+      persistence: persistence,
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      safeMode: true,
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: root.appendingPathComponent("knowledge")),
+      knowledgeStartsAutomaticServices: false,
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("attachments")),
+      rssReaderFileURL: root.appendingPathComponent("rss.json"),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("backups"),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    return (store, persistence, drafts)
+  }
+
+  private func review(_ store: WorkbenchStore, _ drafts: [ArticleDraft]) throws
+    -> SiteBrokenLinkReview
+  {
+    try XCTUnwrap(
+      store.prepareBrokenLinkReview(
+        sourceID: drafts[0].id,
+        replacementID: drafts[1].id, brokenTarget: "/missing/"))
+  }
+
+  func testCommitSavesSnapshotRecoveryVersionAndSynchronizesEditorBuffer() throws {
+    let (store, persistence, drafts) = try fixture()
+    let proposal = try review(store, drafts)
+    XCTAssertTrue(store.applyBrokenLinkReview(proposal))
+    let saved = try XCTUnwrap(persistence.load())
+    XCTAssertEqual(
+      saved.drafts.first(where: { $0.id == drafts[0].id })?.bodyMarkdown,
+      "[link](/posts/target/)")
+    XCTAssertEqual(
+      store.draftBodyEditorBuffer(for: drafts[0].id).bodyMarkdown,
+      "[link](/posts/target/)")
+    XCTAssertFalse(store.versions(for: drafts[0].id).isEmpty)
+    XCTAssertFalse(store.applyBrokenLinkReview(proposal), "A consumed review must not replay")
+  }
+
+  func testPendingEditsOnEitherArticleRejectWithoutFlushing() throws {
+    for index in 0...1 {
+      let (store, _, drafts) = try fixture()
+      let proposal = try review(store, drafts)
+      _ = store.stageDraftBody("Pending synthetic edit", for: drafts[index].id, baseRevision: 0)
+      XCTAssertFalse(store.applyBrokenLinkReview(proposal))
+      XCTAssertEqual(store.draft(for: drafts[0].id)?.bodyMarkdown, drafts[0].bodyMarkdown)
+      XCTAssertTrue(store.draftBodyEditorBuffer(for: drafts[index].id).isDirty)
+    }
+  }
+
+  func testQueuedBackgroundSnapshotCannotOverwriteConfirmedRepair() async throws {
+    let (store, persistence, drafts) = try fixture()
+    let proposal = try review(store, drafts)
+    let older = persistence.snapshotInput(from: store)
+    store.persistenceStore.saveImmediately(input: older)
+    store.persistenceStore.saveImmediately(input: older)
+    XCTAssertTrue(store.applyBrokenLinkReview(proposal))
+    await store.persistenceStore.waitForCurrentBackgroundSave()
+    let saved = try XCTUnwrap(persistence.load())
+    XCTAssertEqual(
+      saved.drafts.first(where: { $0.id == drafts[0].id })?.bodyMarkdown,
+      "[link](/posts/target/)")
+    XCTAssertEqual(store.draft(for: drafts[0].id)?.bodyMarkdown, "[link](/posts/target/)")
+  }
+
+  func testPersistenceFailureDoesNotInstallProposalOrRecoveryVersion() throws {
+    let (store, persistence, drafts) = try fixture()
+    let proposal = try review(store, drafts)
+    try FileManager.default.createDirectory(
+      at: persistence.fileURL, withIntermediateDirectories: false)
+    let versions = store.versions(for: drafts[0].id)
+    XCTAssertFalse(store.applyBrokenLinkReview(proposal))
+    XCTAssertEqual(store.draft(for: drafts[0].id)?.bodyMarkdown, drafts[0].bodyMarkdown)
+    XCTAssertEqual(
+      store.draftBodyEditorBuffer(for: drafts[0].id).bodyMarkdown, drafts[0].bodyMarkdown)
+    XCTAssertEqual(store.versions(for: drafts[0].id), versions)
+  }
+
+  func testPrivateOrReassignedCandidateRejectsAtCommit() throws {
+    for privacy in [true, false] {
+      let (store, _, drafts) = try fixture()
+      let proposal = try review(store, drafts)
+      var target = drafts[1]
+      if privacy { target.visibility = .private } else { target.assignToSite(UUID()) }
+      store.updateDraft(target)
+      XCTAssertFalse(store.applyBrokenLinkReview(proposal))
+      XCTAssertEqual(store.draft(for: drafts[0].id)?.bodyMarkdown, drafts[0].bodyMarkdown)
+    }
+  }
+}
+
+final class ArticleBacklinksGraphServiceTests: XCTestCase {
+  func testComputesIncomingOutgoingBrokenAndOrphanArticles() {
+    var profile = SiteProfile.defaultProfile
+    profile.siteKind = .hugo
+
+    var leaf = ArticleDraft.empty(profile: profile)
+    leaf.title = "Leaf Article"
+    leaf.slug = "leaf-article"
+    leaf.bodyMarkdown = "No links here."
+
+    let leafRoute = SiteArticleURLResolver().relativeWebPath(
+      from: profile.markdownPath(for: leaf),
+      profile: profile,
+      permalink: leaf.permalink
+    )
+
+    var hub = ArticleDraft.empty(profile: profile)
+    hub.title = "Hub Article"
+    hub.slug = "hub-article"
+    hub.bodyMarkdown = "See [Leaf](\(leafRoute)) and [Missing](/posts/missing-page/)."
+
+    var orphan = ArticleDraft.empty(profile: profile)
+    orphan.title = "Isolated Note"
+    orphan.slug = "isolated-note"
+    orphan.bodyMarkdown = "Standalone content."
+
+    var privateDraft = ArticleDraft.empty(profile: profile)
+    privateDraft.title = "Private Journal"
+    privateDraft.slug = "private-journal"
+    privateDraft.visibility = .private
+    privateDraft.bodyMarkdown = "Links to [Leaf](\(leafRoute))."
+
+    let service = ArticleBacklinksGraphService()
+    let fullReport = service.report(
+      drafts: [hub, leaf, orphan, privateDraft],
+      profile: profile,
+      includePrivateArticles: true
+    )
+
+    XCTAssertEqual(fullReport.totalArticleCount, 4)
+    XCTAssertEqual(fullReport.totalInternalLinkCount, 2)
+
+    let leafSummary = fullReport.summary(for: leaf.id)
+    XCTAssertEqual(leafSummary?.incomingLinks.count, 2)
+    XCTAssertEqual(leafSummary?.isOrphan, false)
+    XCTAssertEqual(leafSummary?.isIsolated, false)
+
+    let hubSummary = fullReport.summary(for: hub.id)
+    XCTAssertEqual(hubSummary?.outgoingLinks.count, 1)
+    XCTAssertEqual(hubSummary?.brokenOutgoingLinks.count, 1)
+    XCTAssertEqual(hubSummary?.isOrphan, true)
+    XCTAssertEqual(hubSummary?.isIsolated, false)
+
+    let orphanSummary = fullReport.summary(for: orphan.id)
+    XCTAssertEqual(orphanSummary?.isOrphan, true)
+    XCTAssertEqual(orphanSummary?.isIsolated, true)
+    XCTAssertTrue(fullReport.orphanArticles.contains(where: { $0.draftID == orphan.id }))
+
+    let publicOnlySummary = service.summary(
+      for: leaf.id,
+      drafts: [hub, leaf, orphan, privateDraft],
+      profile: profile,
+      includePrivateArticles: false
+    )
+    XCTAssertEqual(publicOnlySummary?.incomingLinks.count, 1)
+    XCTAssertEqual(publicOnlySummary?.incomingLinks.first?.sourceDraftID, hub.id)
   }
 }

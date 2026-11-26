@@ -4,16 +4,23 @@ import SwiftUI
 
 struct MacMarkdownComposerView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @Environment(\.colorScheme) var colorScheme
   @Binding var draft: ArticleDraft
   let store: WorkbenchStore
   let bindingFlushClock: any Clock<Duration>
+  let richTextCopyPasteboard: NSPasteboard
+  let isActiveEditorPane: Bool
+  let onActivateEditorPane: (() -> Void)?
+  let onPeerScrollPositionChanged: ((MarkdownScrollSyncPosition) -> Void)?
+  let onCommandTargetReady: ((MarkdownEditorCommandTarget) -> Void)?
   let aiActions: WorkbenchAIFeatureFacade
   @ObservedObject var inlineAIReviewState: AIInlineStructuredEditReviewState
   @Environment(\.aiChatWorkspaceCommandAction) var aiChatWorkspaceCommandAction
-  @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+  @Environment(\.accessibilityReduceMotion) var accessibilityReduceMotion
   @Environment(\.accessibilityVoiceOverEnabled) private var accessibilityVoiceOverEnabled
   @Environment(\.workspaceWindowSession) var workspaceWindowSession
   @Environment(\.workspaceWindowIsKey) var workspaceWindowIsKey
+  @Environment(\.workspaceInspectorShowsArticleInfo) private var isInspectorShowingArticleInfo
   @EnvironmentObject var sceneCommandRouter: WorkspaceSceneCommandRouter
   @StateObject var editorState: WorkbenchMarkdownEditorFeatureFacade
   @StateObject var editorSessionState: MarkdownComposerEditorSessionState
@@ -23,6 +30,7 @@ struct MacMarkdownComposerView: View {
   /// observes this model, not the complete composer hierarchy.
   @State var editorStatisticsState = MarkdownComposerStatisticsState()
   @StateObject var zenModeController = ZenModeController()
+  @StateObject var articleInfoAssist = ArticleInfoAssistController()
   @SceneStorage("workspace.focusMode") var isFocusModeActive = false
   @State var attachmentState = MarkdownComposerAttachmentState()
   @State var selectionActionState = MarkdownComposerSelectionActionState()
@@ -31,20 +39,23 @@ struct MacMarkdownComposerView: View {
   @State var analysisState = MarkdownComposerAnalysisState()
   @State var editorDocumentBodyOffsetCache: Int
   @State var markdownSSGDerivedData = MarkdownComposerSSGDerivedData.empty
-  @State var editorSessionSaveTask: Task<Void, Never>?
-  @State var editorSessionSaveGeneration: UInt64 = 0
+  @State var editorSessionSaveCoordinator: MacMarkdownEditorSessionSaveCoordinator
   @State var pendingInlineStructuredEditApplyRequestID: UUID?
   /// Set when a publish check asks to fix the title; the editor header owns it.
   @State var titleFocusRequestID: UUID?
+  @State var editorColumnGeometry: MarkdownEditorColumnGeometry?
   @State var duplicateTitleWarningResolution: MarkdownDuplicateTitleWarningResolution?
   @State var pendingFindReplacement: MarkdownPendingFindReplacement?
   @State var pendingDuplicateTitleRemoval: MarkdownDuplicateTitleRemovalSnapshot?
   @State var pendingAttachmentInsertion: MarkdownPendingAttachmentInsertion?
+  @State var pendingOutlineEdit: MarkdownPendingOutlineEdit?
   @StateObject var findMatchRefreshCoordinator = MarkdownFindMatchRefreshCoordinator()
   @State var markdownAnalysisTaskIsAutomatic = false
   @State var sceneCommandOwnerID = UUID()
   @AppStorage(MarkdownEditorComfortPreferences.fontSizeKey)
   var editorFontSize = MarkdownEditorComfortConfiguration.defaultFontSize
+  @AppStorage(MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey)
+  var liveBlockPreviewsEnabled = false
   @AppStorage(MarkdownEditorComfortPreferences.lineSpacingKey)
   var editorLineSpacing = MarkdownEditorComfortConfiguration.defaultLineSpacing
   @AppStorage(MarkdownEditorComfortPreferences.bodyWidthKey)
@@ -64,12 +75,18 @@ struct MacMarkdownComposerView: View {
   var isRealtimeAnalysisEnabled = MarkdownEditorComfortConfiguration
     .defaultRealtimeAnalysisEnabled
   @AppStorage("workspace.markdownOutlinePinned") var isOutlinePinned = false
-  @State private var slashCommandQuery: String? = nil
-  @State private var isSlashMenuPresented: Bool = false
-  @State private var slashCommandSelectedIndex = 0
-  @State private var pendingSlashAIRequest: (requestID: UUID, draftID: UUID)?
-  @State private var contextualPopoverAnchor: MarkdownContextualPopoverAnchor?
+  @AppStorage("workspace.markdownCompactHeader") var isCompactEditorHeaderEnabled = false
+  @AppStorage("workspace.markdownSplitPreviewScrollSync") var isSplitPreviewScrollSyncEnabled = true
+  @State var isSplitPreviewPresented: Bool
+  @State var slashCommandQuery: String? = nil
+  @State var isSlashMenuPresented: Bool = false
+  @State var slashCommandSelectedIndex = 0
+  @State var completionPopoverSelectedIndex = 0
+  @State var dismissedCompletionTriggerLocation: Int? = nil
+  @State var pendingSlashAIRequest: (requestID: UUID, draftID: UUID)?
+  @State var contextualPopoverAnchor: MarkdownContextualPopoverAnchor?
   @State private var isDiscardInvalidFrontMatterConfirmationPresented = false
+  @State private var isRejectedBodyEditPresented = false
   @State var isArticleInformationExpanded = false
   let findReplaceService = MarkdownFindReplaceService()
   let outlineService = MarkdownOutlineService()
@@ -77,50 +94,29 @@ struct MacMarkdownComposerView: View {
   let imageMetadataEditingService = ImageMetadataEditingService()
   let frontMatterEditingService = MarkdownFrontMatterEditingService()
   let selectionEditingService = MarkdownComposerSelectionEditingService()
-
-  var markdownSelectionBubbleTaskID: MarkdownSelectionBubbleTaskID {
-    MarkdownSelectionBubbleTaskID(
-      draftID: draft.id,
-      selectedRange: editorSessionState.selectedRange
-    )
-  }
-
-  var editorComfortConfiguration: MarkdownEditorComfortConfiguration {
-    MarkdownEditorComfortConfiguration(
-      fontSize: editorFontSize,
-      lineSpacing: editorLineSpacing,
-      bodyWidth: editorBodyWidth,
-      bodyFontStyle: MarkdownEditorBodyFontStyle.resolved(rawValue: editorBodyFontStyleRawValue),
-      spellCheckEnabled: isEditorSpellCheckEnabled,
-      paragraphFocusEnabled: isParagraphFocusEnabled,
-      warmPaperBackgroundEnabled: isWarmPaperBackgroundEnabled,
-      automaticPairingEnabled: isAutomaticPairingEnabled,
-      accessibilityReduceMotionEnabled: accessibilityReduceMotion
-    )
-  }
-
-  var activeProfile: SiteProfile {
-    editorState.profile(for: draft)
-  }
-
-  var canonicalFrontMatter: String {
-    frontMatterEditingService.render(draft: draft, profile: activeProfile)
-  }
-
-  var editorDocumentParts: MarkdownFrontMatterDocumentParts? {
-    frontMatterEditingService.splitDocument(editorDocument, profile: activeProfile)
-  }
-
-  var editorDocumentBodyOffset: Int {
-    editorDocumentBodyOffsetCache
-  }
-
   init(
     draft: Binding<ArticleDraft>,
     store: WorkbenchStore,
-    bindingFlushClock: any Clock<Duration> = ContinuousClock()
+    bindingFlushClock: any Clock<Duration> = ContinuousClock(),
+    editorSessionState: MarkdownComposerEditorSessionState? = nil,
+    richTextCopyPasteboard: NSPasteboard = .general,
+    isActiveEditorPane: Bool = true,
+    initialSplitPreviewPresented: Bool? = nil,
+    onActivateEditorPane: (() -> Void)? = nil,
+    onPeerScrollPositionChanged: ((MarkdownScrollSyncPosition) -> Void)? = nil,
+    onCommandTargetReady: ((MarkdownEditorCommandTarget) -> Void)? = nil
   ) {
     _draft = draft
+    self.isActiveEditorPane = isActiveEditorPane
+    self.onActivateEditorPane = onActivateEditorPane
+    self.onPeerScrollPositionChanged = onPeerScrollPositionChanged
+    self.onCommandTargetReady = onCommandTargetReady
+    _isSplitPreviewPresented = State(
+      initialValue: initialSplitPreviewPresented
+        ?? (isActiveEditorPane
+          ? UserDefaults.standard.bool(forKey: Self.splitPreviewDefaultEnabledKey)
+          : false)
+    )
     let initialDraft = draft.wrappedValue
     let draftID = initialDraft.id
     let initialBuffer = store.draftBodyEditorBuffer(for: draftID)
@@ -133,14 +129,16 @@ struct MacMarkdownComposerView: View {
       (initialDocument as NSString).length
       - (initialBuffer.bodyMarkdown as NSString).length
     _editorDocumentBodyOffsetCache = State(initialValue: initialBodyOffset)
+    _editorSessionSaveCoordinator = State(
+      initialValue: MacMarkdownEditorSessionSaveCoordinator(draftID: draftID)
+    )
     _editorSessionState = StateObject(
-      wrappedValue: Self.makeInitialEditorSessionState(
-        draft: initialDraft,
-        store: store
-      )
+      wrappedValue: editorSessionState
+        ?? Self.makeInitialEditorSessionState(draft: initialDraft, store: store)
     )
     self.store = store
     self.bindingFlushClock = bindingFlushClock
+    self.richTextCopyPasteboard = richTextCopyPasteboard
     aiActions = store.ai
     _inlineAIReviewState = ObservedObject(
       wrappedValue: store.ai.inlineStructuredEditReviewState
@@ -153,70 +151,29 @@ struct MacMarkdownComposerView: View {
     )
   }
 
-  @MainActor
-  private static func makeInitialEditorSessionState(
-    draft: ArticleDraft,
-    store: WorkbenchStore
-  ) -> MarkdownComposerEditorSessionState {
-    let buffer = store.draftBodyEditorBuffer(for: draft.id)
-    let bodyUTF16Count = (buffer.bodyMarkdown as NSString).length
-    let editorSession = store.markdownEditorSessionState(for: draft.id)
-      .normalized(bodyUTF16Count: bodyUTF16Count)
-    let editorDocument = MarkdownFrontMatterEditingService().renderDocument(
-      draft: draft,
-      profile: store.profile(for: draft),
-      bodyMarkdown: buffer.bodyMarkdown
-    )
-    let state = MarkdownComposerEditorSessionState(
-      editorBody: buffer.bodyMarkdown,
-      editorDocument: editorDocument,
-      selectedRange: editorSession.selectedRange(bodyUTF16Count: bodyUTF16Count),
-      isFindReplacePresented: editorSession.isFindReplacePresented,
-      findQuery: editorSession.findQuery,
-      replacementText: editorSession.replacementText,
-      isFindCaseSensitive: editorSession.isFindCaseSensitive,
-      isFindWholeWord: editorSession.isFindWholeWord,
-      isFindRegularExpression: editorSession.isFindRegularExpression,
-      findMatchSnapshot: .empty,
-      editorScrollRestorationUpdate: MarkdownScrollSyncUpdate(
-        source: .editor,
-        progress: editorSession.editorScrollProgress
-      ),
-      editorScrollProgress: editorSession.editorScrollProgress,
-      editorBodyRevision: buffer.revision,
-      invalidFrontMatterBaseBodyMarkdown: editorSession.invalidFrontMatterBaseBodyMarkdown,
-      invalidFrontMatterBaseBodyRevision: editorSession.invalidFrontMatterBaseBodyRevision,
-      invalidFrontMatterBaseMetadataRevision:
-        editorSession.invalidFrontMatterBaseMetadataRevision
-    )
-    state.findReplaceMessage =
-      editorSession.findQuery.isEmpty && editorSession.isFindReplacePresented
-      ? String(localized: "输入查找内容。")
-      : ""
-    return state
-  }
-
   private var editorWorkspaceLifecycle: some View {
     VStack(spacing: 0) {
-      MacMarkdownEditorToolbar(
-        title: $draft.title,
-        isFocusModeActive: $isFocusModeActive,
-        titleFocusRequestID: titleFocusRequestID,
-        store: store,
-        draftID: draft.id,
-        markdownPath: editorState.profile(for: draft).markdownPath(for: draft),
-        isSelectionAIActionRunning: isSelectionAIActionRunning,
-        actions: markdownEditorToolbarActions,
-        articleInformationToggle: articleInformationToggle,
-        formattingToolbar: integratedFormattingToolbar
-      )
-      .opacity(zenModeController.toolbarOpacity)
-      .onHover { isHovered in
-        zenModeController.updateHovered(isHovered)
+      if !isCompactEditorHeaderEnabled || !isArticleInformationFolded || titleFocusRequestID != nil
+      {
+        editorTitleArea
+          .opacity(zenModeController.toolbarOpacity)
+          .onHover { zenModeController.updateHovered($0) }
+        if isArticleInformationFolded && !isInspectorShowingArticleInfo { metadataPills }
+        Divider()
       }
-      .environmentObject(zenModeController)
-      Divider()
-      duplicateBodyTitleNotice
+      editorNotices
+      if editorSessionState.rejectedBodyEdit != nil {
+        HStack {
+          Button("查看未采用的修改") {
+            isRejectedBodyEditPresented = true
+          }
+          .accessibilityIdentifier("markdown-rejected-body-view")
+          Spacer()
+        }
+        .font(.workbenchMetadata)
+        .padding(.horizontal, WorkbenchSpacing.card)
+        .padding(.vertical, WorkbenchSpacing.icon)
+      }
       if isFindReplacePresented {
         FindReplaceBar(
           findQuery: $editorSessionState.findQuery,
@@ -242,7 +199,27 @@ struct MacMarkdownComposerView: View {
         )
         Divider()
       }
+      MacMarkdownEditorToolbar(
+        isFocusModeActive: $isFocusModeActive,
+        store: store,
+        draftID: draft.id,
+        commandTarget: editorSessionState.commandTarget,
+        liveEditingController: editorSessionState.liveEditingController,
+        columnGeometry: editorColumnGeometry,
+        isSelectionAIActionRunning: isSelectionAIActionRunning,
+        actions: markdownEditorToolbarActions,
+        formattingToolbar: integratedFormattingToolbar
+      )
+      .opacity(zenModeController.toolbarOpacity)
+      .onHover { isHovered in
+        zenModeController.updateHovered(isHovered)
+      }
+      .environmentObject(zenModeController)
+      Divider()
       editorOverlaySurface
+    }
+    .sheet(isPresented: $isRejectedBodyEditPresented) {
+      rejectedBodyEditSheet
     }
     .sheet(item: $editorSessionState.pendingFindReplacePreview) { preview in
       MarkdownFindReplacePreviewSheet(
@@ -252,10 +229,14 @@ struct MacMarkdownComposerView: View {
       )
     }
     .onChange(of: commandActions.sceneCommandPresentation, initial: true) { _, _ in
+      guard isActiveEditorPane else { return }
       sceneCommandRouter.registerMarkdownEditor(
         commandActions,
         owner: sceneCommandOwnerID
       )
+    }
+    .onChange(of: isActiveEditorPane) { _, isActive in
+      if isActive { activateEditorPane() }
     }
     .task {
       await restoreEditorAfterMount()
@@ -302,6 +283,7 @@ struct MacMarkdownComposerView: View {
       // A legacy Store request can arrive while this editor is behind a
       // sheet. It remains unconsumed until this window becomes key; owned
       // requests still reject every non-owner and every replay.
+      if !isKeyWindow { editorSessionState.liveEditingController.pause() }
       guard isKeyWindow else { return }
       syncActiveEditorSelection()
       applyEditorFocusRequest()
@@ -322,6 +304,7 @@ struct MacMarkdownComposerView: View {
       }
       syncActiveEditorSelection()
       refreshMarkdownCursorContextSnapshot()
+      syncCompletionPopoverDismissalState()
       saveCurrentEditorSession()
       cancelInlineGhostText()
     }
@@ -330,6 +313,8 @@ struct MacMarkdownComposerView: View {
       cancelInlineGhostText()
       zenModeController.handleTypingActivity()
       checkSlashCommandTrigger()
+      refreshMarkdownCursorContextSnapshot()
+      syncCompletionPopoverDismissalState()
       pendingFindReplacePreview = nil
     }
   }
@@ -413,113 +398,16 @@ struct MacMarkdownComposerView: View {
       .onChange(of: editorBufferRevision) { _, _ in
         syncEditorBodyFromStore()
       }
-      .onChange(of: draft.id) { oldDraftID, _ in handleComposerDraftChange(from: oldDraftID) }
-  }
-
-  private func restoreEditorAfterMount() async {
-    // Editor restoration updates shared selection and presentation state.
-    // Do it after the mounting transaction so ObservableObject publishers
-    // never fire while SwiftUI is still installing focused values.
-    await MainRunLoopUpdateDeferral.waitForNextDefaultModeCycle()
-    guard !Task.isCancelled else { return }
-    syncEditorBodyFromStore()
-    restoreEditorSession(for: draft.id)
-    syncActiveEditorSelection()
-    refreshMarkdownCursorContextSnapshot()
-    applyEditorFocusRequest()
-    scheduleMarkdownAnalysis(isAutomatic: true)
-  }
-
-  private var editorOverlaySurface: some View {
-    GeometryReader { geometry in
-      let usesDockedOutline = MarkdownOutlinePresentationPolicy.usesDockedLayout(
-        isPinned: isOutlinePinned && activeWritingContextPanel == .outline,
-        availableWidth: geometry.size.width
-      )
-      ZStack(alignment: .top) {
-        HStack(spacing: 0) {
-          editorSurface
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-          if usesDockedOutline {
-            Divider()
-            outlinePanelContent()
-              .frame(width: 320)
-              .frame(maxHeight: .infinity)
-              .padding(WorkbenchSpacing.card)
-              .accessibilityIdentifier("markdown-outline-dock")
-          }
-        }
-
-        if !usesDockedOutline {
-          writingContextPanelOverlay
-        }
-        automaticImageImportToastOverlay
+      .onChange(of: draft.id) { oldDraftID, _ in
+        handleComposerDraftChange(from: oldDraftID)
+        configureSplitPreviewCallbacks()
       }
-    }
   }
-
-  @ViewBuilder
-  private var automaticImageImportToastOverlay: some View {
-    VStack {
-      if let toast = automaticImageImportToast {
-        Spacer(minLength: 0)
-        Label(toast.message, systemImage: "photo.badge.checkmark")
-          .font(.workbenchBody.weight(.medium))
-          .padding(.horizontal, WorkbenchSpacing.content)
-          .padding(.vertical, WorkbenchSpacing.control)
-          .workbenchGlassSurface(material: .regularMaterial, in: Capsule())
-          .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
-          .accessibilityIdentifier("markdown-automatic-image-import-toast")
-          .transition(
-            WorkbenchMotion.statusTransition(reduceMotion: accessibilityReduceMotion)
-          )
-      }
-    }
-    .padding(.bottom, WorkbenchSpacing.content)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .allowsHitTesting(false)
-    .zIndex(5)
-    .animation(
-      WorkbenchMotion.animation(
-        for: .statusChange,
-        reduceMotion: accessibilityReduceMotion
-      ),
-      value: automaticImageImportToast?.id
-    )
-  }
-
-  @ViewBuilder
-  private var writingContextPanelOverlay: some View {
-    if let panel = activeWritingContextPanel {
-      if panel == .outline {
-        HStack {
-          Spacer(minLength: 0)
-          outlinePanelContent()
-        }
-        .padding(WorkbenchSpacing.card)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .zIndex(4)
-      } else {
-        HStack {
-          Spacer(minLength: 0)
-          MarkdownWritingContextPanelContainer(
-            selectedPanel: panel,
-            onClose: dismissWritingContextPanel
-          ) {
-            writingContextPanelContent(for: panel)
-          }
-        }
-        .padding(WorkbenchSpacing.card)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .zIndex(4)
-      }
-    }
-  }
-
   var body: some View {
     editorWorkspaceDocumentLifecycle
       .onAppear {
+        configureSplitPreviewCallbacks()
+        onCommandTargetReady?(editorSessionState.commandTarget)
         syncFocusToolbarVisibility()
         zenModeController.refreshAccessibilityState(
           voiceOverEnabled: accessibilityVoiceOverEnabled,
@@ -555,7 +443,14 @@ struct MacMarkdownComposerView: View {
           selectedText: selectedText(in: editorBody),
           onInsert: insertInternalLink,
           onOpenBacklink: { draftID in
-            _ = store.focusDraft(draftID, section: .writing)
+            if let session = workspaceWindowSession {
+              session.openDraftInTab(draftID, pinned: false) { section, activeID in
+                store.selectSection(section)
+                _ = store.activateDraftSelectionContext(activeID)
+              }
+            } else {
+              _ = store.focusDraft(draftID, section: .writing)
+            }
           },
           onInsertExternalLink: {
             applyMarkdownFormatting(.link)
@@ -587,24 +482,12 @@ struct MacMarkdownComposerView: View {
       }
       .sheet(
         isPresented: $presentationState.isAITemplateLibraryPresented,
-        onDismiss: { aiChatWorkspaceCommandAction?.sheetDidDismiss?() }
+        onDismiss: handleAITemplateLibraryDismiss
       ) {
         aiTemplateLibrary
       }
+      .background(articleInfoAssistHost)
       .onDisappear(perform: handleComposerDisappear)
-  }
-
-  // Full-bleed writing surface: the pane itself is the page, so the editor is
-  // not inset as a bordered card inside it.
-  var editorSurface: some View {
-    markdownEditor
-      .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  var previewDraft: ArticleDraft {
-    var updated = draft
-    updated.bodyMarkdown = editorBody
-    return updated
   }
 
   var markdownEditor: some View {
@@ -613,27 +496,61 @@ struct MacMarkdownComposerView: View {
       let statisticsDraftID = draft.id
       ZStack {
         MacMarkdownTextView(
-          text: $editorSessionState.editorDocument,
+          text: Binding(
+            get: { editorSessionState.editorDocument },
+            set: { value in
+              guard editorSessionSaveCoordinator.draftID == statisticsDraftID,
+                draft.id == statisticsDraftID
+              else { return }
+              editorSessionState.editorDocument = value
+            }
+          ),
           bodyMarkdown: editorBody,
           bodyUTF16Offset: editorDocumentBodyOffset,
           allowsLiveBodyChanges: frontMatterIssue == nil,
           isFrontMatterFolded: isArticleInformationFolded,
-          selectedRange: $editorSessionState.selectedRange,
-          isFrontMatterSelection: $editorSessionState.isFrontMatterSelection,
+          foldedBodyHeadingLocations: foldedBodyHeadingLocations,
+          onAutoUnfoldBodyHeadingLocations: { unfolded in
+            foldedBodyHeadingLocations.subtract(unfolded)
+          },
+          selectedRange: Binding(
+            get: { editorSessionState.selectedRange },
+            set: { value in
+              guard editorSessionSaveCoordinator.draftID == statisticsDraftID,
+                draft.id == statisticsDraftID
+              else { return }
+              editorSessionState.selectedRange = value
+            }
+          ),
+          isFrontMatterSelection: Binding(
+            get: { editorSessionState.isFrontMatterSelection },
+            set: { value in
+              guard editorSessionSaveCoordinator.draftID == statisticsDraftID,
+                draft.id == statisticsDraftID
+              else { return }
+              editorSessionState.isFrontMatterSelection = value
+            }
+          ),
           comfortConfiguration: editorComfortConfiguration,
           diagnostics: inlineDiagnostics,
           attachments: draft.attachments,
+          liveBlockPreviewsEnabled: liveBlockPreviewsEnabled,
           editRequest: editorEditRequest,
           focusRequest: markdownTextFocusRequest,
           inlineAIReviewPresentation: reviewPresentation?.textViewPresentation,
           ghostText: inlineGhostText,
           ssgSnippets: markdownSSGSnippets,
-          reportsScrollSourceLine: false,
+          reportsScrollSourceLine: (isSplitPreviewPresented && isSplitPreviewScrollSyncEnabled)
+            || onPeerScrollPositionChanged != nil,
           scrollSyncUpdate: nil,
           scrollRestorationUpdate: editorScrollRestorationUpdate,
           bindingFlushClock: bindingFlushClock,
           commandTarget: editorSessionState.commandTarget,
           commandTargetDocumentID: draft.id,
+          onColumnGeometryChange: { geometry in
+            guard draft.id == statisticsDraftID, editorColumnGeometry != geometry else { return }
+            editorColumnGeometry = geometry
+          },
           onStatisticsChanged: { statistics in
             receiveEditorStatistics(statistics, for: statisticsDraftID)
           },
@@ -642,28 +559,7 @@ struct MacMarkdownComposerView: View {
             selectionActionMessage = message
             EditorAccessibilityAnnouncementCenter.announce(message)
           },
-          onEditRequestHandled: { outcome in
-            guard editorEditRequest?.id == outcome.id else { return }
-            editorEditRequest = nil
-            handleAttachmentInsertionOutcome(outcome)
-            handleFindReplacementOutcome(outcome)
-            handleDuplicateTitleRemovalOutcome(outcome)
-            if let pending = pendingSlashAIRequest, pending.requestID == outcome.id {
-              pendingSlashAIRequest = nil
-              if outcome.wasApplied, pending.draftID == draft.id {
-                performArticleAIAction(.continueArticle)
-              }
-            }
-            guard pendingInlineStructuredEditApplyRequestID == outcome.id else { return }
-            pendingInlineStructuredEditApplyRequestID = nil
-            if outcome.wasApplied {
-              aiActions.endInlineStructuredEditReview(for: draft.id)
-              selectionActionMessage = "已应用接受的 AI 修改；可用撤销恢复。"
-            } else {
-              selectionActionMessage = "文章已变化，AI 修改未应用；审阅内容仍保留。"
-            }
-            EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
-          },
+          onEditRequestHandled: handleEditorEditRequestOutcome,
           onEditRequestWillApply: articleInformationEditAdmission,
           onGhostTextAccepted: { _ in
             acceptInlineGhostText()
@@ -677,17 +573,29 @@ struct MacMarkdownComposerView: View {
           onSSGSnippetShortcut: { candidate in
             handleAutomaticSSGSnippetShortcut(candidate)
           },
-          onSlashCommandKey: { key, applyReplacement in
-            handleSlashCommandKey(key, applyReplacement: applyReplacement)
+          onSlashCommandKey: { key, applier in
+            handleSlashCommandKey(key, applier: applier)
           },
           onLiveBodyChange: { previousBody, updatedBody in
             handleLiveEditorBodyChange(from: previousBody, to: updatedBody)
           },
           onDocumentTextCommitted: { previousDocument, updatedDocument in
+            guard editorSessionSaveCoordinator.draftID == statisticsDraftID,
+              draft.id == statisticsDraftID
+            else { return }
             commitEditorDocumentForTermination(from: previousDocument, to: updatedDocument)
+          },
+          onTerminationSessionFlush: {
+            flushEditorSessionSave(for: statisticsDraftID)
           },
           onContextualAnchorChanged: { anchor in
             contextualPopoverAnchor = anchor
+          },
+          imageToolsContent: { target in
+            AnyView(
+              InlineImageToolsView(
+                target: target, draftID: statisticsDraftID, store: store,
+                commandTarget: editorSessionState.commandTarget))
           },
           onScrollPositionChanged: { position in
             updateEditorScrollPosition(position)
@@ -829,26 +737,7 @@ struct MacMarkdownComposerView: View {
           .accessibilityHidden(true)
         }
 
-        if isSlashMenuPresented {
-          if let placement = contextualPopoverPlacement(
-            contentSize: CGSize(width: 280, height: 250),
-            preferredEdge: .below
-          ) {
-            MarkdownSlashCommandMenu(
-              filterText: slashCommandQuery ?? "",
-              items: buildDefaultSlashCommands(),
-              selectedIndex: $slashCommandSelectedIndex,
-              onSelect: { item in
-                selectSlashCommand(item)
-              },
-              onDismiss: {
-                dismissSlashCommandMenu()
-              }
-            )
-            .frame(width: placement.frame.width, height: placement.frame.height)
-            .position(x: placement.frame.midX, y: placement.frame.midY)
-          }
-        }
+        slashAndCompletionPopoverOverlay
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       // Keep TextKit and its selection/slash overlays in one coordinate space.
@@ -885,183 +774,4 @@ struct MacMarkdownComposerView: View {
     }
     .background(WorkbenchSurface.writingPaper(usesWarmPaper: isWarmPaperBackgroundEnabled))
   }
-
-  private func contextualPopoverPlacement(
-    contentSize: CGSize,
-    preferredEdge: MarkdownContextualPopoverPreferredEdge
-  ) -> MarkdownContextualPopoverPlacement? {
-    guard let contextualPopoverAnchor,
-      contextualPopoverAnchor.selection == editorSessionState.selectedRange
-    else { return nil }
-    return MarkdownContextualPopoverPlacement.resolve(
-      anchor: contextualPopoverAnchor,
-      contentSize: contentSize,
-      preferredEdge: preferredEdge
-    )
-  }
-
-  private func buildDefaultSlashCommands(
-    applySnippet: ((String) -> Bool)? = nil
-  ) -> [SlashCommandItem] {
-    let apply = applySnippet ?? { snippet in applySlashCommand(snippet) }
-    return [
-      SlashCommandItem(
-        id: "h1",
-        title: String(localized: "一级标题"),
-        subtitle: String(localized: "# 大标题"),
-        systemImage: "number"
-      ) {
-        _ = apply("# ")
-      },
-      SlashCommandItem(
-        id: "h2",
-        title: String(localized: "二级标题"),
-        subtitle: String(localized: "## 中标题"),
-        systemImage: "number"
-      ) {
-        _ = apply("## ")
-      },
-      SlashCommandItem(
-        id: "h3",
-        title: String(localized: "三级标题"),
-        subtitle: String(localized: "### 小标题"),
-        systemImage: "number"
-      ) {
-        _ = apply("### ")
-      },
-      SlashCommandItem(
-        id: "code",
-        title: String(localized: "代码块"),
-        subtitle: String(localized: "``` 代码语法高亮"),
-        systemImage: "curlybraces.square"
-      ) {
-        _ = apply("```swift\n\n```")
-      },
-      SlashCommandItem(
-        id: "table",
-        title: String(localized: "表格"),
-        subtitle: String(localized: "| 表头 |"),
-        systemImage: "tablecells"
-      ) {
-        _ = apply("| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |")
-      },
-      SlashCommandItem(
-        id: "quote",
-        title: String(localized: "引用块"),
-        subtitle: String(localized: "> 引用文本"),
-        systemImage: "text.quote"
-      ) {
-        _ = apply("> ")
-      },
-      SlashCommandItem(
-        id: "task",
-        title: String(localized: "任务列表"),
-        subtitle: String(localized: "- [ ] 待办事项"),
-        systemImage: "checklist"
-      ) {
-        _ = apply("- [ ] ")
-      },
-      SlashCommandItem(
-        id: "hr",
-        title: String(localized: "分隔线"),
-        subtitle: String(localized: "--- 分隔线"),
-        systemImage: "minus"
-      ) {
-        _ = apply("\n---\n")
-      },
-      SlashCommandItem(
-        id: "ai",
-        title: String(localized: "AI 操作：续写"),
-        subtitle: String(localized: "使用 AI 自动生成段落"),
-        systemImage: "sparkles"
-      ) {
-        if let applySnippet {
-          guard applySnippet("") else { return }
-          performArticleAIAction(.continueArticle)
-        } else {
-          _ = applySlashCommand("", startsAIContinuation: true)
-        }
-      },
-    ]
-  }
-
-  private func checkSlashCommandTrigger() {
-    let location = editorSessionState.selectedRange.location
-    guard
-      let query = MarkdownSlashCommandText.query(
-        in: editorBody,
-        caretUTF16Location: location
-      )
-    else {
-      isSlashMenuPresented = false
-      return
-    }
-
-    slashCommandQuery = query
-    isSlashMenuPresented = true
-  }
-
-  private func applySlashCommand(_ snippet: String, startsAIContinuation: Bool = false) -> Bool {
-    let location = editorSessionState.selectedRange.location
-    guard
-      let replaceRange = MarkdownSlashCommandText.replacementRange(
-        in: editorBody,
-        caretUTF16Location: location
-      )
-    else { return false }
-
-    let request = MarkdownTextEditRequest(
-      expectedText: editorBody,
-      edit: MarkdownSmartEdit(
-        replacedRange: replaceRange,
-        replacement: snippet,
-        selectedRange: NSRange(
-          location: replaceRange.location + (snippet as NSString).length, length: 0
-        )
-      )
-    )
-    pendingSlashAIRequest = startsAIContinuation ? (request.id, draft.id) : nil
-    editorEditRequest = request
-    dismissSlashCommandMenu()
-    return true
-  }
-
-  private func handleSlashCommandKey(
-    _ key: MarkdownSlashCommandKey,
-    applyReplacement: @escaping (String) -> Bool
-  ) -> Bool {
-    guard isSlashMenuPresented else { return false }
-
-    let filteredItems = MarkdownSlashCommandMenu.filteredItems(
-      from: buildDefaultSlashCommands(applySnippet: applyReplacement),
-      matching: slashCommandQuery ?? ""
-    )
-    switch key {
-    case .moveUp, .moveDown:
-      slashCommandSelectedIndex = MarkdownSlashCommandSelection.move(
-        currentIndex: slashCommandSelectedIndex,
-        itemCount: filteredItems.count,
-        direction: key
-      )
-    case .select:
-      guard !filteredItems.isEmpty else { return true }
-      let index = min(max(slashCommandSelectedIndex, 0), filteredItems.count - 1)
-      selectSlashCommand(filteredItems[index])
-    case .dismiss:
-      dismissSlashCommandMenu()
-    }
-    return true
-  }
-
-  private func selectSlashCommand(_ item: SlashCommandItem) {
-    item.action()
-    dismissSlashCommandMenu()
-  }
-
-  private func dismissSlashCommandMenu() {
-    isSlashMenuPresented = false
-    slashCommandQuery = nil
-    slashCommandSelectedIndex = 0
-  }
-
 }

@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 
 @testable import PublishingGitCore
@@ -454,6 +455,106 @@ final class GitCommandRunnerTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: startupMarkerURL.path))
   }
 
+  func testSyncAndAsyncTerminateBackgroundChildHoldingOutputPipesOpen() async throws {
+    let scriptURL = try makeFakeGitExecutable()
+    defer { try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent()) }
+    let root = scriptURL.deletingLastPathComponent()
+    let syncPidFile = root.appendingPathComponent("sync-child.pid")
+    let asyncPidFile = root.appendingPathComponent("async-child.pid")
+    let runner = GitCommandRunner(executableURL: scriptURL, timeout: 5)
+
+    let syncStart = Date()
+    let syncResult = Self.runSynchronously(
+      runner, ["background-pipe-holder", syncPidFile.path], at: root)
+    XCTAssertLessThan(Date().timeIntervalSince(syncStart), 2.0)
+    XCTAssertEqual(syncResult.terminationStatus, 0, syncResult.output)
+    XCTAssertEqual(syncResult.standardOutput, "done")
+    let syncChildPID = try XCTUnwrap(
+      Int32(String(contentsOf: syncPidFile, encoding: .utf8).trimmedForPublishing))
+    XCTAssertTrue(waitUntilProcessGone(syncChildPID))
+
+    let asyncStart = Date()
+    let asyncResult = await runner.runAsync(
+      ["background-pipe-holder", asyncPidFile.path], rootURL: root)
+    XCTAssertLessThan(Date().timeIntervalSince(asyncStart), 2.0)
+    XCTAssertEqual(asyncResult.terminationStatus, 0, asyncResult.output)
+    XCTAssertEqual(asyncResult.standardOutput, "done")
+    let asyncChildPID = try XCTUnwrap(
+      Int32(String(contentsOf: asyncPidFile, encoding: .utf8).trimmedForPublishing))
+    XCTAssertTrue(waitUntilProcessGone(asyncChildPID))
+
+    let chunked = await runner.runAsync(["chunked-output-pause"], rootURL: root)
+    XCTAssertEqual(chunked.terminationStatus, 0)
+    XCTAssertTrue(chunked.standardOutput.contains("part1"))
+    XCTAssertTrue(chunked.standardOutput.contains("part2"))
+    XCTAssertEqual(chunked.standardError, "err1")
+  }
+
+  func testSyncTimeoutWithOpenStdinReaderAndLaunchFailuresAndControlledEnv() async throws {
+    let scriptURL = try makeFakeGitExecutable()
+    defer { try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent()) }
+    let root = scriptURL.deletingLastPathComponent()
+
+    let timedOutInputRunner = GitCommandRunner(executableURL: scriptURL, timeout: 0.05)
+    let timedOutInput = Self.runSynchronously(
+      timedOutInputRunner,
+      ["exit-with-reader"],
+      at: root,
+      inputLines: [String(repeating: "x", count: 1_000_000)]
+    )
+    XCTAssertEqual(timedOutInput.terminationStatus, 124)
+    XCTAssertTrue(timedOutInput.didTimeOut)
+    XCTAssertTrue(timedOutInput.output.contains("timed out"))
+
+    let leaderExitedInputTimedOutRunner = GitCommandRunner(executableURL: scriptURL, timeout: 0.4)
+    let leaderExitedInputTimedOut = Self.runSynchronously(
+      leaderExitedInputTimedOutRunner,
+      ["exit-with-reader"],
+      at: root,
+      inputLines: [String(repeating: "x", count: 1_000_000)]
+    )
+    XCTAssertEqual(leaderExitedInputTimedOut.terminationStatus, 124)
+    XCTAssertTrue(leaderExitedInputTimedOut.didTimeOut)
+    XCTAssertTrue(leaderExitedInputTimedOut.output.contains("timed out"))
+
+    let missingRunner = GitCommandRunner(
+      executableURL: URL(fileURLWithPath: "/nonexistent/repopress-missing-git"),
+      timeout: 1
+    )
+    let syncMissing = Self.runSynchronously(missingRunner, ["status"], at: root)
+    XCTAssertEqual(syncMissing.terminationStatus, 127)
+    let asyncMissing = await missingRunner.runAsync(["status"], rootURL: root)
+    XCTAssertEqual(asyncMissing.terminationStatus, 127)
+
+    let controlledRunner = GitCommandRunner(executableURL: scriptURL, timeout: 2)
+    let controlledResult = controlledRunner.runControlled(
+      ["controlled-env"],
+      rootURL: root,
+      acceptExistingCommitMessage: true,
+      environmentOverrides: ["GIT_INDEX_FILE": "/tmp/custom-index"],
+      configurationOverrides: [("user.name", "Controlled")],
+      searchPath: "/usr/bin:/bin"
+    )
+    XCTAssertEqual(controlledResult.terminationStatus, 0)
+    XCTAssertEqual(
+      controlledResult.standardOutput,
+      "/usr/bin/true|/tmp/custom-index|/usr/bin:/bin|user.name=Controlled"
+    )
+
+    let signalKilled = Self.runSynchronously(
+      controlledRunner, ["self-terminate"], at: root
+    )
+    XCTAssertEqual(signalKilled.terminationStatus, 128 + SIGKILL)
+  }
+
+  private func waitUntilProcessGone(_ pid: pid_t) -> Bool {
+    for _ in 0..<40 {
+      if Darwin.kill(pid, 0) == -1, errno == ESRCH { return true }
+      Thread.sleep(forTimeInterval: 0.025)
+    }
+    return false
+  }
+
   private func makeFakeGitExecutable() throws -> URL {
     let directoryURL = FileManager.default.temporaryDirectory
       .appendingPathComponent(
@@ -466,6 +567,30 @@ final class GitCommandRunnerTests: XCTestCase {
       if [ "$1" = "history-environment" ]; then
         printf '%s|%s' "$GIT_NO_REPLACE_OBJECTS" "$GIT_GRAFT_FILE"
         exit 0
+      fi
+      if [ "$1" = "background-pipe-holder" ]; then
+        sleep 30 &
+        child_pid=$!
+        printf '%s\n' "$child_pid" > "$2"
+        printf 'done\n'
+        exit 0
+      fi
+      if [ "$1" = "chunked-output-pause" ]; then
+        printf 'part1\n'
+        sleep 0.05
+        printf 'part2\n'
+        printf 'err1\n' >&2
+        exit 0
+      fi
+      if [ "$1" = "controlled-env" ]; then
+        idx=$((GIT_CONFIG_COUNT - 1))
+        eval "k=\\$GIT_CONFIG_KEY_${idx}; v=\\$GIT_CONFIG_VALUE_${idx}"
+        printf '%s|%s|%s|%s=%s' "$GIT_EDITOR" "$GIT_INDEX_FILE" "$PATH" "$k" "$v"
+        exit 0
+      fi
+      if [ "$1" = "self-terminate" ]; then
+        kill -KILL $$
+        sleep 2
       fi
       if [ "$1" = "sleep" ]; then
         sleep 2

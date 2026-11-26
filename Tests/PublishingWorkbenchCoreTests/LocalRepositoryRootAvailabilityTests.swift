@@ -162,7 +162,8 @@ struct LocalRepositoryRootAvailabilityTests {
 
   private func makeTemporaryDirectory() throws -> URL {
     let rootURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("repository-root-availability-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "repository-root-availability-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     return rootURL
   }

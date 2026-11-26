@@ -10,9 +10,11 @@ final class BatchPublishPerformanceTests: XCTestCase {
     let drafts = [
       ArticleDraft(siteProfileID: profile.id, title: "Shared", slug: "one", bodyMarkdown: "First"),
       ArticleDraft(siteProfileID: profile.id, title: "shared", slug: "two", bodyMarkdown: "Second"),
-      ArticleDraft(siteProfileID: profile.id, title: "Different", slug: "one", bodyMarkdown: "Third"),
+      ArticleDraft(
+        siteProfileID: profile.id, title: "Different", slug: "one", bodyMarkdown: "Third"),
     ]
-    let plan = BatchPublishPlanService().plan(drafts: drafts, profile: profile, repositoryReport: nil)
+    let plan = BatchPublishPlanService().plan(
+      drafts: drafts, profile: profile, repositoryReport: nil)
     for draft in drafts {
       let expected = PreflightCheckService().run(draft: draft, allDrafts: drafts, profile: profile)
       let actual = plan.items.first { $0.draftID == draft.id }!.preflightIssues
@@ -35,13 +37,15 @@ final class BatchPublishPerformanceTests: XCTestCase {
       ArticleDraft(siteProfileID: profile.id, title: "Article \($0)", slug: "article-\($0)")
     }
     var checkpoints = 0
-    XCTAssertThrowsError(try BatchPublishPlanService().planCheckingCancellation(
-      drafts: drafts, profile: profile, repositoryReport: nil,
-      checkCancellation: {
-        checkpoints += 1
-        if checkpoints == 6 { throw CancellationError() }
-      }
-    )) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertThrowsError(
+      try BatchPublishPlanService().planCheckingCancellation(
+        drafts: drafts, profile: profile, repositoryReport: nil,
+        checkCancellation: {
+          checkpoints += 1
+          if checkpoints == 6 { throw CancellationError() }
+        }
+      )
+    ) { XCTAssertTrue($0 is CancellationError) }
     XCTAssertEqual(checkpoints, 6)
   }
 
@@ -76,7 +80,8 @@ final class BatchPublishRefreshLifecycleTests: XCTestCase {
     store.setDrafts([draft])
     publishing.scheduleBatchPublishPlanRefresh(store: store)
     XCTAssertGreaterThan(publishing.batchPublishPlanRefreshGeneration, firstGeneration)
-    XCTAssertEqual(publishing.publishSession.batchPublishPlanRefreshInput?.drafts, store.visibleDrafts)
+    XCTAssertEqual(
+      publishing.publishSession.batchPublishPlanRefreshInput?.drafts, store.visibleDrafts)
     publishing.cancelBatchPublishPlanRefresh()
     XCTAssertNil(publishing.publishSession.batchPublishPlanRefreshInput)
     XCTAssertNil(publishing.batchPublishPlanRefreshTask)
@@ -101,7 +106,8 @@ final class BatchPublishRefreshLifecycleTests: XCTestCase {
 
   func testVisibleConsumersAreTrackedIndependentlyAcrossWindows() throws {
     let store = try TestWorkbenchFactory.makeStore()
-    let first = UUID(), second = UUID()
+    let first = UUID()
+    let second = UUID()
     store.setBatchPublishPlanConsumer(first, isActive: true)
     store.setBatchPublishPlanConsumer(second, isActive: true)
     store.setBatchPublishPlanConsumer(first, isActive: false)

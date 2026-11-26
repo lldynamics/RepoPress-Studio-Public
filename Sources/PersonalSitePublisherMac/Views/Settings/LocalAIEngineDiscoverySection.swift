@@ -68,6 +68,9 @@ struct LocalAIEngineDiscoverySection: View {
             .foregroundStyle(.workbenchSecondary)
         }
       }
+
+      Divider()
+      appleFoundationStatusRow
     } header: {
       Text("本地 AI 发现")
     } footer: {
@@ -78,6 +81,30 @@ struct LocalAIEngineDiscoverySection: View {
       discoveryTask = nil
       isDiscovering = false
     }
+  }
+
+  private var appleFoundationStatusRow: some View {
+    let status = AppleFoundationModelService().availability()
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        Label(
+          String(localized: "Apple 本机基础模型（FoundationModels）"), systemImage: "apple.intelligence"
+        )
+        .font(.workbenchMetadata.weight(.medium))
+        Spacer(minLength: 8)
+        Label(
+          status.isAvailable ? String(localized: "可用") : String(localized: "未就绪"),
+          systemImage: status.isAvailable ? "checkmark.circle.fill" : "info.circle"
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(status.isAvailable ? WorkbenchTheme.success : WorkbenchTheme.neutral)
+      }
+      Text(status.localizedSummary)
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityIdentifier("settings-ai-apple-foundation-status")
   }
 
   @ViewBuilder
@@ -101,7 +128,7 @@ struct LocalAIEngineDiscoverySection: View {
         .foregroundStyle(
           result.isAvailable && !result.models.isEmpty
             ? WorkbenchTheme.success
-            : Color.secondary
+            : WorkbenchTheme.neutral
         )
       }
 

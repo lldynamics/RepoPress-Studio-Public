@@ -1,6 +1,5 @@
 import Foundation
 
-
 public enum ReleaseLedgerStatus: String, Codable, CaseIterable, Identifiable, Sendable {
   case localOnly
   case previewOnly

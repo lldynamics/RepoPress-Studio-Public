@@ -12,10 +12,10 @@ struct AIModelMetadataView: View {
         Text("最大输出：\(output.formatted()) tokens")
       }
       if let input = model.inputPricePerMillionUSD {
-        Text("输入：$\(input.formatted(.number.precision(.fractionLength(0...4)))) / 百万 tokens")
+        Text("输入：\(input.formatted(.number.precision(.fractionLength(0...4)))) USD / 百万 tokens")
       }
       if let output = model.outputPricePerMillionUSD {
-        Text("输出：$\(output.formatted(.number.precision(.fractionLength(0...4)))) / 百万 tokens")
+        Text("输出：\(output.formatted(.number.precision(.fractionLength(0...4)))) USD / 百万 tokens")
       }
       if model.inputPricePerMillionUSD != nil || model.outputPricePerMillionUSD != nil {
         Text("价格由服务商返回，最终费用以账户账单为准。")

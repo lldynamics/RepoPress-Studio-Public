@@ -1,5 +1,6 @@
 import Foundation
 import PublishingDomainContracts
+import os
 
 public struct DraftRecoveryRecord: Codable, Hashable, Identifiable, Sendable {
   public let draftID: UUID
@@ -117,8 +118,9 @@ public struct DraftRecoveryJournal: Sendable {
     let decoded = try JSONDecoder.draftRecovery.decode([DraftRecoveryRecord].self, from: data)
       .sorted { $0.capturedAt > $1.capturedAt }
     var seenDraftIDs = Set<UUID>()
-    return Array(decoded.filter { seenDraftIDs.insert($0.draftID).inserted }
-      .prefix(Self.maximumRecordCount))
+    return Array(
+      decoded.filter { seenDraftIDs.insert($0.draftID).inserted }
+        .prefix(Self.maximumRecordCount))
   }
 
   /// Moves an unreadable journal aside before new recovery writes begin, so a
@@ -162,9 +164,8 @@ public struct DraftRecoveryJournal: Sendable {
 
 /// Serializes journal commits and prevents a cancelled, older background save
 /// from overwriting a newer synchronous flush.
-final class DraftRecoveryJournalWriteCoordinator: @unchecked Sendable {
-  private let lock = NSLock()
-  private var latestGeneration: UInt64 = 0
+final class DraftRecoveryJournalWriteCoordinator: Sendable {
+  private let latestGeneration = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
   @discardableResult
   func save(
@@ -172,14 +173,14 @@ final class DraftRecoveryJournalWriteCoordinator: @unchecked Sendable {
     to journal: DraftRecoveryJournal,
     generation: UInt64
   ) throws -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    guard generation >= latestGeneration else { return false }
-    // Claim the generation before I/O. If the newest write fails, an older
-    // queued write must still not restore stale recovery contents afterward.
-    latestGeneration = generation
-    try journal.save(records)
-    return true
+    try latestGeneration.withLock { latest in
+      guard generation >= latest else { return false }
+      // Claim the generation before I/O. If the newest write fails, an older
+      // queued write must still not restore stale recovery contents afterward.
+      latest = generation
+      try journal.save(records)
+      return true
+    }
   }
 }
 

@@ -1,27 +1,27 @@
-
 import Foundation
 import PublishingDomainContracts
+
 struct WorkbenchPersistenceSnapshotInput: Sendable {
   let profiles: [SiteProfile]
   let aiConnectionProfiles: [AIConnectionProfile]
   let activeProfileID: UUID
-  let drafts: [ArticleDraft]
+  var drafts: [ArticleDraft]
   let softwareGuideSeedVersion: Int
   let customMarkdownSnippets: [MarkdownSnippet]
   let markdownEditorSessionStates: [UUID: MarkdownEditorSessionState]
-  let draftVersions: [DraftVersionSnapshot]
+  var draftVersions: [DraftVersionSnapshot]
   let recycledDrafts: [RecycledDraft]
   let draftRepositoryCleanupRequests: [DraftRepositoryCleanupRequest]
   let releaseRecords: [ReleaseRecord]
   let publishExecutionRecords: [PublishExecutionRecord]
   let maintenanceOperationRecords: [MaintenanceOperationRecord]
-  let aiMetadataApplicationRecords: [AIPublishingMetadataApplicationRecord]
+  var aiMetadataApplicationRecords: [AIPublishingMetadataApplicationRecord]
   let automationRunRecords: [WorkbenchAutomationRunRecord]
   let aiChatCustomPrompts: [AIPublishingCustomPrompt]
   let aiConversations: [AIConversation]
   let activeAIConversationIDsByDraftID: [UUID: UUID]
   let activeAIConversationIDsByScope: [String: UUID]
-  let seoSocialPreviewSnapshots: [UUID: SEOSocialPreviewSnapshot]
+  var seoSocialPreviewSnapshots: [UUID: SEOSocialPreviewSnapshot]
   let privacySettings: PrivacyProtectionSettings
   let repositoryAutoSyncSettings: RepositoryAutoSyncSettings
   let repositoryAutoSyncState: RepositoryAutoSyncState
@@ -161,7 +161,7 @@ extension WorkbenchPersistence {
       profiles: store.profiles,
       aiConnectionProfiles: store.aiConnectionProfiles,
       activeProfileID: store.activeProfileID,
-      drafts: store.drafts,
+      drafts: draftsForCheckpoint(in: store),
       softwareGuideSeedVersion: store.softwareGuideSeedVersion,
       customMarkdownSnippets: store.customMarkdownSnippets,
       markdownEditorSessionStates: store.markdownEditorSessionStates,
@@ -181,19 +181,42 @@ extension WorkbenchPersistence {
       privacySettings: store.privacySettings,
       repositoryAutoSyncSettings: store.repositoryAutoSyncSettings,
       repositoryAutoSyncState: store.repositoryAutoSyncState,
-      repositoryAutoSyncSettingsByProfileID: store.repositoryStore.repositoryAutoSyncSettingsByProfileID,
+      repositoryAutoSyncSettingsByProfileID: store.repositoryStore
+        .repositoryAutoSyncSettingsByProfileID,
       repositoryAutoSyncStateByProfileID: store.repositoryStore.repositoryAutoSyncStateByProfileID,
       remoteRepositoryAccessCheck: store.remoteRepositoryAccessCheck,
       remoteRepositoryAccessCheckByProfileID:
         store.repositoryStore.remoteRepositoryAccessCheckByProfileID,
       deploymentPollingSettings: store.deploymentPollingSettings,
       deploymentPollingState: store.deploymentPollingState,
-      deploymentPollingSettingsByProfileID: store.deploymentStore.deploymentPollingSettingsByProfileID,
+      deploymentPollingSettingsByProfileID: store.deploymentStore
+        .deploymentPollingSettingsByProfileID,
       deploymentPollingStateByProfileID: store.deploymentStore.deploymentPollingStateByProfileID,
       deploymentStatusSnapshots: store.deploymentStatusSnapshots,
       deploymentStatusHistory: store.deploymentStatusHistory,
-      deferredProjectFileWrites: store.currentSiteDraftFileSaveFailures.sorted { $0.draftID.uuidString < $1.draftID.uuidString }
+      deferredProjectFileWrites: store.currentSiteDraftFileSaveFailures.sorted {
+        $0.draftID.uuidString < $1.draftID.uuidString
+      }
     )
+  }
+
+  /// Keep both sides of a conflict through checkpoints taken before the editor
+  /// commits its buffer. Ordinary checkpoints can reuse the store's draft array.
+  private func draftsForCheckpoint(in store: WorkbenchStore) -> [ArticleDraft] {
+    let buffers = store.publishingStore.draftBodyEditorBuffers
+    let drafts = store.drafts
+    guard buffers.values.contains(where: \.isDirty) else { return drafts }
+    let sources = Set(drafts.compactMap(\.rejectedBodyRecoverySourceDraftID))
+    guard !sources.isEmpty else { return drafts }
+
+    var result = drafts
+    for (index, draft) in drafts.enumerated() {
+      guard sources.contains(draft.id) || draft.rejectedBodyRecoverySourceDraftID != nil,
+        let buffer = buffers[draft.id], buffer.isDirty
+      else { continue }
+      result[index].bodyMarkdown = buffer.bodyMarkdown
+    }
+    return result
   }
 
   /// Compatibility for synchronous library callers that already hold a store.

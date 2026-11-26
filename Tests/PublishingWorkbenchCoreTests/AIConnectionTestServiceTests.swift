@@ -5,6 +5,79 @@ import XCTest
 @testable import PublishingCoreSupport
 
 final class AIConnectionTestServiceTests: XCTestCase {
+  func testToolOnlyResponseCannotProveTextGeneration() async throws {
+    let transport = RecordingAIChatTransport(
+      data: Data(
+        #"""
+        {"choices":[{"message":{"role":"assistant","content":"  ","tool_calls":[
+          {"id":"call-1","type":"function","function":{"name":"ping","arguments":"{}"}}
+        ]}}]}
+        """#.utf8),
+      statusCode: 200)
+    let client = AIChatCompletionClient(transport: transport)
+    let config = AIProviderConfig(
+      preset: .custom, baseURL: "https://example.com/v1", model: "fixture",
+      requiresAPIKey: false)
+    let service = AIConnectionTestService(client: client)
+
+    await XCTAssertThrowsErrorAsync(
+      try await service.testConnection(config: config, apiKey: nil, probeCapabilities: [.chat])
+    ) { error in
+      XCTAssertEqual(error as? AIChatCompletionClientError, .emptyContent)
+    }
+    let countAfterTest = await transport.capturedRequestCount()
+    XCTAssertEqual(countAfterTest, 1)
+    let result = try await client.complete(
+      request: AIChatCompletionRequest(model: "fixture", messages: []),
+      config: config, apiKey: nil, purpose: .interactiveChat)
+    XCTAssertEqual(result.toolCalls.count, 1)
+
+    let probe = try await AIProviderCapabilityProbeService(client: client).probe(
+      config: config, apiKey: nil, capabilities: [.chat])
+    XCTAssertNotEqual(probe.results[.chat]?.outcome, .supported)
+  }
+
+  func testQuotaClassificationSurvivesCredentialRedactionAndLongMessages() async throws {
+    for detail in ["token=secret", "token=secret " + String(repeating: "x", count: 32_000)] {
+      let data = try JSONSerialization.data(
+        withJSONObject: ["error": ["message": detail, "type": "insufficient_quota"]],
+        options: .sortedKeys)
+      let transport = RecordingAIChatTransport(data: data, statusCode: 429)
+      let service = AIConnectionTestService(client: AIChatCompletionClient(transport: transport))
+      let config = AIProviderConfig(
+        preset: .custom, baseURL: "https://example.com/v1", model: "fixture",
+        requiresAPIKey: true)
+
+      await XCTAssertThrowsErrorAsync(
+        try await service.testConnection(config: config, apiKey: "secret")
+      ) { error in
+        guard case .httpStatus(429, let body, _) = error as? AIChatCompletionClientError else {
+          return XCTFail("Expected HTTP status")
+        }
+        XCTAssertFalse(body.contains("secret"))
+        XCTAssertEqual(AIConnectionFailurePresentation(error: error).category, "余额或配额")
+        XCTAssertTrue(error.localizedDescription.contains("账户余额或配额不足"))
+      }
+    }
+  }
+
+  func testBlankModelRejectsBeforeUsingEvenAMockedTransport() async {
+    let transport = RecordingAIChatTransport(data: Data(), statusCode: 200)
+    let service = AIConnectionTestService(client: AIChatCompletionClient(transport: transport))
+    do {
+      _ = try await service.testConnection(
+        config: AIProviderConfig(
+          preset: .openAICompatible, baseURL: "https://api.openai.com/v1",
+          model: "  \n", requiresAPIKey: true),
+        apiKey: "synthetic-test-key")
+      XCTFail("Blank model must not be silently defaulted")
+    } catch {
+      XCTAssertEqual(error as? AIConnectionTestError, .missingModel)
+    }
+    let requests = await transport.capturedRequestCount()
+    XCTAssertEqual(requests, 0)
+  }
+
   func testConnectionUsesOpenAICompatiblePingRequest() async throws {
     let transport = RecordingAIChatTransport(
       data: Data(
@@ -49,7 +122,9 @@ final class AIConnectionTestServiceTests: XCTestCase {
     XCTAssertEqual(payload["temperature"] as? Double, 0)
     XCTAssertNil(payload["reasoning_effort"])
     let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
-    XCTAssertTrue(messages.contains { $0["content"] as? String == "ping" })
+    XCTAssertEqual(messages.count, 1)
+    XCTAssertEqual(messages.first?["role"] as? String, "user")
+    XCTAssertEqual(messages.first?["content"] as? String, "Reply only OK.")
   }
 
   func testConnectionCanSelectCapabilityProbesAndKeepsReportEvidenceSeparate() async throws {

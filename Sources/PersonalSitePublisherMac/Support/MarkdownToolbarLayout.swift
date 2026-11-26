@@ -12,6 +12,7 @@ enum MarkdownToolbarFormattingItem: String, CaseIterable, Identifiable {
   case codeBlock
   case strikethrough
   case table
+  case callout
   case horizontalRule
   case internalLink
   case snippets
@@ -39,6 +40,7 @@ enum MarkdownToolbarLayout {
   static let insertMenuItems: [MarkdownToolbarFormattingItem] = [
     .codeBlock,
     .table,
+    .callout,
     .horizontalRule,
     .video,
     .internalLink,

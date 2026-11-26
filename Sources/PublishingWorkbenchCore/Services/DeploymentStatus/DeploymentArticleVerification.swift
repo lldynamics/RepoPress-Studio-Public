@@ -22,7 +22,9 @@ public struct DeploymentArticleVerificationResult: Identifiable, Codable, Hashab
     else { return false }
     return signals.contains {
       $0.level == .success
-        && $0.verifiedSourceDocumentDigest?.caseInsensitiveCompare(expected) == .orderedSame
+        && ($0.verifiedSourceDocumentDigest?.caseInsensitiveCompare(expected) == .orderedSame
+          || $0.verifiedRenderedSourceDocumentDigest?.caseInsensitiveCompare(expected)
+            == .orderedSame)
     }
   }
 

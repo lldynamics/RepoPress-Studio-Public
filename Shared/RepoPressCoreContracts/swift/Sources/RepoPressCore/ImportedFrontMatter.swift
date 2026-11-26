@@ -162,6 +162,7 @@ private struct FrontMatterSourceScan {
       consume(line, offset: offset, syntax: syntax)
       offset += (line as NSString).length + 1
     }
+    finishYAMLList()
     if multiline.isOpen || multiline.invalid { problem = "multiline" }
   }
 
@@ -211,6 +212,7 @@ private struct FrontMatterSourceScan {
     if state.invalid { problem = path }
     if state.isOpen { multiline = state }
     if syntax == .yaml {
+      finishYAMLList()
       yamlListPath = value.isEmpty ? path : nil
       yamlList = []
     }
@@ -245,14 +247,13 @@ private struct FrontMatterSourceScan {
   }
 
   private mutating func shouldSkipYAMLLine(_ line: String, clean: String) -> Bool {
-    if clean.hasPrefix("- "), let path = yamlListPath {
+    if clean.hasPrefix("- "), yamlListPath != nil {
       let suffix = String(clean.dropFirst(2))
       var state = LexicalState()
       let value = String(suffix.prefix(state.consume(suffix)))
       if let decoded = ImportedFrontMatter.decodeString(value), !value.contains(": ") {
         yamlList.append(decoded)
-        entries[path]?[0].value = ImportedFrontMatter.array(yamlList)
-      } else { yamlListPath = nil }
+      } else { finishYAMLList() }
       return true
     }
     guard line.first?.isWhitespace == true else { return false }
@@ -263,6 +264,14 @@ private struct FrontMatterSourceScan {
     let indent = leadingWhitespaceLength(line)
     if taxonomyIndent == nil { taxonomyIndent = indent }
     return indent != taxonomyIndent
+  }
+
+  private mutating func finishYAMLList() {
+    if let path = yamlListPath, !yamlList.isEmpty {
+      entries[path]?[0].value = ImportedFrontMatter.array(yamlList)
+    }
+    yamlListPath = nil
+    yamlList = []
   }
 
   private mutating func consumeTable(_ clean: String) {

@@ -1,13 +1,73 @@
 import Combine
 import Foundation
 import Observation
-import os
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class WorkbenchFeatureFacadeTests: XCTestCase {
+  func testTaskQueueWarningsExcludeOptionalOptimizationButRetainPublicRisk() {
+    let draft = ArticleDraft(siteProfileID: SiteProfile.defaultProfile.id, title: "Risk projection")
+    let signature = DraftTaskQueueState.Signature(
+      draft: draft, profileID: SiteProfile.defaultProfile.id, imageIssueCount: 0)
+    let optional = PreflightIssue(
+      severity: .warning, title: "Short body", message: "Optional", ruleID: "content.title.missing")
+    XCTAssertTrue(optional.isOptionalOptimization)
+    let optionalState = DraftTaskQueueState(
+      draftID: draft.id, signature: signature, preflightIssues: [optional], hasImageIssues: false)
+    XCTAssertFalse(optionalState.hasPreflightWarnings)
+    XCTAssertFalse(optionalState.hasPreflightErrors)
+    var risk = optional
+    risk.category = .publicRisk
+    let riskState = DraftTaskQueueState(
+      draftID: draft.id, signature: signature, preflightIssues: [risk], hasImageIssues: false)
+    XCTAssertTrue(riskState.hasPreflightWarnings)
+    XCTAssertEqual(riskState.articleErrorCount, 0)
+  }
+
+  func testDraftStatusObservesPendingBodyAndSaveFailureWithoutRebuildingListTopology() async throws
+  {
+    let store = makeIsolatedStore(safeMode: true)
+    let draft = try XCTUnwrap(store.selectedDraft)
+    let list = store.draftList
+    try await Task.sleep(for: .milliseconds(20))
+    _ = list.searchIndex(for: .activeSite)
+    let presentationRevision = list.presentationRevision
+    let searchBuildCount = list.searchIndexBuildCount
+    let initialStatus = list.articleStatusRevision
+    let originalBody = draft.bodyMarkdown
+    let updatedBody = originalBody + "\nPending editor change"
+    _ = store.stageDraftBody(
+      updatedBody, for: draft.id, baseRevision: 0, notifyEditorObservers: false)
+    for _ in 0..<30 where list.articleStatusRevision == initialStatus {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertGreaterThan(list.articleStatusRevision, initialStatus)
+    XCTAssertEqual(store.draft(for: draft.id)?.bodyMarkdown, originalBody)
+    XCTAssertEqual(
+      store.draftsIncludingPendingBodyEdits(for: [draft.id]).first?.bodyMarkdown, updatedBody)
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: draft.id).isDirty)
+
+    let afterBody = list.articleStatusRevision
+    store.siteDraftFileSaveStates[draft.id] = .failed(
+      repositoryPath: "content/test.md", message: "Fixture")
+    for _ in 0..<30 where list.articleStatusRevision == afterBody {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertGreaterThan(list.articleStatusRevision, afterBody)
+    let afterFailure = list.articleStatusRevision
+    store.siteDraftFileSaveStates[draft.id] = nil
+    for _ in 0..<30 where list.articleStatusRevision == afterFailure {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertGreaterThan(list.articleStatusRevision, afterFailure)
+    _ = list.searchIndex(for: .activeSite)
+    XCTAssertEqual(list.presentationRevision, presentationRevision)
+    XCTAssertEqual(list.searchIndexBuildCount, searchBuildCount)
+  }
+
   func testTaskQueueFilterResolvesLiveBodyFromListSnapshotIDs() {
     let store = makeIsolatedStore(safeMode: true)
     var initial = ArticleDraft(
@@ -33,7 +93,8 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
       .appendingPathComponent("workbench-facade-\(UUID().uuidString).json")
     return WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fileURL),
-      safeMode: safeMode
+      safeMode: safeMode, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 
@@ -41,7 +102,6 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
     let store = makeIsolatedStore()
 
     XCTAssertTrue(store.ai === store.ai)
-    XCTAssertTrue(store.rssListTitleTranslation === store.rssListTitleTranslation)
     XCTAssertTrue(store.repository === store.repository)
     XCTAssertTrue(store.publishing === store.publishing)
     XCTAssertTrue(store.contentPresentation === store.contentPresentation)
@@ -650,7 +710,8 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
     XCTAssertEqual(store.ai.chatDraftID, draft.id)
     XCTAssertEqual(store.publishing.selectedSection, .writing)
     XCTAssertTrue(store.ai.isAssistantPresented)
-    XCTAssertEqual(store.ai.consumePendingQuickPrompt()?.id, AIPublishingQuickPrompt.frontMatterPack.id)
+    XCTAssertEqual(
+      store.ai.consumePendingQuickPrompt()?.id, AIPublishingQuickPrompt.frontMatterPack.id)
     XCTAssertEqual(store.ai.actionResult?.content, "公开风险检查")
     XCTAssertEqual(store.ai.actionMessage, "AI 动作已完成。")
   }
@@ -662,7 +723,8 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
 
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
-    store.setRepositoryTokenAvailability(KeychainTokenAvailability(hasToken: true, updatedAt: updatedAt))
+    store.setRepositoryTokenAvailability(
+      KeychainTokenAvailability(hasToken: true, updatedAt: updatedAt))
 
     XCTAssertEqual(store.drafts.map(\.id), [draft.id])
     XCTAssertEqual(store.selectedDraft?.id, draft.id)
@@ -712,91 +774,6 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
     withExtendedLifetime([rootCancellable, aiCancellable, activityCancellable]) {}
   }
 
-  func testRSSListTitleTranslationFacadeIgnoresChatAndImageProgress() async throws {
-    let store = makeIsolatedStore()
-    let facade = store.rssListTitleTranslation
-    var changes = 0
-    let cancellable = facade.objectWillChange.sink { changes += 1 }
-
-    store.setAIChatMessages([
-      AIPublishingChatMessage(role: .assistant, content: "RSS 列表不应随聊天流刷新")
-    ])
-    store.setAIChatMessage("聊天进度")
-    store.setImageActionMessage("图片进度")
-    try await Task.sleep(nanoseconds: 50_000_000)
-
-    XCTAssertEqual(changes, 0)
-    withExtendedLifetime(cancellable) {}
-  }
-
-  func testRSSListTitleTranslationFacadePublishesCommittedRelevantState() async throws {
-    let defaultsSuite = "rss-list-title-facade-\(UUID().uuidString)"
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
-    defer { defaults.removePersistentDomain(forName: defaultsSuite) }
-    let consentStore = AIDataSharingConsentStore(
-      defaults: defaults,
-      storageKey: "rss-list-title-facade-consent"
-    )
-    let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("rss-list-title-facade-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let persistenceURL = directory.appendingPathComponent("workbench.json")
-    let tokens = KeychainTokenStore(
-      service: "rss-list-title-facade-\(UUID())", accountPrefix: "rss-tests", inMemory: true)
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      safeMode: true,
-      keychainTokenStore: tokens,
-      aiDataSharingConsentStore: consentStore
-    )
-    let facade = store.rssListTitleTranslation
-
-    var connection = store.activeAIConnectionProfile
-    connection.config = AIProviderConfig(
-      preset: .custom, baseURL: "https://rss-title.example/v1", model: "rss-title-model",
-      requiresAPIKey: true)
-    let configurationChange = expectation(description: "RSS provider configuration changed")
-    let configurationObserver = facade.objectWillChange.sink {
-      configurationChange.fulfill()
-    }
-    XCTAssertTrue(store.updateAIConnectionProfile(connection))
-    await fulfillment(of: [configurationChange], timeout: 1)
-    XCTAssertEqual(facade.providerConfiguration.model, "rss-title-model")
-    configurationObserver.cancel()
-
-    let tokenChange = expectation(description: "RSS credential availability changed")
-    let tokenObserver = facade.objectWillChange.sink { tokenChange.fulfill() }
-    let tokenUpdatedAt = Date(timeIntervalSinceReferenceDate: 42)
-    store.setAITokenAvailability(
-      KeychainTokenAvailability(hasToken: true, updatedAt: tokenUpdatedAt))
-    await fulfillment(of: [tokenChange], timeout: 1)
-    XCTAssertEqual(facade.tokenAvailability.updatedAt, tokenUpdatedAt)
-    tokenObserver.cancel()
-
-    let remoteAIEnabled = !facade.dataSharingConsent.isRemoteAIEnabled
-    let authorizationChange = expectation(description: "RSS remote authorization changed")
-    let authorizationObserver = facade.objectWillChange.sink { authorizationChange.fulfill() }
-    store.ai.setRemoteAIEnabled(remoteAIEnabled)
-    await fulfillment(of: [authorizationChange], timeout: 1)
-    XCTAssertEqual(facade.dataSharingConsent.isRemoteAIEnabled, remoteAIEnabled)
-    authorizationObserver.cancel()
-
-    let grantChange = expectation(description: "RSS grant changed")
-    let grantObserver = facade.objectWillChange.sink { grantChange.fulfill() }
-    store.ai.grantDataSharingConsent(for: facade.providerConfiguration, enablingRemoteAI: true)
-    await fulfillment(of: [grantChange], timeout: 1)
-    XCTAssertTrue(facade.dataSharingConsent.isGranted)
-    grantObserver.cancel()
-
-    let revokeChange = expectation(description: "RSS revocation changed")
-    let revokeObserver = facade.objectWillChange.sink { revokeChange.fulfill() }
-    store.ai.revokeDataSharingConsent()
-    await fulfillment(of: [revokeChange], timeout: 1)
-    XCTAssertFalse(facade.dataSharingConsent.isGranted)
-    revokeObserver.cancel()
-
-  }
-
   func testActivityStatusFacadeObservesAIWithoutRebroadcastingRootStore() {
     let store = makeIsolatedStore()
     let activityStatus = store.activityStatus
@@ -818,7 +795,8 @@ final class WorkbenchFeatureFacadeTests: XCTestCase {
       .appendingPathComponent("WorkbenchFeatureFacadeTests-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let preflightRefreshTask = store.preflightRefreshTask
     let publishPreviewRefreshTask = store.publishingStore.publishPreviewRefreshTask
@@ -1021,7 +999,8 @@ final class DraftListObservationTests: XCTestCase {
   private func makeStore() throws -> WorkbenchStore {
     WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "DraftListObservationTests"),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 

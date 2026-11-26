@@ -1,21 +1,6 @@
-import Foundation
-import PublishingAICore
-
 /// UI-local ownership for a connection test. The store still owns credentials
 /// and consent; this state only prevents an old completion from being rendered
-/// against a different connection or model.
-struct AIChatConnectionTestRequestIdentity: Hashable {
-  let connectionProfileID: UUID
-  let config: AIProviderConfig
-  let model: String
-
-  init(connectionProfileID: UUID, config: AIProviderConfig, model: String) {
-    self.connectionProfileID = connectionProfileID
-    self.config = config
-    self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-}
-
+/// against a different conversation, site, connection, or model.
 struct AIChatConnectionTestRequest: Equatable {
   let identity: AIChatConnectionTestRequestIdentity
   let generation: UInt64
@@ -27,7 +12,9 @@ struct AIChatConnectionTestRequestState: Equatable {
 
   var isTesting: Bool { activeRequest != nil }
 
-  mutating func begin(for identity: AIChatConnectionTestRequestIdentity) -> AIChatConnectionTestRequest {
+  mutating func begin(
+    for identity: AIChatConnectionTestRequestIdentity
+  ) -> AIChatConnectionTestRequest {
     nextGeneration &+= 1
     let request = AIChatConnectionTestRequest(identity: identity, generation: nextGeneration)
     activeRequest = request

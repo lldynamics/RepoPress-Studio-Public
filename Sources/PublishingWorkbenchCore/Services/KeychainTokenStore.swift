@@ -42,54 +42,6 @@ private final class InMemoryTokenBackend: Sendable {
   }
 }
 
-public struct KeychainTokenCleanupIssue: Hashable, Sendable {
-  public var credential: String
-  public var message: String
-
-  public init(credential: String, message: String) {
-    self.credential = credential
-    self.message = message
-  }
-}
-
-public struct KeychainTokenMutationReport: Hashable, Sendable {
-  public var cleanupIssues: [KeychainTokenCleanupIssue]
-
-  public init(cleanupIssues: [KeychainTokenCleanupIssue] = []) {
-    self.cleanupIssues = cleanupIssues
-  }
-
-  public var hasWarnings: Bool {
-    !cleanupIssues.isEmpty
-  }
-}
-
-public enum KeychainTokenScope: Hashable, Sendable {
-  case repository(RepositoryProvider)
-  case deployment(DeploymentProvider)
-
-  var accountComponent: String {
-    switch self {
-    case .repository(let provider):
-      return "repository-\(provider.rawValue)"
-    case .deployment(let provider):
-      return "deployment-\(provider.rawValue)"
-    }
-  }
-}
-
-public enum KeychainCredentialServices {
-  #if DEBUG
-    public static let ai = "PersonalSitePublisherMac.LocalDevelopment.AIProvider"
-    public static let repository = "PersonalSitePublisherMac.LocalDevelopment.RepositoryProvider"
-    public static let deployment = "PersonalSitePublisherMac.LocalDevelopment.DeploymentProvider"
-  #else
-    public static let ai = "PersonalSitePublisherMac.AIProvider"
-    public static let repository = "PersonalSitePublisherMac.RepositoryProvider"
-    public static let deployment = "PersonalSitePublisherMac.DeploymentProvider"
-  #endif
-}
-
 public final class KeychainTokenStore: @unchecked Sendable {
   /// Marks a credential whose secret was cleared because a legacy ACL allowed
   /// updates but refused deletion. The marker is metadata, so passive status
@@ -160,7 +112,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     try token(
       forAccount: credentialBoundAccount(
         for: profile,
-        component: scope.accountComponent,
+        scope: scope,
         originURLText: originURLText
       ))
   }
@@ -225,7 +177,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     try availability(
       forAccount: credentialBoundAccount(
         for: profile,
-        component: scope.accountComponent,
+        scope: scope,
         originURLText: originURLText
       ))
   }
@@ -340,7 +292,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
       token,
       forAccount: credentialBoundAccount(
         for: profile,
-        component: scope.accountComponent,
+        scope: scope,
         originURLText: originURLText
       )
     )
@@ -410,7 +362,7 @@ public final class KeychainTokenStore: @unchecked Sendable {
     try deleteToken(
       forAccount: credentialBoundAccount(
         for: profile,
-        component: scope.accountComponent,
+        scope: scope,
         originURLText: originURLText
       ))
   }
@@ -667,6 +619,36 @@ public final class KeychainTokenStore: @unchecked Sendable {
 
   private func repositoryOriginURLText(for profile: SiteProfile) -> String {
     profile.repositoryBaseURL.nilIfEmpty ?? profile.repositoryProvider.defaultBaseURL
+  }
+
+  private func credentialBoundAccount(
+    for profile: SiteProfile,
+    scope: KeychainTokenScope,
+    originURLText: String
+  ) throws -> String {
+    guard scope == .deployment(.custom) else {
+      return try credentialBoundAccount(
+        for: profile,
+        component: scope.accountComponent,
+        originURLText: originURLText
+      )
+    }
+
+    guard let origin = normalizedCredentialOrigin(originURLText),
+      let components = URLComponents(
+        string: originURLText.trimmingCharacters(in: .whitespacesAndNewlines)),
+      components.url != nil
+    else {
+      throw KeychainTokenStoreError.invalidCredentialOrigin(originURLText)
+    }
+    // Paths and queries can select different tenants on one HTTPS origin.
+    // Keep their escaped spelling; fragments are not sent in HTTP requests.
+    let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+    let query = components.percentEncodedQuery.map { "?" + $0 } ?? ""
+    let endpointComponent = Data((origin + path + query).utf8).base64EncodedString()
+    // Origin-only legacy items cannot prove which endpoint was authorized.
+    // Never fall back to them; explicit saving authorizes this exact endpoint.
+    return "\(account(for: profile))-\(scope.accountComponent)-endpoint-v1-\(endpointComponent)"
   }
 
   private func credentialBoundAccount(

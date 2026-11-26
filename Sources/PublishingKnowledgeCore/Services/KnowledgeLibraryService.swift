@@ -40,6 +40,7 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
     }
   }
 
+  public let allowsCloudTransfers: Bool
   public let rootURL: URL
   let databaseLock = NSLock()
   let storageMutationLock = NSLock()
@@ -77,14 +78,26 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
     fileManager: FileManager = .default
   ) {
     self.init(
+      rootURL: rootURL, allowsCloudTransfers: true,
+      chunkingService: chunkingService, fileManager: fileManager)
+  }
+
+  public convenience init(
+    rootURL: URL? = nil,
+    allowsCloudTransfers: Bool,
+    chunkingService: KnowledgeChunkingService = KnowledgeChunkingService(),
+    fileManager: FileManager = .default
+  ) {
+    self.init(
       rootURL: rootURL,
+      allowsCloudTransfers: allowsCloudTransfers,
       chunkingService: chunkingService,
       fileManager: fileManager,
       searchCancellationCheck: { try Task.checkCancellation() }
     )
   }
 
-  init(
+  convenience init(
     rootURL: URL? = nil,
     chunkingService: KnowledgeChunkingService = KnowledgeChunkingService(),
     fileManager: FileManager = .default,
@@ -92,6 +105,23 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
       KnowledgeSemanticEmbeddingService(),
     searchCancellationCheck: @escaping @Sendable () throws -> Void
   ) {
+    self.init(
+      rootURL: rootURL, allowsCloudTransfers: true,
+      chunkingService: chunkingService, fileManager: fileManager,
+      semanticEmbeddingService: semanticEmbeddingService,
+      searchCancellationCheck: searchCancellationCheck)
+  }
+
+  init(
+    rootURL: URL? = nil,
+    allowsCloudTransfers: Bool,
+    chunkingService: KnowledgeChunkingService = KnowledgeChunkingService(),
+    fileManager: FileManager = .default,
+    semanticEmbeddingService: KnowledgeSemanticEmbeddingService =
+      KnowledgeSemanticEmbeddingService(),
+    searchCancellationCheck: @escaping @Sendable () throws -> Void
+  ) {
+    self.allowsCloudTransfers = allowsCloudTransfers
     self.rootURL = rootURL ?? Self.defaultRootURL(fileManager: fileManager)
     self.chunkingService = chunkingService
     self.semanticEmbeddingService = semanticEmbeddingService
@@ -109,6 +139,18 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
     )
     cachedDatabase = database
     return database
+  }
+
+  /// Updates local-only semantic embedding providers (loopback `/v1/embeddings`
+  /// or local `.mlmodelc`) and resets backfill tracking so new vectors build incrementally.
+  public func applyLocalEmbeddingConfiguration(
+    _ configuration: KnowledgeLocalEmbeddingConfiguration
+  ) {
+    semanticEmbeddingService.updateProviders(configuration.makeProviders())
+    semanticBackfillLock.lock()
+    backfilledSemanticModelIDs.removeAll()
+    semanticBackfillGeneration &+= 1
+    semanticBackfillLock.unlock()
   }
 
   /// Changes only rebuildable in-memory snapshots; this never opens the database.

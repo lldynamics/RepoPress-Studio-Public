@@ -72,6 +72,10 @@ public struct WorkbenchDataRootLayout: Equatable, Hashable, Sendable {
     rootURL.appendingPathComponent("ManagedAttachments", isDirectory: true)
   }
 
+  public var headlessInboxURL: URL {
+    rootURL.appendingPathComponent("HeadlessInbox", isDirectory: true)
+  }
+
   public func componentURL(for component: WorkbenchDataRootComponent) -> URL {
     switch component {
     case .workbench:
@@ -259,7 +263,8 @@ public struct WorkbenchDataRootInspector: Sendable {
         )
       )
     }
-    guard !manifest.lastOpenedAppVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    guard !manifest.lastOpenedAppVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
       return .incompatible(.emptyLastOpenedAppVersion)
     }
 

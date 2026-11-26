@@ -40,14 +40,35 @@ struct FirstRunRepositoryCloneSource: Equatable {
       !components.percentEncodedPath.lowercased().contains("%5c")
     else { return nil }
 
-    let pathParts = components.path.split(separator: "/").map(String.init)
+    var pathParts = components.path.split(separator: "/").map(String.init)
+    // Validate the entire copied path before discarding browser-only suffixes.
+    guard
+      pathParts.allSatisfy({ part in
+        part != "." && part != ".."
+          && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
+      })
+    else { return nil }
+    let browserRoutes: Set<String> = [
+      "tree", "blob", "commits", "commit", "releases", "tags", "issues", "pulls", "pull",
+      "actions", "wiki",
+    ]
+    if host == "github.com", pathParts.count > 2, browserRoutes.contains(pathParts[2]) {
+      pathParts = Array(pathParts.prefix(2))
+    } else if host == "gitlab.com", let marker = pathParts.firstIndex(of: "-"),
+      marker + 1 < pathParts.count,
+      browserRoutes.union(["merge_requests"]).contains(pathParts[marker + 1])
+    {
+      pathParts = Array(pathParts[..<marker])
+    }
+    var normalized = components
+    normalized.path = "/" + pathParts.joined(separator: "/")
     guard pathParts.count >= 2,
       host != "github.com" || pathParts.count == 2,
       pathParts.allSatisfy({ part in
         !part.isEmpty && part != "." && part != ".."
           && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
       }),
-      let url = components.url
+      let url = normalized.url
     else { return nil }
 
     let repositoryName = pathParts[pathParts.count - 1]

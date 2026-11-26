@@ -131,13 +131,13 @@ struct OperationLogDetailView: View {
 private func operationLogOutcomeColor(_ outcome: OperationLogPresentation.Outcome) -> Color {
   switch outcome {
   case .succeeded, .recorded, .observed:
-    return .green
+    return WorkbenchTheme.success
   case .partial:
-    return .orange
+    return WorkbenchTheme.warning
   case .failed:
-    return .red
+    return WorkbenchTheme.risk
   case .cancelled:
-    return .secondary
+    return WorkbenchTheme.secondaryText
   }
 }
 

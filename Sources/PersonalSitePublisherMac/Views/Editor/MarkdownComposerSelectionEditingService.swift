@@ -101,58 +101,6 @@ struct MarkdownComposerSelectionEditingService {
     )
   }
 
-  func wrappingSelection(
-    in draft: ArticleDraft,
-    selectedRange: NSRange,
-    prefix: String,
-    suffix: String,
-    placeholder: String
-  ) -> MarkdownComposerSelectionMutation {
-    var updated = draft
-    let source = updated.bodyMarkdown as NSString
-    let range = editingRange(in: source, selectedRange: selectedRange)
-    let selected = range.length > 0 ? source.substring(with: range) : placeholder
-    let replacement = prefix + selected + suffix
-    updated.bodyMarkdown = source.replacingCharacters(in: range, with: replacement)
-    return MarkdownComposerSelectionMutation(
-      draft: updated,
-      selectedRange: NSRange(
-        location: range.location + (prefix as NSString).length,
-        length: (selected as NSString).length
-      )
-    )
-  }
-
-  func replacingCurrentLines(
-    in draft: ArticleDraft,
-    selectedRange: NSRange,
-    transform: (String) -> String
-  ) -> MarkdownComposerSelectionMutation {
-    var updated = draft
-    let source = updated.bodyMarkdown as NSString
-    let range = editingRange(in: source, selectedRange: selectedRange)
-    let effectiveRange = NSRange(location: range.location, length: max(range.length, 0))
-    let lineRange = source.lineRange(for: effectiveRange)
-    let lineText = source.substring(with: lineRange)
-    let lines = lineText.components(separatedBy: "\n")
-    let transformed = lines.enumerated().map { index, line in
-      if index == lines.count - 1, line.isEmpty {
-        return line
-      }
-      return transform(line)
-    }
-    .joined(separator: "\n")
-
-    updated.bodyMarkdown = source.replacingCharacters(in: lineRange, with: transformed)
-    return MarkdownComposerSelectionMutation(
-      draft: updated,
-      selectedRange: NSRange(
-        location: min(range.location, (updated.bodyMarkdown as NSString).length),
-        length: range.length
-      )
-    )
-  }
-
   func selectedText(in text: String, selectedRange: NSRange) -> String {
     let source = text as NSString
     let range = clamped(selectedRange, length: source.length)

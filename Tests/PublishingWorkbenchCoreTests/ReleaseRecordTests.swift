@@ -7,15 +7,15 @@ import XCTest
 final class ReleaseRecordTests: XCTestCase {
   func testDecodesLegacyReleaseRecordWithTraceableDefaults() throws {
     let json = """
-    {
-      "id": "1F3A8208-4D37-49FB-9DF3-3F9C29B6403A",
-      "title": "旧记录",
-      "summary": "旧版摘要",
-      "commitSHA": "0123456789abcdef",
-      "reviewURL": "https://example.com/review",
-      "createdAt": "2026-07-05T12:00:00Z"
-    }
-    """.data(using: .utf8)!
+      {
+        "id": "1F3A8208-4D37-49FB-9DF3-3F9C29B6403A",
+        "title": "旧记录",
+        "summary": "旧版摘要",
+        "commitSHA": "0123456789abcdef",
+        "reviewURL": "https://example.com/review",
+        "createdAt": "2026-07-05T12:00:00Z"
+      }
+      """.data(using: .utf8)!
 
     let record = try JSONDecoder.workbench.decode(ReleaseRecord.self, from: json)
 
@@ -211,7 +211,7 @@ final class ReleaseRecordTests: XCTestCase {
       title: "Batch Remote Two",
       markdownPath: "content/posts/batch-remote-two.md",
       files: [
-        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-remote-two.md"),
+        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-remote-two.md")
       ],
       commitMessage: "Publish: Batch Remote Two",
       reviewBranchName: "publish/batch-remote-two",
@@ -242,10 +242,12 @@ final class ReleaseRecordTests: XCTestCase {
     XCTAssertEqual(record.batchItems.map(\.draftID), [firstPackage.draftID, secondPackage.draftID])
     XCTAssertEqual(record.batchItems.first?.draftTitle, "Batch Remote One")
     XCTAssertEqual(record.batchItems.first?.markdownPath, "content/posts/batch-remote-one.md")
-    XCTAssertEqual(record.batchItems.first?.changedPaths, [
-      "content/posts/batch-remote-one.md",
-      "static/images/batch-remote-one.png",
-    ])
+    XCTAssertEqual(
+      record.batchItems.first?.changedPaths,
+      [
+        "content/posts/batch-remote-one.md",
+        "static/images/batch-remote-one.png",
+      ])
     XCTAssertEqual(record.batchItems.last?.changedPaths, ["content/posts/batch-remote-two.md"])
   }
 
@@ -259,7 +261,7 @@ final class ReleaseRecordTests: XCTestCase {
       title: "Batch Failure One",
       markdownPath: "content/posts/batch-failure-one.md",
       files: [
-        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-failure-one.md"),
+        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-failure-one.md")
       ],
       commitMessage: "Publish: Batch Failure One",
       reviewBranchName: "publish/batch-failure-one",
@@ -271,7 +273,7 @@ final class ReleaseRecordTests: XCTestCase {
       title: "Batch Failure Two",
       markdownPath: "content/posts/batch-failure-two.md",
       files: [
-        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-failure-two.md"),
+        PublishPackageFile(kind: .markdown, repositoryPath: "content/posts/batch-failure-two.md")
       ],
       commitMessage: "Publish: Batch Failure Two",
       reviewBranchName: "publish/batch-failure-two",
@@ -305,8 +307,10 @@ final class ReleaseRecordTests: XCTestCase {
 
     XCTAssertEqual(record.batchItems.count, 2)
     XCTAssertTrue(package.clipboardMarkdown.contains("## 批量文章明细"))
-    XCTAssertTrue(package.clipboardMarkdown.contains("Batch Failure One：content/posts/batch-failure-one.md"))
-    XCTAssertTrue(package.clipboardMarkdown.contains("Batch Failure Two：content/posts/batch-failure-two.md"))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains("Batch Failure One：content/posts/batch-failure-one.md"))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains("Batch Failure Two：content/posts/batch-failure-two.md"))
   }
 
   func testRemotePublishFailureRecordCapturesErrorAndPendingPaths() {
@@ -340,7 +344,8 @@ final class ReleaseRecordTests: XCTestCase {
 
   func testStoreCreatesReleaseRecordWhenWritingSelectedDraftToRepository() async throws {
     let rootURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PersonalSitePublisherMacReleaseRecordTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "PersonalSitePublisherMacReleaseRecordTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(
       at: rootURL.appendingPathComponent(".git", isDirectory: true),
@@ -350,7 +355,10 @@ final class ReleaseRecordTests: XCTestCase {
       try? FileManager.default.removeItem(at: rootURL)
     }
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.name = "发布站点"
     profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -378,7 +386,8 @@ final class ReleaseRecordTests: XCTestCase {
 
   private func temporaryPersistenceURL() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PersonalSitePublisherMacReleaseRecordPersistence-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "PersonalSitePublisherMacReleaseRecordPersistence-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory.appendingPathComponent("workbench.json")
   }

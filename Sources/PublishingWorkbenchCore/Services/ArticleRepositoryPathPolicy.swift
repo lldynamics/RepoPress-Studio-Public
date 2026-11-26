@@ -9,6 +9,8 @@ struct ArticleRepositoryPathPolicy: Sendable {
   let privateRoot: String
   let translationRoot: String?
   let excludesGeneratorIndexPages: Bool
+  let usesJinfangSections: Bool
+  let isJinfangSite: Bool
 
   init(profile: SiteProfile) {
     let pattern = profile.markdownPathPattern.normalizedRelativePath()
@@ -18,6 +20,12 @@ struct ArticleRepositoryPathPolicy: Sendable {
       .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
       .normalizedRelativePath()
     let configuredContentRoot = profile.contentRoot.normalizedRelativePath()
+    let usesJinfangSections =
+      configuredContentRoot == "content"
+      && profile.markdownPathPattern == "content/posts/{year}/{slug}.md"
+      && profile.usesJinfangRepositoryPaths
+    self.usesJinfangSections = usesJinfangSections
+    isJinfangSite = profile.siteKind == .jinfang || usesJinfangSections
 
     // Patterns normally put the first placeholder immediately after the
     // article directory (`content/posts/{year}/…`). For a pattern without a
@@ -41,7 +49,9 @@ struct ArticleRepositoryPathPolicy: Sendable {
       translationRoot = nil
     }
 
-    if publicRoot.isEmpty || publicRoot == configuredContentRoot {
+    if usesJinfangSections || profile.siteKind == .jinfang
+      || publicRoot.isEmpty || publicRoot == configuredContentRoot
+    {
       privateRoot = SiteProfile.privateContentRoot
     } else if !configuredContentRoot.isEmpty,
       publicRoot.hasPrefix(configuredContentRoot + "/")
@@ -57,10 +67,17 @@ struct ArticleRepositoryPathPolicy: Sendable {
       // all of `private`.
       privateRoot = SiteProfile.privateContentRoot + "/" + publicRoot
     }
-    excludesGeneratorIndexPages = profile.siteKind == .zola || profile.siteKind == .hugo
+    excludesGeneratorIndexPages = profile.siteKind.usesZolaFrontMatter || profile.siteKind == .hugo
   }
 
   var scanRoots: [String] {
+    if usesJinfangSections {
+      return Array(
+        Set(
+          SiteProfile.jinfangArticleSections.map { "content/" + $0 }
+            + [privateRoot] + [translationRoot].compactMap { $0 })
+      ).sorted()
+    }
     // An empty public root already scans the repository. Adding `private`
     // again would parse those files twice for root-based generators.
     guard !publicRoot.isEmpty else { return [""] }
@@ -69,6 +86,21 @@ struct ArticleRepositoryPathPolicy: Sendable {
 
   func accepts(_ repositoryPath: String) -> Bool {
     let normalizedPath = repositoryPath.normalizedRelativePath()
+    if isJinfangSite,
+      SiteProfile.jinfangExcludedPrivatePaths.contains(normalizedPath.lowercased())
+    {
+      return false
+    }
+    if usesJinfangSections {
+      if SiteProfile.isSupportedJinfangArticlePath(repositoryPath)
+        || SiteProfile.isSupportedJinfangPrivateArticlePath(repositoryPath)
+      {
+        return true
+      }
+      if isDescendant(normalizedPath, of: SiteProfile.privateContentRoot) {
+        return false
+      }
+    }
     let pathExtension = (normalizedPath as NSString).pathExtension.lowercased()
     guard ["md", "markdown", "mdx"].contains(pathExtension),
       isDescendant(normalizedPath, of: publicRoot)

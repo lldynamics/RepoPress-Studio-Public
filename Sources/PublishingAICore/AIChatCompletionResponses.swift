@@ -28,6 +28,12 @@ package struct AIChatCompletionResponse: Decodable, Hashable {
 
   package struct Choice: Decodable, Hashable {
     package var message: Message
+    var finishReason: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case message
+      case finishReason = "finish_reason"
+    }
   }
 
   package struct Message: Decodable, Hashable {
@@ -55,11 +61,12 @@ package struct AIChatCompletionStreamChunk: Decodable, Hashable {
   package var error: APIError?
 
   package var contentDelta: String {
+    // Stream chunks are joined verbatim, so spaces and paragraph breaks are text.
     let choiceText =
       choices
       .map { choice in
-        choice.delta?.contentText.nilIfEmpty
-          ?? choice.message?.contentText.nilIfEmpty
+        choice.delta?.contentText.nilIfEmptyVerbatim
+          ?? choice.message?.contentText.nilIfEmptyVerbatim
           ?? ""
       }
       .filter { !$0.isEmpty }
@@ -67,7 +74,7 @@ package struct AIChatCompletionStreamChunk: Decodable, Hashable {
     if !choiceText.isEmpty {
       return choiceText
     }
-    return responseDelta?.text.nilIfEmpty ?? responseText?.text ?? ""
+    return responseDelta?.text.nilIfEmptyVerbatim ?? responseText?.text ?? ""
   }
 
   package var toolCallDeltas: [AIToolCallDelta] {
@@ -89,10 +96,11 @@ package struct AIChatCompletionStreamChunk: Decodable, Hashable {
     }
   }
 
-  package var isFinished: Bool {
-    choices.contains { choice in
-      choice.finishReason?.nilIfEmpty != nil
-    }
+  package var isFinished: Bool { finishReason != nil }
+
+  var finishReason: AIChatFinishReason? {
+    let reasons = choices.compactMap { AIChatFinishReason(providerValue: $0.finishReason) }
+    return reasons.first(where: \.isTruncated) ?? reasons.first
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -166,6 +174,12 @@ package struct AIChatCompletionStreamChunk: Decodable, Hashable {
       case message
       case code
     }
+  }
+}
+
+extension String {
+  fileprivate var nilIfEmptyVerbatim: String? {
+    isEmpty ? nil : self
   }
 }
 

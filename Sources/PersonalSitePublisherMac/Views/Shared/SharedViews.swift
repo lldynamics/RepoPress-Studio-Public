@@ -95,7 +95,7 @@ struct MetricTile: View {
     HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.control) {
       Label(LocalizedStringKey(title), systemImage: systemImage)
         .font(.workbenchSupporting)
-        .foregroundStyle(tint ?? .secondary)
+        .foregroundStyle(tint ?? WorkbenchTheme.neutral)
 
       Spacer(minLength: WorkbenchSpacing.control)
 
@@ -126,7 +126,7 @@ enum WorkbenchInformationEmphasis: Equatable {
   fileprivate func color(accentColor: Color) -> Color {
     switch self {
     case .standard:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .warning:
       return WorkbenchTheme.warning
     case .critical:
@@ -310,7 +310,7 @@ enum MetricTileSemantic {
     case .warning:
       return WorkbenchTheme.warning
     case .passed, .progress, .neutral:
-      return .secondary
+      return WorkbenchTheme.neutral
     }
   }
 }
@@ -367,7 +367,7 @@ enum EmptyStateDensity {
 
 struct EmptyStateView: View {
   let title: LocalizedStringKey
-  let message: LocalizedStringKey
+  let message: LocalizedStringKey?
   let systemImage: String
   let density: EmptyStateDensity
   let actionTitle: LocalizedStringKey?
@@ -376,7 +376,7 @@ struct EmptyStateView: View {
 
   init(
     title: LocalizedStringKey,
-    message: LocalizedStringKey,
+    message: LocalizedStringKey? = nil,
     systemImage: String,
     density: EmptyStateDensity = .fullPage,
     actionTitle: LocalizedStringKey? = nil,
@@ -549,7 +549,7 @@ extension ImageCoverPublishState {
     case .ready:
       return WorkbenchTheme.success
     case .disabled, .privateSuppressed:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .missingCover, .missingPublishPath:
       return WorkbenchTheme.warning
     case .missingAttachment, .missingSource:
@@ -578,7 +578,7 @@ struct GuidedEmptyStateView: View {
       VStack(spacing: 12) {
         ZStack {
           Circle()
-            .fill(Color.secondary.opacity(0.12))
+            .fill(WorkbenchTheme.neutral.opacity(0.12))
             .frame(width: 72, height: 72)
 
           Image(systemName: systemImage)
@@ -609,7 +609,7 @@ struct GuidedEmptyStateView: View {
             } label: {
               actionCard(for: item, isHovered: isHovered)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.panel))
             .onHover { hovering in
               hoveredActionID = hovering ? item.id : nil
             }
@@ -642,7 +642,7 @@ struct GuidedEmptyStateView: View {
 
       Image(systemName: "chevron.right")
         .font(.workbenchMetadata.weight(.semibold))
-        .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.5))
+        .foregroundStyle(isHovered ? Color.primary : WorkbenchTheme.secondaryText)
     }
     .padding(.horizontal, WorkbenchSpacing.content)
     .padding(.vertical, WorkbenchSpacing.card)

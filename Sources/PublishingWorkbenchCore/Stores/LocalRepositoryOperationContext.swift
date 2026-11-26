@@ -15,7 +15,8 @@ struct LocalRepositoryIdentity: Equatable, Sendable {
   }
 
   private init(rootURL: URL) {
-    rootPath = rootURL
+    rootPath =
+      rootURL
       .standardizedFileURL
       .resolvingSymlinksInPath()
       .path
@@ -66,6 +67,17 @@ struct RemoteRepositoryOperationContext: Equatable, Sendable {
       && profile.repoOwner.trimmedForPublishing == repositoryOwner
       && profile.repoName.trimmedForPublishing == repositoryName
       && profile.branch.trimmedForPublishing == branch
+  }
+
+  static func wasCancelled(_ error: Error) -> Bool {
+    if Task.isCancelled || error is CancellationError {
+      return true
+    }
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+      return true
+    }
+    let cocoaError = error as NSError
+    return cocoaError.domain == NSURLErrorDomain && cocoaError.code == URLError.cancelled.rawValue
   }
 
   private static func normalized(_ value: String) -> String {

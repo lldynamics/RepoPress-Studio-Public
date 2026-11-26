@@ -1,4 +1,5 @@
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 @testable import PublishingWorkbenchCore
@@ -1002,20 +1003,15 @@ final class WorkbenchOperationLedgerAsyncPersistenceTests: XCTestCase {
   }
 }
 
-private final class LedgerThreadRecorder: @unchecked Sendable {
-  private let lock = NSLock()
-  private var storedValues: [Bool] = []
+private final class LedgerThreadRecorder: Sendable {
+  private let storedValues = OSAllocatedUnfairLock<[Bool]>(initialState: [])
 
   func record(_ value: Bool) {
-    lock.lock()
-    storedValues.append(value)
-    lock.unlock()
+    storedValues.withLock { $0.append(value) }
   }
 
   var values: [Bool] {
-    lock.lock()
-    defer { lock.unlock() }
-    return storedValues
+    storedValues.withLock { $0 }
   }
 }
 
@@ -1030,7 +1026,8 @@ final class WorkbenchOperationLogAsyncStoreTests: XCTestCase {
       persistence: persistence,
       knowledgeLibraryService: KnowledgeLibraryService(
         rootURL: rootURL.appendingPathComponent("KnowledgeLibrary")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let record = WorkbenchOperationEventRecord(
       kind: .imageResize,

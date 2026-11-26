@@ -38,6 +38,25 @@ extension MacMarkdownTextView.Coordinator {
     readOnlyPresentationDocument != nil
   }
 
+  func updateReadOnlyPresentation(
+    isEnabled: Bool,
+    hasChangedSource: Bool,
+    shouldRestoreEditableSource: Bool,
+    in textView: NSTextView
+  ) -> Bool {
+    let restoresChangedSource = hasChangedSource && isShowingReadOnlyPresentation
+    if restoresChangedSource {
+      // Restoring the editable view installs the new represented source
+      // before the ordinary replacement branch can clear the stale stack.
+      textView.undoManager?.removeAllActions()
+    }
+    updateReadOnlyPresentationPolicy(isEnabled: isEnabled, in: textView)
+    if isShowingReadOnlyPresentation, hasChangedSource || shouldRestoreEditableSource {
+      restoreEditableMarkdown(in: textView)
+    }
+    return restoresChangedSource
+  }
+
   func updateReadOnlyPresentationPolicy(
     isEnabled: Bool,
     in textView: NSTextView

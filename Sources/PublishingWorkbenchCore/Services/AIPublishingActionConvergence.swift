@@ -6,6 +6,7 @@ public enum AIPublishingActionConvergence: Hashable, Sendable {
   case publishAssetPack(AIPublishingAssetPackConfiguration)
   case rewriteSelection(AIPublishingRewriteConfiguration)
   case contentReview(AIPublishingReviewConfiguration)
+  case articleInfo(AIPublishingArticleInfoConfiguration)
 
   public var canonicalActionKind: AIPublishingActionKind {
     switch self {
@@ -15,6 +16,8 @@ public enum AIPublishingActionConvergence: Hashable, Sendable {
       return .rewriteSelection
     case .contentReview:
       return .publishingReadiness
+    case .articleInfo:
+      return .draftFrontMatterPack
     }
   }
 
@@ -26,6 +29,8 @@ public enum AIPublishingActionConvergence: Hashable, Sendable {
       return "改写选区"
     case .contentReview:
       return "内容审查"
+    case .articleInfo:
+      return "补全文章信息"
     }
   }
 
@@ -37,7 +42,21 @@ public enum AIPublishingActionConvergence: Hashable, Sendable {
       return "sparkles"
     case .contentReview:
       return "checkmark.shield"
+    case .articleInfo:
+      return "list.bullet.rectangle"
     }
+  }
+
+  public var sendsKnowledgeContext: Bool {
+    if case .articleInfo = self { return false }
+    return true
+  }
+
+  public func filteringMetadataSuggestion(
+    _ suggestion: AIPublishingMetadataSuggestion
+  ) -> AIPublishingMetadataSuggestion {
+    guard case .articleInfo(let configuration) = self else { return suggestion }
+    return configuration.filtered(suggestion)
   }
 }
 
@@ -230,13 +249,23 @@ public enum AIPublishingRewriteStyle: String, CaseIterable, Hashable, Identifiab
 public struct AIPublishingRewriteConfiguration: Hashable, Sendable {
   public var operation: AIPublishingRewriteOperation
   public var style: AIPublishingRewriteStyle
+  public var customInstruction: String?
+  public var previousCandidate: String?
 
   public init(
     operation: AIPublishingRewriteOperation = .rewrite,
-    style: AIPublishingRewriteStyle = .balanced
+    style: AIPublishingRewriteStyle = .balanced,
+    customInstruction: String? = nil,
+    previousCandidate: String? = nil
   ) {
     self.operation = operation
     self.style = style
+    self.customInstruction =
+      customInstruction?.trimmingCharacters(in: .whitespacesAndNewlines)
+      .nilIfEmpty
+    self.previousCandidate =
+      previousCandidate?.trimmingCharacters(in: .whitespacesAndNewlines)
+      .nilIfEmpty
   }
 }
 

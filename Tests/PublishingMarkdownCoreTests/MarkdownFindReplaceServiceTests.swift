@@ -1,4 +1,6 @@
 import XCTest
+import os
+
 @testable import PublishingMarkdownCore
 
 final class MarkdownFindReplaceServiceTests: XCTestCase {
@@ -93,10 +95,12 @@ final class MarkdownFindReplaceServiceTests: XCTestCase {
       options: MarkdownFindOptions(wholeWord: true)
     )
 
-    XCTAssertEqual(ranges, [
-      NSRange(location: 0, length: 3),
-      NSRange(location: 18, length: 3),
-    ])
+    XCTAssertEqual(
+      ranges,
+      [
+        NSRange(location: 0, length: 3),
+        NSRange(location: 18, length: 3),
+      ])
   }
 
   func testRegularExpressionCanReplaceCaptureGroups() throws {
@@ -177,27 +181,87 @@ final class MarkdownFindReplaceServiceTests: XCTestCase {
     XCTAssertNil(position.currentNumber)
     XCTAssertEqual(position.total, 2)
   }
+
+  func testReplaceAllPreservingSelectionMapsCaretAndComputesMinimalDiff() throws {
+    let service = MarkdownFindReplaceService()
+    let text = "首段固定。\n第一处 draft 内容，光标在此之后 | 第二处 draft 结尾。\n末段固定。"
+    let ns = text as NSString
+    let caretLocation = ns.range(of: "|").location
+
+    let mutation = try service.replaceAll(
+      in: text,
+      query: "draft",
+      replacement: "published",
+      options: MarkdownFindOptions(),
+      preservingSelection: NSRange(location: caretLocation, length: 0)
+    )
+    let edit = try XCTUnwrap(mutation.edit)
+    let applied = ns.replacingCharacters(in: edit.replacedRange, with: edit.replacement)
+    XCTAssertEqual(applied, mutation.text)
+    XCTAssertGreaterThan(edit.replacedRange.location, 0)
+    XCTAssertLessThan(NSMaxRange(edit.replacedRange), ns.length)
+
+    let expectedCaret = (mutation.text as NSString).range(of: "|").location
+    XCTAssertEqual(mutation.selectedRange, NSRange(location: expectedCaret, length: 0))
+    XCTAssertEqual(edit.selectedRange, NSRange(location: expectedCaret, length: 0))
+
+    // Enclosing multi-character selection adjusts selection length; overlapping match collapses after replacement.
+    let enclosingRange = ns.range(of: "第一处 draft 内容")
+    let enclosingMutation = try service.replaceAll(
+      in: text,
+      query: "draft",
+      replacement: "published",
+      options: MarkdownFindOptions(),
+      preservingSelection: enclosingRange
+    )
+    XCTAssertEqual(
+      enclosingMutation.selectedRange,
+      NSRange(location: enclosingRange.location, length: ("第一处 published 内容" as NSString).length)
+    )
+
+    let firstMatchRange = ns.range(of: "draft")
+    let overlappingRange = NSRange(location: firstMatchRange.location + 2, length: 5)
+    let overlappingMutation = try service.replaceAll(
+      in: text,
+      query: "draft",
+      replacement: "published",
+      options: MarkdownFindOptions(),
+      preservingSelection: overlappingRange
+    )
+    XCTAssertEqual(
+      overlappingMutation.selectedRange,
+      NSRange(location: firstMatchRange.location + ("published" as NSString).length, length: 0)
+    )
+
+    // No-match fallback preserves clamped selection.
+    let unchanged = try service.replaceAll(
+      in: "hello",
+      query: "missing",
+      replacement: "x",
+      options: MarkdownFindOptions(),
+      preservingSelection: NSRange(location: 3, length: 0)
+    )
+    XCTAssertEqual(unchanged.replacementCount, 0)
+    XCTAssertEqual(unchanged.selectedRange, NSRange(location: 3, length: 0))
+  }
 }
 
-private final class MarkdownFindCancellationCounter: @unchecked Sendable {
-  private let lock = NSLock()
+private final class MarkdownFindCancellationCounter: Sendable {
   private let cancelAfter: Int
-  private var count = 0
+  private let count = OSAllocatedUnfairLock(initialState: 0)
 
   init(cancelAfter: Int) {
     self.cancelAfter = cancelAfter
   }
 
   var checkCount: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    count.withLock { $0 }
   }
 
   func shouldCancel() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    count += 1
-    return count >= cancelAfter
+    count.withLock { current in
+      current += 1
+      return current >= cancelAfter
+    }
   }
 }

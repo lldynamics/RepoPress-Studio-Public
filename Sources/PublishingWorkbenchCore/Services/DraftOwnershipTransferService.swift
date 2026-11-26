@@ -52,7 +52,8 @@ public struct DraftOwnershipTransferService: Sendable {
 
     for index in items.indices {
       let source = sources[index]
-      let isNoOp = operation == .moveToGeneral
+      let isNoOp =
+        operation == .moveToGeneral
         ? source.isGeneralDraft
         : targetProfile.map { source.belongs(toSiteProfileID: $0.id) } == true
       guard isNoOp else { continue }
@@ -71,16 +72,20 @@ public struct DraftOwnershipTransferService: Sendable {
 
     if let targetProfile, operation != .moveToGeneral {
       let selectedIDs = Set(items.map(\.draftID))
-      let occupiedPaths = Dictionary(grouping: drafts.filter { draft in
-        draft.belongs(toSiteProfileID: targetProfile.id) && !selectedIDs.contains(draft.id)
-      }) { draft in
+      let occupiedPaths = Dictionary(
+        grouping: drafts.filter { draft in
+          draft.belongs(toSiteProfileID: targetProfile.id) && !selectedIDs.contains(draft.id)
+        }
+      ) { draft in
         collisionKey(for: targetProfile.markdownPath(for: draft))
       }
 
       for index in items.indices {
-        guard let displayPath = items[index].targetMarkdownPath?.normalizedRelativePath().nilIfEmpty,
-              let occupied = occupiedPaths[collisionKey(for: displayPath)],
-              !occupied.isEmpty else {
+        guard
+          let displayPath = items[index].targetMarkdownPath?.normalizedRelativePath().nilIfEmpty,
+          let occupied = occupiedPaths[collisionKey(for: displayPath)],
+          !occupied.isEmpty
+        else {
           continue
         }
         let conflict = DraftOwnershipTransferConflict(
@@ -100,9 +105,11 @@ public struct DraftOwnershipTransferService: Sendable {
       let targetPathGroups = Dictionary(grouping: items.indices) { index in
         collisionKey(for: items[index].targetMarkdownPath ?? "")
       }
-      for (collisionPath, indices) in targetPathGroups where !collisionPath.isEmpty && indices.count > 1 {
+      for (collisionPath, indices) in targetPathGroups
+      where !collisionPath.isEmpty && indices.count > 1 {
         for index in indices {
-          let displayPath = items[index].targetMarkdownPath?.normalizedRelativePath() ?? collisionPath
+          let displayPath =
+            items[index].targetMarkdownPath?.normalizedRelativePath() ?? collisionPath
           let conflict = DraftOwnershipTransferConflict(
             id: "batch-duplicate-\(items[index].draftID.uuidString)-\(collisionPath)",
             kind: .duplicateTargetPath,
@@ -133,7 +140,8 @@ public struct DraftOwnershipTransferService: Sendable {
     targetProfile: SiteProfile?,
     profiles: [SiteProfile]
   ) -> DraftOwnershipTransferItem {
-    let sourceProfile = source.isGeneralDraft
+    let sourceProfile =
+      source.isGeneralDraft
       ? nil
       : profiles.first(where: { $0.id == source.siteProfileID })
     let sourceMarkdownPath = sourceProfile.map { profile in
@@ -149,7 +157,9 @@ public struct DraftOwnershipTransferService: Sendable {
       targetDraft.assignToSite(targetProfile.id)
       targetDraft.detachFromRepository()
     }
-    let targetMarkdownPath = targetProfile.map { $0.markdownPath(for: targetDraft).normalizedRelativePath() }
+    let targetMarkdownPath = targetProfile.map {
+      $0.markdownPath(for: targetDraft).normalizedRelativePath()
+    }
     let targetPermalink = targetProfile.map {
       SEOSocialPreviewService().snapshot(draft: targetDraft, profile: $0).canonicalURLText
     }

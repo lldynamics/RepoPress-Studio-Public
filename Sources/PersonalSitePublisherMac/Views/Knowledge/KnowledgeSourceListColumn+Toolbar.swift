@@ -65,16 +65,6 @@ extension KnowledgeSourceListColumn {
       .help("资料库管理、回收站和数据管理")
       .accessibilityLabel("资料库管理")
       .disabled(knowledge.isBusy)
-      if !knowledge.documents.isEmpty {
-        Button {
-          isImportPresented = true
-        } label: {
-          WorkspaceSidebarHeaderIcon("square.and.arrow.down")
-        }
-        .buttonStyle(.plain)
-        .help("导入资料")
-        .accessibilityLabel("导入资料")
-      }
     }
   }
 
@@ -102,7 +92,7 @@ extension KnowledgeSourceListColumn {
           } label: {
             Image(systemName: "xmark.circle.fill")
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .foregroundStyle(.workbenchSecondary)
           .help("清除搜索")
           .accessibilityLabel("清除资料搜索")
@@ -238,7 +228,7 @@ extension KnowledgeSourceListColumn {
           .frame(width: 20, height: 20)
           .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .accessibilityLabel("移除筛选：\(title)")
     }
     .font(.workbenchMetadata.weight(.medium))

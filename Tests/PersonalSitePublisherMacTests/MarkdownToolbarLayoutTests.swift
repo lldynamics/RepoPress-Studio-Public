@@ -13,7 +13,7 @@ final class MarkdownToolbarLayoutTests: XCTestCase {
   func testGroupedMenusKeepEverySecondaryCommandReachable() {
     XCTAssertEqual(
       MarkdownToolbarLayout.insertMenuItems,
-      [.codeBlock, .table, .horizontalRule, .video, .internalLink, .snippets]
+      [.codeBlock, .table, .callout, .horizontalRule, .video, .internalLink, .snippets]
     )
     XCTAssertEqual(
       MarkdownToolbarLayout.formatMenuItems,

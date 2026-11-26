@@ -61,17 +61,29 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertTrue(openGraphCard?.isTitleWithinBudget == true)
     XCTAssertTrue(openGraphCard?.isDescriptionWithinBudget == true)
     XCTAssertEqual(snapshot.cards.first { $0.kind == .twitter }?.titleCharacterLimit, 70)
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:title" }?.content, "macOS RepoPress实践")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:image" }?.content, "http://127.0.0.1:1111/images/2026/cover.jpg")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:title" }?.content, "macOS RepoPress实践")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:image" }?.content,
+      "http://127.0.0.1:1111/images/2026/cover.jpg")
     XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:image:width" }?.content, "1200")
     XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:image:height" }?.content, "630")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:image:alt" }?.content, "Mac publishing workflow")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "article:published_time" }?.content, "2026-07-07T04:00:00Z")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "article:modified_time" }?.content, "2026-07-07T05:00:00Z")
-    XCTAssertEqual(snapshot.metaTags.filter { $0.property == "article:author" }.map(\.content), ["Jinfang"])
-    XCTAssertEqual(snapshot.metaTags.filter { $0.property == "article:section" }.map(\.content), ["个人网站"])
-    XCTAssertEqual(snapshot.metaTags.filter { $0.property == "article:tag" }.map(\.content), ["Mac 发布", "SEO"])
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "twitter:card" }?.content, "summary_large_image")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:image:alt" }?.content, "Mac publishing workflow")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "article:published_time" }?.content,
+      "2026-07-07T04:00:00Z")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "article:modified_time" }?.content,
+      "2026-07-07T05:00:00Z")
+    XCTAssertEqual(
+      snapshot.metaTags.filter { $0.property == "article:author" }.map(\.content), ["Jinfang"])
+    XCTAssertEqual(
+      snapshot.metaTags.filter { $0.property == "article:section" }.map(\.content), ["个人网站"])
+    XCTAssertEqual(
+      snapshot.metaTags.filter { $0.property == "article:tag" }.map(\.content), ["Mac 发布", "SEO"])
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "twitter:card" }?.content, "summary_large_image")
     XCTAssertEqual(snapshot.metaTags.first { $0.property == "description" }?.scope, .search)
     XCTAssertEqual(snapshot.shareHashtags, ["Mac发布", "SEO", "个人网站"])
     XCTAssertEqual(snapshot.socialShareCopyItems.map(\.kind), [.search, .openGraph, .twitter])
@@ -89,14 +101,18 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("Rendering: 静态元数据快照"))
     XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("## Structured Data"))
     XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("JSON-LD: 可发布"))
-    XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("Image alt: Mac publishing workflow"))
-    XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("Image URL: http://127.0.0.1:1111/images/2026/cover.jpg"))
+    XCTAssertTrue(
+      snapshot.socialShareChecklistMarkdown.contains("Image alt: Mac publishing workflow"))
+    XCTAssertTrue(
+      snapshot.socialShareChecklistMarkdown.contains(
+        "Image URL: http://127.0.0.1:1111/images/2026/cover.jpg"))
     XCTAssertTrue(snapshot.socialShareChecklistMarkdown.contains("Hashtags: #Mac发布 #SEO #个人网站"))
     XCTAssertEqual(snapshot.structuredData.status, .ready)
     XCTAssertTrue(snapshot.structuredData.jsonLD.contains(#""@type" : "Article""#))
     XCTAssertTrue(snapshot.structuredData.jsonLD.contains(#""headline" : "macOS RepoPress实践""#))
     XCTAssertTrue(snapshot.structuredData.jsonLD.contains(#""image" : ["#))
-    XCTAssertTrue(snapshot.structuredData.jsonLD.contains("http://127.0.0.1:1111/images/2026/cover.jpg"))
+    XCTAssertTrue(
+      snapshot.structuredData.jsonLD.contains("http://127.0.0.1:1111/images/2026/cover.jpg"))
     XCTAssertTrue(snapshot.findings.contains { $0.title == "JSON-LD 已生成" })
   }
 
@@ -172,7 +188,8 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertTrue(xShareLink?.contains("https://twitter.com/intent/tweet?") == true)
     XCTAssertTrue(
       xShareLink?.contains("url=https://example.com/blog/posts/social-debug-links") == true)
-    XCTAssertTrue(xShareLink?.contains("text=%E7%A4%BE%E4%BA%A4%E8%B0%83%E8%AF%95%E9%93%BE%E6%8E%A5") == true)
+    XCTAssertTrue(
+      xShareLink?.contains("text=%E7%A4%BE%E4%BA%A4%E8%B0%83%E8%AF%95%E9%93%BE%E6%8E%A5") == true)
     XCTAssertEqual(
       snapshot.externalDebugLinks.first { $0.platform == .xCardValidator }?.urlText,
       "https://cards-dev.twitter.com/validator"
@@ -209,10 +226,17 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     )
 
     XCTAssertEqual(snapshot.markdownPath, "_posts/2026-07-07-jekyll-social-preview.md")
-    XCTAssertEqual(snapshot.canonicalURLText, "https://example.com/blog/2026/07/07/jekyll-social-preview")
-    XCTAssertEqual(snapshot.cards.first { $0.kind == .openGraph }?.urlText, "https://example.com/blog/2026/07/07/jekyll-social-preview")
-    XCTAssertEqual(snapshot.cards.first { $0.kind == .twitter }?.urlText, "https://example.com/blog/2026/07/07/jekyll-social-preview")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:url" }?.content, "https://example.com/blog/2026/07/07/jekyll-social-preview")
+    XCTAssertEqual(
+      snapshot.canonicalURLText, "https://example.com/blog/2026/07/07/jekyll-social-preview")
+    XCTAssertEqual(
+      snapshot.cards.first { $0.kind == .openGraph }?.urlText,
+      "https://example.com/blog/2026/07/07/jekyll-social-preview")
+    XCTAssertEqual(
+      snapshot.cards.first { $0.kind == .twitter }?.urlText,
+      "https://example.com/blog/2026/07/07/jekyll-social-preview")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:url" }?.content,
+      "https://example.com/blog/2026/07/07/jekyll-social-preview")
   }
 
   func testSnapshotUsesDeploymentSiteURLForProductionSocialMetaWhenPreviewURLIsMissing() {
@@ -247,7 +271,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertEqual(
       snapshot.metaTags.first { $0.property == "og:url" }?.content,
       "https://example.com/blog/posts/production-social-preview")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:image" }?.content, "https://example.com/images/production.jpg")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:image" }?.content,
+      "https://example.com/images/production.jpg")
     XCTAssertEqual(
       snapshot.cards.first { $0.kind == .openGraph }?.urlText,
       "https://example.com/blog/posts/production-social-preview")
@@ -289,8 +315,11 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
 
     XCTAssertEqual(snapshot.markdownPath, "content/posts/hugo-social-preview.md")
     XCTAssertEqual(snapshot.canonicalURLText, "https://example.com/posts/hugo-social-preview")
-    XCTAssertEqual(snapshot.cards.first { $0.kind == .search }?.urlText, "example.com/posts/hugo-social-preview")
-    XCTAssertEqual(snapshot.metaTags.first { $0.property == "og:url" }?.content, "https://example.com/posts/hugo-social-preview")
+    XCTAssertEqual(
+      snapshot.cards.first { $0.kind == .search }?.urlText, "example.com/posts/hugo-social-preview")
+    XCTAssertEqual(
+      snapshot.metaTags.first { $0.property == "og:url" }?.content,
+      "https://example.com/posts/hugo-social-preview")
   }
 
   func testPrivateSnapshotHidesSocialImage() {
@@ -332,8 +361,10 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
 
   func testMetaTagsBuildCopyableEscapedHTMLBlock() {
     let tags = [
-      SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:title", content: #"A "quoted" <title> & more"#),
-      SEOSocialPreviewMetaTag(scope: .twitter, property: "twitter:description", content: "Twitter summary"),
+      SEOSocialPreviewMetaTag(
+        scope: .openGraph, property: "og:title", content: #"A "quoted" <title> & more"#),
+      SEOSocialPreviewMetaTag(
+        scope: .twitter, property: "twitter:description", content: "Twitter summary"),
       SEOSocialPreviewMetaTag(scope: .search, property: "description", content: "Search summary"),
     ]
 
@@ -397,7 +428,7 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
           imagePath: nil,
           imageAltText: nil,
           siteName: "Legacy Site"
-        ),
+        )
       ],
       findings: []
     )
@@ -419,7 +450,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertNil(decoded.articleImageIntent)
     XCTAssertEqual(decoded.renderingMode, .staticMetadataSnapshot)
     XCTAssertEqual(decoded.structuredData.status, .warning)
-    XCTAssertEqual(decoded.socialShareCopyItems.first?.clipboardText, "Legacy\n\nLegacy cached snapshot without share tags.\n\n/legacy/")
+    XCTAssertEqual(
+      decoded.socialShareCopyItems.first?.clipboardText,
+      "Legacy\n\nLegacy cached snapshot without share tags.\n\n/legacy/")
   }
 
   func testPlatformReadinessWarnsForMissingSocialImageAndOverBudgetFields() {
@@ -513,10 +546,10 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
           imagePath: nil,
           imageAltText: nil,
           siteName: "Manual Site"
-        ),
+        )
       ],
       metaTags: [
-        SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:title", content: "Manual"),
+        SEOSocialPreviewMetaTag(scope: .openGraph, property: "og:title", content: "Manual")
       ],
       findings: []
     )
@@ -533,7 +566,10 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
   }
 
   func testStoreKeepsCachedSnapshotUntilManualRefresh() async throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var draft = try XCTUnwrap(store.selectedDraft)
 
     let missingPresentation = try await store.seoInspectorPresentation(for: draft).cachePresentation
@@ -576,7 +612,10 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
       try? FileManager.default.removeItem(at: imageURL)
     }
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let coverID = UUID(uuidString: "D2CFBE2D-E2DD-4B07-A8C8-E72F59B15B8A")!
     var draft = try XCTUnwrap(store.selectedDraft)
     draft.title = "封面缓存检测"
@@ -600,7 +639,8 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     XCTAssertFalse(store.isSEOSocialPreviewStale(for: draft))
 
     let changedDate = Date(timeIntervalSince1970: 2_000_000_000)
-    try FileManager.default.setAttributes([.modificationDate: changedDate], ofItemAtPath: imageURL.path)
+    try FileManager.default.setAttributes(
+      [.modificationDate: changedDate], ofItemAtPath: imageURL.path)
 
     XCTAssertTrue(store.isSEOSocialPreviewStale(for: draft))
     let refreshedPresentation =
@@ -610,7 +650,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
 
   func testApplyingAIMetadataRefreshesSEOSocialPreviewSnapshot() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     store.prepareSEOSocialPreview(for: draft)
     let originalTitle = try XCTUnwrap(
@@ -636,7 +678,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
 
   func testStoreCachesSocialPreviewSnapshotsPerDraftAndPersistsThem() async throws {
     let url = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var firstDraft = try XCTUnwrap(store.selectedDraft)
     firstDraft.title = "第一篇社交预览"
     firstDraft.slug = "first-social-preview"
@@ -651,7 +695,8 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
       summary: "第二篇文章的社交预览摘要，用来验证多个文章的快照不会互相覆盖。",
       bodyMarkdown: "# 第二篇社交预览\n\nBody"
     )
-    secondDraft.bodyMarkdown = "This body is intentionally long enough for the second cached social preview snapshot."
+    secondDraft.bodyMarkdown =
+      "This body is intentionally long enough for the second cached social preview snapshot."
     store.setDrafts([secondDraft] + store.drafts)
 
     store.prepareSEOSocialPreview(for: firstDraft)
@@ -671,12 +716,15 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     store.save()
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.seoSocialPreviewSnapshots.count, 2)
     XCTAssertEqual(reloaded.selectedDraftID, secondDraft.id)
     XCTAssertEqual(reloaded.seoSocialPreviewSnapshot?.draftID, secondDraft.id)
     XCTAssertEqual(reloaded.seoSocialPreviewSnapshot?.cards.first?.title, "第二篇社交预览")
-    XCTAssertEqual(reloaded.seoSocialPreviewSnapshot(for: firstDraft)?.cards.first?.title, "第一篇社交预览")
+    XCTAssertEqual(
+      reloaded.seoSocialPreviewSnapshot(for: firstDraft)?.cards.first?.title, "第一篇社交预览")
     XCTAssertTrue(reloaded.isSEOSocialPreviewStale(for: firstDraft))
 
     XCTAssertTrue(reloaded.focusDraft(firstDraft.id, section: .writing))
@@ -718,7 +766,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
 
   func testExplicitNoIndividualImagePersistsAndRemainsDraftScoped() async throws {
     let url = try temporaryPersistenceURL()
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let firstDraft = try XCTUnwrap(store.selectedDraft)
     let secondDraft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -759,7 +809,9 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     store.save()
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let reloadedFirst = try XCTUnwrap(reloaded.draft(for: firstDraft.id))
     let reloadedProfile = reloaded.profile(for: reloadedFirst)
     XCTAssertEqual(
@@ -851,17 +903,19 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
     }
 
     guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-          let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-          ),
-          let image = context.makeImage(),
-          let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+      let context = CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ),
+      let image = context.makeImage(),
+      let destination = CGImageDestinationCreateWithURL(
+        url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+    else {
       XCTFail("Failed to create test image")
       return
     }

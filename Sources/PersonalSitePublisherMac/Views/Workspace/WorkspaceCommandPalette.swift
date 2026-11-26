@@ -77,9 +77,9 @@ struct WorkspaceCommandPalette: View {
   var body: some View {
     let snapshot = makeSnapshot()
     VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        Image(systemName: "command")
-          .foregroundStyle(.workbenchSecondary)
+      HStack(spacing: WorkbenchSpacing.card) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(isSearchFocused ? workbenchAccentColor : WorkbenchTheme.secondaryText)
         TextField(
           String(localized: "搜索内容、AI 功能、工作区或命令…"),
           text: $query
@@ -87,14 +87,10 @@ struct WorkspaceCommandPalette: View {
         .textFieldStyle(.plain)
         .font(.workbenchTitle3)
         .focused($isSearchFocused)
-        .accessibilityLabel(
-          String(localized: "搜索内容、AI 功能、工作区或命令…")
-        )
+        .accessibilityLabel(String(localized: "搜索内容、AI 功能、工作区或命令…"))
         .accessibilityIdentifier("workspace-command-palette-query")
         .onSubmit(performSelectedResult)
-        Text("⇧⌘K")
-          .font(.workbenchMetadata.monospaced())
-          .foregroundStyle(.workbenchSecondary)
+        Text("⇧⌘K").workbenchShortcutKeycap()
         Button {
           dismiss()
         } label: {
@@ -103,7 +99,7 @@ struct WorkspaceCommandPalette: View {
             .frame(width: 28, height: 28)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle())
         .help(String(localized: "关闭"))
         .accessibilityLabel("关闭")
         .accessibilityIdentifier("workspace-command-palette-close")
@@ -328,15 +324,16 @@ struct WorkspaceCommandPalette: View {
       )
     }
     .onKeyPress(.downArrow) {
+      guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
       moveSelection(by: 1)
       return .handled
     }
     .onKeyPress(.upArrow) {
+      guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
       moveSelection(by: -1)
       return .handled
     }
-    // Click-away dismissal pauses while batch replacement owns a nested sheet.
-    // The modifier shares the palette's existing Esc dismissal action.
+    // Pause click-away dismissal while batch replacement owns a nested sheet.
     .modifier(WorkspaceCommandPaletteDismissal(isEnabled: !isBatchReplacePresented))
     .accessibilityElement(children: .contain)
     .accessibilityLabel("命令面板")
@@ -718,6 +715,7 @@ struct WorkspaceCommandPalette: View {
       if effectiveScope.includesResources && moduleVisibility.libraryEnabled {
         paletteSection(String(localized: "资料库")) {
           contentSearchStateRow(
+            state: contentSearch.knowledgeState,
             hasResults: !snapshot.knowledgeResults.isEmpty,
             emptyMessage: String(localized: "资料库正文和 OCR 中没有匹配结果。")
           )
@@ -748,6 +746,7 @@ struct WorkspaceCommandPalette: View {
       if effectiveScope.includesRSS && moduleVisibility.rssEnabled {
         paletteSection(String(localized: "RSS 已保存文章")) {
           contentSearchStateRow(
+            state: contentSearch.rssState,
             hasResults: !snapshot.rssResults.isEmpty,
             emptyMessage: String(localized: "已保存的 RSS 文章中没有匹配结果。")
           )
@@ -774,8 +773,10 @@ struct WorkspaceCommandPalette: View {
   }
 
   @ViewBuilder
-  private func contentSearchStateRow(hasResults: Bool, emptyMessage: String) -> some View {
-    switch contentSearch.state {
+  private func contentSearchStateRow(
+    state: WorkspaceCommandPaletteContentSearch.State, hasResults: Bool, emptyMessage: String
+  ) -> some View {
+    switch state {
     case .searching:
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
@@ -891,7 +892,7 @@ struct WorkspaceCommandPalette: View {
       HStack(spacing: 11) {
         Image(systemName: systemImage)
           .frame(width: 22)
-          .foregroundStyle(isSelected ? workbenchAccentColor : Color.secondary)
+          .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
             .foregroundStyle(.primary)
@@ -906,9 +907,7 @@ struct WorkspaceCommandPalette: View {
         }
         Spacer()
         if let shortcut {
-          Text(shortcut)
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
+          Text(shortcut).workbenchShortcutKeycap()
         }
       }
       .padding(.horizontal, WorkbenchSpacing.control)
@@ -921,7 +920,7 @@ struct WorkspaceCommandPalette: View {
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
       )
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle())
     .id(id)
     .onHover { isHovering in
       if isHovering {
@@ -1115,24 +1114,8 @@ private struct PaletteCommand: Identifiable {
   let title: String
   let detail: String
   let systemImage: String
-  var shortcut: String?
+  var shortcut: String? = nil
   let action: () -> Void
-
-  init(
-    id: String,
-    title: String,
-    detail: String,
-    systemImage: String,
-    shortcut: String? = nil,
-    action: @escaping () -> Void
-  ) {
-    self.id = id
-    self.title = title
-    self.detail = detail
-    self.systemImage = systemImage
-    self.shortcut = shortcut
-    self.action = action
-  }
 }
 
 private struct PaletteSnapshot {
@@ -1148,30 +1131,6 @@ private struct PaletteSnapshot {
   let workspaceSections: [WorkspaceSection]
   let settings: [SettingsSearchItem]
   let results: [PaletteResult]
-}
-
-struct WorkspacePaletteArticleResultPresentation {
-  static let defaultVisibleResultLimit = 12
-
-  static func visibleDrafts(
-    from matchingDrafts: [ArticleDraft],
-    showsAll: Bool
-  ) -> [ArticleDraft] {
-    guard !showsAll else { return matchingDrafts }
-    return Array(matchingDrafts.prefix(defaultVisibleResultLimit))
-  }
-
-  static func shouldOfferViewAll(visibleCount: Int, resultCount: Int) -> Bool {
-    visibleCount < resultCount
-  }
-
-  static func visibleHits(
-    from matchingHits: [DraftFullTextSearchHit],
-    showsAll: Bool
-  ) -> [DraftFullTextSearchHit] {
-    guard !showsAll else { return matchingHits }
-    return Array(matchingHits.prefix(defaultVisibleResultLimit))
-  }
 }
 
 private struct PaletteResult {

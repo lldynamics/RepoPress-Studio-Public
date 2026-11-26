@@ -6,7 +6,8 @@ import XCTest
 final class PublishPackageContractTests: XCTestCase {
   func testLegacyFilePayloadDefaultsToUpsert() throws {
     let payload = Data(
-      #"{"kind":"markdown","repositoryPath":"content/posts/legacy.md","content":"body","byteSize":4}"#.utf8
+      #"{"kind":"markdown","repositoryPath":"content/posts/legacy.md","content":"body","byteSize":4}"#
+        .utf8
     )
 
     let file = try JSONDecoder().decode(PublishPackageFile.self, from: payload)

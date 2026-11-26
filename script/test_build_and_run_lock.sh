@@ -3,6 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK_HELPER="$ROOT_DIR/script/bundle_output_lock.sh"
+# Build/launch must retain SwiftPM's sandbox even when packaging an isolated app.
+if grep -Fq -- '--disable-sandbox' "$ROOT_DIR/script/build_and_run.sh"; then
+  echo "build_and_run.sh must preserve the SwiftPM sandbox" >&2
+  exit 1
+fi
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/private/tmp}/repopress-bundle-lock.XXXXXX")"
 trap 'rm -rf "$TEMP_ROOT"' EXIT
 

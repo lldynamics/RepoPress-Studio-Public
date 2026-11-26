@@ -1,18 +1,33 @@
 import Foundation
 
 /// Preserves an explicit resource selection across scans. The first completed
-/// scan selects the candidates it discovers; every later scan only removes
-/// paths that no longer exist, so a user-cleared list stays cleared and newly
-/// discovered paths require an explicit choice.
+/// scan can select safe-to-prepare candidates; every later scan only removes
+/// paths that no longer exist. Cleanup candidates default to no selection
+/// because even a complete static scan cannot rule out dynamic references.
 enum AssetResourceSelectionPolicy {
   static func normalizedSelection(
     currentSelection: Set<String>,
     candidates: Set<String>,
-    hasInitializedSelection: Bool
+    hasInitializedSelection: Bool,
+    selectsInitially: Bool = true
   ) -> (selection: Set<String>, hasInitializedSelection: Bool) {
     guard hasInitializedSelection else {
-      return (candidates, true)
+      return (selectsInitially ? candidates : [], true)
     }
     return (currentSelection.intersection(candidates), true)
+  }
+}
+
+enum AssetResourceIdentifier {
+  static func token(for path: String) -> String {
+    path.unicodeScalars
+      .map { scalar in
+        scalar.isASCII
+          && (scalar == "-" || scalar == "_" || scalar == "." || scalar == "/"
+            || scalar.properties.isASCIIHexDigit || scalar.properties.isAlphabetic)
+          ? String(scalar) : "-"
+      }
+      .joined()
+      .replacingOccurrences(of: "/", with: "-")
   }
 }

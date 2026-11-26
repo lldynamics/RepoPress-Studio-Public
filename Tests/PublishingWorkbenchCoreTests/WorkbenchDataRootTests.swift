@@ -12,7 +12,8 @@ struct WorkbenchDataRootTests {
     #expect(layout.manifestURL.path == "/tmp/repopress-data/repopress-data-root.json")
     #expect(layout.workbenchFileURL.path == "/tmp/repopress-data/workbench.json")
     #expect(layout.knowledgeLibraryURL.path == "/tmp/repopress-data/KnowledgeLibrary")
-    #expect(layout.knowledgeDatabaseURL.path == "/tmp/repopress-data/KnowledgeLibrary/library.sqlite")
+    #expect(
+      layout.knowledgeDatabaseURL.path == "/tmp/repopress-data/KnowledgeLibrary/library.sqlite")
     #expect(layout.rssReaderDatabaseURL.path == "/tmp/repopress-data/RSSReader/reader.sqlite")
     #expect(layout.managedAttachmentsURL.path == "/tmp/repopress-data/ManagedAttachments")
   }

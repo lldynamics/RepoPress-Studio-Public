@@ -1,11 +1,13 @@
 import XCTest
+
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeSearchPresentationServiceTests: XCTestCase {
   private let service = KnowledgeSearchPresentationService()
 
   func testPresentationCentersContextOnKeywordAndOrdersReasons() {
-    let content = String(repeating: "前文", count: 80)
+    let content =
+      String(repeating: "前文", count: 80)
       + " 精确关键词 "
       + String(repeating: "后文", count: 80)
     let result = makeResult(
@@ -50,15 +52,16 @@ final class KnowledgeSearchPresentationServiceTests: XCTestCase {
   }
 
   func testTargetBlockUsesExactParagraphWithinCorrectHeading() throws {
-    let blocks = KnowledgeDocumentBlockParser().blocks(in: """
-    # 第一章
+    let blocks = KnowledgeDocumentBlockParser().blocks(
+      in: """
+        # 第一章
 
-    这是一段普通内容。
+        这是一段普通内容。
 
-    # 第二章
+        # 第二章
 
-    目标关键词出现在这个准确段落，应当定位到这里。
-    """)
+        目标关键词出现在这个准确段落，应当定位到这里。
+        """)
     let result = makeResult(
       title: "长文章",
       content: "目标关键词出现在这个准确段落，应当定位到这里。",

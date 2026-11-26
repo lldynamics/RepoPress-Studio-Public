@@ -147,11 +147,12 @@ public enum KnowledgeContextQueryService {
   ) -> String {
     let limit = normalizedContextLimit(maximumCharacters)
     let rawBudget = min(maximumContextCharacters * 4, max(limit + 1, limit * 4))
-    let headEnd = body.index(
-      body.startIndex,
-      offsetBy: rawBudget,
-      limitedBy: body.endIndex
-    ) ?? body.endIndex
+    let headEnd =
+      body.index(
+        body.startIndex,
+        offsetBy: rawBudget,
+        limitedBy: body.endIndex
+      ) ?? body.endIndex
     guard headEnd != body.endIndex else {
       return boundedCompactedContext(
         compacted(body),
@@ -159,11 +160,12 @@ public enum KnowledgeContextQueryService {
       )
     }
 
-    let tailStart = body.index(
-      body.endIndex,
-      offsetBy: -rawBudget,
-      limitedBy: body.startIndex
-    ) ?? body.startIndex
+    let tailStart =
+      body.index(
+        body.endIndex,
+        offsetBy: -rawBudget,
+        limitedBy: body.startIndex
+      ) ?? body.startIndex
     if headEnd >= tailStart {
       return boundedCompactedContext(
         compacted(body),
@@ -181,11 +183,12 @@ public enum KnowledgeContextQueryService {
   }
 
   private static func boundedHeadings(in body: String) -> [String] {
-    let end = body.index(
-      body.startIndex,
-      offsetBy: headingScanCharacters,
-      limitedBy: body.endIndex
-    ) ?? body.endIndex
+    let end =
+      body.index(
+        body.startIndex,
+        offsetBy: headingScanCharacters,
+        limitedBy: body.endIndex
+      ) ?? body.endIndex
     var headings: [String] = []
     for rawLine in body[..<end].split(
       omittingEmptySubsequences: false,

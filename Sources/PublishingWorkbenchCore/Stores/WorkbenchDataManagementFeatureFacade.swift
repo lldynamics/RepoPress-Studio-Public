@@ -1,6 +1,6 @@
 import Combine
-import PublishingBackupCore
 import Foundation
+import PublishingBackupCore
 
 /// Narrow observation and command boundary for data-management surfaces.
 ///
@@ -111,21 +111,21 @@ public final class WorkbenchDataManagementFeatureFacade: ObservableObject {
   }
 
   public func stageSelectiveWorkspaceBackupRestore(
-    from backupURL: URL,
+    preview: WorkspaceBackupSelectiveRestorePreview,
     categories: Set<WorkspaceBackupCategory>,
     to stagingURL: URL
   ) async throws -> WorkspaceBackupSelectiveRestoreStaging {
     try await store.stageSelectiveWorkspaceBackupRestore(
-      from: backupURL, categories: categories, to: stagingURL
+      preview: preview, categories: categories, to: stagingURL
     )
   }
 
   public func prepareSelectiveWorkspaceBackupRestore(
-    from backupURL: URL,
+    preview: WorkspaceBackupSelectiveRestorePreview,
     categories: Set<WorkspaceBackupCategory>
   ) async throws -> WorkspaceBackupSelectiveRestorePreview {
     try await store.prepareSelectiveWorkspaceBackupRestore(
-      from: backupURL, categories: categories
+      preview: preview, categories: categories
     )
   }
 

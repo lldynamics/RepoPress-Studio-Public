@@ -237,3 +237,107 @@ final class MarkdownCursorPerformanceTests: XCTestCase {
     )
   }
 }
+
+extension MarkdownCursorPerformanceTests {
+  func testRepeatedLongDocumentCompletionReusesScanAndCatalogBuildsOnlyVisibleCandidates() throws {
+    let service = MarkdownCursorCompletionService()
+    let markdown = String(repeating: "正文 😀 `literal`\n", count: 10_000) + "[[article]]"
+    let articles = (0..<1_000).map {
+      MarkdownCompletionArticle(
+        id: UUID(), title: "article \($0)", slug: "article-\($0)",
+        destination: "/articles/\($0)/")
+    }
+    let closing = (markdown as NSString).range(of: "]]", options: .backwards).location
+    for offset in 0..<8 {
+      let context = try XCTUnwrap(
+        service.completion(
+          in: markdown,
+          selectedRange: NSRange(location: closing - (offset % 2), length: 0),
+          articles: articles,
+          internalLinkCandidateLimit: 12
+        ))
+      XCTAssertEqual(context.candidates.count, 12)
+      XCTAssertEqual(context.totalCandidateCount, 1_000)
+    }
+    XCTAssertEqual(service.debugCodeRangeScanCount, 1)
+    XCTAssertEqual(service.debugArticleIndexBuildCount, 1)
+    XCTAssertEqual(service.debugLinkCandidateBuildCount, 8 * 12)
+    XCTAssertEqual(service.debugSourceValidationCount, 7)
+  }
+
+  func testUnversionedCompletionRejectsEqualLengthCodeReplacementAndUnicodeReplacement() throws {
+    let service = MarkdownCursorCompletionService()
+    let prose = "aaa\n/表格\nxxx"
+    let fenced = "```\n/表格\n```"
+    XCTAssertEqual((prose as NSString).length, (fenced as NSString).length)
+    let selection = NSRange(location: (prose as NSString).range(of: "/表格").upperBound, length: 0)
+    XCTAssertNotNil(service.completion(in: prose, selectedRange: selection))
+    XCTAssertNil(service.completion(in: fenced, selectedRange: selection))
+    XCTAssertEqual(service.debugCodeRangeScanCount, 2)
+
+    for markdown in ["é\n/表格", "e\u{301}\n/表格"] {
+      let context = try XCTUnwrap(
+        service.completion(
+          in: markdown,
+          selectedRange: NSRange(location: (markdown as NSString).length, length: 0)))
+      XCTAssertEqual(context.triggerRange.location, (markdown as NSString).range(of: "/").location)
+    }
+    XCTAssertEqual(service.debugCodeRangeScanCount, 4)
+  }
+
+  func testVersionedCompletionReusesSelectionWorkAndInvalidatesForBodyOrDocumentChange() {
+    let service = MarkdownCursorCompletionService()
+    let documentID = UUID()
+    let prose = "aaa\n/表格\nxxx"
+    let fenced = "```\n/表格\n```"
+    let selection = NSRange(location: (prose as NSString).range(of: "/表格").upperBound, length: 0)
+    let version = MarkdownCompletionDocumentVersion(documentID: documentID, revision: 4)
+    for _ in 0..<10 {
+      XCTAssertNotNil(
+        service.completion(
+          in: prose, selectedRange: selection, documentVersion: version))
+    }
+    XCTAssertEqual(service.debugCodeRangeScanCount, 1)
+    XCTAssertNil(
+      service.completion(
+        in: fenced, selectedRange: selection,
+        documentVersion: .init(documentID: documentID, revision: 5)))
+    XCTAssertNotNil(
+      service.completion(
+        in: prose, selectedRange: selection,
+        documentVersion: .init(documentID: UUID(), revision: 5)))
+    XCTAssertEqual(service.debugCodeRangeScanCount, 3)
+    XCTAssertEqual(
+      service.debugSourceValidationCount, 0, "Session versions avoid full source comparisons")
+  }
+
+  func testArticleIndexInvalidatesWhenCatalogChangesAndAutomaticShortcutStillChecksExactMatchFirst()
+    throws
+  {
+    let service = MarkdownCursorCompletionService()
+    var article = MarkdownCompletionArticle(
+      id: UUID(), title: "文章", slug: "post", destination: "/a/")
+    for destination in ["/a/", "/b/"] {
+      article.destination = destination
+      let context = try XCTUnwrap(
+        service.completion(
+          in: "[[", selectedRange: NSRange(location: 2, length: 0), articles: [article]))
+      XCTAssertEqual(context.candidates.first?.replacement, "[文章](\(destination))")
+    }
+    XCTAssertEqual(service.debugArticleIndexBuildCount, 2)
+
+    let shortcutService = MarkdownCursorCompletionService()
+    let snippet = MarkdownSnippet(
+      id: "example", title: "Example", detail: "", systemImage: "text.alignleft",
+      kind: .snippet, markdown: "Content", shortcut: "example")
+    XCTAssertNil(
+      shortcutService.automaticShortcutCandidate(
+        in: "/exam", selectedRange: NSRange(location: 5, length: 0), snippets: [snippet]))
+    XCTAssertEqual(shortcutService.debugCodeRangeScanCount, 0)
+    XCTAssertEqual(
+      shortcutService.automaticShortcutCandidate(
+        in: "/example", selectedRange: NSRange(location: 8, length: 0), snippets: [snippet])?.id,
+      "snippet-example")
+    XCTAssertEqual(shortcutService.debugCodeRangeScanCount, 1)
+  }
+}

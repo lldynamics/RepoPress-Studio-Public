@@ -22,7 +22,10 @@ enum NotesPackageSelectionPanel {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "zh_CN")
     formatter.dateFormat = "yyyy-MM-dd"
-    panel.nameFieldStringValue = "RepoPress-笔记-\(formatter.string(from: Date())).rpnotes"
+    panel.nameFieldStringValue = String(
+      format: String(localized: "RepoPress-笔记-%@.rpnotes"),
+      formatter.string(from: Date())
+    )
     return await WindowSheetPresenter.response(to: panel) == .OK ? panel.url : nil
   }
 
@@ -31,7 +34,7 @@ enum NotesPackageSelectionPanel {
     let panel = NSOpenPanel()
     panel.title = String(localized: "导入笔记")
     panel.prompt = String(localized: "验证并预览")
-    panel.message = String(localized: "可从 Google Drive for desktop 等文件位置选择笔记包。导入前先校验；相同 ID 的不同内容不会自动覆盖本机笔记。")
+    panel.message = String(localized: "导入前先校验；相同 ID 的不同内容不会自动覆盖本机笔记。")
     panel.allowedContentTypes = [.repoPressNotesPackage]
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
@@ -44,7 +47,7 @@ enum NotesPackageSelectionPanel {
     let panel = NSOpenPanel()
     panel.title = String(localized: "选择要恢复的笔记快照")
     panel.prompt = String(localized: "预览恢复")
-    panel.message = String(localized: "可从 Google Drive for desktop 等文件位置选择笔记快照。恢复前会预览新增、相同和冲突笔记；本机原笔记不会被覆盖。")
+    panel.message = String(localized: "恢复前会预览新增、相同和冲突笔记；本机原笔记不会被覆盖。")
     panel.allowedContentTypes = [.repoPressNotesPackage]
     panel.canChooseFiles = true
     panel.canChooseDirectories = false

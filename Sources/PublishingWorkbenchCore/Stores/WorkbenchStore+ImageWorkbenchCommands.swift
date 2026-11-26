@@ -1,6 +1,10 @@
 import Foundation
 
 extension WorkbenchStore {
+  func imageWorkbenchBackgroundStateDidChange() {
+    objectWillChange.send()
+  }
+
   public func refreshImageWorkbenchReport() {
     imageStore.refreshImageWorkbenchReport()
   }

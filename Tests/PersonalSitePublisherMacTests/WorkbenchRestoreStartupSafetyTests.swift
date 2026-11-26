@@ -145,6 +145,47 @@ final class WorkbenchRestoreStartupSafetyTests: XCTestCase {
     XCTAssertNotNil(coordinator.rssStore)
   }
 
+  func testSuccessfulRestorePreloadsRestoredSnapshotBeforeStoresOpen() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let preparation = WorkbenchLaunchPreparation.prepare(
+      paths: fixture.paths, safeMode: false,
+      applyWorkspaceRestore: WorkbenchLaunchPreparation.applyWorkspaceRestore)
+    guard case .ready(let ready) = preparation else { return XCTFail("Restore should finish") }
+    guard case .restored = ready.workspaceRestoreOutcome else { return XCTFail("Expected restore") }
+    guard case .none = ready.restoreOutcome else {
+      return XCTFail("Whole workspace restore owns knowledge")
+    }
+    guard case .preloaded(let loaded) = ready.snapshotSource else {
+      return XCTFail("Expected preloaded snapshot")
+    }
+    XCTAssertEqual(loaded.snapshot?.drafts.first?.title, "restored")
+    XCTAssertFalse(
+      try WorkspaceBackupService.hasUnfinishedRestoreTransaction(
+        persistenceFileURL: fixture.paths.persistence.fileURL))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.paths.rssReaderFileURL.path))
+  }
+
+  func testCorruptSnapshotIsReportedWithoutCreatingWritableStores() throws {
+    let fixture = try makeFixture(stageRestore: false)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let invalid = Data("{invalid snapshot".utf8)
+    try invalid.write(to: fixture.paths.persistence.fileURL)
+    try invalid.write(to: fixture.paths.persistence.lastKnownGoodURL)
+    let preparation = WorkbenchLaunchPreparation.prepare(
+      paths: fixture.paths, safeMode: true, applyWorkspaceRestore: { _ in .none })
+    guard case .ready(let ready) = preparation else {
+      return XCTFail("No restore transaction exists")
+    }
+    guard case .loadFailure(let message) = ready.snapshotSource else {
+      return XCTFail("Must surface load failure")
+    }
+    XCTAssertFalse(message.isEmpty)
+    XCTAssertEqual(try Data(contentsOf: fixture.paths.persistence.fileURL), invalid)
+    XCTAssertEqual(try Data(contentsOf: fixture.paths.persistence.lastKnownGoodURL), invalid)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.paths.rssReaderFileURL.path))
+  }
+
   private struct Fixture {
     let root: URL
     let paths: WorkbenchRuntimePaths
@@ -179,9 +220,11 @@ final class WorkbenchRestoreStartupSafetyTests: XCTestCase {
       snapshot.drafts[0].title = "restored"
       let backup = root.appendingPathComponent("source.psworkspacebackup")
       let service = WorkspaceBackupService()
+      let sourceKnowledge = root.appendingPathComponent("SourceKnowledge")
+      _ = try KnowledgeLibraryService(rootURL: sourceKnowledge).documents()
       _ = try service.createBackup(
         at: backup, snapshot: snapshot,
-        knowledgeRootURL: root.appendingPathComponent("SourceKnowledge"), applicationVersion: "test"
+        knowledgeRootURL: sourceKnowledge, applicationVersion: "test"
       )
       _ = try service.stageRestore(
         from: backup, persistenceFileURL: paths.persistence.fileURL,

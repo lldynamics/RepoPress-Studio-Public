@@ -1157,3 +1157,245 @@ final class SiteImageWorkbenchServiceTests: XCTestCase {
     XCTAssertTrue(CGImageDestinationFinalize(destination))
   }
 }
+
+final class WebPConversionPathTests: XCTestCase {
+  func testReservationsDistinguishIndependentRepositoriesAndIncludeProfileAliases() {
+    var target = SiteProfile.defaultProfile
+    target.repoOwner = "author"
+    target.repoName = "first-site"
+    target.localRepositoryRootPath = ""
+    var independent = target
+    independent.id = UUID()
+    independent.repoName = "second-site"
+    var alias = target
+    alias.id = UUID()
+    let first = article([], profileID: target.id)
+    let second = article([attachment("cover.webp")], profileID: independent.id)
+    let shared = article([attachment("cover-2.webp")], profileID: alias.id)
+
+    let reservations = WebPConversionPathPlanner.reservationDrafts(
+      for: [first], among: [first, second, shared], profiles: [target, independent, alias])
+    XCTAssertEqual(Set(reservations.map(\.id)), [first.id, shared.id])
+  }
+
+  func testReservationsIncludeSharedLocalRootAndKeepUnconfiguredSitesSeparate() {
+    var target = SiteProfile.defaultProfile
+    target.repoOwner = ""
+    target.repoName = ""
+    target.localRepositoryRootPath = ""
+    var other = target
+    other.id = UUID()
+    let first = article([], profileID: target.id)
+    let second = article([], profileID: other.id)
+    XCTAssertEqual(
+      WebPConversionPathPlanner.reservationDrafts(
+        for: [first], among: [first, second], profiles: [target, other]
+      ).map(\.id), [first.id])
+
+    target.localRepositoryRootPath = "/tmp/repopress-shared-site"
+    other.localRepositoryRootPath = "/tmp/repopress-shared-site/child/.."
+    XCTAssertEqual(
+      Set(
+        WebPConversionPathPlanner.reservationDrafts(
+          for: [first], among: [first, second], profiles: [target, other]
+        ).map(\.id)), [first.id, second.id])
+  }
+
+  func testSameStemAndExistingWebPAreAssignedDistinctDestinations() throws {
+    let jpg = attachment("cover.jpg")
+    let png = attachment("cover.png")
+    let existing = attachment("cover.webp")
+    let draft = article([jpg, png, existing])
+    let paths = try XCTUnwrap(WebPConversionPathPlanner.plan(drafts: [draft])[draft.id])
+
+    XCTAssertEqual(paths[jpg.id]?.publish, "/images/cover-2.webp")
+    XCTAssertEqual(paths[png.id]?.publish, "/images/cover-3.webp")
+    XCTAssertEqual(paths[png.id]?.repository, "static/images/cover-3.webp")
+    XCTAssertEqual(paths[png.id]?.filename, "cover-3.webp")
+    XCTAssertNil(paths[existing.id])
+  }
+
+  func testSelectedImageReservesUnselectedAndOtherDraftPaths() throws {
+    let selected = attachment("cover.png")
+    let untouched = attachment("cover.webp")
+    let draft = article([selected, untouched])
+    let other = article([attachment("cover-2.webp")])
+    let plan = try WebPConversionPathPlanner.plan(
+      drafts: [draft], reservingPathsIn: [other],
+      includedAttachmentIDsByDraftID: [draft.id: [selected.id]]
+    )
+
+    XCTAssertEqual(plan[draft.id]?[selected.id]?.publish, "/images/cover-3.webp")
+    XCTAssertEqual(plan[draft.id]?.count, 1)
+    XCTAssertNil(plan[other.id])
+  }
+
+  func testBatchReservesOutputsAcrossDraftsEvenWithSharedAttachmentIDs() throws {
+    let jpg = attachment("cover.jpg")
+    var png = attachment("cover.png")
+    png.id = jpg.id
+    let first = article([jpg])
+    let second = article([png])
+    let plan = try WebPConversionPathPlanner.plan(drafts: [first, second])
+
+    XCTAssertEqual(plan[first.id]?[jpg.id]?.publish, "/images/cover.webp")
+    XCTAssertEqual(plan[second.id]?[png.id]?.publish, "/images/cover-2.webp")
+  }
+
+  func testRepositoryAndEncodedCaseEquivalentPathsAreReserved() throws {
+    var source = attachment("cover.png")
+    source.repositoryPath = "static/独立/asset.png"
+    var existing = attachment("COVER.webp")
+    existing.relativePublishPath = "/images/%63over.webp"
+    existing.repositoryPath = "static/独立/asset-2.webp"
+    let draft = article([source, existing])
+    let plan = try WebPConversionPathPlanner.plan(drafts: [draft])
+
+    XCTAssertEqual(plan[draft.id]?[source.id]?.publish, "/images/cover-3.webp")
+    XCTAssertEqual(plan[draft.id]?[source.id]?.repository, "static/独立/asset-3.webp")
+  }
+
+  func testAmbiguousSourceIsRejectedBeforeAnyOutputIsCreated() throws {
+    let directory = try temporaryDirectory()
+    let destination = directory.appendingPathComponent("output")
+    let first = attachment("cover.png")
+    var second = attachment("different.jpg")
+    second.relativePublishPath = first.relativePublishPath
+    let draft = article([first, second])
+
+    XCTAssertThrowsError(
+      try SiteImageWorkbenchService().convertAttachmentsToWebP(
+        draft: draft, destinationDirectory: destination)
+    ) { error in
+      guard case ImageWorkbenchError.conflictingImagePath = error else {
+        return XCTFail("Unexpected error: \(error)")
+      }
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+  }
+
+  func testApplicationRejectsPathClaimedWhileConversionWasRunning() throws {
+    let source = attachment("cover.png")
+    let original = article([source])
+    var converted = original
+    converted.attachments[0].relativePublishPath = "/images/cover.webp"
+    converted.attachments[0].repositoryPath = "static/images/cover.webp"
+
+    XCTAssertNoThrow(
+      try WebPConversionPathPlanner.validateApplication(
+        updates: [original.id: converted], currentDrafts: [original]))
+    let newlyAdded = article([attachment("cover.webp")])
+    XCTAssertThrowsError(
+      try WebPConversionPathPlanner.validateApplication(
+        updates: [original.id: converted], currentDrafts: [original, newlyAdded]))
+  }
+
+  func testConversionKeepsTwoImagesAndTheirReferencesDistinct() throws {
+    guard SiteImageWorkbenchService.supportsWebPEncoding else {
+      throw XCTSkip("当前运行环境没有可用的 WebP 编码器。")
+    }
+    let directory = try temporaryDirectory()
+    let jpgURL = directory.appendingPathComponent("cover.jpg")
+    let pngURL = directory.appendingPathComponent("cover.png")
+    try writeImage(at: jpgURL, type: .jpeg, red: 1)
+    try writeImage(at: pngURL, type: .png, red: 0)
+    let jpgBytes = try Data(contentsOf: jpgURL)
+    let pngBytes = try Data(contentsOf: pngURL)
+    var jpg = attachment("cover.jpg")
+    var png = attachment("cover.png")
+    jpg.sourceFilePath = jpgURL.path
+    png.sourceFilePath = pngURL.path
+    var draft = article([jpg, png])
+    draft.bodyMarkdown = "![First](/images/cover.jpg)\n![Second](/images/cover.png)"
+    let converted = try SiteImageWorkbenchService().convertAttachmentsToWebP(
+      draft: draft, destinationDirectory: directory.appendingPathComponent("output"))
+
+    XCTAssertEqual(converted.optimizedCount, 2)
+    XCTAssertEqual(Set(converted.draft.attachments.map(\.relativePublishPath)).count, 2)
+    XCTAssertEqual(Set(converted.draft.attachments.map(\.repositoryPath)).count, 2)
+    XCTAssertEqual(
+      converted.draft.bodyMarkdown,
+      "![First](/images/cover.webp)\n![Second](/images/cover-2.webp)")
+    XCTAssertEqual(try Data(contentsOf: jpgURL), jpgBytes)
+    XCTAssertEqual(try Data(contentsOf: pngURL), pngBytes)
+    let outputPaths = try converted.draft.attachments.map { try XCTUnwrap($0.sourceFilePath) }
+    XCTAssertNotEqual(
+      try Data(contentsOf: URL(fileURLWithPath: outputPaths[0])),
+      try Data(contentsOf: URL(fileURLWithPath: outputPaths[1])))
+  }
+
+  func testBatchConversionUsesReservedPathsAcrossConcurrentDrafts() async throws {
+    guard SiteImageWorkbenchService.supportsWebPEncoding else {
+      throw XCTSkip("当前运行环境没有可用的 WebP 编码器。")
+    }
+    let directory = try temporaryDirectory()
+    let jpgURL = directory.appendingPathComponent("cover.jpg")
+    let pngURL = directory.appendingPathComponent("cover.png")
+    try writeImage(at: jpgURL, type: .jpeg, red: 1)
+    try writeImage(at: pngURL, type: .png, red: 0)
+    var jpg = attachment("cover.jpg")
+    var png = attachment("cover.png")
+    png.id = jpg.id
+    jpg.sourceFilePath = jpgURL.path
+    png.sourceFilePath = pngURL.path
+    var first = article([jpg])
+    var second = article([png])
+    first.bodyMarkdown = "![First](/images/cover.jpg)"
+    second.bodyMarkdown = "![Second](/images/cover.png)"
+    let reserved = article([attachment("cover.webp")])
+
+    let result = try await ImageBatchProcessingActor().process(
+      operation: .convertWebP, drafts: [first, second], reservingPathsIn: [reserved],
+      destinationRoot: directory, cancellationToken: ImageProcessingCancellationToken(),
+      progress: { _ in })
+
+    let firstOutput = try XCTUnwrap(result.updatedDraftsByID[first.id])
+    let secondOutput = try XCTUnwrap(result.updatedDraftsByID[second.id])
+    XCTAssertEqual(result.optimizedCount, 2)
+    XCTAssertEqual(firstOutput.bodyMarkdown, "![First](/images/cover-2.webp)")
+    XCTAssertEqual(secondOutput.bodyMarkdown, "![Second](/images/cover-3.webp)")
+    XCTAssertNotEqual(
+      firstOutput.attachments[0].sourceFilePath, secondOutput.attachments[0].sourceFilePath)
+    XCTAssertNoThrow(
+      try WebPConversionPathPlanner.validateApplication(
+        updates: result.updatedDraftsByID, currentDrafts: [first, second, reserved]))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: jpgURL.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: pngURL.path))
+  }
+
+  private func attachment(_ name: String) -> DraftAttachment {
+    DraftAttachment(
+      originalFilename: name, relativePublishPath: "/images/\(name)",
+      repositoryPath: "static/images/\(name)")
+  }
+
+  private func article(
+    _ attachments: [DraftAttachment], profileID: UUID = SiteProfile.defaultProfile.id
+  ) -> ArticleDraft {
+    ArticleDraft(
+      siteProfileID: profileID, title: "Conversion",
+      slug: "conversion", attachments: attachments)
+  }
+
+  private func temporaryDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    return url
+  }
+
+  private func writeImage(at url: URL, type: UTType, red: CGFloat) throws {
+    let context = try XCTUnwrap(
+      CGContext(
+        data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    context.setFillColor(red: red, green: 0, blue: 1 - red, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    let image = try XCTUnwrap(context.makeImage())
+    let destination = try XCTUnwrap(
+      CGImageDestinationCreateWithURL(
+        url as CFURL, type.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+  }
+}

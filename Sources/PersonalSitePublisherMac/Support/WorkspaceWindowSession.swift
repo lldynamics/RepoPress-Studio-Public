@@ -24,13 +24,16 @@ final class WorkspaceWindowSession: ObservableObject {
   @Published var inspectorTab: WorkspaceInspectorTab = .information
   @Published var revealsInspectorInCompactWorkspace = false
   @Published private var editingCollapsesInspector = false
+  private var keepsInspectorOpenWhileEditing = false
   @Published var selectedContentHealthIssue: ContentHealthIssueSelection?
   /// Writing-list controls belong to this window for the same reason as the
   /// selected draft: another window must not replace a user's active filter
   /// or folder expansion while it is in the background.
   let writingListState: WritingListWindowPresentationState
+  let writingTabsState: WorkspaceWritingTabsState
 
   private var didRestoreStorage = false
+  private var didRestoreWritingTabs = false
   private var moduleVisibility: WorkspaceModuleVisibility
   private let editorFocusRequestDelivery: WorkspaceEditorFocusRequestDelivery
 
@@ -40,6 +43,7 @@ final class WorkspaceWindowSession: ObservableObject {
     selectedDraftID: UUID? = nil,
     moduleVisibility: WorkspaceModuleVisibility = WorkspaceModuleVisibility(),
     writingListState: WritingListWindowPresentationState = WritingListWindowPresentationState(),
+    writingTabsState: WorkspaceWritingTabsState? = nil,
     editorFocusRequestDelivery: WorkspaceEditorFocusRequestDelivery = .shared
   ) {
     self.windowID = windowID
@@ -47,6 +51,8 @@ final class WorkspaceWindowSession: ObservableObject {
     self.selectedSection = moduleVisibility.resolvedSection(selectedSection)
     self.selectedDraftID = selectedDraftID
     self.writingListState = writingListState
+    self.writingTabsState =
+      writingTabsState ?? WorkspaceWritingTabsState(initialDraftID: selectedDraftID)
     self.editorFocusRequestDelivery = editorFocusRequestDelivery
   }
 
@@ -71,12 +77,15 @@ final class WorkspaceWindowSession: ObservableObject {
   /// Inspector; shared buffer updates in another window must not hide it.
   func collapseInspectorForBodyEditing(draftID: UUID) {
     guard isKeyWindow, selectedSection == .writing, selectedDraftID == draftID,
-      !isInspectorCollapsedForEditing
+      !isInspectorCollapsedForEditing, !keepsInspectorOpenWhileEditing
     else { return }
     editingCollapsesInspector = true
   }
 
   func revealInspectorForUserRequest() {
+    // An explicit reveal wins over automatic editing collapse for this window's
+    // lifetime, including AI/checks tabs and compact-layout reveals.
+    keepsInspectorOpenWhileEditing = true
     if editingCollapsesInspector { editingCollapsesInspector = false }
   }
 
@@ -107,7 +116,13 @@ final class WorkspaceWindowSession: ObservableObject {
       WorkspaceSection(rawValue: selectedSectionRawValue)
         ?? fallbackSection
     )
-    selectedDraftID = UUID(uuidString: selectedDraftIDRawValue) ?? fallbackDraftID
+    let resolvedDraftID = UUID(uuidString: selectedDraftIDRawValue) ?? fallbackDraftID
+    if didRestoreWritingTabs {
+      selectedDraftID = writingTabsState.activeDraftID
+    } else {
+      writingTabsState.selectDraft(resolvedDraftID)
+      selectedDraftID = resolvedDraftID
+    }
     return storageValues
   }
 
@@ -144,11 +159,13 @@ final class WorkspaceWindowSession: ObservableObject {
     _ draftID: UUID?,
     activateSharedDraft: (UUID?) -> Void
   ) {
-    if selectedDraftID != draftID {
-      selectedDraftID = draftID
+    writingTabsState.selectDraft(draftID)
+    let activeID = writingTabsState.activeDraftID ?? draftID
+    if selectedDraftID != activeID {
+      selectedDraftID = activeID
     }
     if isKeyWindow {
-      activateSharedDraft(draftID)
+      activateSharedDraft(activeID)
     }
   }
 
@@ -162,9 +179,14 @@ final class WorkspaceWindowSession: ObservableObject {
   ) {
     let section = moduleVisibility.resolvedSection(section)
     selectedSection = section
-    selectedDraftID = draftID
+    if section == .writing {
+      writingTabsState.selectDraft(draftID)
+      selectedDraftID = writingTabsState.activeDraftID ?? draftID
+    } else {
+      selectedDraftID = draftID
+    }
     if isKeyWindow {
-      activateSharedContext(section, draftID)
+      activateSharedContext(section, selectedDraftID)
     }
   }
 
@@ -202,7 +224,54 @@ final class WorkspaceWindowSession: ObservableObject {
   /// window adopts that draft; background windows retain their own memory.
   func receiveSharedDraft(_ draftID: UUID?) {
     guard isKeyWindow, selectedDraftID != draftID else { return }
-    selectedDraftID = draftID
+    writingTabsState.selectDraft(draftID)
+    selectedDraftID = writingTabsState.activeDraftID ?? draftID
+  }
+
+  func openDraftInTab(
+    _ draftID: UUID,
+    pinned: Bool = false,
+    activateSharedContext: (WorkspaceSection, UUID?) -> Void
+  ) {
+    let section = moduleVisibility.resolvedSection(.writing)
+    selectedSection = section
+    writingTabsState.openTab(draftID, pinned: pinned, activate: true)
+    selectedDraftID = writingTabsState.activeDraftID
+    if isKeyWindow {
+      activateSharedContext(section, selectedDraftID)
+    }
+  }
+
+  func openDraftInSplitComparison(
+    _ draftID: UUID,
+    pinPrimary: Bool = false,
+    activateSharedContext: (WorkspaceSection, UUID?) -> Void
+  ) {
+    let section = moduleVisibility.resolvedSection(.writing)
+    selectedSection = section
+    writingTabsState.openInSecondaryPane(draftID, pinPrimary: pinPrimary)
+    selectedDraftID = writingTabsState.activeDraftID
+    if isKeyWindow {
+      activateSharedContext(section, selectedDraftID)
+    }
+  }
+
+  func restoreWritingTabs(from encoded: String) {
+    didRestoreWritingTabs = writingTabsState.restore(
+      from: encoded, fallbackDraftID: selectedDraftID)
+    selectedDraftID = writingTabsState.activeDraftID
+  }
+
+  func synchronizeActiveTabSelection(
+    activateSharedDraft: (UUID?) -> Void
+  ) {
+    let nextDraftID = writingTabsState.activeDraftID
+    if selectedDraftID != nextDraftID {
+      selectedDraftID = nextDraftID
+    }
+    if isKeyWindow {
+      activateSharedDraft(nextDraftID)
+    }
   }
 
   /// Removes a dangling per-window identity before the window becomes key.
@@ -212,10 +281,19 @@ final class WorkspaceWindowSession: ObservableObject {
     validDraftIDs: Set<UUID>,
     fallbackDraftID: UUID?
   ) {
-    guard let selectedDraftID, !validDraftIDs.contains(selectedDraftID) else { return }
-    self.selectedDraftID = fallbackDraftID.flatMap { fallback in
+    guard let selectedDraftID else {
+      writingTabsState.reconcile(validDraftIDs: validDraftIDs, fallbackDraftID: nil)
+      return
+    }
+    if validDraftIDs.contains(selectedDraftID) {
+      writingTabsState.reconcile(validDraftIDs: validDraftIDs, fallbackDraftID: selectedDraftID)
+      return
+    }
+    let validatedFallback = fallbackDraftID.flatMap { fallback in
       validDraftIDs.contains(fallback) ? fallback : nil
     }
+    writingTabsState.reconcile(validDraftIDs: validDraftIDs, fallbackDraftID: validatedFallback)
+    self.selectedDraftID = writingTabsState.activeDraftID ?? validatedFallback
   }
 
   /// Records that this WindowGroup initiated an editor-location request while
@@ -319,6 +397,10 @@ private struct WorkspaceWindowIsKeyEnvironmentKey: EnvironmentKey {
   static let defaultValue = false
 }
 
+private struct WorkspaceInspectorShowsArticleInfoEnvironmentKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
 extension EnvironmentValues {
   var workspaceWindowID: UUID? {
     get { self[WorkspaceWindowIDEnvironmentKey.self] }
@@ -333,5 +415,10 @@ extension EnvironmentValues {
   var workspaceWindowIsKey: Bool {
     get { self[WorkspaceWindowIsKeyEnvironmentKey.self] }
     set { self[WorkspaceWindowIsKeyEnvironmentKey.self] = newValue }
+  }
+
+  var workspaceInspectorShowsArticleInfo: Bool {
+    get { self[WorkspaceInspectorShowsArticleInfoEnvironmentKey.self] }
+    set { self[WorkspaceInspectorShowsArticleInfoEnvironmentKey.self] = newValue }
   }
 }

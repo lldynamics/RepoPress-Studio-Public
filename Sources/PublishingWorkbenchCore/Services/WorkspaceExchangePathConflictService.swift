@@ -70,18 +70,9 @@ public enum WorkspaceExchangePathConflictService {
           SlugService.isValid(slug, rule: profile.slugValidationRule)
         else { throw WorkspaceExchangeError.invalidSlug(slug) }
       }
-      guard let visibility = ArticleVisibility(rawValue: sourceDraft.visibility) else {
-        throw WorkspaceExchangeError.invalidFormat
-      }
-      let draft = ArticleDraft(
-        id: sourceDraft.id,
-        siteProfileID: profile.id,
-        scope: .site(profile.id),
-        title: sourceDraft.title,
-        date: sourceDraft.date,
-        slug: slug,
-        visibility: visibility
-      )
+      let draft = try WorkspaceExchangeFrontMatterAdapter.draft(
+        from: sourceDraft, profile: profile, scope: .site(profile.id),
+        slugOverride: slugOverrides[sourceDraft.id])
       candidates.append(
         Candidate(
           sourceDraftID: sourceDraft.id,

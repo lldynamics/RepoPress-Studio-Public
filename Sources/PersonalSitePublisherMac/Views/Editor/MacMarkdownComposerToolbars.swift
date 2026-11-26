@@ -1,21 +1,21 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
 struct MacMarkdownEditorToolbar: View {
-  @Binding var title: String
   @Binding var isFocusModeActive: Bool
-  let titleFocusRequestID: UUID?
   let store: WorkbenchStore
   let draftID: UUID
-  let markdownPath: String
+  @ObservedObject var commandTarget: MarkdownEditorCommandTarget
+  @ObservedObject var liveEditingController: MacLiveEditingController
+  let columnGeometry: MarkdownEditorColumnGeometry?
   let isSelectionAIActionRunning: Bool
   let actions: MarkdownEditorToolbarActions
-  let articleInformationToggle: MacMarkdownArticleInformationToggle?
   let formattingToolbar: MacMarkdownFormattingToolbar
   @EnvironmentObject private var zenModeController: ZenModeController
+  @Environment(\.workbenchAccentColor) private var editorAccentColor
   @Environment(\.openSettings) private var openSettings
   @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
-  @ObservedObject private var codexConnection = CodexConnectionController.shared
   @AppStorage(MarkdownEditorComfortPreferences.bodyWidthKey)
   private var bodyWidth = MarkdownEditorComfortConfiguration.defaultBodyWidth
   @AppStorage(MarkdownEditorComfortPreferences.warmPaperBackgroundEnabledKey)
@@ -25,39 +25,48 @@ struct MacMarkdownEditorToolbar: View {
   @State private var isVersionHistoryPresented = false
 
   init(
-    title: Binding<String>,
     isFocusModeActive: Binding<Bool>,
-    titleFocusRequestID: UUID? = nil,
     store: WorkbenchStore,
     draftID: UUID,
-    markdownPath: String,
+    commandTarget: MarkdownEditorCommandTarget,
+    liveEditingController: MacLiveEditingController? = nil,
+    columnGeometry: MarkdownEditorColumnGeometry? = nil,
     isSelectionAIActionRunning: Bool,
     actions: MarkdownEditorToolbarActions,
-    articleInformationToggle: MacMarkdownArticleInformationToggle? = nil,
     formattingToolbar: MacMarkdownFormattingToolbar
   ) {
-    _title = title
     _isFocusModeActive = isFocusModeActive
-    self.titleFocusRequestID = titleFocusRequestID
     self.store = store
     self.draftID = draftID
-    self.markdownPath = markdownPath
+    self.commandTarget = commandTarget
+    _liveEditingController = ObservedObject(
+      wrappedValue: liveEditingController ?? MacLiveEditingController())
+    self.columnGeometry = columnGeometry
     self.isSelectionAIActionRunning = isSelectionAIActionRunning
     self.actions = actions
-    self.articleInformationToggle = articleInformationToggle
     self.formattingToolbar = formattingToolbar
   }
 
   var body: some View {
-    VStack(spacing: WorkbenchSpacing.content) {
+    MarkdownEditorColumnLayout(preferredBodyWidth: CGFloat(bodyWidth), geometry: columnGeometry) {
       editingTools
-      titleArea
-        .frame(maxWidth: CGFloat(bodyWidth), alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
-    .padding(.horizontal, WorkbenchSpacing.content)
     .padding(.vertical, WorkbenchSpacing.control)
     .background(WorkbenchWritingSurface.color(usesWarmPaper: usesWarmPaper))
+    .onAppear { liveEditingController.updateMarkerAccentColor(NSColor(editorAccentColor)) }
+    .onChange(of: editorAccentColor) { _, color in
+      liveEditingController.updateMarkerAccentColor(NSColor(color))
+    }
+    .popover(isPresented: $liveEditingController.isHistoryPresented) {
+      MacLiveEditingHistoryView(
+        rows: liveEditingController.historyRows,
+        onUndo: liveEditingController.undoHistoryEntry,
+        onUndoAuthor: liveEditingController.undoHistoryAuthor,
+        onReveal: liveEditingController.revealHistoryEntry)
+    }
+    .sheet(isPresented: $liveEditingController.isSetupPresented) {
+      MacLiveEditingSetupView(controller: liveEditingController)
+    }
     .sheet(isPresented: $isVersionHistoryPresented) {
       DraftLifecycleCenterView(store: store, presentation: .articleHistory(draftID: draftID))
     }
@@ -81,11 +90,7 @@ struct MacMarkdownEditorToolbar: View {
         }
       )
     }
-    .task(id: aiProviderConfig.preset == .codexAppServer) {
-      if aiProviderConfig.preset == .codexAppServer {
-        await codexConnection.refresh()
-      }
-    }
+
     .onKeyPress(.tab) {
       zenModeController.beginKeyboardNavigation()
       return .ignored
@@ -114,17 +119,6 @@ struct MacMarkdownEditorToolbar: View {
     }
   }
 
-  private var titleArea: some View {
-    MacMarkdownEditorTitleArea(
-      title: $title,
-      focusRequestID: titleFocusRequestID,
-      store: store,
-      draftID: draftID,
-      markdownPath: markdownPath,
-      articleInformationToggle: articleInformationToggle
-    )
-  }
-
   private var editingTools: some View {
     ViewThatFits(in: .horizontal) {
       editingToolsRow(formattingLayout: .compact, collapsesWritingTools: false)
@@ -133,19 +127,11 @@ struct MacMarkdownEditorToolbar: View {
         .fixedSize(horizontal: true, vertical: false)
       editingToolsRow(formattingLayout: .scrollable, collapsesWritingTools: true)
     }
-    .padding(WorkbenchSpacing.tight)
+    .padding(.vertical, WorkbenchSpacing.tight)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("编辑器工具栏")
     .accessibilityIdentifier("markdown-editor-floating-toolbar")
-    .workbenchGlassSurface(
-      material: .regularMaterial,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous)
-    )
-    .shadow(
-      color: Color(nsColor: .shadowColor).opacity(WorkbenchOpacity.noticeBackground),
-      radius: WorkbenchSpacing.tight, x: 0, y: 1
-    )
-    .frame(maxWidth: .infinity, alignment: .center)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func editingToolsRow(
@@ -153,6 +139,8 @@ struct MacMarkdownEditorToolbar: View {
     collapsesWritingTools: Bool
   ) -> some View {
     HStack(spacing: WorkbenchSpacing.tight) {
+      undoRedoTools
+      Divider().frame(height: WorkbenchIconSize.prominent)
       formattingTools(layout: formattingLayout)
         .layoutPriority(1)
       Divider().frame(height: WorkbenchIconSize.prominent)
@@ -160,13 +148,42 @@ struct MacMarkdownEditorToolbar: View {
     }
   }
 
-  private var versionHistoryButton: some View {
+  private var undoRedoTools: some View {
+    HStack(spacing: WorkbenchSpacing.tight) {
+      Button {
+        _ = commandTarget.undo(for: draftID)
+      } label: {
+        Image(systemName: "arrow.uturn.backward")
+          .frame(width: 28, height: 28)
+      }
+      .help("撤销（⌘Z）")
+      .accessibilityLabel("撤销")
+      .accessibilityIdentifier("markdown-editor-undo")
+      .disabled(!commandTarget.canUndo(for: draftID))
+
+      Button {
+        _ = commandTarget.redo(for: draftID)
+      } label: {
+        Image(systemName: "arrow.uturn.forward")
+          .frame(width: 28, height: 28)
+      }
+      .help("重做（⇧⌘Z）")
+      .accessibilityLabel("重做")
+      .accessibilityIdentifier("markdown-editor-redo")
+      .disabled(!commandTarget.canRedo(for: draftID))
+    }
+    .buttonStyle(MarkdownEditorCompactToolbarButtonStyle())
+    .foregroundStyle(.workbenchSecondary)
+    .fixedSize(horizontal: true, vertical: false)
+  }
+
+  private func versionHistoryButton(showsTitle: Bool) -> some View {
     Button {
       versionHistoryCommandAction.open()
     } label: {
-      Label("历史版本", systemImage: "clock.arrow.circlepath")
-        .fixedSize()
+      editorActionLabel("历史版本", systemName: "clock.arrow.circlepath", showsTitle: showsTitle)
     }
+    .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: showsTitle))
     .help("查看当前文章的历史版本并比较差异（⌃⌥⌘H）")
     .accessibilityLabel("历史版本")
     .accessibilityIdentifier("markdown-version-history-button")
@@ -190,8 +207,7 @@ struct MacMarkdownEditorToolbar: View {
   var aiConfigurationDestination: SettingsDestination? {
     MarkdownEditorAIConfigurationPresentation.destination(
       for: aiProviderConfig,
-      isAIEnabled: actions.isAIEnabled,
-      hasAuthenticatedChatGPTAccount: codexConnection.accountStatus?.isAuthenticated == true
+      isAIEnabled: actions.isAIEnabled
     )
   }
 
@@ -216,15 +232,20 @@ struct MacMarkdownEditorToolbar: View {
   }
 
   private func writingTools(isCollapsed: Bool) -> some View {
-    HStack(spacing: 4) {
+    HStack(spacing: WorkbenchSpacing.tight) {
       if isCollapsed {
         writingToolsMenu
       } else {
+        splitPreviewButton(showsTitle: false)
         findReplaceButton(showsTitle: false)
         outlineButton(showsTitle: false)
         imageInfoButton(showsTitle: false)
-        Divider().frame(height: 18)
+        Divider().frame(height: WorkbenchIconSize.prominent)
         aiActionsMenuButton(showsTitle: false)
+        if liveEditingController.isEnabled {
+          liveEditingButton(showsTitle: false)
+          liveEditingHistoryButton(showsTitle: false)
+        }
         moreActionsMenuButton(showsTitle: false)
       }
     }
@@ -236,22 +257,28 @@ struct MacMarkdownEditorToolbar: View {
 
   private var writingToolsMenu: some View {
     Menu {
+      splitPreviewButton(showsTitle: true)
       findReplaceButton(showsTitle: true)
       outlineButton(showsTitle: true)
       imageInfoButton(showsTitle: true)
       Divider()
       aiActionsMenuButton(showsTitle: true)
       Divider()
-      moreActionsMenuButton(showsTitle: true)
+      moreActions
     } label: {
-      Label("写作工具", systemImage: "wrench.and.screwdriver")
+      Label("更多操作", systemImage: "ellipsis.circle")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("写作工具")
+        .accessibilityLabel("更多操作")
+        .font(.workbenchButtonLabel)
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .frame(minHeight: 30)
+        .fixedSize(horizontal: true, vertical: false)
+        .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
-    .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: true))
     .help("查找、大纲、AI、专注模式、导出与快捷键")
-    .accessibilityLabel("写作工具")
+    .accessibilityLabel("更多操作")
     .accessibilityIdentifier("markdown-writing-tools-menu")
   }
 
@@ -272,8 +299,7 @@ struct MacMarkdownEditorToolbar: View {
     Button {
       actions.onShowFindReplace()
     } label: {
-      editorActionLabel(
-        String(localized: "查找与替换"), systemName: "magnifyingglass", showsTitle: showsTitle)
+      editorActionLabel("查找与替换", systemName: "magnifyingglass", showsTitle: showsTitle)
     }
     .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: showsTitle))
     .help(String(localized: "查找与替换（⌘F）"))
@@ -284,8 +310,7 @@ struct MacMarkdownEditorToolbar: View {
     Button {
       actions.onShowOutline()
     } label: {
-      editorActionLabel(
-        String(localized: "文章大纲"), systemName: "list.bullet.indent", showsTitle: showsTitle)
+      editorActionLabel("文章大纲", systemName: "list.bullet.indent", showsTitle: showsTitle)
     }
     .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: showsTitle))
     .keyboardShortcut("o", modifiers: [.command, .option])
@@ -298,8 +323,7 @@ struct MacMarkdownEditorToolbar: View {
     Button {
       actions.onShowShortcutHelp()
     } label: {
-      editorActionLabel(
-        String(localized: "快捷键说明"), systemName: "keyboard", showsTitle: showsTitle)
+      editorActionLabel("快捷键说明", systemName: "keyboard", showsTitle: showsTitle)
     }
     .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: showsTitle))
     .help(String(localized: "快捷键说明（⌥⌘/）"))
@@ -310,9 +334,10 @@ struct MacMarkdownEditorToolbar: View {
     Menu {
       exportActions
     } label: {
-      editorActionLabel(
-        String(localized: "导出文章"), systemName: "square.and.arrow.up", showsTitle: showsTitle)
+      editorActionLabel("导出文章", systemName: "square.and.arrow.up", showsTitle: showsTitle)
+        .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .help(String(localized: "导出、打印或分享当前文章"))
     .accessibilityLabel("导出文章")
@@ -321,19 +346,32 @@ struct MacMarkdownEditorToolbar: View {
 
   private func moreActionsMenuButton(showsTitle: Bool) -> some View {
     Menu {
-      MarkdownFocusModeToggles(isActive: $isFocusModeActive)
-      MarkdownEditorComfortControl(showsTitle: true)
-      Divider()
-      versionHistoryButton
-      exportMenuButton(showsTitle: true)
-      shortcutHelpButton(showsTitle: true)
+      moreActions
     } label: {
       editorActionLabel("更多…", systemName: "ellipsis.circle", showsTitle: showsTitle)
+        .padding(.horizontal, showsTitle ? 8 : 6)
+        .frame(minWidth: showsTitle ? nil : 30, minHeight: 30)
+        .fixedSize(horizontal: showsTitle, vertical: false)
+        .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .help(String(localized: "更多操作：专注模式、编辑器设置、历史版本、导出、打印、分享与快捷键说明"))
     .accessibilityLabel(String(localized: "更多操作"))
     .accessibilityIdentifier("markdown-editor-more-actions-menu")
+  }
+
+  @ViewBuilder
+  private var moreActions: some View {
+    splitPreviewButton(showsTitle: true)
+    MarkdownFocusModeToggles(isActive: $isFocusModeActive)
+    liveEditingButton(showsTitle: true)
+    liveEditingHistoryButton(showsTitle: true)
+    MarkdownEditorComfortControl(showsTitle: true)
+    Divider()
+    versionHistoryButton(showsTitle: true)
+    exportMenuButton(showsTitle: true)
+    shortcutHelpButton(showsTitle: true)
   }
 
   @ViewBuilder
@@ -354,35 +392,6 @@ struct MacMarkdownEditorToolbar: View {
     exportButton("分享…", systemImage: "square.and.arrow.up", format: .share)
   }
 
-  @ViewBuilder
-  func editorActionLabel(
-    _ title: String,
-    systemName: String,
-    showsTitle: Bool
-  ) -> some View {
-    if showsTitle {
-      Label(title, systemImage: systemName)
-        .labelStyle(.titleAndIcon)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-    } else {
-      Image(systemName: systemName)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-    }
-  }
-
-  private func exportButton(
-    _ title: LocalizedStringKey,
-    systemImage: String,
-    format: MarkdownDocumentExportFormat
-  ) -> some View {
-    Button {
-      actions.onExportDocument(format)
-    } label: {
-      Label(title, systemImage: systemImage)
-    }
-  }
 }
 
 extension MacMarkdownEditorToolbar {
@@ -391,33 +400,18 @@ extension MacMarkdownEditorToolbar {
       aiActions
     } label: {
       editorActionLabel("AI 操作", systemName: "wand.and.sparkles", showsTitle: showsTitle)
+        .padding(.horizontal, showsTitle ? 8 : 6)
+        .frame(minWidth: showsTitle ? nil : 30, minHeight: 30)
+        .fixedSize(horizontal: showsTitle, vertical: false)
+        .modifier(MarkdownEditorToolbarSurface())
     }
+    .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .help("AI 操作")
     .accessibilityLabel("AI 操作")
     .accessibilityValue(isSelectionAIActionRunning ? "AI 处理中" : "")
     .accessibilityIdentifier("markdown-editor-ai-actions-menu")
 
-  }
-
-  private func inlineAICompletionButton(showsTitle: Bool) -> some View {
-    Button {
-      actions.onRequestInlineAICompletion()
-    } label: {
-      editorActionLabel("行内续写（⌥\\）", systemName: "text.append", showsTitle: showsTitle)
-    }
-    .buttonStyle(
-      MarkdownEditorToolbarButtonStyle(
-        showsTitle: showsTitle,
-        isSelected: false
-      )
-    )
-    .foregroundStyle(Color.secondary)
-    .help(String(localized: "请求 AI 续写（Option + 反斜杠）"))
-    .accessibilityLabel(String(localized: "AI 操作：续写"))
-    .accessibilityValue(String(localized: "按需触发"))
-    .accessibilityIdentifier("markdown-inline-ai-completion")
-    .disabled(!actions.canRequestInlineAICompletion)
   }
 
   @ViewBuilder
@@ -456,12 +450,13 @@ extension MacMarkdownEditorToolbar {
     .disabled(aiConfigurationDestination != nil)
 
     Section("发布") {
-      articleAIActionButton(
-        String(localized: "摘要"), systemImage: "text.alignleft", kind: .suggestSummary
-      )
-      articleAIActionButton(
-        String(localized: "标题"), systemImage: "textformat", kind: .suggestTitles
-      )
+      Button {
+        actions.onPerformArticleAIAction(.draftFrontMatterPack)
+      } label: {
+        Label("补全文章信息…", systemImage: "list.bullet.rectangle")
+      }
+      .disabled(!actions.articleAIActionAvailability(.draftFrontMatterPack).isEnabled)
+      .accessibilityIdentifier("ai-article-info")
       articleAIActionButton(
         String(localized: "社交文案"), systemImage: "bubble.left.and.bubble.right",
         kind: .draftSocialShare
@@ -494,47 +489,6 @@ extension MacMarkdownEditorToolbar {
     } label: {
       Label("复制上下文 Prompt", systemImage: "doc.on.doc")
     }
-  }
-
-  private var convergedRewriteAction: some View {
-    let isRewriteEnabled = actions.selectionAvailability(for: .rewriteSelection).isEnabled
-    return Menu {
-      Section("风格") {
-        ForEach(AIPublishingRewriteStyle.allCases) { style in
-          Button {
-            actions.onPerformConvergedSelectionAIAction(
-              .rewriteSelection(AIPublishingRewriteConfiguration(style: style))
-            )
-          } label: {
-            Label(
-              style.localizedDisplayName,
-              systemImage: "sparkles"
-            )
-          }
-          .disabled(!isRewriteEnabled)
-        }
-      }
-
-      Divider()
-
-      Section("处理") {
-        ForEach(AIPublishingRewriteOperation.allCases.filter { $0 != .rewrite }) { operation in
-          Button {
-            actions.onPerformConvergedSelectionAIAction(
-              .rewriteSelection(AIPublishingRewriteConfiguration(operation: operation))
-            )
-          } label: {
-            Label(operation.localizedDisplayName, systemImage: operation.systemImage)
-          }
-          .disabled(!isRewriteEnabled)
-        }
-      }
-    } label: {
-      Label("改写", systemImage: "wand.and.sparkles")
-    }
-    .disabled(!isRewriteEnabled)
-    .help("对选中文本执行改写、润色、扩写、压缩或简化")
-    .accessibilityIdentifier("ai-converged-rewrite-menu")
   }
 
   private var convergedPublishAssetPackAction: some View {

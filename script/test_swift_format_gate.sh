@@ -79,4 +79,19 @@ if env QUALITY_GATE_ROOT="$FIXTURE" QUALITY_BASELINES_PATH="$TMP_DIR/invalid-bas
 grep -q 'schemaVersion' "$TMP_DIR/schema-fail.log" || fail "invalid schema was not reported"
 if env QUALITY_GATE_ROOT="$FIXTURE" QUALITY_BASELINES_PATH="$TMP_DIR/baseline.json" SWIFT_FORMAT_BIN="$TMP_DIR/missing-swift-format" SWIFT_FORMAT_DISABLE_XCRUN=1 bash "$ROOT_DIR/script/check_swift_format.sh" >"$TMP_DIR/missing.log" 2>&1; then fail "missing tool was accepted"; fi
 grep -q '\[environment:tool-unavailable\]' "$TMP_DIR/missing.log" || fail "missing tool was not classified"
+stub "echo '$FIXTURE/Tests/TargetATests/FeatureTests.swift:1:1: warning: [Fixture] old'"
+mkdir -p "$TMP_DIR/rotation"
+for i in 1 2 3 4 5 6 7; do
+  env QUALITY_GATE_ROOT="$FIXTURE" QUALITY_BASELINES_PATH="$TMP_DIR/baseline.json" SWIFT_FORMAT_BIN="$TMP_DIR/swift-format" SWIFT_FORMAT_LOG_PATH="$TMP_DIR/rotation/lint.log" SWIFT_FORMAT_RESULT_JSON="$TMP_DIR/rotation/result.json" SWIFT_FORMAT_LOG_RETENTION=3 bash "$ROOT_DIR/script/check_swift_format.sh" >/dev/null
+done
+python3 - "$TMP_DIR/rotation" <<'PY' || fail "run-log rotation did not bound retained logs"
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+runs = sorted(root.glob("lint.log.run.*"))
+result = json.loads((root / "result.json").read_text())
+assert len(runs) == 3, f"expected 3 retained run logs, got {len(runs)}"
+assert Path(result["log"]).is_file(), "latest result log was pruned"
+PY
 echo "swift-format lint gate test: passed"

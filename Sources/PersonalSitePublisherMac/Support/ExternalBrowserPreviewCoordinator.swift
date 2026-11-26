@@ -1,6 +1,6 @@
 import Combine
-import PublishingPreviewCore
 import Foundation
+import PublishingPreviewCore
 import PublishingWorkbenchCore
 
 @MainActor
@@ -70,6 +70,7 @@ final class ExternalBrowserPreviewCoordinator: ObservableObject {
   private let urlOpener: URLOpener
   private var openTask: Task<Void, Never>?
   private var pendingOpen: PendingOpen?
+  private var pendingPage: (page: JinfangSitePage, profileID: UUID, root: URL)?
   private var generation: UInt64 = 0
 
   init(
@@ -93,9 +94,131 @@ final class ExternalBrowserPreviewCoordinator: ObservableObject {
     beginOpen(target: .siteHome, draftID: draftID)
   }
 
+  func openRunningSiteHome() {
+    cancelPendingOpen()
+    let currentGeneration = generation
+    guard store.localSitePreviewRuntimeStatus.isRunning,
+      let url = store.localSitePreviewRuntimeStatus.previewURL
+        ?? store.localSitePreviewPlan?.previewURL
+    else {
+      finishFailure(
+        String(localized: "本地预览尚未启动。"),
+        generation: currentGeneration
+      )
+      return
+    }
+    waitForSiteURL(url, isHome: true)
+  }
+
+  func openSitePage(_ page: JinfangSitePage, profileID: UUID, root: URL) {
+    cancelPendingOpen()
+    errorMessage = nil
+    pendingPage = (page, profileID, root)
+    continueSitePage(
+      previewState.startSitePagePreview(
+        profileID: profileID, root: root, includeDrafts: page.isDraft))
+  }
+
+  private func continueSitePage(_ disposition: LocalSitePreviewStartDisposition) {
+    guard let target = pendingPage else { return }
+    switch disposition {
+    case .failed(let reason):
+      finishFailure(reason, generation: generation)
+    case .needsConfirmation(let request):
+      pendingAuthorizationRequest = request
+      isBusy = false
+    case .started:
+      guard let plan = previewState.plan, plan.siteKind == .jinfang,
+        plan.executionIdentity?.profileID == target.profileID,
+        plan.executionIdentity?.canonicalRootPath
+          == target.root.standardizedFileURL.resolvingSymlinksInPath().path,
+        var components = URLComponents(url: plan.previewURL, resolvingAgainstBaseURL: false)
+      else {
+        finishFailure(String(localized: "站点预览状态在准备期间已变更，请重新打开预览。"), generation: generation)
+        return
+      }
+      components.percentEncodedPath = target.page.route
+      guard let url = components.url else {
+        finishFailure(String(localized: "无法打开本地预览"), generation: generation)
+        return
+      }
+      waitForSiteURL(url, isHome: false)
+    }
+  }
+
+  private func waitForSiteURL(_ url: URL, isHome: Bool) {
+    let currentGeneration = generation
+    let expectedProfileID = store.activeProfileID
+    let expectedValidationGeneration = store.localSitePreviewValidationGeneration
+    isBusy = true
+    message = isHome ? Target.siteHome.progressMessage : String(localized: "正在等待预览页面就绪…")
+    errorMessage = nil
+
+    openTask = Task { [weak self] in
+      guard let self else { return }
+      let siteKind = self.store.localSitePreviewPlan?.siteKind ?? .zola
+      let isReady: Bool
+      if siteKind == .quartz || siteKind == .jinfang {
+        isReady = await self.readinessService.waitUntilReady(
+          url,
+          maxAttempts: LocalSitePreviewStartupBudget.maximumReadinessAttempts(for: siteKind),
+          maximumWait: LocalSitePreviewStartupBudget.maximumReadinessWait(for: siteKind)
+        )
+      } else {
+        isReady = await self.readinessService.waitUntilReady(url)
+      }
+      guard !Task.isCancelled, self.isCurrent(currentGeneration) else { return }
+      guard isReady else {
+        self.finishFailure(
+          String(localized: "本地预览已启动，但目标页面尚未就绪。请稍后重试。"),
+          generation: currentGeneration
+        )
+        return
+      }
+      guard self.store.activeProfileID == expectedProfileID,
+        self.store.localSitePreviewRuntimeStatus.isRunning,
+        self.store.localSitePreviewValidationGeneration == expectedValidationGeneration
+      else {
+        self.finishFailure(
+          String(localized: "站点预览状态在准备期间已变更，请重新打开预览。"),
+          generation: currentGeneration
+        )
+        return
+      }
+
+      let didOpen = self.urlOpener(
+        url,
+        String(localized: "无法在默认浏览器中打开本地预览。")
+      ) { [weak self] failureMessage in
+        guard let self, self.isCurrent(currentGeneration) else { return }
+        self.message = failureMessage
+        self.errorMessage = failureMessage
+      }
+      guard self.isCurrent(currentGeneration) else { return }
+      if didOpen {
+        self.isBusy = false
+        self.openTask = nil
+        self.pendingOpen = nil
+        self.pendingPage = nil
+        self.message = isHome ? Target.siteHome.readyMessage : String(localized: "站点页面已在浏览器中打开。")
+        EditorAccessibilityAnnouncementCenter.announce(self.message ?? "")
+      } else {
+        self.finishFailure(
+          self.errorMessage ?? String(localized: "无法在默认浏览器中打开本地预览。"),
+          generation: currentGeneration
+        )
+      }
+    }
+  }
+
   func authorizeAndContinue(_ request: LocalSitePreviewAuthorizationRequest) {
-    guard let pendingOpen, pendingAuthorizationRequest == request else { return }
+    guard pendingAuthorizationRequest == request else { return }
     pendingAuthorizationRequest = nil
+    if pendingPage != nil {
+      continueSitePage(previewState.authorizeAndStart(request))
+      return
+    }
+    guard let pendingOpen else { return }
     guard pendingOpen.generation == generation else { return }
 
     switch previewState.authorizeAndStart(request) {
@@ -114,6 +237,7 @@ final class ExternalBrowserPreviewCoordinator: ObservableObject {
     openTask?.cancel()
     openTask = nil
     pendingOpen = nil
+    pendingPage = nil
     pendingAuthorizationRequest = nil
     isBusy = false
   }
@@ -194,7 +318,7 @@ final class ExternalBrowserPreviewCoordinator: ObservableObject {
       guard let self else { return }
       let siteKind = self.store.localSitePreviewPlan?.siteKind ?? .zola
       let isReady: Bool
-      if siteKind == .quartz {
+      if siteKind == .quartz || siteKind == .jinfang {
         isReady = await self.readinessService.waitUntilReady(
           pendingOpen.url,
           maxAttempts: LocalSitePreviewStartupBudget.maximumReadinessAttempts(for: siteKind),
@@ -266,6 +390,7 @@ final class ExternalBrowserPreviewCoordinator: ObservableObject {
     isBusy = false
     openTask = nil
     pendingOpen = nil
+    pendingPage = nil
     pendingAuthorizationRequest = nil
     message = failureMessage
     errorMessage = failureMessage

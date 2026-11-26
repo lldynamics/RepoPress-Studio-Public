@@ -23,7 +23,8 @@ package struct KnowledgeChunkQualityService: Sendable {
       )
     }
 
-    let lines = trimmed
+    let lines =
+      trimmed
       .components(separatedBy: .newlines)
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
       .filter { !$0.isEmpty }
@@ -40,7 +41,8 @@ package struct KnowledgeChunkQualityService: Sendable {
     }.count
     let noiseRatio = Double(noisyLineCount) / Double(max(lines.count, 1))
 
-    let linkCount = lowercased.components(separatedBy: "http://").count - 1
+    let linkCount =
+      lowercased.components(separatedBy: "http://").count - 1
       + lowercased.components(separatedBy: "https://").count - 1
       + lowercased.components(separatedBy: "](").count - 1
     let meaningfulCharacters = trimmed.unicodeScalars.filter {
@@ -52,7 +54,8 @@ package struct KnowledgeChunkQualityService: Sendable {
         || line.range(of: "^!?\\[[^\\]]*\\]\\(https?://", options: .regularExpression) != nil
     }.count
     let isURLOnly = !lines.isEmpty && urlLikeLineCount == lines.count
-    let isLinkHeavy = linkCount >= 6
+    let isLinkHeavy =
+      linkCount >= 6
       || (linkCount >= 3 && Double(linkCount) / Double(max(lines.count, 1)) >= 0.5)
     let isTooShort = meaningfulCharacters < 32 || trimmed.count < 48
     let hasHardNoise = matchedMarkers.contains {
@@ -64,7 +67,8 @@ package struct KnowledgeChunkQualityService: Sendable {
     let noisePenalty = max(0.12, 1 - min(noiseRatio, 0.85) * 1.12)
     let hardNoisePenalty = hasHardNoise || isURLOnly ? 0.12 : 1.0
     let multiplier = max(0.03, linkPenalty * lengthPenalty * noisePenalty * hardNoisePenalty)
-    let eligible = !isTooShort
+    let eligible =
+      !isTooShort
       && !isURLOnly
       && !isLinkHeavy
       && !hasHardNoise

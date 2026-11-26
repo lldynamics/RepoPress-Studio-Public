@@ -4,6 +4,8 @@ import SwiftUI
 
 enum DraftListFilter: String, CaseIterable, Identifiable {
   case all
+  case pendingChanges
+  case attention
   case draft
   case checkFailed
   case ready
@@ -13,15 +15,28 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
-  static let primaryFilters: [DraftListFilter] = [.all, .draft, .ready]
+  static let primaryFilters: [DraftListFilter] = [.all, .pendingChanges, .draft, .attention]
   static let overflowFilters: [DraftListFilter] = [
-    .published, .localOnly, .privateArticles, .checkFailed,
+    .ready, .published, .localOnly, .privateArticles, .checkFailed,
   ]
+
+  var quickFilterTitle: String {
+    switch self {
+    case .all: return String(localized: "全部")
+    case .pendingChanges: return String(localized: "待发")
+    case .attention: return String(localized: "待修")
+    default: return localizedDisplayName
+    }
+  }
 
   var displayName: String {
     switch self {
     case .all:
       return "全部文章"
+    case .pendingChanges:
+      return "待发布变更"
+    case .attention:
+      return "含风险/阻断"
     case .draft:
       return "草稿"
     case .checkFailed:
@@ -39,20 +54,31 @@ enum DraftListFilter: String, CaseIterable, Identifiable {
 
   var requiresTaskQueueState: Bool {
     switch self {
-    case .checkFailed:
+    case .checkFailed, .attention:
       return true
-    case .all, .draft, .ready, .published, .localOnly, .privateArticles:
+    case .all, .pendingChanges, .draft, .ready, .published, .localOnly, .privateArticles:
       return false
     }
   }
 
   func matches(
     _ draft: ArticleDraft,
-    taskState: DraftTaskQueueState?
+    taskState: DraftTaskQueueState?,
+    repositoryState: DraftRepositorySyncState? = nil,
+    hasAdditionalRisk: Bool = false
   ) -> Bool {
     switch self {
     case .all:
       return true
+    case .pendingChanges:
+      guard !draft.isGeneralDraft else { return false }
+      return repositoryState == .localOnly || repositoryState == .projectSaved
+        || repositoryState == .localChanged
+    case .attention:
+      guard !draft.isGeneralDraft else { return false }
+      return taskState?.hasPreflightErrors == true || taskState?.hasPreflightWarnings == true
+        || taskState?.hasImageIssues == true || repositoryState?.hasSyncProblem == true
+        || draft.status == .failed || hasAdditionalRisk
     case .draft:
       return draft.articleState == .draft
     case .checkFailed:
@@ -112,11 +138,39 @@ enum WritingDraftSortOrder: String, CaseIterable, Identifiable {
 struct WritingDraftRowAttention: Hashable {
   var articleIssueCount = 0
   var needsSync = false
+  var repositoryBadge: WritingDraftRepositoryBadge?
 
   static let none = WritingDraftRowAttention()
 
   static func syncNeedsAttention(_ state: DraftRepositorySyncState) -> Bool {
     state.hasSyncProblem
+  }
+}
+
+enum WritingDraftRepositoryBadge: Hashable {
+  case pendingPush
+  case synced
+
+  var systemImage: String { self == .pendingPush ? "arrow.up.circle.fill" : "checkmark.circle" }
+  var help: String {
+    switch self {
+    case .pendingPush: return String(localized: "已绑定仓库，有未推送修改")
+    case .synced: return String(localized: "与最近记录的仓库版本一致；不代表网站已部署")
+    }
+  }
+
+  static func resolve(
+    draft: ArticleDraft, profile: SiteProfile, state: DraftRepositorySyncState
+  ) -> Self? {
+    guard !draft.isGeneralDraft, let binding = draft.repositoryBinding,
+      binding.identity == DraftRepositoryIdentity(profile: profile),
+      binding.verification == .verified, binding.remoteRevision?.isEmpty == false
+    else { return nil }
+    switch state {
+    case .localChanged: return .pendingPush
+    case .synced: return .synced
+    default: return nil
+    }
   }
 }
 
@@ -174,6 +228,7 @@ struct WritingDraftRowPresentation {
   let metadataDate: String
   let metadata: String
   let privacySystemImage: String?
+  let repositoryBadge: WritingDraftRepositoryBadge?
   let metadataSymbolRole: WritingDraftRowSymbolRole
   let statusSummary: String
   /// "N 项问题" when the article's own publish checks report errors.
@@ -187,7 +242,16 @@ struct WritingDraftRowPresentation {
     display: PrivateContentDisplay,
     attention: WritingDraftRowAttention = .none
   ) {
-    title = display.title.nilIfEmpty ?? String(localized: "未命名文章")
+    let displayedTitle = display.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let untitled = String(localized: "未命名文章")
+    if displayedTitle.isEmpty || displayedTitle == "未命名文章" || displayedTitle == untitled {
+      // A short stable identifier distinguishes simultaneous untitled drafts
+      // without exposing their body or private metadata.
+      title = "\(untitled) · \(draft.id.uuidString.prefix(8))"
+    } else {
+      title = display.title
+    }
+    repositoryBadge = attention.repositoryBadge
     // The list scope already says whether rows are general drafts, so only
     // status, privacy and the facts that differ per row are repeated here.
     // Keep variable status facts separate from the date. A narrow sidebar can
@@ -221,6 +285,7 @@ struct WritingDraftRowPresentation {
       draft.isPrivate ? draft.visibility.localizedDisplayName : nil,
       draft.status == .failed ? String(localized: "发布失败") : nil,
       attention.needsSync ? String(localized: "同步异常") : nil,
+      attention.repositoryBadge?.help,
       issueSummary,
       metadata,
       "\(draft.wordCount) \(String(localized: "字/词"))",
@@ -302,7 +367,7 @@ enum WritingDraftRowSymbolRole: Equatable {
 
   var color: Color {
     switch self {
-    case .neutral: return .secondary
+    case .neutral: return WorkbenchTheme.secondaryText
     case .ready: return WorkbenchTheme.info
     case .warning: return WorkbenchTheme.warning
     case .failed: return WorkbenchTheme.risk
@@ -377,6 +442,17 @@ extension WritingDraftRow {
         .lineLimit(1)
         .truncationMode(.tail)
       Spacer(minLength: 0)
+      if let badge = presentation.repositoryBadge {
+        Image(systemName: badge.systemImage)
+          .font(.workbenchMetadata)
+          .foregroundStyle(
+            badge == .pendingPush
+              ? AnyShapeStyle(WorkbenchTheme.info) : AnyShapeStyle(.workbenchSecondary)
+          )
+          .fixedSize()
+          .help(badge.help)
+          .accessibilityHidden(true)
+      }
       dateText
         .layoutPriority(1)
     }
@@ -404,16 +480,16 @@ struct WritingDraftSkeletonRow: View {
   var body: some View {
     HStack(spacing: 8) {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge, style: .continuous)
-        .fill(Color.secondary.opacity(0.18))
+        .fill(Color.primary.opacity(0.09))
         .frame(width: 16, height: 16)
 
       VStack(alignment: .leading, spacing: 2) {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge, style: .continuous)
-          .fill(Color.secondary.opacity(0.22))
+          .fill(Color.primary.opacity(0.11))
           .frame(width: 120, height: 14)
 
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge, style: .continuous)
-          .fill(Color.secondary.opacity(0.14))
+          .fill(Color.primary.opacity(0.07))
           .frame(width: 180, height: 11)
       }
     }

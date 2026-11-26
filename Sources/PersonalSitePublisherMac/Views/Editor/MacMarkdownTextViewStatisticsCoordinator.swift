@@ -34,6 +34,24 @@ extension MacMarkdownTextView.Coordinator {
     )
   }
 
+  func updateStatisticsDocumentContext(bodyChanged: Bool, bodyOffsetChanged: Bool) {
+    statisticsSession.updateDocumentContext(
+      bodyChanged: bodyChanged, bodyOffsetChanged: bodyOffsetChanged)
+    guard bodyChanged || bodyOffsetChanged,
+      let isInitialLoad = statisticsSession.pendingFullScanIsInitialLoad,
+      hasValidDocumentBodyMapping
+    else { return }
+    // SwiftUI can echo the previous body while a native edit is awaiting its
+    // binding write. Only resume a rejected scan when the body belongs to the
+    // currently represented source, never to that stale echo.
+    let source = representedText as NSString
+    guard bodyUTF16Offset >= 0, bodyUTF16Offset <= source.length,
+      source.substring(from: bodyUTF16Offset).compare(bodyMarkdown, options: .literal)
+        == .orderedSame
+    else { return }
+    scheduleFullStatistics(for: bodyMarkdown, isInitialLoad: isInitialLoad)
+  }
+
   func updateStatistics(
     afterEditing updatedText: String,
     edit: MarkdownTextEdit?,

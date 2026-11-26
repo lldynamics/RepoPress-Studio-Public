@@ -47,17 +47,20 @@ extension WorkspaceTaskSEOPreferenceControls {
   }
 }
 struct WorkspaceTaskSEOSection: View {
+  private enum SocialPreviewSubtab: String, CaseIterable, Identifiable {
+    case cards, readiness, shareCopy
+    var id: String { rawValue }
+  }
+
   let draft: ArticleDraft
   let store: WorkbenchStore
   @Environment(\.showPublishChecks) private var showPublishChecks
   @StateObject private var seoObservation: WorkbenchSEOInspectorFeatureFacade
   @State private var presentation: WorkbenchSEOInspectorPresentation?
   @State private var presentationErrorMessage: String?
-  @State private var showsSocialPreview = false
-  @State private var showsSocialCards = false
-  @State private var showsPlatformReadiness = false
-  @State private var showsShareCopy = false
-  @State private var showsExternalDebug = false
+  @State private var showsSocialPreview = true
+  @State private var showsSiteSEODefaults = false
+  @State private var selectedSocialSubtab: SocialPreviewSubtab = .cards
   @State private var showsRelatedArticles = false
   @State private var showsFrontMatter = false
 
@@ -65,14 +68,6 @@ struct WorkspaceTaskSEOSection: View {
     self.draft = draft
     self.store = store
     _seoObservation = StateObject(wrappedValue: WorkbenchSEOInspectorFeatureFacade(store: store))
-    #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      let expandsScreenshotPreview =
-        ScreenshotDemoDataService.isEnabledFromEnvironment
-        && ScreenshotDemoDataService.requestedSurfaceFromEnvironment == .seoSocialPreview
-      _showsSocialPreview = State(initialValue: expandsScreenshotPreview)
-      _showsSocialCards = State(initialValue: expandsScreenshotPreview)
-      _showsPlatformReadiness = State(initialValue: false)
-    #endif
   }
   var body: some View {
     Group {
@@ -108,7 +103,6 @@ struct WorkspaceTaskSEOSection: View {
           title: "摘要", value: countText(report.summaryCharacterCount), systemImage: "text.alignleft"
         )
         InspectorStatRow(title: "H1", value: "\(report.h1Count)", systemImage: "number")
-        WorkspaceTaskSEOPreferenceControls(draft: draft, presentation: presentation, store: store)
         HStack {
           Button {
             store.refreshSEOSocialPreview(for: draft)
@@ -120,7 +114,58 @@ struct WorkspaceTaskSEOSection: View {
         Label(cachePresentation.message, systemImage: cachePresentation.state.systemImage)
           .font(.workbenchMetadata)
           .foregroundStyle(
-            cachePresentation.needsManualRefresh ? WorkbenchTheme.warning : Color.secondary)
+            cachePresentation.needsManualRefresh
+              ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText
+          )
+      }
+
+      InspectorDisclosureSection(
+        "社交预览",
+        detail: socialPreviewDetail(snapshot),
+        isExpanded: $showsSocialPreview
+      ) {
+        if let snapshot {
+          let imagePresentation = WorkspaceTaskInspectorPresentation.socialImagePresentation(
+            imagePath: snapshot.imagePath,
+            imageDimensions: snapshot.imageDimensions
+          )
+          WorkspaceTaskSEOSocialImageSummary(
+            value: imagePresentation.value,
+            warning: imagePresentation.warning,
+            sourceName: snapshot.imageSource.workbenchLocalizedDisplayName
+          )
+          Text(snapshot.canonicalURLText)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+            .workbenchTruncatedIdentity(snapshot.canonicalURLText, lineLimit: 2)
+
+          Picker("社交预览", selection: $selectedSocialSubtab) {
+            Text("卡片预览").tag(SocialPreviewSubtab.cards)
+            Text("平台就绪度").tag(SocialPreviewSubtab.readiness)
+            Text("分享文案").tag(SocialPreviewSubtab.shareCopy)
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .accessibilityLabel("社交预览")
+
+          switch selectedSocialSubtab {
+          case .cards:
+            ForEach(snapshot.cards) { card in
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+                socialPreviewBudgetSummary(card)
+                socialPreviewCard(card)
+              }
+            }
+          case .readiness:
+            socialPreviewReadinessSection(snapshot)
+          case .shareCopy:
+            socialShareCopySection(snapshot.socialShareCopyItems)
+          }
+        } else {
+          Text("还没有社交预览快照。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
       }
 
       if !prioritizesSocialPreviewForScreenshot {
@@ -139,76 +184,14 @@ struct WorkspaceTaskSEOSection: View {
       }
 
       InspectorDisclosureSection(
-        "社交预览",
-        detail: socialPreviewDetail(snapshot),
-        isExpanded: $showsSocialPreview
+        "站点 SEO 默认设置",
+        detail: presentation.themeTitleH1Resolution.workbenchLocalizedDisplayName,
+        isExpanded: $showsSiteSEODefaults
       ) {
-        if let snapshot {
-          InspectorStatRow(
-            title: "标题", value: countText(snapshot.titleCharacterCount),
-            systemImage: "doc.plaintext")
-          InspectorStatRow(
-            title: "描述", value: countText(snapshot.descriptionCharacterCount),
-            systemImage: "text.alignleft")
-          let imagePresentation = WorkspaceTaskInspectorPresentation.socialImagePresentation(
-            imagePath: snapshot.imagePath,
-            imageDimensions: snapshot.imageDimensions
-          )
-          WorkspaceTaskSEOSocialImageSummary(
-            value: imagePresentation.value,
-            warning: imagePresentation.warning,
-            sourceName: snapshot.imageSource.workbenchLocalizedDisplayName
-          )
-          Text(snapshot.canonicalURLText)
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
-            .workbenchTruncatedIdentity(snapshot.canonicalURLText, lineLimit: 2)
-
-          InspectorDisclosureSection(
-            "平台就绪度",
-            detail: "\(snapshot.platformReadiness.count) 个平台",
-            isExpanded: $showsPlatformReadiness
-          ) {
-            socialPreviewReadinessSection(snapshot)
-          }
-
-          InspectorDisclosureSection(
-            "卡片预览",
-            detail: "\(snapshot.cards.count) 张",
-            isExpanded: $showsSocialCards
-          ) {
-            ForEach(snapshot.cards) { card in
-              VStack(alignment: .leading, spacing: 8) {
-                socialPreviewBudgetSummary(card)
-                socialPreviewCard(card)
-              }
-            }
-          }
-
-          InspectorDisclosureSection(
-            "分享文案",
-            detail: "\(snapshot.socialShareCopyItems.count) 份",
-            isExpanded: $showsShareCopy
-          ) {
-            socialShareCopySection(snapshot.socialShareCopyItems)
-          }
-
-          InspectorDisclosureSection(
-            "外部调试",
-            detail: "\(snapshot.externalDebugLinks.count) 个工具",
-            isExpanded: $showsExternalDebug
-          ) {
-            socialDebugLinkSection(snapshot.externalDebugLinks)
-          }
-        } else {
-          Text("还没有社交预览快照。")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
+        WorkspaceTaskSEOPreferenceControls(draft: draft, presentation: presentation, store: store)
       }
 
       relatedArticleSuggestionSection
-
       InspectorDisclosureSection(
         "文章头信息",
         detail: "Front Matter",
@@ -389,7 +372,7 @@ struct WorkspaceTaskSEOSection: View {
       Image(systemName: isWithinBudget ? "checkmark.circle" : "exclamationmark.triangle")
     }
     .font(.workbenchMetadata.monospacedDigit())
-    .foregroundStyle(isWithinBudget ? Color.secondary : WorkbenchTheme.warning)
+    .foregroundStyle(isWithinBudget ? WorkbenchTheme.secondaryText : WorkbenchTheme.warning)
     .help("\(localizedFieldName)建议不超过 \(limit) 字符")
     .accessibilityLabel("\(localizedFieldName)字符数")
     .accessibilityValue(
@@ -591,33 +574,6 @@ struct WorkspaceTaskSEOSection: View {
 
   private func socialPreviewReadinessSection(_ snapshot: SEOSocialPreviewSnapshot) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Button {
-          copy(
-            snapshot.socialShareChecklistMarkdown,
-            message: String(localized: "已复制 SEO / Social 检查清单。")
-          )
-        } label: {
-          Label("复制清单", systemImage: "doc.on.doc")
-        }
-        .buttonStyle(.borderless)
-        .help("复制 SEO / Social 检查清单")
-        .accessibilityLabel("复制 SEO Social 检查清单")
-
-        Button {
-          copy(snapshot.metaTags.htmlBlock, message: String(localized: "已复制社交预览 Meta HTML。"))
-        } label: {
-          Label("复制 Meta", systemImage: "curlybraces")
-        }
-        .buttonStyle(.borderless)
-        .disabled(snapshot.metaTags.isEmpty)
-        .help("复制 Meta HTML")
-        .accessibilityLabel("复制社交预览 Meta HTML")
-
-        Spacer(minLength: 0)
-      }
-      .controlSize(.small)
-
       ForEach(snapshot.platformReadiness) { item in
         HStack(alignment: .top, spacing: 8) {
           Image(systemName: item.status.systemImage)
@@ -691,81 +647,6 @@ struct WorkspaceTaskSEOSection: View {
               .foregroundStyle(.workbenchSecondary)
               .lineLimit(1)
           }
-        }
-        .padding(WorkbenchSpacing.control)
-        .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-      }
-    }
-    .padding(WorkbenchSpacing.control)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-  }
-
-  private func socialDebugLinkSection(_ links: [SEOSocialPreviewDebugLink]) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Spacer(minLength: 0)
-        Button {
-          copy(
-            links.map(\.clipboardLine).joined(separator: "\n"),
-            message: String(localized: "已复制外部社交调试链接。")
-          )
-        } label: {
-          Label("复制全部", systemImage: "doc.on.doc")
-        }
-        .buttonStyle(.borderless)
-        .disabled(links.isEmpty)
-        .help("复制全部外部调试链接")
-        .accessibilityLabel("复制全部外部调试链接")
-      }
-      .controlSize(.small)
-
-      ForEach(links) { link in
-        VStack(alignment: .leading, spacing: 5) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Label(link.title, systemImage: link.systemImage)
-              .font(.workbenchMetadata.weight(.semibold))
-            Spacer()
-            Button {
-              copy(
-                link.urlText,
-                message: String(
-                  format: String(localized: "已复制 %@ 链接。"),
-                  link.title
-                )
-              )
-            } label: {
-              Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.borderless)
-            .help("复制链接")
-            .accessibilityLabel("复制外部调试链接")
-            .accessibilityValue(link.title)
-
-            Button {
-              if let url = URL(string: link.urlText) {
-                ExternalURLOpener.open(url)
-              }
-            } label: {
-              Image(systemName: "arrow.up.forward.app")
-            }
-            .buttonStyle(.borderless)
-            .help("打开外部调试页")
-            .accessibilityLabel("打开外部调试页")
-            .accessibilityValue(link.title)
-          }
-
-          Text(link.purpose)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(2)
-          Text(link.urlText)
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
-            .workbenchTruncatedIdentity(link.urlText)
         }
         .padding(WorkbenchSpacing.control)
         .background(
@@ -875,7 +756,7 @@ struct WorkspaceTaskChecksSection: View {
         Image(systemName: summary.isClear ? "lock.open" : "lock.shield")
           .foregroundStyle(
             summary.isClear
-              ? Color.secondary
+              ? WorkbenchTheme.neutral
               : (summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.warning)
           )
           .frame(width: 16)
@@ -892,9 +773,11 @@ struct WorkspaceTaskChecksSection: View {
       if !summary.isClear {
         HStack(spacing: 10) {
           Label("\(summary.errorCount) 错误", systemImage: "xmark.octagon")
-            .foregroundStyle(summary.errorCount > 0 ? WorkbenchTheme.risk : Color.secondary)
+            .foregroundStyle(
+              summary.errorCount > 0 ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText)
           Label("\(summary.warningCount) 警告", systemImage: "exclamationmark.triangle")
-            .foregroundStyle(summary.warningCount > 0 ? WorkbenchTheme.warning : Color.secondary)
+            .foregroundStyle(
+              summary.warningCount > 0 ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText)
         }
         .font(.workbenchMetadata)
 

@@ -9,6 +9,13 @@ public enum AIBatchMaintenanceOperation: String, Codable, CaseIterable, Identifi
 
   public var id: String { rawValue }
 
+  public var supportsAppleFoundationModels: Bool {
+    switch self {
+    case .summary, .tags, .metadata: return true
+    case .terminologyReview, .internalLinksReview: return false
+    }
+  }
+
   public var title: String {
     switch self {
     case .summary: return CoreL10n.text("摘要")
@@ -16,6 +23,22 @@ public enum AIBatchMaintenanceOperation: String, Codable, CaseIterable, Identifi
     case .metadata: return CoreL10n.text("摘要与标签")
     case .terminologyReview: return CoreL10n.text("术语审校")
     case .internalLinksReview: return CoreL10n.text("内部链接审校")
+    }
+  }
+}
+
+public enum AIBatchMaintenanceExecutionBackend: String, Codable, CaseIterable, Identifiable,
+  Sendable
+{
+  case configuredProvider
+  case appleFoundationModels
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .configuredProvider: return CoreL10n.text("当前 AI 配置")
+    case .appleFoundationModels: return CoreL10n.text("Apple 本机模型（离线）")
     }
   }
 }
@@ -62,9 +85,12 @@ public struct AIBatchMaintenanceItem: Codable, Identifiable, Hashable, Sendable 
 }
 
 public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
+  public static let maximumItemCount = 300
+
   public let id: UUID
   public let siteProfileID: UUID
   public let operation: AIBatchMaintenanceOperation
+  public var executionBackend: AIBatchMaintenanceExecutionBackend
   public var modelName: String
   public var items: [AIBatchMaintenanceItem]
   public var isPaused: Bool
@@ -74,6 +100,7 @@ public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
     id: UUID = UUID(),
     siteProfileID: UUID,
     operation: AIBatchMaintenanceOperation,
+    executionBackend: AIBatchMaintenanceExecutionBackend = .configuredProvider,
     modelName: String,
     items: [AIBatchMaintenanceItem],
     isPaused: Bool = false,
@@ -82,6 +109,7 @@ public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
     self.id = id
     self.siteProfileID = siteProfileID
     self.operation = operation
+    self.executionBackend = executionBackend
     self.modelName = modelName
     self.items = Self.uniqueCapped(items)
     self.isPaused = isPaused
@@ -130,10 +158,10 @@ public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
     items[index].errorMessage = nil
   }
 
-  public mutating func fail(id: UUID, message: String) {
+  public mutating func fail(id: UUID, message: String, partialResult: String? = nil) {
     guard let index = runningIndex(id) else { return }
     items[index].status = .failed
-    items[index].resultText = nil
+    items[index].resultText = partialResult
     items[index].errorMessage = message
   }
 
@@ -212,11 +240,13 @@ public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
 
   private static func uniqueCapped(_ items: [AIBatchMaintenanceItem]) -> [AIBatchMaintenanceItem] {
     var seen = Set<UUID>()
-    return items.filter { seen.insert($0.draftID).inserted }.prefix(100).map { $0 }
+    return items.filter { seen.insert($0.draftID).inserted }
+      .prefix(Self.maximumItemCount)
+      .map { $0 }
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, siteProfileID, operation, modelName, items, isPaused, createdAt
+    case id, siteProfileID, operation, executionBackend, modelName, items, isPaused, createdAt
   }
 
   public init(from decoder: Decoder) throws {
@@ -224,6 +254,10 @@ public struct AIBatchMaintenanceQueue: Codable, Hashable, Sendable {
     id = try values.decode(UUID.self, forKey: .id)
     siteProfileID = try values.decode(UUID.self, forKey: .siteProfileID)
     operation = try values.decode(AIBatchMaintenanceOperation.self, forKey: .operation)
+    executionBackend =
+      try values.decodeIfPresent(
+        AIBatchMaintenanceExecutionBackend.self, forKey: .executionBackend)
+      ?? .configuredProvider
     modelName = try values.decode(String.self, forKey: .modelName)
     items = Self.uniqueCapped(try values.decode([AIBatchMaintenanceItem].self, forKey: .items))
     isPaused = try values.decode(Bool.self, forKey: .isPaused)

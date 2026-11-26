@@ -82,6 +82,10 @@ extension RSSArticleList {
       return "未读"
     case .starred:
       return "稍后阅读"
+    case .folder(let folder):
+      return folder
+    case .smartView(let smartViewID):
+      return store.smartViews.first { $0.id == smartViewID }?.name ?? "智能视图"
     case .feed(let feedID):
       return store.feeds.first { $0.id == feedID }?.displayTitle ?? "订阅"
     }
@@ -204,14 +208,19 @@ extension RSSArticleList {
 
   func articleList(
     _ articles: [RSSArticleHeader],
+    matchingArticles: [RSSArticleHeader] = [],
     sections: [RSSArticleListSection],
     matchingCount: Int,
     feedLookup: RSSFeedLookup,
     showsRefreshBanner: Bool
   ) -> some View {
-    VStack(spacing: 0) {
+    let contextOrderedArticles = matchingArticles.isEmpty ? articles : matchingArticles
+    return VStack(spacing: 0) {
       if showsRefreshBanner {
         RSSArticleRefreshProgressLine()
+      }
+      if let selectedFeed, let redirectURL = selectedFeed.pendingPermanentRedirectURL {
+        permanentRedirectBanner(feed: selectedFeed, redirectURL: redirectURL)
       }
       if articles.isEmpty {
         filteredEmptyState
@@ -226,7 +235,11 @@ extension RSSArticleList {
               ForEach(sections) { section in
                 Section {
                   ForEach(section.articles) { article in
-                    articleRow(article, feed: feedLookup[article.feedID])
+                    articleRow(
+                      article,
+                      feed: feedLookup[article.feedID],
+                      orderedArticles: contextOrderedArticles
+                    )
                       .frame(maxWidth: .infinity, alignment: .leading)
                       .background(
                         selectedArticleID == article.id
@@ -279,11 +292,39 @@ extension RSSArticleList {
                   .contentShape(Rectangle())
                   .padding(.vertical, WorkbenchSpacing.card)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                )
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel(
                   "继续显示本机文章，当前 \(articles.count) 篇，共 \(matchingCount) 篇"
                 )
+                .accessibilityIdentifier("rss-list-load-more-local")
+              }
+
+              if let selectedFeed, selectedFeed.nextPageURL != nil {
+                Button {
+                  loadNextRemoteFeedPage(for: selectedFeed.id)
+                } label: {
+                  HStack {
+                    Spacer()
+                    if isLoadingNextPage {
+                      ProgressView().controlSize(.small)
+                    } else {
+                      Label("加载更早条目", systemImage: "arrow.down.doc")
+                    }
+                    Spacer()
+                  }
+                  .contentShape(Rectangle())
+                  .padding(.vertical, WorkbenchSpacing.card)
+                }
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                )
+                .disabled(isLoadingNextPage)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("加载订阅源的更早条目")
+                .accessibilityIdentifier("rss-list-load-more-remote")
               }
             }
           }
@@ -294,10 +335,71 @@ extension RSSArticleList {
     }
   }
 
-  func articleRow(_ article: RSSArticleHeader, feed: RSSFeed?) -> some View {
+  private func permanentRedirectBanner(feed: RSSFeed, redirectURL: URL) -> some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      Label(
+        "订阅地址已永久重定向至 \(redirectURL.host ?? redirectURL.absoluteString)",
+        systemImage: "arrow.triangle.turn.up.right.diamond"
+      )
+      .font(.workbenchMetadata)
+      .foregroundStyle(.workbenchSecondary)
+      .lineLimit(2)
+      Spacer(minLength: WorkbenchSpacing.control)
+      Button("更新为新地址") {
+        acceptPermanentRedirect(for: feed.id)
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .accessibilityIdentifier("rss-redirect-accept")
+      Button("忽略") {
+        dismissPermanentRedirect(for: feed.id)
+      }
+      .buttonStyle(.borderless)
+      .controlSize(.small)
+      .accessibilityIdentifier("rss-redirect-dismiss")
+    }
+    .padding(.horizontal, WorkbenchSpacing.card)
+    .padding(.vertical, WorkbenchSpacing.control)
+    .background(WorkbenchTheme.info.opacity(0.08))
+    .accessibilityElement(children: .contain)
+  }
+
+  func acceptPermanentRedirect(for feedID: UUID) {
+    do {
+      try store.acceptPermanentRedirect(feedID: feedID)
+    } catch {
+      presentation.errorMessage = error.localizedDescription
+    }
+  }
+
+  func dismissPermanentRedirect(for feedID: UUID) {
+    do {
+      try store.dismissPermanentRedirect(feedID: feedID)
+    } catch {
+      presentation.errorMessage = error.localizedDescription
+    }
+  }
+
+  func loadNextRemoteFeedPage(for feedID: UUID) {
+    guard !isLoadingNextPage else { return }
+    isLoadingNextPage = true
+    Task { @MainActor in
+      defer { isLoadingNextPage = false }
+      do {
+        _ = try await store.loadNextFeedPage(feedID: feedID)
+      } catch {
+        presentation.errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func articleRow(
+    _ article: RSSArticleHeader,
+    feed: RSSFeed?,
+    orderedArticles: [RSSArticleHeader] = []
+  ) -> some View {
     RSSArticleRow(
       article: article,
-      translatedTitle: translatedListTitle(for: article),
       feed: feed,
       summary: article.readableSummary,
       readingProgress: readingProgressByArticle[article.id] ?? 0,
@@ -315,16 +417,46 @@ extension RSSArticleList {
       selectArticle(article.id)
     }
     .contextMenu {
-      Button(article.isRead ? "标为未读" : "标为已读") {
-        store.markRead(article.id, isRead: !article.isRead)
+      articleRowContextMenuItems(for: article, orderedArticles: orderedArticles)
+    }
+  }
+
+  @ViewBuilder
+  func articleRowContextMenuItems(
+    for article: RSSArticleHeader,
+    orderedArticles: [RSSArticleHeader]
+  ) -> some View {
+    Button(article.isRead ? "标为未读" : "标为已读") {
+      store.markRead(article.id, isRead: !article.isRead)
+    }
+    .accessibilityIdentifier("rss-article-context-toggle-read")
+    Button(article.isStarred ? "移出稍后阅读" : "加入稍后阅读") {
+      store.toggleStarred(article.id)
+    }
+    .accessibilityIdentifier("rss-article-context-toggle-star")
+    if !orderedArticles.isEmpty {
+      Divider()
+      Button("将此文章之前设为已读") {
+        _ = store.markArticlesRead(
+          relativeTo: article.id,
+          direction: .before,
+          in: orderedArticles
+        )
       }
-      Button(article.isStarred ? "移出稍后阅读" : "加入稍后阅读") {
-        store.toggleStarred(article.id)
+      .accessibilityIdentifier("rss-article-context-mark-before-read")
+      Button("将此文章之后设为已读") {
+        _ = store.markArticlesRead(
+          relativeTo: article.id,
+          direction: .after,
+          in: orderedArticles
+        )
       }
-      if article.link != nil {
-        Divider()
-        Button("打开原文") { openOriginal(article) }
-      }
+      .accessibilityIdentifier("rss-article-context-mark-after-read")
+    }
+    if article.link != nil {
+      Divider()
+      Button("打开原文") { openOriginal(article) }
+        .accessibilityIdentifier("rss-article-context-open-original")
     }
   }
 

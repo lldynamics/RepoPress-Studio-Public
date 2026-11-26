@@ -73,3 +73,36 @@ final class WorkspacePublishToolbarBadgeTests: XCTestCase {
     }
   }
 }
+
+@MainActor
+final class WorkspacePreparePublishToolbarHelpTests: XCTestCase {
+  func testNoCurrentArticleDoesNotExposeUnrelatedReadiness() {
+    let help = WorkspacePreparePublishToolbarButton.publishHelp(
+      for: status(count: 2), hasCurrentArticle: false)
+    XCTAssertFalse(help.contains("FirstReason"))
+    XCTAssertFalse(help.contains("StatusValue"))
+    XCTAssertFalse(help.isEmpty)
+  }
+
+  func testOutstandingWorkExplainsTheFirstReason() {
+    let help = WorkspacePreparePublishToolbarButton.publishHelp(
+      for: status(count: 2), hasCurrentArticle: true)
+    XCTAssertTrue(help.contains("FirstReason"))
+    XCTAssertFalse(help.contains("StatusValue"))
+  }
+
+  func testNothingOutstandingRepeatsTheStatus() {
+    for count: Int? in [nil, 0] {
+      let help = WorkspacePreparePublishToolbarButton.publishHelp(
+        for: status(count: count), hasCurrentArticle: true)
+      XCTAssertTrue(help.contains("StatusValue"))
+      XCTAssertTrue(help.contains("FirstReason"))
+    }
+  }
+
+  private func status(count: Int?) -> PublishingStatusPopoverItem {
+    PublishingStatusPopoverItem(
+      area: .draft, value: "StatusValue", detail: "FirstReason",
+      statusImage: "checklist", color: .secondary, severity: .ready, count: count)
+  }
+}

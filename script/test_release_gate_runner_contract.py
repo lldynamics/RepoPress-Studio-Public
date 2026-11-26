@@ -7,6 +7,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -27,8 +28,11 @@ def load_runner(path: Path) -> object:
 
 
 def main() -> int:
+    # An outer gate's real artifact never belongs to these synthetic fixtures.
+    os.environ.pop("RELEASE_ARTIFACT_MANIFEST", None)
+    synthetic_github_token = "ghp_" + "0" * 36
     with tempfile.TemporaryDirectory(prefix="release-runner-contract.") as temporary:
-        fixture = Path(temporary)
+        fixture = Path(temporary).resolve()
         script = fixture / "script"
         app = fixture / "dist" / "RepoPress Studio.app"
         executable = app / "Contents" / "MacOS" / "PersonalSitePublisherMac"
@@ -57,11 +61,16 @@ def main() -> int:
                 }
             )
         )
-        (script / "package-ok.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (script / "bytecode_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (script / "package-ok.sh").write_text(
+            "#!/bin/sh\n"
+            "python3 -c \"import sys; sys.path.insert(0, 'script'); import bytecode_helper\"\n",
+            encoding="utf-8",
+        )
         (script / "timeout.sh").write_text("#!/bin/sh\nsleep 4\n", encoding="utf-8")
         (script / "failure.sh").write_text(
             "#!/bin/sh\n"
-            "printf 'token=ghp_abcdefghijklmnopqrstuvwxyz123456 %s /Users/fixture/private /private/tmp/fixture\\n' "
+            f"printf 'token={synthetic_github_token} %s /Users/fixture/private /private/tmp/fixture\\n' "
             "\"$RELEASE_RUNNER_SECRET\"\n"
             "printf 'warning artifact.json\\n'\n"
             "yes x | head -c 70000\n"
@@ -185,6 +194,8 @@ def main() -> int:
         ).stdout
         assert "strict\tstrict\t" in explicit_strict_list, explicit_strict_list
         result_path = fixture / ".build" / "result.json"
+        quick_env = os.environ.copy()
+        quick_env.pop("PYTHONDONTWRITEBYTECODE", None)
         process = subprocess.Popen(
             [
                 "python3",
@@ -194,6 +205,7 @@ def main() -> int:
                 str(result_path),
             ],
             cwd=fixture,
+            env=quick_env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -216,6 +228,7 @@ def main() -> int:
         runner.validate_result_payload(partial)
         stdout, stderr = process.communicate(timeout=10)
         assert process.returncode == 1, (stdout, stderr)
+        assert not (script / "__pycache__").exists(), "runner checks must not pollute script/__pycache__"
 
         payload = json.loads(result_path.read_text(encoding="utf-8"))
         assert payload["schemaVersion"] == 2, payload
@@ -244,7 +257,7 @@ def main() -> int:
         assert hashlib.sha256(log_content.encode("utf-8")).hexdigest() == diagnostics["sha256"], diagnostics
         for forbidden in (
             "fixture-environment-secret",
-            "ghp_abcdefghijklmnopqrstuvwxyz123456",
+            synthetic_github_token,
             "/Users/fixture",
             "/private/tmp/fixture",
         ):
@@ -322,6 +335,112 @@ def main() -> int:
         assert "Contents/Info.plist" in paths, artifact
         assert "Contents/Resources/fixture.txt" in paths, artifact
         assert len(artifact["content"]["treeSha256"]) == 64, artifact
+
+        # Local acceptance packages may coexist with the canonical output.
+        # Only an explicitly selected, fully validated manifest disambiguates
+        # them; neither the filename alone nor a stale manifest is sufficient.
+        shutil.copy2(
+            ROOT / "script/release_artifact_manifest.py",
+            script / "release_artifact_manifest.py",
+        )
+        for directory in (
+            "Sources", "ShareExtension", "ShortcutExtension",
+            "Shared/RepoPressCoreContracts/swift/Sources",
+        ):
+            (fixture / directory).mkdir(parents=True, exist_ok=True)
+        for filename in (
+            "Package.swift", "Package.resolved", "script/build_and_run.sh",
+            "Shared/RepoPressCoreContracts/swift/Package.swift",
+        ):
+            (fixture / filename).write_text("fixture build input\n")
+        input_source = fixture / "Sources/fixture.swift"
+        input_source.write_text("// fixture source\n")
+        manifest = fixture / ".build/explicit-artifact.json"
+        subprocess.run(
+            ["python3", str(script / "release_artifact_manifest.py"), "create",
+             "--root", str(fixture), "--manifest", str(manifest)],
+            check=True, capture_output=True, text=True,
+        )
+        manifest_bytes = manifest.read_bytes()
+        secondary = fixture / "dist/Retained Acceptance.app"
+        secondary.mkdir()
+        retained = secondary / "retained.txt"
+        retained.write_text("unrelated acceptance evidence\n")
+
+        def check_selection(
+            name: str, explicit: Path | None, expected_status: str = "hashed",
+        ) -> dict[str, object]:
+            selected_result = fixture / f".build/{name}.json"
+            environment = os.environ.copy()
+            environment.pop("RELEASE_ARTIFACT_MANIFEST", None)
+            if explicit is not None:
+                environment["RELEASE_ARTIFACT_MANIFEST"] = str(explicit)
+            completed = subprocess.run(
+                ["python3", str(script / "release_gate_runner.py"), "--check", "ui-runtime",
+                 "--result-json", str(selected_result)],
+                cwd=fixture, env=environment, capture_output=True, text=True,
+            )
+            selected = json.loads(selected_result.read_text())
+            diagnostic = (completed.returncode, completed.stdout, completed.stderr, selected)
+            assert selected["runState"] == "complete", diagnostic
+            passed = expected_status == "hashed"
+            assert completed.returncode == (0 if passed else 1), diagnostic
+            assert selected["summary"]["status"] == ("passed" if passed else "failed"), diagnostic
+            assert selected["artifacts"]["packagedApp"]["status"] == expected_status, diagnostic
+            if passed:
+                assert not selected["blockers"], diagnostic
+            else:
+                blocker = "artifact is ambiguous" if expected_status == "ambiguous" else "identity mismatch"
+                assert any(blocker in item for item in selected["blockers"]), diagnostic
+            return selected
+
+        ambiguous = check_selection("multiple-without-manifest", None, "ambiguous")
+        assert ambiguous["artifacts"]["packagedApp"]["status"] == "ambiguous", ambiguous
+        selected = check_selection("multiple-explicit-manifest", manifest)
+        assert selected["summary"]["status"] == "passed", selected
+        selected_app = selected["artifacts"]["packagedApp"]
+        assert selected_app["appBundle"] == str(app), selected_app
+        assert selected_app["provenance"] == "explicit-release-manifest", selected_app
+
+        invalid = check_selection("missing-explicit-manifest", fixture / "missing.json", "identity_mismatch")
+        assert invalid["artifacts"]["packagedApp"]["status"] == "identity_mismatch", invalid
+        manifest.write_text("not JSON")
+        invalid = check_selection("malformed-explicit-manifest", manifest, "identity_mismatch")
+        assert invalid["artifacts"]["packagedApp"]["status"] == "identity_mismatch", invalid
+        early_failure = invalid["artifacts"]
+        runner.validate_packaged_artifact(early_failure, "complete")
+        malformed_artifacts = []
+        for key in ("identity", "codeSignature", "content"):
+            partial_evidence = copy.deepcopy(early_failure)
+            partial_evidence["packagedApp"][key] = {}
+            malformed_artifacts.append(partial_evidence)
+        missing_error = copy.deepcopy(early_failure)
+        del missing_error["packagedApp"]["error"]
+        malformed_artifacts.append(missing_error)
+        for malformed in malformed_artifacts:
+            try:
+                runner.validate_packaged_artifact(malformed, "complete")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"incomplete identity failure was accepted: {malformed}")
+        manifest.write_bytes(manifest_bytes)
+        for field, value in (("bundle", str(secondary)), ("commit", "0" * 40)):
+            edited = json.loads(manifest_bytes)
+            edited[field] = value
+            manifest.write_text(json.dumps(edited))
+            invalid = check_selection(f"drifted-{field}-manifest", manifest, "identity_mismatch")
+            assert invalid["artifacts"]["packagedApp"]["status"] == "identity_mismatch", invalid
+            manifest.write_bytes(manifest_bytes)
+        for changed_file in (resource, input_source):
+            original = changed_file.read_bytes()
+            changed_file.write_bytes(original + b"drift\n")
+            invalid = check_selection(f"drifted-{changed_file.stem}", manifest, "identity_mismatch")
+            assert invalid["artifacts"]["packagedApp"]["status"] == "identity_mismatch", invalid
+            changed_file.write_bytes(original)
+        assert retained.read_text() == "unrelated acceptance evidence\n"
+        assert check_selection("restored-explicit-manifest", manifest)["summary"]["status"] == "passed"
+        shutil.rmtree(secondary)
 
         # Regression: the historical executable-named bundle must not be
         # accepted as release evidence after build_and_run produces the

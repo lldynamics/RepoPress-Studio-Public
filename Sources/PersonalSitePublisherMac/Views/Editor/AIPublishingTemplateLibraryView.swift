@@ -87,7 +87,7 @@ struct AIPublishingTemplateLibraryView: View {
         } label: {
           Image(systemName: "xmark.circle.fill")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .accessibilityLabel("清除搜索")
       }
     }
@@ -168,7 +168,7 @@ struct AIPublishingTemplateLibraryView: View {
                 systemImage: section.group.systemImage
               )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           }
         } header: {
           librarySectionHeader(
@@ -208,7 +208,7 @@ struct AIPublishingTemplateLibraryView: View {
             systemImage: prompt.group.systemImage
           )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
       }
     } label: {
       libraryRow(
@@ -234,7 +234,7 @@ struct AIPublishingTemplateLibraryView: View {
         systemImage: action.promptLibrarySystemImage
       )
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .disabled(!availability.isEnabled)
     .help(availability.unavailableReason ?? action.localizedDisplayName)
   }

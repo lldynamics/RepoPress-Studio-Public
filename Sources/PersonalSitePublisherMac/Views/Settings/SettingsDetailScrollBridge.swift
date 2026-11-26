@@ -11,6 +11,21 @@ struct SettingsDetailScrollPosition: Equatable, Sendable {
   let visibleOriginY: CGFloat
 }
 
+extension View {
+  func onSettingsDetailScroll(
+    _ onScroll: @escaping @MainActor (SettingsDetailScrollPosition) -> Void
+  ) -> some View {
+    // Form pages inset their scroll view with padding. A marker at the
+    // outer top edge misses that viewport and never receives observations.
+    overlay {
+      SettingsDetailScrollBridge(onScroll: onScroll)
+        .frame(width: 1, height: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
 struct SettingsDetailScrollBridge: NSViewRepresentable {
   let onScroll: @MainActor (SettingsDetailScrollPosition) -> Void
 
@@ -52,6 +67,7 @@ struct SettingsDetailScrollBridge: NSViewRepresentable {
 
     func connect(marker: MarkerView) {
       guard let candidate = Self.detailScrollView(for: marker) else {
+        if boundsObserver != nil { disconnect() }
         scheduleConnectionRetries(for: marker)
         return
       }
@@ -74,7 +90,8 @@ struct SettingsDetailScrollBridge: NSViewRepresentable {
           self?.scheduleScrollNotification()
         }
       }
-      notifyScroll()
+      // Mounting and updateNSView both connect while SwiftUI is updating.
+      scheduleScrollNotification()
     }
 
     func disconnect() {
@@ -125,8 +142,9 @@ struct SettingsDetailScrollBridge: NSViewRepresentable {
     private func scheduleScrollNotification() {
       guard !scrollNotificationScheduled else { return }
       scrollNotificationScheduled = true
+      let generation = connectionGeneration
       DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
+        guard let self, self.connectionGeneration == generation else { return }
         self.scrollNotificationScheduled = false
         self.notifyScroll()
       }
@@ -137,6 +155,9 @@ struct SettingsDetailScrollBridge: NSViewRepresentable {
       let visibleBounds = scrollView.documentVisibleRect
       let documentBounds = documentView.bounds
       let tolerance: CGFloat = 0.5
+      // A page that fits entirely in its viewport is at its beginning, not
+      // a user-scrolled final subsection.
+      guard documentBounds.height > visibleBounds.height + tolerance else { return false }
       if documentView.isFlipped {
         return visibleBounds.maxY >= documentBounds.maxY - tolerance
       }

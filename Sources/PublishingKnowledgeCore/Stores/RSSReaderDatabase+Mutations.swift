@@ -2,20 +2,6 @@ import Foundation
 import SQLite3
 
 extension RSSReaderDatabase {
-  private func feedURLUnlocked(id: UUID) throws -> String? {
-    let statement = try prepareUnlocked("SELECT url FROM rss_feeds WHERE id = ? LIMIT 1;")
-    defer { sqlite3_finalize(statement) }
-    bind(id.uuidString, at: 1, to: statement)
-    switch sqlite3_step(statement) {
-    case SQLITE_ROW:
-      return text(statement, 0)
-    case SQLITE_DONE:
-      return nil
-    default:
-      throw databaseErrorUnlocked()
-    }
-  }
-
   func upsertFeed(_ feed: RSSFeed) throws {
     try withLock { try upsertFeedUnlocked(feed) }
   }
@@ -34,6 +20,20 @@ extension RSSReaderDatabase {
     try withLock {
       try transactionUnlocked {
         for asset in assets { try upsertMediaAssetUnlocked(asset) }
+      }
+    }
+  }
+
+  func commitInlineMedia(
+    for requestedArticle: RSSArticle,
+    prepareAssets: () -> [RSSMediaAsset]
+  ) throws {
+    try withLock {
+      try transactionUnlocked {
+        guard let current = try articleUnlocked(id: requestedArticle.id),
+          RSSArticleMediaCacheService.hasSameInlineImageSource(current, as: requestedArticle)
+        else { return }
+        for asset in prepareAssets() { try upsertMediaAssetUnlocked(asset) }
       }
     }
   }
@@ -110,28 +110,46 @@ extension RSSReaderDatabase {
     }
   }
 
-  /// Persists one refresh only when the feed still points at the URL that was
-  /// fetched.  Refresh workers run concurrently with UI mutations, so a
-  /// response for a removed or retargeted feed must be rejected atomically
-  /// before it can recreate that feed in SQLite.
-  @discardableResult
-  func upsertFeedAndArticlesIfURLMatches(
-    _ feed: RSSFeed,
-    articles: [RSSArticle],
-    expectedURL: URL
-  ) throws -> [RSSArticle]? {
+  /// Resolves the latest feed and article state inside the write transaction.
+  func commitRefresh(
+    feedID: UUID,
+    expectedURL: URL,
+    expectedNextPageURL: URL? = nil,
+    prepare: (RSSFeed) throws -> (RSSFeed, RSSRefreshMergeResult?)
+  ) throws -> (RSSFeed, RSSRefreshMergeResult?)? {
     try withLock {
-      guard try feedURLUnlocked(id: feed.id) == expectedURL.absoluteString else { return nil }
-      let persistedArticles = try articles.map { try articleWithCurrentLocalStateUnlocked($0) }
+      var output: (RSSFeed, RSSRefreshMergeResult?)?
       try transactionUnlocked {
-        try upsertFeedUnlocked(feed)
-        for article in persistedArticles { try upsertArticleUnlocked(article) }
+        guard let current = try feedUnlocked(id: feedID),
+          current.url.absoluteString == expectedURL.absoluteString,
+          expectedNextPageURL == nil || current.nextPageURL == expectedNextPageURL
+        else {
+          return
+        }
+        let (updatedFeed, merge) = try prepare(current)
+        try updateFeedHealthUnlocked(updatedFeed)
+        if let merge {
+          var persisted: [RSSArticle] = []
+          var insertedIDs = Set<String>()
+          for incoming in merge.articlesToUpsert {
+            let wasNew = merge.newlyInsertedArticleIDs.contains(incoming.id)
+            let currentArticle = try articleWithCurrentLocalStateUnlocked(incoming)
+            // An existing article removed after merge planning belongs to pruning.
+            guard let article = currentArticle ?? (wasNew ? incoming : nil) else { continue }
+            if currentArticle == nil { insertedIDs.insert(article.id) }
+            try upsertArticleUnlocked(article)
+            persisted.append(article)
+          }
+          output = (updatedFeed, merge.withChanges(persisted, insertedIDs: insertedIDs))
+        } else {
+          output = (updatedFeed, nil)
+        }
       }
-      return persistedArticles
+      return output
     }
   }
 
-  private func articleWithCurrentLocalStateUnlocked(_ incoming: RSSArticle) throws -> RSSArticle {
+  private func articleWithCurrentLocalStateUnlocked(_ incoming: RSSArticle) throws -> RSSArticle? {
     let statement = try prepareUnlocked(
       "SELECT read_at, is_starred, tags_json FROM rss_articles WHERE id = ? LIMIT 1;"
     )
@@ -139,7 +157,7 @@ extension RSSReaderDatabase {
     bind(incoming.id, at: 1, to: statement)
     switch sqlite3_step(statement) {
     case SQLITE_DONE:
-      return incoming
+      return nil
     case SQLITE_ROW:
       break
     default:
@@ -239,20 +257,14 @@ extension RSSReaderDatabase {
 
   func updateTags(articleID: String, tags: [String]) throws {
     try withLock {
-      let statement = try prepareUnlocked("UPDATE rss_articles SET tags_json = ? WHERE id = ?;")
-      defer { sqlite3_finalize(statement) }
-      bind(json(tags), at: 1, to: statement)
-      bind(articleID, at: 2, to: statement)
-      guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
-    }
-  }
-
-  @discardableResult
-  func updateFeedHealthIfURLMatches(_ feed: RSSFeed, expectedURL: URL) throws -> Bool {
-    try withLock {
-      guard try feedURLUnlocked(id: feed.id) == expectedURL.absoluteString else { return false }
-      try updateFeedHealthUnlocked(feed)
-      return true
+      try transactionUnlocked {
+        let statement = try prepareUnlocked("UPDATE rss_articles SET tags_json = ? WHERE id = ?;")
+        defer { sqlite3_finalize(statement) }
+        bind(json(tags), at: 1, to: statement)
+        bind(articleID, at: 2, to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
+        try reindexArticleFullTextUnlocked(articleID: articleID)
+      }
     }
   }
 
@@ -262,7 +274,9 @@ extension RSSReaderDatabase {
       UPDATE rss_feeds SET last_updated_at = ?, last_error = ?,
         last_refresh_attempt_at = ?, refresh_failure_count = ?, next_retry_at = ?,
         last_refresh_duration = ?, etag = ?, last_modified = ?, title = ?,
-        site_url = ?, icon_url = ?, last_issue_json = ? WHERE id = ?;
+        site_url = ?, icon_url = ?, last_issue_json = ?,
+        pending_permanent_redirect_url = ?, next_page_url = ?
+      WHERE id = ?;
       """)
     defer { sqlite3_finalize(statement) }
     bindOptional(feed.lastUpdatedAt?.timeIntervalSince1970, at: 1, to: statement)
@@ -277,42 +291,63 @@ extension RSSReaderDatabase {
     bindOptional(feed.siteURL?.absoluteString, at: 10, to: statement)
     bindOptional(feed.iconURL?.absoluteString, at: 11, to: statement)
     bindOptional(try encodeIssue(feed.lastIssue), at: 12, to: statement)
-    bind(feed.id.uuidString, at: 13, to: statement)
+    bindOptional(feed.pendingPermanentRedirectURL?.absoluteString, at: 13, to: statement)
+    bindOptional(feed.nextPageURL?.absoluteString, at: 14, to: statement)
+    bind(feed.id.uuidString, at: 15, to: statement)
     guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
   }
 
   func saveHighlight(_ highlight: RSSArticleHighlight) throws {
     try withLock {
-      try saveHighlightUnlocked(highlight)
+      try transactionUnlocked {
+        try saveHighlightUnlocked(highlight)
+      }
     }
   }
 
   func deleteHighlight(id: UUID) throws {
     try withLock {
-      let statement = try prepareUnlocked("DELETE FROM rss_article_highlights WHERE id = ?;")
-      defer { sqlite3_finalize(statement) }
-      bind(id.uuidString, at: 1, to: statement)
-      guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
+      try transactionUnlocked {
+        let lookup = try prepareUnlocked(
+          "SELECT article_id FROM rss_article_highlights WHERE id = ? LIMIT 1;"
+        )
+        var articleID: String?
+        do {
+          defer { sqlite3_finalize(lookup) }
+          bind(id.uuidString, at: 1, to: lookup)
+          if sqlite3_step(lookup) == SQLITE_ROW {
+            articleID = text(lookup, 0)
+          }
+        }
+        let statement = try prepareUnlocked("DELETE FROM rss_article_highlights WHERE id = ?;")
+        defer { sqlite3_finalize(statement) }
+        bind(id.uuidString, at: 1, to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
+        if let articleID {
+          try reindexArticleFullTextUnlocked(articleID: articleID)
+        }
+      }
     }
   }
 
   func matchingArticleIDs(query: String) throws -> Set<String> {
     let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !normalized.isEmpty else { return [] }
+    let (predicates, ftsBindings) = ftsSearchPredicates(for: normalized)
+    guard !predicates.isEmpty else { return [] }
+    let sql = "SELECT id FROM rss_articles WHERE " + predicates.joined(separator: " AND ") + ";"
     return try withLock {
       var ids = Set<String>()
-      let ftsQuery = Self.ftsQuery(for: normalized)
-      let ftsStatement = try prepareUnlocked(
-        "SELECT article_id FROM rss_articles_fts WHERE rss_articles_fts MATCH ?;")
+      let ftsStatement = try prepareUnlocked(sql)
       defer { sqlite3_finalize(ftsStatement) }
-      bind(ftsQuery, at: 1, to: ftsStatement)
+      for (index, binding) in ftsBindings.enumerated() {
+        bind(binding, at: Int32(index + 1), to: ftsStatement)
+      }
       while sqlite3_step(ftsStatement) == SQLITE_ROW {
         try Task.checkCancellation()
         if let value = text(ftsStatement, 0) { ids.insert(value) }
       }
       try checkStatementCompletion(ftsStatement)
-      // Keep this path bounded by the maintained FTS index. A wildcard LIKE
-      // fallback over content_html turns every search into a full scan as the archive grows.
       return ids
     }
   }

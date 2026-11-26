@@ -58,12 +58,14 @@ public enum DeploymentProvider: String, Codable, CaseIterable, Identifiable, Sen
     case .vercel:
       return DeploymentProviderIntegrationDepth(
         title: "Vercel Deployments API",
-        detail: CoreL10n.text("配置 Project ID 和 Token 后调用 Vercel Deployments API，并按分支/commit 关联当前发布。")
+        detail: CoreL10n.text(
+          "配置 Project ID 和 Token 后调用 Vercel Deployments API，并按分支/commit 关联当前发布。")
       )
     case .cloudflarePages:
       return DeploymentProviderIntegrationDepth(
         title: "Cloudflare Pages API",
-        detail: CoreL10n.text("配置 Account ID、Pages Project 和 Token 后调用 Cloudflare Pages Deployments API。")
+        detail: CoreL10n.text(
+          "配置 Account ID、Pages Project 和 Token 后调用 Cloudflare Pages Deployments API。")
       )
     case .custom:
       return DeploymentProviderIntegrationDepth(
@@ -225,111 +227,6 @@ public struct DeploymentLogEntry: Identifiable, Codable, Hashable, Sendable {
   }
 }
 
-public struct DeploymentStatusSignal: Identifiable, Codable, Hashable, Sendable {
-  public var id: UUID
-  public var level: DeploymentStatusLevel
-  public var title: String
-  public var message: String
-  public var urlText: String?
-  public var logExcerpt: [DeploymentLogEntry]
-  public var expectedBranch: String?
-  public var expectedCommitSHA: String?
-  public var observedBranch: String?
-  public var observedCommitSHA: String?
-  public var attributionVerified: Bool?
-  public var verifiedSourceDocumentDigest: String?
-  /// A stable machine-readable reason for signals that need a specific follow-up.
-  /// Optional so snapshots written before this field was introduced remain valid.
-  public var diagnostic: DeploymentStatusSignalDiagnostic?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case level
-    case title
-    case message
-    case urlText
-    case logExcerpt
-    case expectedBranch
-    case expectedCommitSHA
-    case observedBranch
-    case observedCommitSHA
-    case attributionVerified
-    case verifiedSourceDocumentDigest
-    case diagnostic
-  }
-
-  public init(
-    id: UUID = UUID(),
-    level: DeploymentStatusLevel,
-    title: String,
-    message: String,
-    urlText: String? = nil,
-    logExcerpt: [DeploymentLogEntry] = [],
-    expectedBranch: String? = nil,
-    expectedCommitSHA: String? = nil,
-    observedBranch: String? = nil,
-    observedCommitSHA: String? = nil,
-    attributionVerified: Bool? = nil,
-    verifiedSourceDocumentDigest: String? = nil,
-    diagnostic: DeploymentStatusSignalDiagnostic? = nil
-  ) {
-    self.id = id
-    self.level = level
-    self.title = title
-    self.message = DeploymentLogExcerptPolicy.redactedAndBoundedMessage(message)
-    self.urlText = urlText
-    self.logExcerpt = DeploymentLogExcerptPolicy.boundedEntries(logExcerpt)
-    self.expectedBranch = expectedBranch
-    self.expectedCommitSHA = expectedCommitSHA
-    self.observedBranch = observedBranch
-    self.observedCommitSHA = observedCommitSHA
-    self.attributionVerified = attributionVerified
-    self.verifiedSourceDocumentDigest = verifiedSourceDocumentDigest
-    self.diagnostic = diagnostic
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(UUID.self, forKey: .id)
-    level = try container.decode(DeploymentStatusLevel.self, forKey: .level)
-    title = try container.decode(String.self, forKey: .title)
-    message = DeploymentLogExcerptPolicy.redactedAndBoundedMessage(
-      try container.decode(String.self, forKey: .message)
-    )
-    urlText = try container.decodeIfPresent(String.self, forKey: .urlText)
-    logExcerpt = DeploymentLogExcerptPolicy.boundedEntries(
-      try container.decodeIfPresent([DeploymentLogEntry].self, forKey: .logExcerpt) ?? []
-    )
-    expectedBranch = try container.decodeIfPresent(String.self, forKey: .expectedBranch)
-    expectedCommitSHA = try container.decodeIfPresent(String.self, forKey: .expectedCommitSHA)
-    observedBranch = try container.decodeIfPresent(String.self, forKey: .observedBranch)
-    observedCommitSHA = try container.decodeIfPresent(String.self, forKey: .observedCommitSHA)
-    attributionVerified = try container.decodeIfPresent(Bool.self, forKey: .attributionVerified)
-    verifiedSourceDocumentDigest = try container.decodeIfPresent(
-      String.self, forKey: .verifiedSourceDocumentDigest)
-    diagnostic = try container.decodeIfPresent(
-      DeploymentStatusSignalDiagnostic.self, forKey: .diagnostic)
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(id, forKey: .id)
-    try container.encode(level, forKey: .level)
-    try container.encode(title, forKey: .title)
-    try container.encode(message, forKey: .message)
-    try container.encodeIfPresent(urlText, forKey: .urlText)
-    try container.encode(logExcerpt, forKey: .logExcerpt)
-    try container.encodeIfPresent(expectedBranch, forKey: .expectedBranch)
-    try container.encodeIfPresent(expectedCommitSHA, forKey: .expectedCommitSHA)
-    try container.encodeIfPresent(observedBranch, forKey: .observedBranch)
-    try container.encodeIfPresent(observedCommitSHA, forKey: .observedCommitSHA)
-    try container.encodeIfPresent(attributionVerified, forKey: .attributionVerified)
-    try container.encodeIfPresent(verifiedSourceDocumentDigest, forKey: .verifiedSourceDocumentDigest)
-    try container.encodeIfPresent(diagnostic, forKey: .diagnostic)
-  }
-}
-
-
 public struct DeploymentStatusSnapshot: Identifiable, Codable, Hashable, Sendable {
   public var id: UUID
   public var profileID: UUID
@@ -465,7 +362,7 @@ public struct DeploymentStatusProviderReadiness: Codable, Hashable, Sendable {
       CoreL10n.format("- 平台：%@", provider.displayName),
       CoreL10n.format("- API 状态：%@", apiStatus),
       CoreL10n.format("- 可检查状态：%@", canCheckStatus),
-      CoreL10n.format("- 下一步：%@", nextStep)
+      CoreL10n.format("- 下一步：%@", nextStep),
     ]
 
     if !configuredSignals.isEmpty {
@@ -487,8 +384,8 @@ public struct DeploymentStatusProviderReadiness: Codable, Hashable, Sendable {
   }
 }
 
-public extension DeploymentStatusSnapshot {
-  var nextActionTitle: String {
+extension DeploymentStatusSnapshot {
+  public var nextActionTitle: String {
     switch level {
     case .success:
       return CoreL10n.text("保持监控")
@@ -501,30 +398,33 @@ public extension DeploymentStatusSnapshot {
     }
   }
 
-  var nextActionMessage: String {
+  public var nextActionMessage: String {
     switch level {
     case .success:
       return CoreL10n.text("部署状态正常；保留记录即可，下一次发布后会继续检查。")
     case .running:
       return CoreL10n.text("部署仍在运行；稍后手动检查，或开启部署轮询等待完成。")
     case .failed:
-      if platformLevel == .success, articleResults?.contains(where: { $0.level == .failed }) == true {
+      if platformLevel == .success, articleResults?.contains(where: { $0.level == .failed }) == true
+      {
         return CoreL10n.text("部署已完成，但文章检查未通过；查看文章详情，确认公开路径和缓存版本后重试。")
       }
       return CoreL10n.text("打开失败的 Actions、Pipeline 或状态端点，修复后重新检查部署。")
     case .unknown:
-      if platformLevel == .success, articleResults?.contains(where: { !$0.verifiesSourceVersion }) == true {
+      if platformLevel == .success,
+        articleResults?.contains(where: { !$0.verifiesSourceVersion }) == true
+      {
         return CoreL10n.text("页面正文版本尚未确认；请让站点构建输出文章版本标记，再重新检查此文章。")
       }
       return CoreL10n.text("检查仓库 Token、站点 URL 或状态端点配置，补齐后重新校验。")
     }
   }
 
-  var diagnosticSignals: [DeploymentStatusSignal] {
+  public var diagnosticSignals: [DeploymentStatusSignal] {
     signals.filter { $0.level == .failed || $0.level == .running || $0.level == .unknown }
   }
 
-  var clipboardSummary: String {
+  public var clipboardSummary: String {
     let formatter = ISO8601DateFormatter()
     var lines = [
       title,
@@ -532,7 +432,7 @@ public extension DeploymentStatusSnapshot {
       CoreL10n.format("Provider：%@", provider.displayName),
       CoreL10n.format("检查时间：%@", formatter.string(from: checkedAt)),
       CoreL10n.format("结论：%@", message),
-      CoreL10n.format("下一步：%@ - %@", nextActionTitle, nextActionMessage)
+      CoreL10n.format("下一步：%@ - %@", nextActionTitle, nextActionMessage),
     ]
     if let siteURLText {
       lines.append(CoreL10n.format("站点：%@", siteURLText))
@@ -561,7 +461,7 @@ public extension DeploymentStatusSnapshot {
     return lines.joined(separator: "\n")
   }
 
-  var postPublishCheckItems: [DeploymentPostPublishCheckItem] {
+  public var postPublishCheckItems: [DeploymentPostPublishCheckItem] {
     var items: [DeploymentPostPublishCheckItem] = []
     if let siteURLText = siteURLText?.nilIfEmpty {
       items.append(
@@ -607,9 +507,11 @@ public extension DeploymentStatusSnapshot {
       }
     }
 
-    if releaseRecordID != nil && !signals.contains(where: {
-      $0.title == CoreL10n.text("发布页面内容") || $0.title == "发布页面内容"
-    }) {
+    if releaseRecordID != nil
+      && !signals.contains(where: {
+        $0.title == CoreL10n.text("发布页面内容") || $0.title == "发布页面内容"
+      })
+    {
       items.append(
         DeploymentPostPublishCheckItem(
           id: "article-page",
@@ -631,7 +533,7 @@ public extension DeploymentStatusSnapshot {
     return items
   }
 
-  var postPublishChecklistMarkdown: String {
+  public var postPublishChecklistMarkdown: String {
     let formatter = ISO8601DateFormatter()
     var lines = [
       CoreL10n.text("# 发布后校验报告"),
@@ -640,7 +542,7 @@ public extension DeploymentStatusSnapshot {
       CoreL10n.format("- 状态：%@", level.displayName),
       CoreL10n.format("- 标题：%@", title),
       CoreL10n.format("- 检查时间：%@", formatter.string(from: checkedAt)),
-      CoreL10n.format("- 结论：%@", message)
+      CoreL10n.format("- 结论：%@", message),
     ]
     if let siteURLText = siteURLText?.nilIfEmpty {
       lines.append(CoreL10n.format("- 站点：%@", siteURLText))
@@ -895,8 +797,10 @@ struct CloudflarePagesDeploymentStatusResponse: Decodable {
     id = try container.decodeIfPresent(String.self, forKey: .id)
     url = try container.decodeIfPresent(String.self, forKey: .url)
     aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
-    latestStage = try container.decodeIfPresent(CloudflarePagesDeploymentStage.self, forKey: .latestStage)
-    deploymentTrigger = try container.decodeIfPresent(CloudflarePagesDeploymentTrigger.self, forKey: .deploymentTrigger)
+    latestStage = try container.decodeIfPresent(
+      CloudflarePagesDeploymentStage.self, forKey: .latestStage)
+    deploymentTrigger = try container.decodeIfPresent(
+      CloudflarePagesDeploymentTrigger.self, forKey: .deploymentTrigger)
   }
 }
 

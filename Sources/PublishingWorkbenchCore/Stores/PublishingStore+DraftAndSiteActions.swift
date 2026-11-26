@@ -30,10 +30,11 @@ extension PublishingStore {
     }
 
     let previousSection = selectedSection
-    let draft =
+    let emptyDraft =
       draftListContentScope == .general
       ? ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
       : ArticleDraft.empty(profile: store.activeProfile)
+    let draft = applyingNewArticleFrontMatterPreset(to: emptyDraft, store: store)
     drafts.insert(draft, at: 0)
     selectedDraftID = draft.id
     selectedSection = previousSection
@@ -71,7 +72,8 @@ extension PublishingStore {
   }
 
   func createDraft(store: WorkbenchStore, selectCreatedDraft: Bool) -> UUID {
-    let draft = ArticleDraft.empty(profile: store.activeProfile)
+    let draft = applyingNewArticleFrontMatterPreset(
+      to: ArticleDraft.empty(profile: store.activeProfile), store: store)
     drafts.insert(draft, at: 0)
     editorFocusRequest = EditorFocusRequest(draftID: draft.id, field: "title")
     if selectCreatedDraft {
@@ -90,7 +92,8 @@ extension PublishingStore {
   }
 
   public func createGeneralDraft(store: WorkbenchStore) {
-    let draft = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
+    let draft = applyingNewArticleFrontMatterPreset(
+      to: ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile), store: store)
     drafts.insert(draft, at: 0)
     draftListContentScope = .general
     draftNavigationHistory.recordVisit(draft.id)
@@ -118,7 +121,8 @@ extension PublishingStore {
       !snippet.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return nil }
 
-    var draft = asGeneralDraft
+    var draft =
+      asGeneralDraft
       ? ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
       : ArticleDraft.empty(profile: store.activeProfile)
     if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
@@ -128,6 +132,7 @@ extension PublishingStore {
       for: snippet,
       draft: draft
     )
+    draft = applyingNewArticleFrontMatterPreset(to: draft, store: store)
     drafts.insert(draft, at: 0)
     draftListContentScope = asGeneralDraft ? .general : .currentSite
     draftNavigationHistory.recordVisit(draft.id)
@@ -154,78 +159,6 @@ extension PublishingStore {
     store.runPreflight()
     store.scheduleImageWorkbenchReportRefresh(for: store.selectedDraft)
     store.refreshPublishPreviewInBackground(for: store.selectedDraft)
-  }
-
-  public func updateDraft(_ draft: ArticleDraft, store: WorkbenchStore) {
-    let existingIndex = drafts.firstIndex { $0.id == draft.id }
-    let hasUnsavedDraftChange = existingIndex.map { drafts[$0] != draft } ?? true
-    var updated = draft
-    if let existingIndex,
-      drafts[existingIndex].slug.trimmedForPublishing != updated.slug.trimmedForPublishing
-    {
-      let existing = drafts[existingIndex]
-      let profile = store.profile(for: existing)
-      let resolver = SiteArticleURLResolver()
-      let previousRoute = resolver.relativeWebPath(
-        from: profile.markdownPath(for: existing),
-        profile: profile,
-        permalink: existing.permalink
-      )
-      let nextRoute = resolver.relativeWebPath(
-        from: profile.markdownPath(for: updated),
-        profile: profile,
-        permalink: updated.permalink
-      )
-      if previousRoute != nextRoute {
-        updated.recordPendingSlugRedirectPath(previousRoute)
-        updated.pendingSlugRedirectPaths.removeAll { $0 == nextRoute }
-      }
-    }
-    if hasUnsavedDraftChange,
-      let existingIndex,
-      drafts[existingIndex].softwareGuideID != nil,
-      updated.softwareGuideID == drafts[existingIndex].softwareGuideID
-    {
-      updated.softwareGuideTemplateVersion = 0
-    }
-    // Repository CAS state, attachments and other persistence details are
-    // intentionally outside the list projection. They may still require
-    // content/preflight invalidation, but only a list-visible metadata change
-    // advances the list ordering timestamp and its observation boundary.
-    let isListMetadataChange = existingIndex.map {
-      !drafts[$0].hasSameListMetadata(as: updated)
-    } ?? true
-    if hasUnsavedDraftChange {
-      if let existingIndex {
-        updated.markUpdated(replacing: drafts[existingIndex])
-      } else {
-        updated.markMetadataUpdated()
-      }
-    }
-    if let index = existingIndex {
-      if hasUnsavedDraftChange {
-        // DraftLifecycleService applies the time/size threshold before doing
-        // the full content comparison. This keeps metadata keystrokes cheap
-        // while still preserving a snapshot for a substantial body change.
-        recordAutomaticVersionIfNeeded(for: drafts[index])
-      }
-      drafts[index] = updated
-    } else {
-      drafts.insert(updated, at: 0)
-      draftNavigationHistory.recordVisit(updated.id)
-      selectedDraftID = updated.id
-      store.restoreSEOSocialPreviewSnapshotForCurrentSelection()
-    }
-    if automaticallyRefreshPreflightOnEdit {
-      store.schedulePreflightRefresh(
-        for: updated.id,
-        notifyingDraftList: isListMetadataChange
-      )
-    }
-    if hasUnsavedDraftChange {
-      store.scheduleAutosave()
-      store.scheduleSiteDraftFileAutosave(for: updated)
-    }
   }
 
   /// Changes only the library organization of active general drafts. Folder
@@ -455,7 +388,10 @@ extension PublishingStore {
   }
 
   @discardableResult
-  public func deleteActiveProfile(store: WorkbenchStore) -> RecentlyDeletedProfile? {
+  public func deleteActiveProfile(
+    store: WorkbenchStore,
+    expectedImpact: SiteProfileDeletionImpact? = nil
+  ) -> RecentlyDeletedProfile? {
     guard profiles.count > 1 else {
       store.setPublishActionMessage(
         CoreL10n.text("至少需要保留一个站点 Profile。"),
@@ -465,46 +401,33 @@ extension PublishingStore {
     }
     let removed = activeProfileID
     guard let profile = profiles.first(where: { $0.id == removed }) else { return nil }
+    if let expectedImpact, profileDeletionSelection(for: profile).impact != expectedImpact {
+      return nil
+    }
     // Capture the editor's latest debounced body in the reversible deletion
     // payload instead of restoring the older baseline after an undo.
     store.flushDraftBodyEditorBuffers()
-    let removedDrafts = drafts.filter { $0.belongs(toSiteProfileID: removed) }
-    let removedSnippets = customMarkdownSnippets.filter { $0.siteProfileID == removed }
-    let removedRecycledDrafts = recycledDrafts.filter {
-      $0.draft.belongs(toSiteProfileID: removed)
-    }
+    let selection = profileDeletionSelection(for: profile)
+    if let expectedImpact, selection.impact != expectedImpact { return nil }
+    let removedDrafts = selection.drafts
+    let removedSnippets = selection.snippets
+    let removedRecycledDrafts = selection.recycledDrafts
     let removedDraftIDs = Set(
       removedDrafts.map(\.id) + removedRecycledDrafts.map(\.id)
-    )
-    let survivingDraftsByID = Dictionary(
-      (drafts + recycledDrafts.map(\.draft))
-        .filter { !removedDraftIDs.contains($0.id) }
-        .map { ($0.id, $0) },
-      uniquingKeysWith: { active, _ in active }
     )
     let referencesRemovedProfile: (ArticleDraft) -> Bool = { draft in
       draft.siteProfileID == removed || draft.belongs(toSiteProfileID: removed)
     }
-    let removedDraftVersions = draftVersions.filter { version in
-      removedDraftIDs.contains(version.draftID)
-        || (referencesRemovedProfile(version.draft)
-          && survivingDraftsByID[version.draftID] == nil)
-    }
+    let removedDraftVersions = selection.versions
     let removedDraftVersionIDs = Set(removedDraftVersions.map(\.id))
-    let removedCleanupRequests = draftRepositoryCleanupRequests.filter {
-      $0.siteProfileID == removed
-    }
-    let removedEditorSessionStates = markdownEditorSessionStates.filter {
-      removedDraftIDs.contains($0.key)
-    }
     recentlyDeletedProfile = RecentlyDeletedProfile(
       profile: profile,
       drafts: removedDrafts,
       customMarkdownSnippets: removedSnippets,
       draftVersions: removedDraftVersions,
       recycledDrafts: removedRecycledDrafts,
-      draftRepositoryCleanupRequests: removedCleanupRequests,
-      markdownEditorSessionStates: removedEditorSessionStates,
+      draftRepositoryCleanupRequests: selection.cleanupRequests,
+      markdownEditorSessionStates: selection.editorSessionStates,
       deletedAt: Date()
     )
     profiles.removeAll { $0.id == removed }

@@ -140,6 +140,7 @@ public enum AITranslationDraftPlanningService {
       scope: source.scope,
       title: title,
       date: source.date,
+      articleDateIsTrusted: source.articleDateIsTrusted,
       slug: slug,
       tags: source.tags,
       categories: source.categories,

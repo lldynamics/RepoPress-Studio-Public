@@ -1,9 +1,31 @@
+import PublishingDomainContracts
 import XCTest
 
 @testable import PersonalSitePublisherMac
-@testable import PublishingWorkbenchCore
 
 final class PublishChecklistPresentationTests: XCTestCase {
+  func testBrokenLinkSelectionResetsAfterRepairWithMoreTargets() {
+    var selection = BrokenLinkReviewSelection()
+    selection.reset(targets: ["/first/", "/second/"])
+    selection.replacementID = UUID()
+    selection.reset(targets: ["/second/"])
+    XCTAssertEqual(selection.target, "/second/")
+    XCTAssertEqual(selection.targets, ["/second/"])
+    XCTAssertNil(selection.replacementID)
+  }
+
+  func testBrokenLinkSelectionClearsAfterFinalRepairAndFreshOpening() {
+    var selection = BrokenLinkReviewSelection()
+    selection.reset(targets: ["/old/"])
+    selection.replacementID = UUID()
+    selection.reset(targets: [])
+    XCTAssertEqual(selection.target, "")
+    XCTAssertNil(selection.replacementID)
+    selection.reset(targets: ["/new/"])
+    XCTAssertEqual(selection.target, "/new/")
+    XCTAssertNil(selection.replacementID)
+  }
+
   func testInspectorTabsShareOneResizableWidthRange() {
     XCTAssertEqual(WorkbenchLayoutMode.inspectorMinimumWidth, 280)
     XCTAssertEqual(WorkbenchLayoutMode.inspectorIdealWidth, 320)

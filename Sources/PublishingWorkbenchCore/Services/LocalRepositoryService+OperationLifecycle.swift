@@ -351,9 +351,13 @@ extension LocalRepositoryService {
     }
     guard result.terminationStatus == 0 else {
       let gitMarker = suppliedRoot.appendingPathComponent(".git", isDirectory: false)
-      throw fileManager.fileExists(atPath: gitMarker.path)
-        ? RepositoryOperationLifecycleError.invalidRepository("无法确认 Git 工作树根目录。")
-        : RepositoryOperationLifecycleError.notGitWorktree
+      if fileManager.fileExists(atPath: gitMarker.path) {
+        throw RepositoryOperationLifecycleError.invalidRepository("无法确认 Git 工作树根目录。")
+      }
+      if hasAncestorRepository(above: suppliedRoot) {
+        throw RepositoryOperationLifecycleError.notRepositoryRoot
+      }
+      throw RepositoryOperationLifecycleError.notGitWorktree
     }
     let reportedPath = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !reportedPath.isEmpty else {
@@ -366,6 +370,24 @@ extension LocalRepositoryService {
       throw RepositoryOperationLifecycleError.notRepositoryRoot
     }
     return reportedRoot
+  }
+
+  private func hasAncestorRepository(above directory: URL) -> Bool {
+    var candidate = directory.deletingLastPathComponent()
+    while true {
+      let gitEntry = candidate.appendingPathComponent(".git", isDirectory: false)
+      if fileManager.fileExists(atPath: gitEntry.path)
+        || (try? fileManager.destinationOfSymbolicLink(atPath: gitEntry.path)) != nil
+      {
+        return true
+      }
+      let parent = candidate.deletingLastPathComponent()
+      if parent.path == candidate.path {
+        break
+      }
+      candidate = parent
+    }
+    return false
   }
 
   private func currentBranchName(rootURL: URL) throws -> String? {

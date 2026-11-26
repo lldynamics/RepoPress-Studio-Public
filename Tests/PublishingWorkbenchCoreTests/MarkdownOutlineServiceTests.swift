@@ -3,6 +3,12 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class MarkdownOutlineServiceTests: XCTestCase {
+  func testLiteralTrailingHashesRemainInOutlineTitles() {
+    let outline = MarkdownOutlineService().outline(
+      in: "# C#\r\n## C# ###\r\n### Topic###\r\n", scansPublicRisk: false)
+    XCTAssertEqual(outline.map(\.title), ["C#", "C#", "Topic###"])
+  }
+
   func testParsesH1ThroughH3Headings() {
     let outline = MarkdownOutlineService().outline(
       in: """
@@ -288,6 +294,159 @@ final class MarkdownOutlineServiceTests: XCTestCase {
     XCTAssertEqual(service.anchorLink(for: outline[3], in: markdown), "#hello-world-2")
     XCTAssertEqual(service.anchorLink(for: outline[4], in: markdown), "#中文-标题")
     XCTAssertEqual(service.anchorLink(for: outline[5], in: markdown), "#docs")
+  }
+
+  private func applying(_ edit: MarkdownSmartEdit, to markdown: String) -> String {
+    (markdown as NSString).replacingCharacters(in: edit.replacedRange, with: edit.replacement)
+  }
+}
+
+final class MarkdownOutlineReorderingTests: XCTestCase {
+  func testReordersWholeSiblingSectionIncludingDescendants() throws {
+    let markdown = """
+      # Root
+
+      ## Alpha 😀
+      Alpha body
+
+      ### Alpha child
+      Child body
+
+      ## Beta
+      Beta body
+      """
+    let service = MarkdownOutlineService()
+    let items = service.outline(in: markdown)
+    let alpha = try XCTUnwrap(items.first { $0.title == "Alpha 😀" })
+    let beta = try XCTUnwrap(items.first { $0.title == "Beta" })
+
+    let edit = try XCTUnwrap(
+      service.reorderSectionEdit(in: markdown, item: alpha, target: beta, placement: .after)
+    )
+
+    XCTAssertEqual(
+      applying(edit, to: markdown),
+      "# Root\n\n## Beta\nBeta body\n\n## Alpha 😀\nAlpha body\n\n### Alpha child\nChild body\n\n"
+    )
+  }
+
+  func testReordersSiblingsWithCRLFAndAddsOnlyRequiredFinalSeparator() throws {
+    let markdown = "## Alpha\r\n😀 body\r\n\r\n### Child\r\nChild body\r\n## Beta\r\nBeta body"
+    let service = MarkdownOutlineService()
+    let items = service.outline(in: markdown)
+    let alpha = try XCTUnwrap(items.first { $0.title == "Alpha" })
+    let beta = try XCTUnwrap(items.first { $0.title == "Beta" })
+
+    let edit = try XCTUnwrap(
+      service.reorderSectionEdit(in: markdown, item: beta, target: alpha, placement: .before)
+    )
+
+    XCTAssertEqual(
+      applying(edit, to: markdown),
+      "## Beta\r\nBeta body\r\n\r\n## Alpha\r\n😀 body\r\n\r\n### Child\r\nChild body\r\n"
+    )
+  }
+
+  func testRejectsSameItemCrossParentAndStaleItems() throws {
+    let markdown = """
+      ## Parent
+
+      ### Child
+      Child body
+
+      ## Other
+      Other body
+
+      ### Other child
+      Other child body
+      """
+    let service = MarkdownOutlineService()
+    let items = service.outline(in: markdown)
+    let parent = try XCTUnwrap(items.first { $0.title == "Parent" })
+    let child = try XCTUnwrap(items.first { $0.title == "Child" })
+    let other = try XCTUnwrap(items.first { $0.title == "Other" })
+    let otherChild = try XCTUnwrap(items.first { $0.title == "Other child" })
+    let stale = MarkdownOutlineItem(
+      level: other.level,
+      title: "Changed title",
+      headingLocation: other.headingLocation,
+      headingLength: other.headingLength,
+      sectionLocation: other.sectionLocation,
+      sectionLength: other.sectionLength,
+      publicRiskSummary: other.publicRiskSummary
+    )
+
+    XCTAssertNil(
+      service.reorderSectionEdit(in: markdown, item: parent, target: parent, placement: .after)
+    )
+    XCTAssertNil(
+      service.reorderSectionEdit(in: markdown, item: child, target: other, placement: .before)
+    )
+    XCTAssertNil(
+      service.reorderSectionEdit(in: markdown, item: parent, target: otherChild, placement: .after)
+    )
+    XCTAssertNil(
+      service.reorderSectionEdit(in: markdown, item: stale, target: other, placement: .after)
+    )
+  }
+
+  func testPromotesAndDemotesSubtreeIncludingH4DescendantsWhileIgnoringCodeFences() throws {
+    let markdown = """
+      # Top Title
+
+      ## Section Alpha
+      Intro
+
+      ```python
+      # comment inside fence must remain untouched
+      ## another comment
+      ```
+
+      ### Child Beta
+      Body
+
+      #### Deep Gamma
+      Leaf
+
+      ## Section Omega
+      Tail
+      """
+    let service = MarkdownOutlineService()
+    let items = service.outline(in: markdown, scansPublicRisk: false)
+    let top = try XCTUnwrap(items.first { $0.title == "Top Title" })
+    let alpha = try XCTUnwrap(items.first { $0.title == "Section Alpha" })
+
+    // H1 cannot be promoted further.
+    XCTAssertFalse(service.canAdjustSubtreeLevel(top, direction: .promote, in: markdown))
+    XCTAssertNil(service.adjustSubtreeLevelEdit(in: markdown, item: top, direction: .promote))
+
+    // Promote H2 subtree -> H1 + H2 + H3 while keeping `# comment` inside fence intact!
+    XCTAssertTrue(service.canAdjustSubtreeLevel(alpha, direction: .promote, in: markdown))
+    let promoteEdit = try XCTUnwrap(
+      service.adjustSubtreeLevelEdit(in: markdown, item: alpha, direction: .promote)
+    )
+    let promoted = applying(promoteEdit, to: markdown)
+    XCTAssertTrue(promoted.contains("# Section Alpha\n"))
+    XCTAssertTrue(promoted.contains("## Child Beta\n"))
+    XCTAssertTrue(promoted.contains("### Deep Gamma\n"))
+    XCTAssertTrue(promoted.contains("# comment inside fence must remain untouched"))
+    XCTAssertTrue(promoted.contains("\n## Section Omega\n"))
+
+    // Demote H2 subtree -> H3 + H4 + H5, and block demote when a nested H6 would overflow.
+    let demoteEdit = try XCTUnwrap(
+      service.adjustSubtreeLevelEdit(in: markdown, item: alpha, direction: .demote)
+    )
+    let demoted = applying(demoteEdit, to: markdown)
+    XCTAssertTrue(demoted.contains("### Section Alpha\n"))
+    XCTAssertTrue(demoted.contains("#### Child Beta\n"))
+    XCTAssertTrue(demoted.contains("##### Deep Gamma\n"))
+
+    let withH6 = markdown.replacingOccurrences(of: "#### Deep Gamma", with: "###### Deep Gamma")
+    let alphaWithH6 = try XCTUnwrap(
+      service.outline(in: withH6, scansPublicRisk: false).first { $0.title == "Section Alpha" }
+    )
+    XCTAssertFalse(service.canAdjustSubtreeLevel(alphaWithH6, direction: .demote, in: withH6))
+    XCTAssertNil(service.adjustSubtreeLevelEdit(in: withH6, item: alphaWithH6, direction: .demote))
   }
 
   private func applying(_ edit: MarkdownSmartEdit, to markdown: String) -> String {

@@ -14,6 +14,58 @@ public struct KnowledgeNotePackagePreview: Identifiable, Sendable {
 
 @MainActor
 extension KnowledgeStore {
+  public func noteEditRevision(_ note: KnowledgeNote) -> String {
+    service.noteEditRevision(note)
+  }
+
+  public func note(documentID: UUID) async -> KnowledgeNote? {
+    do {
+      return try await service.noteAsync(documentID: documentID)
+    } catch {
+      lastError = error.localizedDescription
+      statusMessage = "读取笔记失败：\(error.localizedDescription)"
+      return nil
+    }
+  }
+
+  package func acceptSharedNote(
+    _ note: KnowledgeNote,
+    folderID: UUID?,
+    folderName: String?,
+    annotation: KnowledgeAnnotation?
+  ) async throws -> Bool {
+    let busyOperationID = beginBusyOperation()
+    defer { finishBusyOperation(busyOperationID) }
+    do {
+      let inserted = try await performQueuedKnowledgeMutation { [service] in
+        try await service.acceptSharedNote(
+          note, folderID: folderID, folderName: folderName, annotation: annotation)
+      }
+      await waitAfterAcceptedMutationBeforeProjection()
+      await reloadAfterAcceptedMutation(selecting: inserted ? note.id : nil)
+      Task { await refreshNoteCloudSync() }
+      statusMessage = inserted ? "已新建本地笔记。" : "笔记已保存。"
+      lastError = nil
+      return inserted
+    } catch {
+      lastError = error.localizedDescription
+      statusMessage = "新建笔记失败：\(error.localizedDescription)"
+      throw error
+    }
+  }
+
+  /// Provides the distinct note archive without involving the document
+  /// recycle bin. Archive entries can be restored or exported from the UI.
+  public func archivedNotes() async -> [KnowledgeNote] {
+    do {
+      return try await service.notesAsync(includeArchived: true).filter(\.isArchived)
+    } catch {
+      lastError = error.localizedDescription
+      statusMessage = "读取归档笔记失败：\(error.localizedDescription)"
+      return []
+    }
+  }
+
   /// Schedules an opt-in, throttled iCloud note snapshot from the library's
   /// current locally committed state.
   public func createAutomaticNoteSnapshotIfDue() async throws -> URL? {
@@ -135,5 +187,60 @@ extension KnowledgeStore {
     left.attachments.sort { $0.id.uuidString < $1.id.uuidString }
     right.attachments.sort { $0.id.uuidString < $1.id.uuidString }
     return left == right
+  }
+}
+
+extension KnowledgeLibraryService {
+  /// The inbox ID is also the note ID. A retry can finish the metadata for a
+  /// matching note without rewriting its content or creating another revision.
+  func acceptSharedNote(
+    _ note: KnowledgeNote,
+    folderID: UUID?,
+    folderName: String?,
+    annotation: KnowledgeAnnotation?
+  ) async throws -> Bool {
+    try await performKnowledgeLibraryIO(priority: .userInitiated) { [self] in
+      try storageMutationLock.withLock {
+        let database = try database()
+        let existing = try database.document(id: note.id)
+        if let existing {
+          guard existing.kind == .note, !existing.isArchived,
+            try normalizedText(revisionID: existing.currentRevisionID).utf8
+              .elementsEqual(note.markdown.utf8)
+          else { throw KnowledgeLibraryError.staleNoteRevision }
+        } else {
+          _ = try writeNotesAlreadyLocked([note], mode: .localEdit(expectedContentRevision: nil))
+        }
+
+        // Keep a folder assigned by an earlier attempt or a manual move.
+        if existing?.folderID == nil, folderID != nil || folderName != nil {
+          let folders = try database.folders()
+          let target =
+            folders.first { $0.id == folderID }
+            ?? folderName.flatMap { name in
+              folders.first { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+            }
+          guard let target else { throw KnowledgeLibraryError.missingFolder }
+          try database.setFolder(target.id, documentID: note.id)
+        }
+
+        if var annotation {
+          annotation.revisionID =
+            try existing?.currentRevisionID ?? database.currentRevision(documentID: note.id)?.id
+          // Older clients assigned random IDs to the same staged annotation.
+          let alreadySaved = try database.annotations(documentID: note.id).contains {
+            $0.id == annotation.id
+              || ($0.revisionID == annotation.revisionID && $0.chunkID == nil
+                && $0.locator == annotation.locator
+                && $0.highlightedText == annotation.highlightedText
+                && $0.note == annotation.note)
+          }
+          if !alreadySaved {
+            try saveAnnotation(annotation)
+          }
+        }
+        return existing == nil
+      }
+    }
   }
 }

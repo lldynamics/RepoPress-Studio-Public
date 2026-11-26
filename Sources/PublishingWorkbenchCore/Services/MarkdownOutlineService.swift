@@ -50,12 +50,13 @@ public struct MarkdownOutlineService {
     self.publicRiskScanner = publicRiskScanner
   }
 
-  public func outline(in markdown: String) -> [MarkdownOutlineItem] {
+  public func outline(in markdown: String, scansPublicRisk: Bool = true) -> [MarkdownOutlineItem] {
     let source = markdown as NSString
     guard source.length > 0 else { return [] }
 
     let codeBlockRanges = MarkdownCodeRangeScanner.scan(markdown).blockRanges
-    let mdRegex = try? NSRegularExpression(pattern: #"(?m)^(#{1,3})[ \t]+(.+?)[ \t#]*$"#)
+    let mdRegex = try? NSRegularExpression(
+      pattern: #"(?m)^(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$"#)
     let mdMatches =
       (mdRegex?.matches(in: markdown, range: NSRange(location: 0, length: source.length)) ?? [])
       .filter { match in
@@ -73,7 +74,8 @@ public struct MarkdownOutlineService {
         let headingRange = match.range
         let level = headingLevels[index]
         let rawTitle = source.substring(with: match.range(at: 2)).trimmedForPublishing
-        let nextLocation = ((index + 1)..<mdMatches.count)
+        let nextLocation =
+          ((index + 1)..<mdMatches.count)
           .first(where: { headingLevels[$0] <= level })
           .map { mdMatches[$0].range.location }
           ?? source.length
@@ -81,13 +83,16 @@ public struct MarkdownOutlineService {
           location: headingRange.location,
           length: max(0, nextLocation - headingRange.location)
         )
-        let sectionMarkdown = source.substring(with: sectionRange)
-        let sectionDraft = ArticleDraft(
-          siteProfileID: UUID(),
-          title: rawTitle.isEmpty ? CoreL10n.text("untitled") : rawTitle,
-          bodyMarkdown: sectionMarkdown
-        )
-        let riskSummary = PublicRiskSummary(issues: publicRiskScanner.scan(draft: sectionDraft))
+        let riskSummary: PublicRiskSummary
+        if scansPublicRisk {
+          let sectionDraft = ArticleDraft(
+            siteProfileID: UUID(),
+            title: rawTitle.isEmpty ? CoreL10n.text("untitled") : rawTitle,
+            bodyMarkdown: source.substring(with: sectionRange))
+          riskSummary = PublicRiskSummary(issues: publicRiskScanner.scan(draft: sectionDraft))
+        } else {
+          riskSummary = PublicRiskSummary(issues: [])
+        }
 
         return MarkdownOutlineItem(
           level: level,
@@ -119,7 +124,9 @@ public struct MarkdownOutlineService {
       let tagStr = source.substring(with: match.range(at: 1)).lowercased()
       let level = Int(tagStr.dropFirst()) ?? 2
       let rawTitleWithTags = source.substring(with: match.range(at: 2))
-      let cleanTitle = rawTitleWithTags.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmedForPublishing
+      let cleanTitle = rawTitleWithTags.replacingOccurrences(
+        of: "<[^>]+>", with: "", options: .regularExpression
+      ).trimmedForPublishing
 
       return MarkdownOutlineItem(
         level: level,
@@ -151,7 +158,7 @@ public struct MarkdownOutlineService {
     let source = markdown as NSString
     let items = outline(in: markdown)
     guard let itemIndex = resolvedItemIndex(for: item, in: items),
-          let targetIndex = moveTargetIndex(for: itemIndex, direction: direction, in: items)
+      let targetIndex = moveTargetIndex(for: itemIndex, direction: direction, in: items)
     else {
       return nil
     }
@@ -159,7 +166,8 @@ public struct MarkdownOutlineService {
     let current = items[itemIndex]
     let target = items[targetIndex]
     guard valid(current.sectionRange, in: source),
-          valid(target.sectionRange, in: source) else {
+      valid(target.sectionRange, in: source)
+    else {
       return nil
     }
 
@@ -177,7 +185,8 @@ public struct MarkdownOutlineService {
       location: earlier.sectionRange.location,
       length: NSMaxRange(later.sectionRange) - earlier.sectionRange.location
     )
-    let movedHeadingLocation = direction == .up
+    let movedHeadingLocation =
+      direction == .up
       ? replacedRange.location
       : replacedRange.location
         + (laterMarkdown as NSString).length
@@ -203,7 +212,8 @@ public struct MarkdownOutlineService {
     let sectionMarkdown = source.substring(with: current.sectionRange)
     guard !sectionMarkdown.isEmpty else { return nil }
     let insertionLocation = NSMaxRange(current.sectionRange)
-    let separator = insertionLocation == source.length && !sectionMarkdown.hasSuffix("\n")
+    let separator =
+      insertionLocation == source.length && !sectionMarkdown.hasSuffix("\n")
       ? "\n\n"
       : ""
 
@@ -279,11 +289,13 @@ public struct MarkdownOutlineService {
   ) -> Int? {
     guard items.indices.contains(itemIndex) else { return nil }
     let item = items[itemIndex]
-    let lowerBound = stride(from: itemIndex - 1, through: 0, by: -1)
+    let lowerBound =
+      stride(from: itemIndex - 1, through: 0, by: -1)
       .first(where: { items[$0].level < item.level })
       .map { $0 + 1 }
       ?? 0
-    let upperBound = ((itemIndex + 1)..<items.count)
+    let upperBound =
+      ((itemIndex + 1)..<items.count)
       .first(where: { items[$0].level < item.level })
       ?? items.count
     let siblingIndices = (lowerBound..<upperBound).filter { items[$0].level == item.level }
@@ -307,7 +319,8 @@ public struct MarkdownOutlineService {
   }
 
   private func anchorSlug(for title: String) -> String {
-    let plainTitle = title
+    let plainTitle =
+      title
       .replacingOccurrences(
         of: #"!?\[([^\]]+)\]\([^)]+\)"#,
         with: "$1",
@@ -315,7 +328,8 @@ public struct MarkdownOutlineService {
       )
       .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
       .replacingOccurrences(of: "`", with: "")
-    let anchor = plainTitle
+    let anchor =
+      plainTitle
       .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
       .lowercased()
       .replacingOccurrences(

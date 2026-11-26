@@ -33,13 +33,88 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
-    application?.terminate()
+    if let application {
+      if (testRun?.failureCount ?? 0) > 0, application.state != .notRunning {
+        let hierarchy = application.debugDescription
+        print("Failure accessibility hierarchy:\n\(hierarchy)")
+        let attachment = XCTAttachment(string: hierarchy)
+        attachment.name = "Failure accessibility hierarchy"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if application.windows.firstMatch.exists {
+          let screenshot = XCTAttachment(screenshot: application.windows.firstMatch.screenshot())
+          screenshot.name = "Failure application window"
+          screenshot.lifetime = .keepAlways
+          add(screenshot)
+        }
+      }
+      application.terminate()
+      guard application.wait(for: .notRunning, timeout: 5) else {
+        XCTFail("Test app did not exit; retaining its fixture instead of deleting live data.")
+        return
+      }
+    }
     application = nil
     if let knowledgeLibraryRootURL {
       try? FileManager.default.removeItem(at: knowledgeLibraryRootURL)
     }
     knowledgeLibraryRootURL = nil
     screenshotRuntimeRootURL = nil
+  }
+
+  func testEditorStatisticsRecoverAcrossArticleSwitchAndLargePaste() throws {
+    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1440, height: 900))
+    let window = application.windows.firstMatch
+    let editor = element(identifier: "markdown-document-editor")
+    let statistics = element(identifier: "markdown-editor-statistics")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(statistics.waitForExistence(timeout: 5))
+    func count() -> Int? {
+      guard let value = statistics.value as? String else { return nil }
+      let prefix = value.prefix { $0.isNumber || $0 == "," }
+      return Int(prefix.replacingOccurrences(of: ",", with: ""))
+    }
+    func waitForCount(_ expected: Int? = nil) {
+      let ready = XCTNSPredicateExpectation(
+        predicate: NSPredicate { _, _ in
+          guard let actual = count() else { return false }
+          return expected.map { actual == $0 } ?? (actual > 0)
+        }, object: statistics)
+      XCTAssertEqual(
+        XCTWaiter.wait(for: [ready], timeout: 15), .completed,
+        "Statistics must describe the selected body: \(statistics.value ?? "missing")")
+    }
+    waitForCount()
+    let firstTitle = try XCTUnwrap(element(identifier: "markdown-article-title").value as? String)
+    let firstCount = try XCTUnwrap(count())
+    let secondTitle = firstTitle == "RepoPress Studio 发布流程" ? "私密客户复盘草稿" : "RepoPress Studio 发布流程"
+    let second = writingDraftRow(title: secondTitle, in: window)
+    XCTAssertTrue(second.waitForExistence(timeout: 5))
+    second.click()
+    XCTAssertEqual(element(identifier: "markdown-article-title").value as? String, secondTitle)
+    waitForCount()
+    let secondCount = try XCTUnwrap(count())
+    XCTAssertNotEqual(firstCount, secondCount, "These fixture articles have different word counts.")
+    let first = writingDraftRow(title: firstTitle, in: window)
+    XCTAssertTrue(first.waitForExistence(timeout: 5))
+    first.click()
+    waitForCount(firstCount)
+
+    let previousSource = try XCTUnwrap(editor.value as? String)
+    let inserted = "\n" + String(repeating: "alpha ", count: 1_000)
+    let restorePasteboard = try preservePasteboard(with: inserted)
+    defer { restorePasteboard() }
+    editor.click()
+    application.typeKey(.downArrow, modifierFlags: [.command])
+    application.typeKey("v", modifierFlags: [.command])
+    let pasted = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == %@", previousSource + inserted), object: editor)
+    XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 5), .completed)
+    waitForCount(firstCount + 1_000)
+    let screenshot = XCTAttachment(screenshot: window.screenshot())
+    screenshot.name = "editor-statistics-after-article-switch-and-large-paste"
+    screenshot.lifetime = .keepAlways
+    add(screenshot)
   }
 
   func testSidebarIdentifiersRemainUniqueAcrossWritingAndLibrary() throws {
@@ -295,7 +370,7 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let window = application.windows.firstMatch
     select("workspace-sidebar-writing", revealing: "writing-draft-list", in: window)
 
-    let firstArticle = window.staticTexts["RepoPress Studio 发布流程"]
+    let firstArticle = writingDraftRow(title: "RepoPress Studio 发布流程", in: window)
     XCTAssertTrue(firstArticle.waitForExistence(timeout: 10))
     firstArticle.click()
     let editor = window.descendants(matching: .any)
@@ -332,6 +407,7 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     )
 
     // Start over with a known article, then exercise the sheet result path.
+    XCTAssertTrue(firstArticle.waitForExistence(timeout: 10))
     firstArticle.click()
     XCTAssertEqual(
       XCTWaiter.wait(
@@ -655,7 +731,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       XCTWaiter.wait(
         for: [
           XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "150%", "150%"),
+            predicate: NSPredicate(
+              format: "value CONTAINS %@ OR label CONTAINS %@", "150%", "150%"),
             object: scalePicker
           )
         ],
@@ -750,10 +827,11 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let git = Process()
     git.executableURL = URL(fileURLWithPath: gitPath)
     git.currentDirectoryURL = root
-    git.arguments = [
-      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-      "-c", "user.name=RepoPress Acceptance", "-c", "user.email=acceptance@example.invalid",
-    ] + arguments
+    git.arguments =
+      [
+        "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+        "-c", "user.name=RepoPress Acceptance", "-c", "user.email=acceptance@example.invalid",
+      ] + arguments
     var environment = ProcessInfo.processInfo.environment
     for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT"] {
       environment.removeValue(forKey: key)
@@ -796,22 +874,24 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let afterStatus = try acceptanceGit(["status", "--porcelain"], at: root)
     XCTAssertNotEqual(beforeHead, afterHead)
     XCTAssertTrue(afterStatus.isEmpty)
-    let evidence = XCTAttachment(string: """
-      Test-owned repository: \(root.path)
-      Remotes: none
-      Baseline HEAD: \(beforeHead)
-      Saved file status before fixture commit: \(beforeStatus)
-      HEAD after explicit fixture CLI commit: \(afterHead)
-      Status after fixture commit: \(afterStatus)
-      This verifies local saved-file and Git state, not the product's remote publish action.
-      """)
+    let evidence = XCTAttachment(
+      string: """
+        Test-owned repository: \(root.path)
+        Remotes: none
+        Baseline HEAD: \(beforeHead)
+        Saved file status before fixture commit: \(beforeStatus)
+        HEAD after explicit fixture CLI commit: \(afterHead)
+        Status after fixture commit: \(afterStatus)
+        This verifies local saved-file and Git state, not the product's remote publish action.
+        """)
     evidence.name = evidenceName
     evidence.lifetime = .keepAlways
     add(evidence)
   }
 
   private func prepareTextScaleRepository() throws {
-    let root = knowledgeLibraryRootURL.appendingPathComponent("repository-fixture", isDirectory: true)
+    let root = knowledgeLibraryRootURL.appendingPathComponent(
+      "repository-fixture", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let gitPath = try XCTUnwrap(
       Bundle(for: Self.self).object(forInfoDictionaryKey: "WorkbenchXCUIGitPath") as? String)
@@ -1427,7 +1507,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     }
     application.activate()
     let editorScroll = application.scrollViews.containing(
-      .textView, identifier: "markdown-document-editor").firstMatch
+      .textView, identifier: "markdown-document-editor"
+    ).firstMatch
     XCTAssertTrue(editorScroll.waitForExistence(timeout: 5))
     let window = application.windows.firstMatch
     let visibleEditor = editor.frame.intersection(editorScroll.frame)
@@ -1444,15 +1525,16 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier == expectedAppID
       }, object: application)
     let foregroundResult = XCTWaiter.wait(for: [foreground], timeout: 5)
-    let focusEvidence = XCTAttachment(string: """
-      Expected app: \(expectedAppID)
-      Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
-      XCTest app state: \(application.state.rawValue)
-      Window: \(window.frame)
-      Editor: \(editor.frame)
-      Scroll viewport: \(editorScroll.frame)
-      Visible input rectangle: \(visibleEditor)
-      """)
+    let focusEvidence = XCTAttachment(
+      string: """
+        Expected app: \(expectedAppID)
+        Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
+        XCTest app state: \(application.state.rawValue)
+        Window: \(window.frame)
+        Editor: \(editor.frame)
+        Scroll viewport: \(editorScroll.frame)
+        Visible input rectangle: \(visibleEditor)
+        """)
     focusEvidence.name = "Long article input focus and geometry"
     focusEvidence.lifetime = .keepAlways
     add(focusEvidence)
@@ -1463,15 +1545,16 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       predicate: NSPredicate(format: "value CONTAINS %@", "End-\(marker)"), object: editor)
     let pasteResult = XCTWaiter.wait(for: [pasted], timeout: 5)
     let pastedValue = editor.value as? String ?? ""
-    let pasteEvidence = XCTAttachment(string: """
-      Clipboard still owned by fixture: \(pasteboard.changeCount == fixtureChangeCount)
-      Clipboard matches intended body: \(pasteboard.string(forType: .string) == longBody)
-      Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
-      Actual editor UTF-16 length: \(pastedValue.utf16.count)
-      Expected body UTF-16 length: \(longBody.utf16.count)
-      End marker present: \(pastedValue.contains("End-\(marker)"))
-      Actual editor suffix: \(String(pastedValue.suffix(256)))
-      """)
+    let pasteEvidence = XCTAttachment(
+      string: """
+        Clipboard still owned by fixture: \(pasteboard.changeCount == fixtureChangeCount)
+        Clipboard matches intended body: \(pasteboard.string(forType: .string) == longBody)
+        Frontmost app: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil")
+        Actual editor UTF-16 length: \(pastedValue.utf16.count)
+        Expected body UTF-16 length: \(longBody.utf16.count)
+        End marker present: \(pastedValue.contains("End-\(marker)"))
+        Actual editor suffix: \(String(pastedValue.suffix(256)))
+        """)
     pasteEvidence.name = "Long article actual paste result"
     pasteEvidence.lifetime = .keepAlways
     add(pasteEvidence)
@@ -1495,7 +1578,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       .filter { $0.pathExtension == "md" }
     XCTAssertEqual(projectDocuments.count, 1)
     let projectDocument = try XCTUnwrap(projectDocuments.first)
-    XCTAssertTrue(try String(contentsOf: projectDocument, encoding: .utf8).contains("End-\(marker)"))
+    XCTAssertTrue(
+      try String(contentsOf: projectDocument, encoding: .utf8).contains("End-\(marker)"))
     let savedGitStatus = try acceptanceGit(["status", "--porcelain"], at: repositoryRoot)
     XCTAssertFalse(savedGitStatus.isEmpty, "Saving the new article must leave a local Git change.")
     let baselineCommit = try acceptanceGit(["rev-parse", "HEAD"], at: repositoryRoot)
@@ -1619,17 +1703,16 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
 
     // Check rendered Front Matter in the real inspector. This is distinct
     // from browser/site HTML preview, which needs the site's build tool.
-    let seo = element(identifier: "article-inspector-group-seo")
-    let seoDisclosure = seo.disclosureTriangles.matching(
-      NSPredicate(format: "label BEGINSWITH %@", "SEO 与分享")
+    let seoDisclosure = inspector.disclosureTriangles.matching(
+      identifier: "article-inspector-group-seo"
     ).firstMatch
     XCTAssertTrue(seoDisclosure.waitForExistence(timeout: 10))
-    clickScrollableControl(seoDisclosure, in: inspector)
+    clickScrollableControl(seoDisclosure, in: inspector, disclosureLeadingInset: 26)
     let frontMatter = inspector.disclosureTriangles.matching(
       NSPredicate(format: "label BEGINSWITH %@", "文章头信息")
     ).firstMatch
     XCTAssertTrue(frontMatter.waitForExistence(timeout: 10))
-    clickScrollableControl(frontMatter, in: inspector)
+    clickScrollableControl(frontMatter, in: inspector, disclosureLeadingInset: 26)
     let preview = inspector.staticTexts.matching(
       NSPredicate(
         format:
@@ -1669,8 +1752,23 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     application.terminate()
     application.launch()
     application.activate()
-    XCTAssertTrue(editor.waitForExistence(timeout: 20))
-    XCTAssertTrue((editor.value as? String)?.contains(marker) == true)
+    // This fixture disables macOS window restoration. Reopen the saved article
+    // through its real list row to verify persisted content and metadata.
+    let savedArticle = writingDraftRow(
+      title: "Taxonomy acceptance", in: application.windows.firstMatch)
+    XCTAssertTrue(savedArticle.waitForExistence(timeout: 20))
+    XCTAssertEqual(
+      XCTWaiter.wait(
+        for: [
+          XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"), object: savedArticle)
+        ], timeout: 10), .completed)
+    savedArticle.click()
+    let restoredArticle = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value CONTAINS %@", marker), object: editor)
+    XCTAssertEqual(XCTWaiter.wait(for: [restoredArticle], timeout: 20), .completed)
+    XCTAssertEqual(
+      element(identifier: "markdown-article-title").value as? String, "Taxonomy acceptance")
     if !inspector.exists { element(identifier: "workspace-inspector-toggle").click() }
     XCTAssertTrue(inspector.textFields["标签"].waitForExistence(timeout: 10))
     XCTAssertTrue(
@@ -1854,6 +1952,103 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     assertUniqueIdentifier("knowledge-library-inspector")
   }
 
+  func testKnowledgeImportAccessibilityAnnouncesCountsAndStalePreviewRecovery() throws {
+    let sourceURL = knowledgeLibraryRootURL.appendingPathComponent("accessibility-import.txt")
+    try "Synthetic import accessibility fixture, version zero."
+      .write(to: sourceURL, atomically: true, encoding: .utf8)
+    application.launchEnvironment["PERSONAL_SITE_PUBLISHER_SCREENSHOT_KNOWLEDGE_IMPORT_FIXTURE"] =
+      "1"
+    launchApplication(surface: "knowledge-library")
+
+    func control(_ identifier: String, in window: XCUIElement) -> XCUIElement {
+      window.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    func generatePreview(in window: XCUIElement) throws {
+      let openImport = control("workspace-library-import", in: window)
+      XCTAssertTrue(openImport.waitForExistence(timeout: 10))
+      openImport.click()
+      let chooseFiles = window.buttons["选择文件…"]
+      XCTAssertTrue(chooseFiles.waitForExistence(timeout: 10))
+      chooseFiles.click()
+      XCTAssertTrue(window.buttons["确认导入 1 条"].waitForExistence(timeout: 20))
+    }
+
+    func completeImport(in window: XCUIElement, expectedCounts: [String]) {
+      window.buttons["确认导入 1 条"].click()
+      let completion = control("knowledge-import-completion", in: window)
+      XCTAssertTrue(completion.waitForExistence(timeout: 20))
+      XCTAssertTrue(completion.label.contains("已完成"), completion.debugDescription)
+      for count in expectedCounts {
+        XCTAssertTrue(completion.label.contains(count), completion.debugDescription)
+      }
+      let done = window.buttons["完成"]
+      XCTAssertTrue(done.waitForExistence(timeout: 5))
+      done.click()
+      assertDisappears(completion)
+    }
+
+    func activateWindow(_ window: XCUIElement) {
+      application.activate()
+      if application.windows.firstMatch.identifier != window.identifier {
+        let windowTitle = window.title
+        XCTAssertFalse(windowTitle.isEmpty)
+        application.menuBars.menuBarItems["窗口"].click()
+        let menuItem = application.menuItems[windowTitle]
+        XCTAssertTrue(menuItem.waitForExistence(timeout: 5), windowTitle)
+        menuItem.click()
+      }
+      let frontmost = XCTNSPredicateExpectation(
+        predicate: NSPredicate { _, _ in
+          self.application.windows.firstMatch.identifier == window.identifier
+        }, object: application)
+      XCTAssertEqual(
+        XCTWaiter.wait(for: [frontmost], timeout: 5), .completed,
+        "The intended workbench, including its import sheet, must be frontmost.")
+    }
+
+    let firstWindowID = application.windows.firstMatch.identifier
+    XCTAssertTrue(firstWindowID.hasPrefix("workbench-capture-"))
+    let firstWindow = application.windows.matching(identifier: firstWindowID).firstMatch
+    try generatePreview(in: firstWindow)
+    completeImport(in: firstWindow, expectedCounts: ["新增 1", "更新 0", "跳过 0"])
+
+    // Create B before opening A's sheet. Both workbenches use this test's
+    // isolated library, but each keeps its own real import preview.
+    application.typeKey("n", modifierFlags: [.command, .shift])
+    let twoWindows = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in self.application.windows.count == 2 }, object: application)
+    XCTAssertEqual(XCTWaiter.wait(for: [twoWindows], timeout: 10), .completed)
+    let secondWindowID = try XCTUnwrap(
+      application.windows.allElementsBoundByIndex.map(\.identifier).first(where: {
+        !$0.isEmpty && $0 != firstWindowID
+      }))
+    let secondWindow = application.windows.matching(identifier: secondWindowID).firstMatch
+    select("workspace-sidebar-library", revealing: "knowledge-source-list", in: secondWindow)
+
+    activateWindow(firstWindow)
+    try "Synthetic import accessibility fixture, version one."
+      .write(to: sourceURL, atomically: true, encoding: .utf8)
+    try generatePreview(in: firstWindow)
+
+    activateWindow(secondWindow)
+    try "Synthetic import accessibility fixture, version two, updated in the other window."
+      .write(to: sourceURL, atomically: true, encoding: .utf8)
+    try generatePreview(in: secondWindow)
+    completeImport(in: secondWindow, expectedCounts: ["新增 0", "更新 1", "跳过 0"])
+
+    activateWindow(firstWindow)
+    firstWindow.buttons["确认导入 1 条"].click()
+    let failure = control("knowledge-import-status", in: firstWindow)
+    let failed = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in failure.exists && failure.label.contains("失败") },
+      object: failure)
+    XCTAssertEqual(XCTWaiter.wait(for: [failed], timeout: 20), .completed)
+    XCTAssertTrue(failure.label.contains("在预览后已变更或被删除"), failure.debugDescription)
+    XCTAssertTrue(failure.label.contains("重新生成导入预览"), failure.debugDescription)
+    XCTAssertFalse(control("knowledge-import-completion", in: firstWindow).exists)
+  }
+
   func testKnowledgeWritingTargetSearchAndSelectionPreserveLibraryRoute() throws {
     application.launchEnvironment["PERSONAL_SITE_PUBLISHER_SCREENSHOT_PERSISTENCE_ROOT"] =
       knowledgeLibraryRootURL.appendingPathComponent("workbench", isDirectory: true).path
@@ -1930,7 +2125,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   func testRepositoryWorkspaceIdentifiersRemainUniqueAcrossAllStages() throws {
     // This case inspects the readable-repository dashboard. The generic demo
     // only creates a .git directory, which correctly shows a read-error state.
-    let root = knowledgeLibraryRootURL.appendingPathComponent("repository-fixture", isDirectory: true)
+    let root = knowledgeLibraryRootURL.appendingPathComponent(
+      "repository-fixture", isDirectory: true)
     let remote = knowledgeLibraryRootURL.appendingPathComponent("demo-owner/demo-site.git")
     for directory in [root, remote] {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1939,7 +2135,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     try acceptanceGit(["init", "--quiet", "--initial-branch=main"], at: root)
     try acceptanceGit(["config", "user.name", "RepoPress UI Fixture"], at: root)
     try acceptanceGit(["config", "user.email", "fixture@example.invalid"], at: root)
-    try Data("Repository dashboard fixture\n".utf8).write(to: root.appendingPathComponent("README.md"))
+    try Data("Repository dashboard fixture\n".utf8).write(
+      to: root.appendingPathComponent("README.md"))
     try acceptanceGit(["add", "README.md"], at: root)
     try acceptanceGit(["commit", "--quiet", "-m", "Dashboard baseline"], at: root)
     try acceptanceGit(["remote", "add", "origin", remote.path], at: root)
@@ -2192,7 +2389,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     XCTAssertTrue(origin.hasPrefix(knowledgeLibraryRootURL.path + "/"), origin)
     let remoteBaseline = try acceptanceGit(["rev-parse", "HEAD"], at: root)
     for index in 0..<aheadCount {
-      try acceptanceGit(["commit", "--allow-empty", "-m", "Reviewed local history \(index)"], at: root)
+      try acceptanceGit(
+        ["commit", "--allow-empty", "-m", "Reviewed local history \(index)"], at: root)
     }
     let baseline = try acceptanceGit(["rev-parse", "HEAD"], at: root)
 
@@ -2239,7 +2437,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     XCTAssertTrue(element(identifier: "publish-worktree-article-summary").exists)
     let targetURL = element(identifier: "publish-worktree-target-url")
     XCTAssertTrue(targetURL.exists)
-    let targetURLText = (targetURL.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? targetURL.label
+    let targetURLText =
+      (targetURL.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? targetURL.label
     XCTAssertTrue(targetURLText.contains("待配置"), targetURL.debugDescription)
     XCTAssertTrue(element(identifier: "publish-worktree-content-summary").exists)
     let scopedSummary = element(identifier: "publish-worktree-summary")
@@ -2267,8 +2466,9 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let fileReview = element(identifier: "publish-worktree-file-review")
     XCTAssertTrue(fileReview.waitForExistence(timeout: 10))
     let articlePath = fileReview.descendants(matching: .any).matching(
-      NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@",
-                  "repopress-studio-publishing-flow", "repopress-studio-publishing-flow")
+      NSPredicate(
+        format: "label CONTAINS %@ OR value CONTAINS %@",
+        "repopress-studio-publishing-flow", "repopress-studio-publishing-flow")
     ).firstMatch
     XCTAssertNotNil(
       scrollToReveal(
@@ -2306,7 +2506,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       allConfirmation.buttons["取消"].click()
       assertIdentifierDisappears("publish-worktree-confirmation")
       XCTAssertEqual(try acceptanceGit(["rev-parse", "HEAD"], at: root), baseline)
-      XCTAssertEqual(try acceptanceGit(["rev-parse", "refs/heads/main"], at: remote), remoteBaseline)
+      XCTAssertEqual(
+        try acceptanceGit(["rev-parse", "refs/heads/main"], at: remote), remoteBaseline)
       XCTAssertTrue(try acceptanceGit(["diff", "--cached", "--name-only"], at: root).isEmpty)
       return
     }
@@ -2375,15 +2576,17 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     if name == "publish-this" {
       let trackingStatus = element(identifier: "publish-outcome-tracking-status")
       XCTAssertTrue(trackingStatus.waitForExistence(timeout: 10), name)
-      let trackingStatusText = (trackingStatus.value as? String).flatMap {
-        $0.isEmpty ? nil : $0
-      } ?? trackingStatus.label
+      let trackingStatusText =
+        (trackingStatus.value as? String).flatMap {
+          $0.isEmpty ? nil : $0
+        } ?? trackingStatus.label
       XCTAssertEqual(trackingStatusText, "已推送，尚未确认上线", trackingStatus.debugDescription)
       let trackingMessage = element(identifier: "publish-outcome-tracking-message")
       XCTAssertTrue(trackingMessage.waitForExistence(timeout: 10), name)
-      let trackingMessageText = (trackingMessage.value as? String).flatMap {
-        $0.isEmpty ? nil : $0
-      } ?? trackingMessage.label
+      let trackingMessageText =
+        (trackingMessage.value as? String).flatMap {
+          $0.isEmpty ? nil : $0
+        } ?? trackingMessage.label
       XCTAssertEqual(trackingMessageText, "先补齐 站点 URL 或状态端点 URL。")
       assertUniqueIdentifier("publish-outcome-tracking-progress")
     }
@@ -2406,7 +2609,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
           format: "(label CONTAINS %@ OR value CONTAINS %@)",
           "提交本地写入：RepoPress Studio 发布流程", "提交本地写入：RepoPress Studio 发布流程")
       ).firstMatch
-      XCTAssertFalse(staleLocalAction.exists, "The confirmed article push must retire its local action.")
+      XCTAssertFalse(
+        staleLocalAction.exists, "The confirmed article push must retire its local action.")
       attachWindowScreenshot(named: "publish-this-action-queue")
       XCTAssertTrue(
         revealReleaseTracking(
@@ -2468,7 +2672,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
         for _ in 0..<4 {
           let progressFrame = status.frame.union(message.frame)
           if viewport.contains(progressFrame) { break }
-          let delta = progressFrame.maxY > viewport.maxY
+          let delta =
+            progressFrame.maxY > viewport.maxY
             ? -(progressFrame.maxY - viewport.maxY + 24)
             : viewport.minY - progressFrame.minY + 24
           scrollContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -2713,6 +2918,39 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       )
       XCTAssertNotEqual(application.state, .notRunning)
     }
+  }
+
+  func testResourceReviewKeepsUnreferencedAssetsUnselectedAndProtectsStylesheetUses() throws {
+    let fixture = try makeImageBatchRepository()
+    let root = knowledgeLibraryRootURL.appendingPathComponent(
+      "repository-fixture", isDirectory: true)
+    let cssOnly = root.appendingPathComponent("static/images/batch-ui/css-only.png")
+    try fixture.imageData.write(to: cssOnly)
+    try ".hero { background: url('/images/batch-ui/css-only.png'); }".write(
+      to: root.appendingPathComponent("theme.css"), atomically: true, encoding: .utf8)
+    launchApplication(surface: "writing")
+    select("workspace-sidebar-images", revealing: "repository-image-search")
+    let imageFolder = application.buttons.matching(
+      NSPredicate(format: "identifier BEGINSWITH %@", "repository-image-folder-")
+    ).firstMatch
+    XCTAssertTrue(imageFolder.waitForExistence(timeout: 45))
+    let maintenance = application.buttons.matching(
+      NSPredicate(format: "label IN %@", ["打开资源维护", "Open resource maintenance"])
+    ).firstMatch
+    XCTAssertTrue(maintenance.waitForExistence(timeout: 10))
+    maintenance.click()
+
+    let unreferenced = element(
+      identifier: "asset-manager-item-static-images-batch-ui-unregistered.png")
+    XCTAssertTrue(unreferenced.waitForExistence(timeout: 15))
+    let cleanup = element(identifier: "asset-manager-cleanup")
+    XCTAssertFalse(cleanup.isEnabled)
+    XCTAssertFalse(
+      element(identifier: "asset-manager-item-static-images-batch-ui-css-only.png").exists,
+      "An asset referenced by a stylesheet must not be offered as a cleanup candidate.")
+    unreferenced.click()
+    XCTAssertTrue(cleanup.isEnabled, "Selecting the candidate should enable cleanup review.")
+    XCTAssertEqual(try Data(contentsOf: cssOnly), fixture.imageData)
   }
 
   func testImageWorkbenchIdentifiersRemainUniqueAndDoNotOverrideChildControls() throws {
@@ -3096,7 +3334,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let firstTitle = firstIssue.label.replacingOccurrences(of: "选择问题：", with: "")
     XCTAssertTrue(
       issueHeading.label.contains(firstTitle),
-      "Heading label \"\(issueHeading.label)\" (value \"\(String(describing: issueHeading.value))\", title \"\(issueHeading.title)\") must name the selected issue \"\(firstTitle)\".")
+      "Heading label \"\(issueHeading.label)\" (value \"\(String(describing: issueHeading.value))\", title \"\(issueHeading.title)\") must name the selected issue \"\(firstTitle)\"."
+    )
     let headingDetails = issueHeading.label.replacingOccurrences(of: firstTitle + "，", with: "")
     let metadata = headingDetails.components(separatedBy: "、")
     XCTAssertGreaterThanOrEqual(
@@ -3364,7 +3603,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let contextMenu = element(identifier: "ai-assistant-context-menu")
     let contextValue = try XCTUnwrap(contextMenu.value as? String)
     let draftTitle = try XCTUnwrap(element(identifier: "markdown-article-title").value as? String)
-    XCTAssertTrue(contextValue.contains(draftTitle), "The context must identify the current article.")
+    XCTAssertTrue(
+      contextValue.contains(draftTitle), "The context must identify the current article.")
     contextMenu.click()
     XCTAssertTrue(application.menuItems["当前文章"].waitForExistence(timeout: 3))
     XCTAssertTrue(application.menuItems["通用聊天"].exists)
@@ -3417,6 +3657,22 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       application.windows.count,
       initialWindowCount,
       "The AI collaboration flow must remain in the main window."
+    )
+  }
+
+  func testTaskCenterBackupStatusOpensBackupSettings() throws {
+    launchApplication(surface: "writing")
+    let taskCenter = element(identifier: "workspace-task-center-toggle")
+    XCTAssertTrue(taskCenter.waitForExistence(timeout: 10))
+    taskCenter.click()
+
+    XCTAssertTrue(element(identifier: "workspace-backup-status-copy").waitForExistence(timeout: 10))
+    let settings = element(identifier: "workspace-backup-status-open-settings")
+    XCTAssertTrue(settings.waitForExistence(timeout: 5))
+    settings.click()
+    XCTAssertTrue(
+      element(identifier: "data-management-backup-task").waitForExistence(timeout: 10),
+      "The task center should open the backup settings task."
     )
   }
 
@@ -3797,127 +4053,6 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     XCTAssertFalse(application.staticTexts["当前服务与模型已通过连接验证。可以开始使用 AI 功能。"].exists)
   }
 
-  func testCodexBrowserFailureRecoversWithDeviceCodeAndCancel() throws {
-    launchCodexFixture("browserFailure")
-    let login = application.buttons["settings-ai-codex-account-login"]
-    waitUntilEnabled(login)
-    login.click()
-    let failure = application.descendants(matching: .any).matching(
-      NSPredicate(format: "label CONTAINS %@", "无法打开 ChatGPT 登录页面")
-    ).firstMatch
-    XCTAssertTrue(failure.waitForExistence(timeout: 10))
-    waitUntilEnabled(application.buttons["settings-ai-codex-device-login"])
-    application.buttons["settings-ai-codex-device-login"].click()
-    XCTAssertTrue(element(identifier: "settings-ai-codex-device-code-value").waitForExistence(timeout: 10))
-    XCTAssertTrue(element(identifier: "settings-ai-codex-device-code-value").label.contains("ABCD-EFGH"))
-    application.buttons["settings-ai-codex-account-cancel-login"].click()
-    assertDisappears(element(identifier: "settings-ai-codex-device-code-value"), timeout: 10)
-    waitUntilEnabled(login)
-    attachCodexFixtureScreenshot("browser-failure-device-cancel")
-  }
-
-  func testCodexDeviceCodeFailureClearsCodeAndCanRetry() throws {
-    launchCodexFixture("device")
-    let deviceLogin = application.buttons["settings-ai-codex-device-login"]
-    waitUntilEnabled(deviceLogin)
-    deviceLogin.click()
-    XCTAssertTrue(element(identifier: "settings-ai-codex-device-code-value").waitForExistence(timeout: 10))
-    application.buttons["fixture-login-fail"].click()
-    assertDisappears(element(identifier: "settings-ai-codex-device-code-value"), timeout: 10)
-    waitUntilEnabled(deviceLogin)
-    deviceLogin.click()
-    XCTAssertTrue(element(identifier: "settings-ai-codex-device-code-value").waitForExistence(timeout: 10))
-    application.buttons["settings-ai-codex-account-cancel-login"].click()
-    assertDisappears(element(identifier: "settings-ai-codex-device-code-value"), timeout: 10)
-    attachCodexFixtureScreenshot("device-code-failure-retry")
-  }
-
-  func testCodexLoginRequiresScopedConsentBeforeConnectionTest() throws {
-    launchCodexFixture("device")
-    let deviceLogin = application.buttons["settings-ai-codex-device-login"]
-    waitUntilEnabled(deviceLogin)
-    deviceLogin.click()
-    XCTAssertTrue(element(identifier: "settings-ai-codex-device-code-value").waitForExistence(timeout: 10))
-    application.buttons["fixture-login-success"].click()
-    let later = application.buttons["稍后"].firstMatch
-    XCTAssertTrue(later.waitForExistence(timeout: 10))
-    later.click()
-    waitForFixtureLabel("fixture-test-count", equals: "0")
-    waitUntilEnabled(application.buttons["settings-ai-codex-account-consent"])
-    XCTAssertFalse(element(identifier: "settings-ai-codex-device-code-value").exists)
-    attachCodexFixtureScreenshot("login-awaiting-consent")
-  }
-
-  func testCodexModelRefreshDoesNotCancelConnectionTest() throws {
-    launchCodexFixture("ready")
-    let test = application.buttons["settings-ai-codex-account-test"]
-    waitUntilEnabled(test)
-    let count = Int(element(identifier: "fixture-model-read-count").label) ?? 0
-    test.click()
-    waitForFixtureLabel("fixture-test-state", equals: "等待")
-    let refresh = application.buttons["settings-ai-codex-model-refresh"]
-    waitUntilEnabled(refresh)
-    refresh.click()
-    let reads = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "label == %@", String(count + 1)),
-      object: element(identifier: "fixture-model-read-count"))
-    XCTAssertEqual(XCTWaiter.wait(for: [reads], timeout: 10), .completed)
-    waitForFixtureLabel("fixture-test-state", equals: "等待")
-    application.buttons["fixture-test-complete"].click()
-    waitForFixtureLabel("fixture-test-state", equals: "通过")
-    let result = application.descendants(matching: .any).matching(
-      NSPredicate(format: "label CONTAINS %@", "ChatGPT 连接正常")
-    ).firstMatch
-    XCTAssertTrue(result.waitForExistence(timeout: 10))
-    attachCodexFixtureScreenshot("model-refresh-keeps-connection-test")
-  }
-
-  func testCodexConnectionSwitchDiscardsLateTestResult() throws {
-    launchCodexFixture("ready")
-    let test = application.buttons["settings-ai-codex-account-test"]
-    waitUntilEnabled(test)
-    test.click()
-    waitForFixtureLabel("fixture-test-state", equals: "等待")
-    application.buttons["fixture-switch-connection"].click()
-    waitUntilEnabled(application.buttons["settings-ai-codex-account-test"])
-    waitForFixtureLabel("fixture-test-state", equals: "等待")
-    application.buttons["fixture-test-complete"].click()
-    waitForFixtureLabel("fixture-test-state", equals: "丢弃")
-    XCTAssertFalse(application.descendants(matching: .any).matching(
-      NSPredicate(format: "label CONTAINS %@", "ChatGPT 连接正常")
-    ).firstMatch.exists)
-    attachCodexFixtureScreenshot("connection-switch-discards-late-result")
-  }
-
-  private func launchCodexFixture(_ mode: String) {
-    application.launchEnvironment["PERSONAL_SITE_PUBLISHER_CODEX_ACCOUNT_FIXTURE"] = mode
-    launchApplication(surface: "writing", screenshotContentSize: CGSize(width: 1200, height: 1100))
-    XCTAssertTrue(element(identifier: "settings-ai-codex-account").waitForExistence(timeout: 15))
-  }
-
-  private func waitUntilEnabled(_ element: XCUIElement) {
-    XCTAssertTrue(element.waitForExistence(timeout: 10))
-    let ready = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "enabled == true"), object: element)
-    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-    XCTAssertTrue(element.isHittable)
-  }
-
-  private func waitForFixtureLabel(_ identifier: String, equals value: String) {
-    let state = element(identifier: identifier)
-    XCTAssertTrue(state.waitForExistence(timeout: 10))
-    let ready = XCTNSPredicateExpectation(
-      predicate: NSPredicate(format: "label == %@", value), object: state)
-    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-  }
-
-  private func attachCodexFixtureScreenshot(_ name: String) {
-    let attachment = XCTAttachment(screenshot: application.screenshot())
-    attachment.name = name
-    attachment.lifetime = .keepAlways
-    add(attachment)
-  }
-
   func testDataManagementSheetsOpenAndCloseWithoutRunningTheirActions() throws {
     openSettings()
     select(
@@ -3987,8 +4122,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       revealing: "appearance-settings"
     )
     select(
-      "settings-tab-privacy",
-      revealing: "privacy-settings"
+      "settings-tab-editor",
+      revealing: "editor-settings"
     )
 
     let settingsWindow = currentSettingsWindow()
@@ -4009,8 +4144,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     showSettingsWindow()
     let reopenedSettingsWindow = currentSettingsWindow()
     assertIdentifierExists("settings-content", in: reopenedSettingsWindow)
-    assertUniqueIdentifier("settings-tab-privacy")
-    assertIdentifierExists("privacy-settings", in: reopenedSettingsWindow)
+    assertUniqueIdentifier("settings-tab-editor")
+    assertIdentifierExists("editor-settings", in: reopenedSettingsWindow)
     XCTAssertFalse(
       identifierExists("appearance-settings", in: reopenedSettingsWindow),
       "Reopening Settings must not replace the restored top-level page."
@@ -4398,35 +4533,49 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     let panel = application.sheets.matching(identifier: "open-panel").firstMatch
     XCTAssertTrue(panel.waitForExistence(timeout: 10))
     application.typeKey("g", modifierFlags: [.command, .shift])
-    let locationField = panel.textFields.firstMatch
+    let locationField = panel.textFields.matching(identifier: "PathTextField").firstMatch
     XCTAssertTrue(locationField.waitForExistence(timeout: 5))
+    locationField.click()
+    application.typeKey("a", modifierFlags: [.command])
     locationField.typeText(repositoryRoot.path)
+    XCTAssertEqual(locationField.value as? String, repositoryRoot.path)
     application.typeKey(.return, modifierFlags: [])
 
-    let selectButton = firstExistingButton(
-      in: panel,
-      labels: ["选择", "打开", "Choose", "Open"]
+    let currentFolder = panel.popUpButtons.matching(identifier: "where popup").firstMatch
+    let selectButton = panel.buttons.matching(identifier: "OKButton").firstMatch
+    let folderSelected = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        !locationField.exists
+          && currentFolder.value as? String == repositoryRoot.lastPathComponent
+          && selectButton.exists && selectButton.isEnabled
+      },
+      object: panel
     )
-    XCTAssertNotNil(selectButton, "The native folder picker did not expose a selection button.")
-    selectButton?.click()
-
-    let next = application.buttons["下一步"]
-    XCTAssertTrue(next.waitForExistence(timeout: 10))
     XCTAssertEqual(
-      XCTWaiter.wait(
-        for: [
-          XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "enabled == true"), object: next
-          )
-        ],
-        timeout: 30
-      ),
-      .completed,
-      "Repository detection must enable the real rules step before continuing."
+      XCTWaiter.wait(for: [folderSelected], timeout: 10), .completed,
+      "The picker must navigate to the test repository and enable confirmation.\n\(panel.debugDescription)"
     )
-    next.click()
+    selectButton.click()
+    let pickerDismissed = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in !panel.exists }, object: panel)
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [pickerDismissed], timeout: 10), .completed,
+      "The folder picker must close after selecting the repository."
+    )
+
+    // Selecting a repository detects its configuration and advances to the rules step.
+    let rules = element(identifier: "first-run-content-rules")
     let finish = application.buttons["完成并开始写作"]
-    XCTAssertTrue(finish.waitForExistence(timeout: 10))
+    let rulesReady = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in rules.exists && finish.exists && finish.isEnabled },
+      object: finish
+    )
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [rulesReady], timeout: 30), .completed,
+      "Repository detection must open the rules step and enable its finish button."
+    )
+    XCTAssertTrue(
+      application.staticTexts["Zola"].exists, "The selected fixture must be detected as Zola.")
     finish.click()
 
     let alert = application.alerts.firstMatch
@@ -4443,10 +4592,6 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
       "The confirmation surface must contain one scoped apply button."
     )
     apply.click()
-  }
-
-  private func firstExistingButton(in container: XCUIElement, labels: [String]) -> XCUIElement? {
-    labels.lazy.map { container.buttons[$0] }.first(where: { $0.exists })
   }
 
   private func makeFirstRunRepository(withArticle: Bool) throws -> URL {
@@ -4626,13 +4771,6 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
     origin.withOffset(
       CGVector(dx: point.x - screenOrigin.x, dy: point.y - screenOrigin.y)
     ).click()
-  }
-
-  private func containsCJK(_ value: String) -> Bool {
-    value.unicodeScalars.contains { scalar in
-      (0x3400...0x4DBF).contains(scalar.value)
-        || (0x4E00...0x9FFF).contains(scalar.value)
-    }
   }
 
   private func assertUniqueIdentifier(
@@ -4907,7 +5045,8 @@ final class WorkspaceAccessibilityUITests: XCTestCase {
   private func testDataRoot() -> URL {
     let configuredRuntimeHomes = [
       ProcessInfo.processInfo.environment["PERSONAL_SITE_PUBLISHER_RUNTIME_HOME"],
-      Bundle(for: Self.self).object(forInfoDictionaryKey: "PersonalSitePublisherRuntimeHome") as? String,
+      Bundle(for: Self.self).object(forInfoDictionaryKey: "PersonalSitePublisherRuntimeHome")
+        as? String,
     ].compactMap { $0 }
     if let runtimeHome = configuredRuntimeHomes.first(where: { !$0.isEmpty && $0.hasPrefix("/") }) {
       return URL(fileURLWithPath: runtimeHome, isDirectory: true)

@@ -4,6 +4,49 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class PublishExecutionRecordTests: RemoteRepositoryPublishServiceTestCase {
+  func testDecodedPlanRejectsDedicatedBranchCollisionAndAmbiguousTargets() throws {
+    for mode in [RemoteRepositoryPublishMode.reviewRequest, .previewBranch] {
+      let package = package()
+      let dedicated =
+        mode == .reviewRequest ? package.reviewBranchName : package.draftPreviewBranchName
+      for targetBranch in [dedicated, "HEAD", "refs/heads/main", "main@{1}", "main..other"] {
+        var profile = githubProfileForDeletion()
+        profile.branch = targetBranch
+        var targetPreview = preview(mode: mode)
+        targetPreview.targetBranch = targetBranch
+        targetPreview.branchName = dedicated
+        let plan = PublishExecutionPlan(
+          package: package, batchItems: [],
+          target: RemoteRepositoryPublishTargetSnapshot(profile: profile, preview: targetPreview),
+          branchName: dedicated,
+          contentSHA256ByPath: [
+            "content/frozen.md": WorkbenchRecordPayload.digest(Data("# Frozen".utf8))
+          ],
+          gitBlobSHAByPath: [
+            "content/frozen.md": RemoteRepositoryPublishService().gitBlobSHA(
+              for: Data("# Frozen".utf8))
+          ])
+        let decoded = try JSONDecoder().decode(
+          PublishExecutionPlan.self, from: JSONEncoder().encode(plan))
+        XCTAssertThrowsError(try decoded.validate())
+      }
+    }
+  }
+
+  func testDedicatedBranchPolicyAcceptsDistinctRefsWithoutTreatingSharedContentAsCollision() throws
+  {
+    for mode in [RemoteRepositoryPublishMode.reviewRequest, .previewBranch, .directCommit] {
+      XCTAssertNoThrow(
+        try RemoteRepositoryPublishBranchPolicy.destination(
+          package: package(), targetBranch: "main", mode: mode))
+    }
+    for name in ["release/v1.2", "topics/中文", "feature/%literal"] {
+      XCTAssertNoThrow(
+        try RemoteRepositoryPublishBranchPolicy.destination(
+          package: package(), targetBranch: name, mode: .reviewRequest))
+    }
+  }
+
   private func package(content: String = "# Frozen") -> PublishPackage {
     PublishPackage(
       draftID: UUID(), title: "Frozen", markdownPath: "content/frozen.md",

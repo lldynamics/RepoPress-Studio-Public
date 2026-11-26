@@ -3,524 +3,6 @@ import CryptoKit
 import Foundation
 import PublishingCoreSupport
 
-/// The value-only result produced by a refresh merge.  Keeping this outside
-/// `RSSReaderStore` makes it safe to build on a detached task before the
-/// main-actor observable state is touched.
-struct RSSRefreshMergeResult: Sendable {
-  let headers: [RSSArticleHeader]
-  let articlesToUpsert: [RSSArticle]
-  let highlights: [RSSArticleHighlight]
-}
-
-struct RSSRefreshWorkerResult: Sendable {
-  let request: RSSReaderStore.RefreshRequest
-  let updatedFeed: RSSFeed
-  let mergeResult: RSSRefreshMergeResult?
-  let succeeded: Bool
-  let skipped: Bool
-  let issue: RSSFeedIssue?
-  let persistenceError: String?
-  let persisted: Bool
-  let didExecuteOffMainActor: Bool
-}
-
-/// Foundation marks `Thread.isMainThread` unavailable when referenced
-/// directly from an async context. Keep the synchronous probe in this small
-/// helper so the regression signal remains available without actor hopping.
-private func rssRefreshIsMainThread() -> Bool {
-  Thread.isMainThread
-}
-
-/// Pure refresh planning shared by the synchronous compatibility path and
-/// the detached refresh worker.  It deliberately receives all state as value
-/// inputs so no `@MainActor` store or ObservableObject can leak into the
-/// background phase.
-enum RSSRefreshMergeSupport {
-  static func mergedContent(
-    _ parsedArticles: [RSSParsedArticle],
-    into feed: RSSFeed,
-    baseHeaders: [RSSArticleHeader],
-    existingPayloads: [String: RSSArticle],
-    baseHighlights: [RSSArticleHighlight],
-    feedBodyOfflineCacheEnabled: Bool,
-    now: Date
-  ) -> RSSRefreshMergeResult {
-    let existingHeaders = baseHeaders.filter { $0.feedID == feed.id }
-    var existingCollisionIDsByLink: [String: String] = [:]
-    var existingBaseLinkByBaseID: [String: String] = [:]
-    existingCollisionIDsByLink.reserveCapacity(existingHeaders.count)
-    existingBaseLinkByBaseID.reserveCapacity(existingHeaders.count)
-    for header in existingHeaders {
-      if header.id.hasPrefix("\(feed.id.uuidString):"),
-        let link = header.link
-      {
-        let normalizedLink = normalizedArticleLink(link)
-        if let marker = header.id.range(of: ":link-", options: .backwards) {
-          let baseID = String(header.id[..<marker.lowerBound])
-          existingCollisionIDsByLink["\(baseID)|\(normalizedLink)"] = header.id
-        } else {
-          existingBaseLinkByBaseID[header.id] = normalizedLink
-        }
-      }
-    }
-    var headersByID = Dictionary(
-      existingHeaders.map { ($0.id, $0) },
-      uniquingKeysWith: { newer, _ in newer }
-    )
-    let incomingLinksByParsedID = Dictionary(
-      grouping: parsedArticles.compactMap { parsed -> (String, String)? in
-        guard let link = parsed.link else { return nil }
-        return (parsed.id, normalizedArticleLink(link))
-      },
-      by: \.0
-    ).mapValues { values in
-      Set(values.map(\.1))
-    }
-    let firstIncomingLinkByParsedID = Dictionary(
-      parsedArticles.compactMap { parsed -> (String, String)? in
-        guard let link = parsed.link else { return nil }
-        return (parsed.id, normalizedArticleLink(link))
-      },
-      uniquingKeysWith: { first, _ in first }
-    )
-    var articlesToUpsertByID: [String: RSSArticle] = [:]
-    for parsed in parsedArticles {
-      let articleID = articleStorageID(
-        feedID: feed.id,
-        parsedID: parsed.id,
-        link: parsed.link,
-        incomingLinksByParsedID: incomingLinksByParsedID,
-        firstIncomingLinkByParsedID: firstIncomingLinkByParsedID,
-        existingCollisionIDsByLink: existingCollisionIDsByLink,
-        existingBaseLinkByBaseID: existingBaseLinkByBaseID
-      )
-      let existingHeader = headersByID[articleID]
-      let existingPayload = existingPayloads[articleID]
-      let summaryHTML =
-        feedBodyOfflineCacheEnabled
-        ? parsed.summaryHTML
-        : existingPayload?.summaryHTML ?? offlineSummaryHTML(for: parsed)
-      let contentHTML =
-        feedBodyOfflineCacheEnabled
-        ? parsed.contentHTML
-        : existingPayload?.contentHTML ?? ""
-      let incoming = RSSArticle(
-        id: articleID,
-        feedID: feed.id,
-        title: parsed.title,
-        link: parsed.link,
-        coverURL: parsed.coverURL ?? existingPayload?.coverURL,
-        author: parsed.author,
-        publishedAt: parsed.publishedAt,
-        summaryHTML: summaryHTML,
-        contentHTML: contentHTML,
-        webPageSnapshotHTML: existingPayload?.webPageSnapshotHTML,
-        fetchedAt: now,
-        readAt: existingHeader?.readAt,
-        isStarred: existingHeader?.isStarred ?? false,
-        tags: existingHeader?.tags ?? []
-      )
-      guard existingPayload?.hasSameRemoteContent(as: incoming) != true else { continue }
-      headersByID[articleID] = RSSArticleHeader(article: incoming)
-      articlesToUpsertByID[articleID] = incoming
-    }
-    let merged = headersByID.values.sorted { lhs, rhs in
-      let leftDate = lhs.publishedAt ?? lhs.fetchedAt
-      let rightDate = rhs.publishedAt ?? rhs.fetchedAt
-      if leftDate != rightDate { return leftDate > rightDate }
-      return lhs.id < rhs.id
-    }
-    let articlesToUpsert = articlesToUpsertByID.values.sorted { lhs, rhs in
-      let leftDate = lhs.publishedAt ?? lhs.fetchedAt
-      let rightDate = rhs.publishedAt ?? rhs.fetchedAt
-      if leftDate != rightDate { return leftDate > rightDate }
-      return lhs.id < rhs.id
-    }
-    return RSSRefreshMergeResult(
-      headers: baseHeaders.filter { $0.feedID != feed.id } + merged,
-      articlesToUpsert: articlesToUpsert,
-      highlights: baseHighlights
-    )
-  }
-
-  static func articleStorageID(
-    feedID: UUID,
-    parsedID: String,
-    link: URL?,
-    incomingLinksByParsedID: [String: Set<String>],
-    firstIncomingLinkByParsedID: [String: String],
-    existingCollisionIDsByLink: [String: String],
-    existingBaseLinkByBaseID: [String: String]
-  ) -> String {
-    let baseID = "\(feedID.uuidString):\(parsedID)"
-    guard let link else { return baseID }
-    let normalizedLink = normalizedArticleLink(link)
-    if let existingCollision = existingCollisionIDsByLink["\(baseID)|\(normalizedLink)"] {
-      return existingCollision
-    }
-
-    let incomingLinks = incomingLinksByParsedID[parsedID] ?? []
-    guard incomingLinks.count > 1 else {
-      // A single item whose URL moved is treated as a normal publisher update.
-      // A collision is only provable when the same feed snapshot contains
-      // multiple different URLs for the same GUID.
-      return baseID
-    }
-
-    let existingBaseLink = existingBaseLinkByBaseID[baseID]
-    if existingBaseLink == normalizedLink
-      || (existingBaseLink == nil && firstIncomingLinkByParsedID[parsedID] == normalizedLink)
-    {
-      return baseID
-    }
-    return collisionArticleID(baseID: baseID, normalizedLink: normalizedLink)
-  }
-
-  static func normalizedArticleLink(_ url: URL) -> String {
-    var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    components?.fragment = nil
-    return components?.url?.absoluteString ?? url.absoluteString
-  }
-
-  static func collisionArticleID(baseID: String, normalizedLink: String) -> String {
-    let digest = SHA256.hash(data: Data(normalizedLink.utf8))
-      .map { String(format: "%02x", $0) }
-      .joined()
-    return "\(baseID):link-\(String(digest.prefix(24)))"
-  }
-
-  static func offlineSummaryHTML(for parsed: RSSParsedArticle) -> String {
-    let summary = parsed.summaryHTML.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard summary.isEmpty else { return parsed.summaryHTML }
-    let readableText = RSSHTMLTextSanitizer.plainText(from: parsed.contentHTML)
-    return String(readableText.prefix(1_000))
-  }
-}
-
-/// Performs payload reads, merge planning, and SQLite writes away from the
-/// main actor.  The conditional database methods prevent a removed or
-/// URL-changed feed from being resurrected by an old network response.
-enum RSSRefreshWorker {
-  static func run(
-    request: RSSReaderStore.RefreshRequest,
-    feed: RSSFeed,
-    fetchOutcome: RSSReaderStore.RefreshFetchOutcome,
-    baseHeaders: [RSSArticleHeader],
-    baseHighlights: [RSSArticleHighlight],
-    legacyArticles: [RSSArticle],
-    feedBodyOfflineCacheEnabled: Bool,
-    database: RSSReaderDatabase?,
-    beforePersistenceHook: (@Sendable () async -> Void)?
-  ) async -> RSSRefreshWorkerResult {
-    let didExecuteOffMainActor = !rssRefreshIsMainThread()
-    guard !Task.isCancelled else {
-      return cancelledResult(
-        request: request,
-        feed: feed,
-        didExecuteOffMainActor: didExecuteOffMainActor
-      )
-    }
-    guard let fetchResult = fetchOutcome.result else {
-      let issue =
-        fetchOutcome.issue
-        ?? RSSFeedIssue(
-          stage: .transport,
-          category: .unknown,
-          retryStrategy: .automatic,
-          userMessage: "订阅读取暂时失败，请稍后重试。"
-        )
-      if issue.category == .cancelled {
-        return RSSRefreshWorkerResult(
-          request: request,
-          updatedFeed: feed,
-          mergeResult: nil,
-          succeeded: false,
-          skipped: true,
-          issue: issue,
-          persistenceError: nil,
-          persisted: true,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      }
-      let failedFeed = failedFeed(feed, startedAt: request.startedAt, issue: issue)
-      if let database {
-        do {
-          let persisted = try database.updateFeedHealthIfURLMatches(
-            failedFeed,
-            expectedURL: request.url
-          )
-          return RSSRefreshWorkerResult(
-            request: request,
-            updatedFeed: failedFeed,
-            mergeResult: nil,
-            succeeded: false,
-            skipped: !persisted,
-            issue: issue,
-            persistenceError: nil,
-            persisted: persisted,
-            didExecuteOffMainActor: didExecuteOffMainActor
-          )
-        } catch {
-          return RSSRefreshWorkerResult(
-            request: request,
-            updatedFeed: failedFeed,
-            mergeResult: nil,
-            succeeded: false,
-            skipped: false,
-            issue: issue,
-            persistenceError: error.localizedDescription,
-            persisted: false,
-            didExecuteOffMainActor: didExecuteOffMainActor
-          )
-        }
-      }
-      return RSSRefreshWorkerResult(
-        request: request,
-        updatedFeed: failedFeed,
-        mergeResult: nil,
-        succeeded: false,
-        skipped: false,
-        issue: issue,
-        persistenceError: nil,
-        persisted: true,
-        didExecuteOffMainActor: didExecuteOffMainActor
-      )
-    }
-
-    guard !Task.isCancelled else {
-      return cancelledResult(
-        request: request,
-        feed: feed,
-        didExecuteOffMainActor: didExecuteOffMainActor
-      )
-    }
-    let completedAt = Date()
-    var updatedFeed = feed
-    updatedFeed.lastUpdatedAt = completedAt
-    updatedFeed.lastRefreshAttemptAt = request.startedAt
-    updatedFeed.lastRefreshDuration = max(
-      0,
-      completedAt.timeIntervalSince(request.startedAt)
-    )
-    updatedFeed.refreshFailureCount = 0
-    updatedFeed.nextRetryAt = nil
-    updatedFeed.etag = fetchResult.etag
-    updatedFeed.lastModified = fetchResult.lastModified
-    updatedFeed.lastError = nil
-    updatedFeed.lastIssue = nil
-    if let responseURL = fetchResult.responseURL, updatedFeed.siteURL == nil {
-      updatedFeed.siteURL = responseURL
-    }
-
-    var mergeResult: RSSRefreshMergeResult?
-    do {
-      if let parsedFeed = fetchResult.parsedFeed {
-        updatedFeed.title = parsedFeed.title.nilIfEmpty ?? updatedFeed.displayTitle
-        updatedFeed.siteURL = parsedFeed.siteURL ?? updatedFeed.siteURL
-        updatedFeed.iconURL = parsedFeed.iconURL ?? updatedFeed.iconURL
-        guard !Task.isCancelled else {
-          return cancelledResult(
-            request: request,
-            feed: feed,
-            didExecuteOffMainActor: didExecuteOffMainActor
-          )
-        }
-        let existingPayloads: [String: RSSArticle]
-        if let database {
-          existingPayloads = Dictionary(
-            try database.articles(feedID: updatedFeed.id).map { ($0.id, $0) },
-            uniquingKeysWith: { newer, _ in newer }
-          )
-        } else {
-          existingPayloads = Dictionary(
-            legacyArticles.filter { $0.feedID == updatedFeed.id }.map { ($0.id, $0) },
-            uniquingKeysWith: { newer, _ in newer }
-          )
-        }
-        guard !Task.isCancelled else {
-          return cancelledResult(
-            request: request,
-            feed: feed,
-            didExecuteOffMainActor: didExecuteOffMainActor
-          )
-        }
-        mergeResult = RSSRefreshMergeSupport.mergedContent(
-          parsedFeed.articles,
-          into: updatedFeed,
-          baseHeaders: baseHeaders,
-          existingPayloads: existingPayloads,
-          baseHighlights: baseHighlights,
-          feedBodyOfflineCacheEnabled: feedBodyOfflineCacheEnabled,
-          now: completedAt
-        )
-      }
-
-      if let beforePersistenceHook {
-        await beforePersistenceHook()
-      }
-      guard !Task.isCancelled else {
-        return cancelledResult(
-          request: request,
-          feed: feed,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      }
-      if let database {
-        guard
-          let persistedArticles = try database.upsertFeedAndArticlesIfURLMatches(
-            updatedFeed,
-            articles: mergeResult?.articlesToUpsert ?? [],
-            expectedURL: request.url
-          )
-        else {
-          return RSSRefreshWorkerResult(
-            request: request,
-            updatedFeed: updatedFeed,
-            mergeResult: mergeResult,
-            succeeded: false,
-            skipped: true,
-            issue: nil,
-            persistenceError: nil,
-            persisted: false,
-            didExecuteOffMainActor: didExecuteOffMainActor
-          )
-        }
-        let persistedMergeResult = mergeResult.map { result in
-          let persistedByID = Dictionary(
-            persistedArticles.map { ($0.id, $0) },
-            uniquingKeysWith: { newer, _ in newer }
-          )
-          let rebasedHeaders = result.headers.map { header in
-            persistedByID[header.id].map(RSSArticleHeader.init(article:)) ?? header
-          }
-          return RSSRefreshMergeResult(
-            headers: rebasedHeaders,
-            articlesToUpsert: persistedArticles,
-            highlights: result.highlights
-          )
-        }
-        return RSSRefreshWorkerResult(
-          request: request,
-          updatedFeed: updatedFeed,
-          mergeResult: persistedMergeResult,
-          succeeded: true,
-          skipped: false,
-          issue: nil,
-          persistenceError: nil,
-          persisted: true,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      }
-      return RSSRefreshWorkerResult(
-        request: request,
-        updatedFeed: updatedFeed,
-        mergeResult: mergeResult,
-        succeeded: true,
-        skipped: false,
-        issue: nil,
-        persistenceError: nil,
-        persisted: true,
-        didExecuteOffMainActor: didExecuteOffMainActor
-      )
-    } catch {
-      // The article/feed transaction has already rolled back. Report the
-      // failure from the pre-refresh feed so a failed remote payload cannot
-      // leak its title or timestamps into observable state. Persisting the
-      // health update separately retains the old rollback semantics while
-      // keeping that SQLite work off the main actor.
-      let issue = RSSReaderError.persistence(error.localizedDescription).asFeedIssue()
-      let failedFeed = failedFeed(feed, startedAt: request.startedAt, issue: issue)
-      guard let database else {
-        return RSSRefreshWorkerResult(
-          request: request,
-          updatedFeed: failedFeed,
-          mergeResult: nil,
-          succeeded: false,
-          skipped: false,
-          issue: issue,
-          persistenceError: nil,
-          persisted: true,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      }
-      do {
-        let persisted = try database.updateFeedHealthIfURLMatches(
-          failedFeed,
-          expectedURL: request.url
-        )
-        return RSSRefreshWorkerResult(
-          request: request,
-          updatedFeed: failedFeed,
-          mergeResult: nil,
-          succeeded: false,
-          skipped: !persisted,
-          issue: issue,
-          persistenceError: nil,
-          persisted: persisted,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      } catch {
-        return RSSRefreshWorkerResult(
-          request: request,
-          updatedFeed: failedFeed,
-          mergeResult: nil,
-          succeeded: false,
-          skipped: false,
-          issue: issue,
-          persistenceError: error.localizedDescription,
-          persisted: false,
-          didExecuteOffMainActor: didExecuteOffMainActor
-        )
-      }
-    }
-  }
-
-  private static func cancelledResult(
-    request: RSSReaderStore.RefreshRequest,
-    feed: RSSFeed,
-    didExecuteOffMainActor: Bool
-  ) -> RSSRefreshWorkerResult {
-    RSSRefreshWorkerResult(
-      request: request,
-      updatedFeed: feed,
-      mergeResult: nil,
-      succeeded: false,
-      skipped: true,
-      issue: RSSFeedIssue.cancelled(),
-      persistenceError: nil,
-      persisted: true,
-      didExecuteOffMainActor: didExecuteOffMainActor
-    )
-  }
-
-  static func failedFeed(
-    _ feed: RSSFeed,
-    startedAt: Date,
-    issue: RSSFeedIssue,
-    completedAt: Date = Date()
-  ) -> RSSFeed {
-    var failedFeed = feed
-    failedFeed.lastError = issue.userMessage
-    failedFeed.lastIssue = issue
-    failedFeed.lastRefreshAttemptAt = startedAt
-    failedFeed.lastRefreshDuration = max(0, completedAt.timeIntervalSince(startedAt))
-    failedFeed.refreshFailureCount += 1
-    switch issue.retryStrategy {
-    case .afterDate:
-      failedFeed.nextRetryAt = issue.retryAt.map { max($0, completedAt) }
-    case .automatic:
-      let delay = min(
-        6 * 60 * 60,
-        60 * pow(2, Double(max(0, failedFeed.refreshFailureCount - 1)))
-      )
-      failedFeed.nextRetryAt = completedAt.addingTimeInterval(delay)
-    case .manual, .requiresAction, .none:
-      failedFeed.nextRetryAt = nil
-    }
-    return failedFeed
-  }
-}
-
 extension RSSReaderStore {
   public func refreshAll(force: Bool = true) async {
     guard !feeds.isEmpty else {
@@ -567,8 +49,11 @@ extension RSSReaderStore {
     guard !Task.isCancelled else { return }
     let threshold = max(0, maxAge)
     let staleFeeds = feeds.filter { feed in
+      guard !feed.isPaused else { return false }
+      let feedThreshold =
+        feed.customRefreshIntervalMinutes.map { TimeInterval(max(1, $0) * 60) } ?? threshold
       guard let lastUpdatedAt = feed.lastUpdatedAt else { return true }
-      return now.timeIntervalSince(lastUpdatedAt) >= threshold
+      return now.timeIntervalSince(lastUpdatedAt) >= feedThreshold
     }
     guard !staleFeeds.isEmpty else { return }
     await refreshFeeds(staleFeeds, force: false, now: now)
@@ -638,15 +123,7 @@ extension RSSReaderStore {
   func merge(_ parsedArticles: [RSSParsedArticle], into feed: RSSFeed) {
     guard requireCompleteArticleIndex() else { return }
     do {
-      let existingPayloads = try existingPayloads(for: parsedArticles, in: feed)
-      let result = mergedContent(
-        parsedArticles,
-        into: feed,
-        baseHeaders: articleHeaders,
-        existingPayloads: existingPayloads,
-        baseHighlights: highlights,
-        now: Date()
-      )
+      let result = try prepareRefreshMerge(parsedArticles, into: feed, now: Date())
       try database?.upsertFeedAndArticles(feed, articles: result.articlesToUpsert)
       let updatedLegacyArticles = mergingLegacyArticles(
         legacyArticles,
@@ -714,6 +191,7 @@ extension RSSReaderStore {
 
   func isEligibleForRefresh(_ feed: RSSFeed, force: Bool, now: Date) -> Bool {
     guard !force else { return true }
+    guard !feed.isPaused else { return false }
     if let issue = feed.lastIssue {
       switch issue.retryStrategy {
       case .automatic:
@@ -729,6 +207,9 @@ extension RSSReaderStore {
 
   func refreshRequests(_ requests: [RefreshRequest]) async -> [RefreshOutcome] {
     guard !requests.isEmpty else { return [] }
+    for request in requests {
+      paginationRequests.removeValue(forKey: request.feedID)
+    }
     refreshingFeedIDs.formUnion(requests.map(\.feedID))
     isRefreshing = !refreshingFeedIDs.isEmpty
     defer {
@@ -785,8 +266,10 @@ extension RSSReaderStore {
     }
     let feed = feeds[feedIndex]
     let baseHeaders = articleHeaders
+    let baseRevision = mutationRevision
     let baseHighlights = highlights
     let legacyArticles = database == nil ? self.legacyArticles : []
+    let automationRulesSnapshot = governanceState.automationRules
     let database = self.database
     let feedBodyOfflineCacheEnabled = self.feedBodyOfflineCacheEnabled
     let beforePersistenceHook = self.refreshWorkerBeforePersistenceHook
@@ -798,6 +281,7 @@ extension RSSReaderStore {
         baseHeaders: baseHeaders,
         baseHighlights: baseHighlights,
         legacyArticles: legacyArticles,
+        automationRules: automationRulesSnapshot,
         feedBodyOfflineCacheEnabled: feedBodyOfflineCacheEnabled,
         database: database,
         beforePersistenceHook: beforePersistenceHook
@@ -808,15 +292,10 @@ extension RSSReaderStore {
     } onCancel: {
       workerTask.cancel()
     }
-    lastRefreshWorkRanOffMainActor = workerResult.didExecuteOffMainActor
-    guard !Task.isCancelled else {
-      return RefreshOutcome(
-        succeeded: false,
-        skipped: true,
-        message: nil,
-        issue: workerResult.issue
-      )
+    if workerResult.succeeded, database != nil {
+      await refreshWorkerAfterPersistenceHook?()
     }
+    lastRefreshWorkRanOffMainActor = workerResult.didExecuteOffMainActor
 
     // The conditional SQLite write already rejected a deleted or URL-changed
     // feed. Re-check the observable source of truth before publishing the
@@ -835,79 +314,82 @@ extension RSSReaderStore {
       )
     }
 
-    guard !Task.isCancelled else {
+    // A committed SQLite result still needs to be published if cancellation arrives afterward.
+    guard !Task.isCancelled || (database != nil && workerResult.succeeded) else {
       return RefreshOutcome(
-        succeeded: false,
-        skipped: true,
-        message: nil,
-        issue: workerResult.issue
-      )
+        succeeded: false, skipped: true, message: nil, issue: workerResult.issue)
     }
 
-    if workerResult.succeeded {
-      let articlesToUpsert = workerResult.mergeResult?.articlesToUpsert ?? []
-      var updatedFeeds = feeds
-      updatedFeeds[currentFeedIndex] = workerResult.updatedFeed
-      let currentHeaders = articleHeaders
-      let updatedHeaders: [RSSArticleHeader]
-      let updatedLegacyArticles: [RSSArticle]
-      let updatedHighlights = highlights
-      if let mergeResult = workerResult.mergeResult {
-        // Preserve mutations that happened while the detached merge was
-        // running (read/star/tag/highlight changes and other feed results).
-        let currentHeadersByID = Dictionary(
-          currentHeaders.filter { $0.feedID == feed.id }.map { ($0.id, $0) },
-          uniquingKeysWith: { newer, _ in newer }
-        )
-        let rebasedFeedHeaders = mergeResult.headers
-          .filter { $0.feedID == feed.id }
-          .map { header in
-            guard let currentHeader = currentHeadersByID[header.id] else { return header }
-            var rebased = header
-            rebased.readAt = currentHeader.readAt
-            rebased.isStarred = currentHeader.isStarred
-            rebased.tags = currentHeader.tags
-            return rebased
+    let currentFeed = feeds[currentFeedIndex]
+    if workerResult.succeeded, let fetchResult = fetchOutcome.result {
+      let refreshedFeed: RSSFeed
+      let merge = workerResult.mergeResult
+      let articlesToUpsert: [RSSArticle]
+      do {
+        if let database {
+          if mutationRevision != baseRevision {
+            guard let persistedFeed = try database.feed(id: feed.id),
+              persistedFeed.url == fetchOutcome.request.url
+            else {
+              return RefreshOutcome(succeeded: false, skipped: true, message: nil, issue: nil)
+            }
+            refreshedFeed = persistedFeed
+          } else {
+            refreshedFeed = workerResult.updatedFeed
           }
-        updatedHeaders =
-          currentHeaders.filter { $0.feedID != feed.id }
-          + rebasedFeedHeaders
-        updatedLegacyArticles = mergingLegacyArticles(
-          self.legacyArticles,
-          changedArticles: articlesToUpsert
+        } else {
+          refreshedFeed = RSSRefreshWorker.successfulFeed(
+            currentFeed,
+            result: fetchResult,
+            startedAt: fetchOutcome.request.startedAt,
+            completedAt: workerResult.updatedFeed.lastUpdatedAt ?? Date()
+          )
+        }
+        articlesToUpsert = try currentRefreshArticles(merge, baseRevision: baseRevision)
+      } catch {
+        return RefreshOutcome(
+          succeeded: false, skipped: false, message: error.localizedDescription,
+          issue: RSSReaderError.persistence(error.localizedDescription).asFeedIssue()
         )
-      } else {
-        updatedHeaders = currentHeaders
-        updatedLegacyArticles = self.legacyArticles
       }
+      var updatedFeeds = feeds
+      updatedFeeds[currentFeedIndex] = refreshedFeed
+      let updatedHeaders =
+        merge?.mergingHeaders(into: articleHeaders, articles: articlesToUpsert)
+        ?? articleHeaders
+      let updatedLegacyArticles = mergingLegacyArticles(
+        self.legacyArticles, changedArticles: articlesToUpsert)
+      let insertedIDs = (merge?.newlyInsertedArticleIDs ?? []).intersection(
+        articlesToUpsert.map(\.id))
       do {
         try persistLegacySnapshotIfNeeded(
           feeds: updatedFeeds,
           articles: updatedLegacyArticles,
-          highlights: updatedHighlights
+          highlights: highlights
         )
       } catch {
         return RefreshOutcome(
           succeeded: false,
           skipped: false,
           message:
-            "\(workerResult.updatedFeed.displayTitle)：无法保存刷新结果：\(error.localizedDescription)",
+            "\(refreshedFeed.displayTitle)：无法保存刷新结果：\(error.localizedDescription)",
           issue: RSSReaderError.persistence(error.localizedDescription).asFeedIssue()
         )
       }
       feeds = updatedFeeds
       articleHeaders = updatedHeaders
       self.legacyArticles = updatedLegacyArticles
-      highlights = updatedHighlights
       invalidatePayloads(for: articlesToUpsert.map(\.id))
+      emitImportantNotificationEventsIfNeeded(
+        workerResult.notificationEvents.filter { insertedIDs.contains($0.articleID) }
+      )
       lastError = nil
       bumpMutationRevision()
-      if isOfflineCacheFullTextEnabled && !articlesToUpsert.isEmpty {
-        let candidateIDs = articlesToUpsert.map(\.id)
-        Task(priority: .utility) { [weak self] in
-          await self?.prefetchFullTextForOfflineCache(articleIDs: candidateIDs)
-        }
-      }
+      schedulePostRefreshEnrichment(
+        for: refreshedFeed,
+        articlesToUpsert: articlesToUpsert,
+        newlyInsertedIDs: insertedIDs
+      )
       return RefreshOutcome(succeeded: true, skipped: false, message: nil, issue: nil)
     }
 
@@ -928,7 +410,14 @@ extension RSSReaderStore {
         userMessage: "订阅读取暂时失败，请稍后重试。"
       )
     var updatedFeeds = feeds
-    updatedFeeds[currentFeedIndex] = workerResult.updatedFeed
+    var failedFeed = currentFeed
+    failedFeed.lastError = workerResult.updatedFeed.lastError
+    failedFeed.lastIssue = workerResult.updatedFeed.lastIssue
+    failedFeed.lastRefreshAttemptAt = workerResult.updatedFeed.lastRefreshAttemptAt
+    failedFeed.lastRefreshDuration = workerResult.updatedFeed.lastRefreshDuration
+    failedFeed.refreshFailureCount = workerResult.updatedFeed.refreshFailureCount
+    failedFeed.nextRetryAt = workerResult.updatedFeed.nextRetryAt
+    updatedFeeds[currentFeedIndex] = failedFeed
     do {
       try persistLegacySnapshotIfNeeded(
         feeds: updatedFeeds,
@@ -948,9 +437,9 @@ extension RSSReaderStore {
     let message: String
     if let persistenceError = workerResult.persistenceError {
       message =
-        "\(workerResult.updatedFeed.displayTitle)：\(issue.userMessage)；同时无法保存错误状态：\(persistenceError)"
+        "\(failedFeed.displayTitle)：\(issue.userMessage)；同时无法保存错误状态：\(persistenceError)"
     } else {
-      message = "\(workerResult.updatedFeed.displayTitle)：\(issue.userMessage)"
+      message = "\(failedFeed.displayTitle)：\(issue.userMessage)"
     }
     return RefreshOutcome(
       succeeded: false,
@@ -960,26 +449,77 @@ extension RSSReaderStore {
     )
   }
 
-  func mergedContent(
-    _ parsedArticles: [RSSParsedArticle],
-    into feed: RSSFeed,
-    baseHeaders: [RSSArticleHeader],
-    existingPayloads: [String: RSSArticle],
-    baseHighlights: [RSSArticleHighlight],
-    now: Date
-  ) -> RSSRefreshMergeResult {
-    RSSRefreshMergeSupport.mergedContent(
-      parsedArticles,
-      into: feed,
-      baseHeaders: baseHeaders,
-      existingPayloads: existingPayloads,
-      baseHighlights: baseHighlights,
-      feedBodyOfflineCacheEnabled: feedBodyOfflineCacheEnabled,
-      now: now
+  private func currentRefreshArticles(
+    _ merge: RSSRefreshMergeResult?,
+    baseRevision: UInt64
+  ) throws -> [RSSArticle] {
+    guard let merge, !merge.articlesToUpsert.isEmpty else { return [] }
+    guard mutationRevision != baseRevision else { return merge.articlesToUpsert }
+    let ids = Set(merge.articlesToUpsert.map(\.id))
+    let currentHeaders = Dictionary(
+      articleHeaders.lazy.filter { ids.contains($0.id) }.map { ($0.id, $0) },
+      uniquingKeysWith: { first, _ in first }
     )
+    // New articles have no visible header before publication. A prune may have already
+    // deleted some of those rows after SQLite committed, so verify the remaining IDs.
+    let missingNewIDs = merge.newlyInsertedArticleIDs.subtracting(currentHeaders.keys)
+    let survivingNewIDs = try database?.existingArticleIDs(missingNewIDs) ?? missingNewIDs
+    return merge.articlesToUpsert.compactMap { incoming in
+      guard let header = currentHeaders[incoming.id] else {
+        return survivingNewIDs.contains(incoming.id) ? incoming : nil
+      }
+      var article = incoming
+      article.readAt = header.readAt
+      article.isStarred = header.isStarred
+      article.tags = header.tags
+      return article
+    }
   }
 
-  func offlineSummaryHTML(for parsed: RSSParsedArticle) -> String {
-    RSSRefreshMergeSupport.offlineSummaryHTML(for: parsed)
+  private func schedulePostRefreshEnrichment(
+    for feed: RSSFeed,
+    articlesToUpsert: [RSSArticle],
+    newlyInsertedIDs: Set<String>
+  ) {
+    let shouldPrefetchFullText = feed.autoFullTextOverride ?? isOfflineCacheFullTextEnabled
+    if shouldPrefetchFullText && !articlesToUpsert.isEmpty {
+      let candidateIDs = articlesToUpsert.map(\.id)
+      Task(priority: .utility) { [weak self] in
+        await self?.prefetchFullTextForOfflineCache(articleIDs: candidateIDs)
+      }
+    }
+    let remoteImagesEnabled =
+      userDefaults.object(forKey: Self.remoteImagesDefaultsKey) as? Bool ?? false
+    if remoteImagesEnabled && !newlyInsertedIDs.isEmpty {
+      let mediaArticleIDs = Array(newlyInsertedIDs.prefix(10))
+      Task(priority: .utility) { [weak self] in
+        for articleID in mediaArticleIDs {
+          await self?.cacheInlineMediaIfNeeded(for: articleID)
+        }
+      }
+    }
+    if cachedFaviconURL(for: feed.id) == nil {
+      Task(priority: .utility) { [weak self] in
+        await self?.refreshFavicons(for: [feed.id])
+      }
+    }
+  }
+
+  func prepareRefreshMerge(
+    _ parsedArticles: [RSSParsedArticle],
+    into feed: RSSFeed,
+    now: Date
+  ) throws -> RSSRefreshMergeResult {
+    let resolved = RSSRefreshMergeSupport.resolvedArticles(
+      parsedArticles, feedID: feed.id, baseHeaders: articleHeaders
+    )
+    let payloads = try RSSRefreshMergeSupport.existingPayloads(
+      ids: Set(resolved.map(\.id)), legacyArticles: legacyArticles, database: database
+    )
+    return RSSRefreshMergeSupport.mergedContent(
+      resolved, into: feed, baseHeaders: articleHeaders, existingPayloads: payloads,
+      baseHighlights: highlights, feedBodyOfflineCacheEnabled: feedBodyOfflineCacheEnabled,
+      now: now
+    )
   }
 }

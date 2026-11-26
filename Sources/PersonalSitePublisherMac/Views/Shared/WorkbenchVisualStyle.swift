@@ -29,7 +29,7 @@ struct WorkbenchAdaptiveColor {
     NSColor(name: nil) { appearance in
       let components = self.components(for: appearance)
       return NSColor(
-        red: components.red,
+        srgbRed: components.red,
         green: components.green,
         blue: components.blue,
         alpha: 1
@@ -121,8 +121,17 @@ enum WorkbenchTheme {
     lightHighContrast: (0.05, 0.31, 0.56),
     darkHighContrast: (0.56, 0.79, 1.00)
   )
-  /// 中性状态文本在所有外观下都遵循系统标签层级。
-  static var neutral: Color { Color(nsColor: .secondaryLabelColor) }
+  /// 次要文本与中性状态图标前景色（保持 >= 5.7:1 对比度）。
+  static var secondaryText: Color { WorkbenchSecondaryTextStyle.color }
+  /// 中性状态文本在所有外观下都保持可读对比度。
+  static var neutral: Color { secondaryText }
+  /// 收藏/星标、批注高亮等醒目暖色（浅色/深色/高对比度自适应）。
+  static let star = adaptive(
+    light: (0.64, 0.43, 0.00),
+    dark: (0.96, 0.76, 0.22),
+    lightHighContrast: (0.48, 0.31, 0.00),
+    darkHighContrast: (1.00, 0.84, 0.35)
+  )
   /// 进行中的工作使用偏冷色调，以区别于完成或成功状态。
   static let progress = adaptive(
     light: (0.16, 0.48, 0.44),
@@ -145,6 +154,10 @@ enum WorkbenchTheme {
   )
   /// 语义主要填充色上的前景色；这些填充色在所有外观下都刻意保持较深。
   static var primaryActionForeground: Color { .white }
+  /// 浅色胶囊徽标上的高对比度风险前景色（用于叠加在强调色主按钮内）。
+  static let riskOnLightBadge = Color(
+    nsColor: NSColor(srgbRed: 0.56, green: 0.12, blue: 0.20, alpha: 1)
+  )
   static var documentForeground: Color { `default`.documentForeground }
   static var inventoryForeground: Color { `default`.inventoryForeground }
 
@@ -380,8 +393,20 @@ enum WorkbenchBackgroundStyle {
     surface(opacity: 0.10)
   }
 
+  /// 微弱中性底色，用于次要胶囊、标签及徽标背景。
+  static var subtle: AnyShapeStyle {
+    surface(opacity: 0.06)
+  }
+
   private static func surface(opacity: Double) -> AnyShapeStyle {
     AnyShapeStyle(Color(nsColor: .labelColor).opacity(opacity))
+  }
+}
+
+enum WorkbenchBorderStyle {
+  /// 中性边框前景色（适应浅色/深色外观）。
+  static var stroke: Color {
+    Color(nsColor: .separatorColor)
   }
 }
 
@@ -483,33 +508,6 @@ struct WorkbenchModalSurface<Content: View>: View {
   }
 }
 
-struct WorkbenchListDisclosureFooter: View {
-  let visibleCount: Int
-  let totalCount: Int
-  @Binding var showsAll: Bool
-
-  var body: some View {
-    if totalCount > visibleCount || showsAll {
-      HStack(spacing: WorkbenchSpacing.control) {
-        Text(String(localized: "已显示 \(visibleCount)/\(totalCount)"))
-          .font(.workbenchMetadata.monospacedDigit())
-          .foregroundStyle(.workbenchSecondary)
-        Spacer(minLength: WorkbenchSpacing.control)
-        Button(
-          showsAll ? String(localized: "收起") : String(localized: "显示全部")
-        ) {
-          showsAll.toggle()
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("列表显示进度")
-      .accessibilityValue(String(localized: "已显示 \(visibleCount) 项，共 \(totalCount) 项"))
-    }
-  }
-}
-
 /// 让自定义或普通按钮在 macOS 全键盘导航路径中保持可见。
 /// 视图提供自定义背景时很容易丢失原生焦点环，因此由共享按钮样式绘制焦点环。
 struct WorkbenchFocusRingButtonStyle: ButtonStyle {
@@ -570,9 +568,30 @@ extension View {
   }
 
   func workbenchProminentActionStyle(
-    tint: Color = WorkbenchTheme.primaryActionFill
+    tint: Color? = nil
   ) -> some View {
-    buttonStyle(.borderedProminent)
-      .tint(tint)
+    modifier(WorkbenchProminentActionModifier(explicitTint: tint))
+  }
+
+  func workbenchShortcutKeycap() -> some View {
+    font(.workbenchMetadata.monospaced())
+      .foregroundStyle(.workbenchSecondary)
+      .padding(.horizontal, WorkbenchSpacing.icon)
+      .padding(.vertical, 2)
+      .background(
+        Color.primary.opacity(0.06),
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge, style: .continuous)
+      )
+  }
+}
+
+private struct WorkbenchProminentActionModifier: ViewModifier {
+  @Environment(\.workbenchProminentActionFill) private var defaultFill
+  let explicitTint: Color?
+
+  func body(content: Content) -> some View {
+    content
+      .buttonStyle(.borderedProminent)
+      .tint(explicitTint ?? defaultFill)
   }
 }

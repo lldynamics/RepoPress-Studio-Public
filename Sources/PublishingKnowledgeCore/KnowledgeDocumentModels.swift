@@ -90,12 +90,15 @@ public struct KnowledgeDocument: Identifiable, Codable, Hashable, Sendable {
     sourceURL = try container.decodeIfPresent(URL.self, forKey: .sourceURL)
     sourceName = try container.decode(String.self, forKey: .sourceName)
     folderID = try container.decodeIfPresent(UUID.self, forKey: .folderID)
-    sourceByteCount = max(0, try container.decodeIfPresent(Int64.self, forKey: .sourceByteCount) ?? 0)
-    allowsLocalSemanticIndex = try container.decodeIfPresent(
-      Bool.self,
-      forKey: .allowsLocalSemanticIndex
-    ) ?? true
-    allowsRemoteAIUse = try container.decodeIfPresent(Bool.self, forKey: .allowsRemoteAIUse)
+    sourceByteCount = max(
+      0, try container.decodeIfPresent(Int64.self, forKey: .sourceByteCount) ?? 0)
+    allowsLocalSemanticIndex =
+      try container.decodeIfPresent(
+        Bool.self,
+        forKey: .allowsLocalSemanticIndex
+      ) ?? true
+    allowsRemoteAIUse =
+      try container.decodeIfPresent(Bool.self, forKey: .allowsRemoteAIUse)
       ?? container.decodeIfPresent(Bool.self, forKey: .legacyAllowsAIUse)
       ?? false
     isArchived = try container.decode(Bool.self, forKey: .isArchived)
@@ -278,6 +281,8 @@ public struct KnowledgeBacklink: Identifiable, Codable, Hashable, Sendable {
   public var id: UUID
   public var documentID: UUID
   public var chunkID: UUID
+  /// Persisted chunk revision, when the local relationship can be resolved.
+  public var revisionID: UUID?
   public var targetKind: KnowledgeBacklinkTargetKind
   public var targetID: String
   public var targetTitle: String
@@ -290,6 +295,7 @@ public struct KnowledgeBacklink: Identifiable, Codable, Hashable, Sendable {
     id: UUID = UUID(),
     documentID: UUID,
     chunkID: UUID,
+    revisionID: UUID? = nil,
     targetKind: KnowledgeBacklinkTargetKind,
     targetID: String,
     targetTitle: String,
@@ -301,6 +307,7 @@ public struct KnowledgeBacklink: Identifiable, Codable, Hashable, Sendable {
     self.id = id
     self.documentID = documentID
     self.chunkID = chunkID
+    self.revisionID = revisionID
     self.targetKind = targetKind
     self.targetID = targetID
     self.targetTitle = targetTitle
@@ -308,6 +315,45 @@ public struct KnowledgeBacklink: Identifiable, Codable, Hashable, Sendable {
     self.chunkLocator = chunkLocator
     self.chunkExcerpt = chunkExcerpt
     self.createdAt = createdAt
+  }
+}
+
+/// A local-only evidence snapshot. Identity alone never proves that either
+/// revision is present; both records must belong to this document.
+public struct KnowledgeCitationVersionSnapshot: Hashable, Sendable {
+  public enum State: Hashable, Sendable {
+    case unknown
+    case unavailable
+    case current
+    case different
+  }
+
+  public let documentID: UUID
+  public let citedRevisionID: UUID?
+  public let document: KnowledgeDocument?
+  public let citedRevision: KnowledgeDocumentRevision?
+  public let currentRevision: KnowledgeDocumentRevision?
+
+  public init(
+    documentID: UUID,
+    citedRevisionID: UUID?,
+    document: KnowledgeDocument?,
+    revisions: [KnowledgeDocumentRevision]
+  ) {
+    self.documentID = documentID
+    self.citedRevisionID = citedRevisionID
+    let matchingDocument = document.flatMap { $0.id == documentID ? $0 : nil }
+    self.document = matchingDocument
+    citedRevision = revisions.first { $0.documentID == documentID && $0.id == citedRevisionID }
+    currentRevision = revisions.first {
+      $0.documentID == documentID && $0.id == matchingDocument?.currentRevisionID
+    }
+  }
+
+  public var state: State {
+    guard let document, !document.isArchived else { return .unavailable }
+    guard let citedRevision, let currentRevision else { return .unknown }
+    return citedRevision.id == currentRevision.id ? .current : .different
   }
 }
 

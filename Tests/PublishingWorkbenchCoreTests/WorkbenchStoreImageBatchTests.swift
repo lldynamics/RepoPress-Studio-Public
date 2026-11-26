@@ -14,7 +14,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     let imageData = Data([137, 80, 78, 71, 1, 2, 3])
     try imageData.write(to: imageURL)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "cover.png",
       relativePublishPath: "/images/cover.png",
@@ -49,7 +52,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     let imageData = Data(repeating: 7, count: 5 * 1_024 * 1_024)
     try imageData.write(to: imageURL)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "mobile-limit.png",
       relativePublishPath: "/images/mobile-limit.png",
@@ -85,7 +91,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     )
     try imageData.write(to: imageURL)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "too-large.png",
       relativePublishPath: "/images/too-large.png",
@@ -115,7 +124,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     let directory = try temporaryDirectory()
     let imageURL = directory.appendingPathComponent("unsupported.heic")
     try Data([1, 2, 3, 4]).write(to: imageURL)
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "unsupported.heic",
       relativePublishPath: "/images/unsupported.heic",
@@ -150,7 +162,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     let imageURL = rootURL.appendingPathComponent("static/images/2026/hero-image.jpg")
     try Data([1, 2, 3, 4]).write(to: imageURL)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.assetRoot = "static"
@@ -200,7 +215,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     )
     try Data([1, 2, 3]).write(to: rootURL.appendingPathComponent("outside.jpg"))
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.assetRoot = "static"
@@ -236,7 +254,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
       to: rootURL.appendingPathComponent("static/images/library.png")
     )
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.assetRoot = "static"
@@ -275,7 +296,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
   }
 
   func testBatchFillImageMetadataUpdatesOnlyVisibleProfileDrafts() throws {
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let activeProfile = store.activeProfile
     var otherProfile = SiteProfile.defaultProfile
     otherProfile.id = UUID()
@@ -354,7 +378,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     try writeTestImage(at: firstURL, width: 360, height: 360, quality: 1.0)
     try writeTestImage(at: otherURL, width: 360, height: 360, quality: 1.0)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let activeProfile = store.activeProfile
     var otherProfile = SiteProfile.defaultProfile
     otherProfile.id = UUID()
@@ -423,7 +450,10 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     let sourceURL = directory.appendingPathComponent("cover.jpg")
     try writeTestImage(at: sourceURL, width: 360, height: 360, quality: 1.0)
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let attachment = DraftAttachment(
       originalFilename: "cover.jpg",
       relativePublishPath: "/images/2026/cover.jpg",
@@ -463,7 +493,8 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
 
   private func temporaryDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PersonalSitePublisherMacImageBatchTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "PersonalSitePublisherMacImageBatchTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
   }
@@ -497,15 +528,17 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
       ),
       let image = context.makeImage(),
-      let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+      let destination = CGImageDestinationCreateWithURL(
+        url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
     else {
       XCTFail("Failed to create test image")
       return
     }
 
-    let options = [
-      kCGImageDestinationLossyCompressionQuality: quality
-    ] as CFDictionary
+    let options =
+      [
+        kCGImageDestinationLossyCompressionQuality: quality
+      ] as CFDictionary
     CGImageDestinationAddImage(destination, image, options)
     XCTAssertTrue(CGImageDestinationFinalize(destination))
   }

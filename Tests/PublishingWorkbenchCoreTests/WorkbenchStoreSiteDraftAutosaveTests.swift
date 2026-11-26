@@ -18,7 +18,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let persistenceURL = rootURL.appendingPathComponent("app-data/workbench.json")
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
@@ -74,7 +75,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
@@ -116,7 +118,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
@@ -176,7 +179,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: fixture.snapshot)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var draftPublications = 0
     let draftPublication = store.publishingStore.documents.$drafts
@@ -237,7 +241,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: staleSnapshot)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var draftPublications = 0
     let draftPublication = store.publishingStore.documents.$drafts
@@ -272,7 +277,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path
@@ -311,7 +317,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     store.createDraft()
@@ -342,7 +349,8 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.localRepositoryRootPath = rootURL.path

@@ -18,7 +18,8 @@ final class AIChatCompletionResponsesTests: XCTestCase {
     let partsContent = try decoder.decode(
       AIResponseContent.self,
       from: Data(
-        #"[{"type":"text","text":"First"},{"type":"image_url"},{"type":"text","text":"Second"}]"#.utf8
+        #"[{"type":"text","text":"First"},{"type":"image_url"},{"type":"text","text":"Second"}]"#
+          .utf8
       )
     )
 
@@ -37,7 +38,8 @@ final class AIChatCompletionResponsesTests: XCTestCase {
 
   func testCompletionResponseDecodesEnvelopeUsageReasoningAndToolCalls() throws {
     let data = Data(
-      #"{"model":"test-model","choices":[{"message":{"content":"final","reasoning_content":["hidden","trace"],"tool_calls":[{"id":"call_1","type":"function","function":{"name":"draft.read","arguments":"{\"path\":\"post.md\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}"#.utf8
+      #"{"model":"test-model","choices":[{"message":{"content":"final","reasoning_content":["hidden","trace"],"tool_calls":[{"id":"call_1","type":"function","function":{"name":"draft.read","arguments":"{\"path\":\"post.md\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}"#
+        .utf8
     )
 
     let response = try JSONDecoder().decode(AIChatCompletionResponse.self, from: data)
@@ -69,7 +71,8 @@ final class AIChatCompletionResponsesTests: XCTestCase {
     let choiceChunk = try decoder.decode(
       AIChatCompletionStreamChunk.self,
       from: Data(
-        #"{"choices":[{"delta":{"content":"A","reasoning_content":"hidden"},"message":{"content":"ignored"}},{"message":{"content":"B"},"finish_reason":"stop"}],"response_delta":"ignored-root","content":"ignored-root-content","usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#.utf8
+        #"{"choices":[{"delta":{"content":"A","reasoning_content":"hidden"},"message":{"content":"ignored"}},{"message":{"content":"B"},"finish_reason":"stop"}],"response_delta":"ignored-root","content":"ignored-root-content","usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#
+          .utf8
       )
     )
     let responseDeltaChunk = try decoder.decode(
@@ -96,18 +99,81 @@ final class AIChatCompletionResponsesTests: XCTestCase {
     XCTAssertEqual(rootContentChunk.contentDelta, "Root")
   }
 
+  func testStreamChunkPreservesWhitespaceOnlyChoiceDelta() throws {
+    let spaces = try JSONDecoder().decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(#"{"choices":[{"delta":{"content":" "}}]}"#.utf8)
+    )
+
+    XCTAssertEqual(spaces.contentDelta, " ")
+  }
+
+  func testStreamChunkPreservesParagraphBreakChoiceDelta() throws {
+    let paragraphBreak = try JSONDecoder().decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(#"{"choices":[{"delta":{"content":"\n\n"}}]}"#.utf8)
+    )
+
+    XCTAssertEqual(paragraphBreak.contentDelta, "\n\n")
+  }
+
+  func testStreamChunkJoinsChoiceTextWithSurroundingWhitespaceVerbatim() throws {
+    let chunk = try JSONDecoder().decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(
+        #"{"choices":[{"delta":{"content":" Hello"}},{"message":{"content":" world "}}]}"#.utf8
+      )
+    )
+
+    XCTAssertEqual(chunk.contentDelta, " Hello world ")
+  }
+
+  func testStreamChunkFallsBackFromEmptyDeltaAndReturnsEmptyForNoText() throws {
+    let decoder = JSONDecoder()
+    let messageFallback = try decoder.decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(
+        #"{"choices":[{"delta":{"content":""},"message":{"content":"message fallback"}}]}"#.utf8
+      )
+    )
+    let empty = try decoder.decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(#"{"choices":[{"delta":{"content":""}}]}"#.utf8)
+    )
+
+    XCTAssertEqual(messageFallback.contentDelta, "message fallback")
+    XCTAssertEqual(empty.contentDelta, "")
+  }
+
+  func testStreamChunkPreservesWhitespaceRootDeltaAndFallsBackWhenEmpty() throws {
+    let decoder = JSONDecoder()
+    let whitespaceDelta = try decoder.decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(#"{"response_delta":"  ","content":"fallback"}"#.utf8)
+    )
+    let emptyDelta = try decoder.decode(
+      AIChatCompletionStreamChunk.self,
+      from: Data(#"{"response_delta":"","content":"fallback"}"#.utf8)
+    )
+
+    XCTAssertEqual(whitespaceDelta.contentDelta, "  ")
+    XCTAssertEqual(emptyDelta.contentDelta, "fallback")
+  }
+
   func testStreamChunkDecodesDeltaAndMessageToolCallVariants() throws {
     let decoder = JSONDecoder()
     let deltaChunk = try decoder.decode(
       AIChatCompletionStreamChunk.self,
       from: Data(
-        #"{"choices":[{"delta":{"tool_calls":[{"index":2,"id":"call_2","type":"function","function":{"name":"draft.read","arguments":"{}"}}]}}]}"#.utf8
+        #"{"choices":[{"delta":{"tool_calls":[{"index":2,"id":"call_2","type":"function","function":{"name":"draft.read","arguments":"{}"}}]}}]}"#
+          .utf8
       )
     )
     let messageChunk = try decoder.decode(
       AIChatCompletionStreamChunk.self,
       from: Data(
-        #"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"knowledge.search","arguments":"{\"query\":\"RepoPress\"}"}},{"id":"call_1","type":"function","function":{"name":"draft.read","arguments":"{\"path\":\"post.md\"}"}}]}}]}"#.utf8
+        #"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"knowledge.search","arguments":"{\"query\":\"RepoPress\"}"}},{"id":"call_1","type":"function","function":{"name":"draft.read","arguments":"{\"path\":\"post.md\"}"}}]}}]}"#
+          .utf8
       )
     )
 

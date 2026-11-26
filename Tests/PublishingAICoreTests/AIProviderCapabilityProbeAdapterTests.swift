@@ -25,11 +25,14 @@ final class AIProviderCapabilityProbeAdapterTests: XCTestCase {
     XCTAssertFalse(defaultKey.endpointIdentity.contains("?"))
     XCTAssertFalse(defaultKey.endpointIdentity.contains("#"))
 
-    let versionedKey = AIProviderCapabilityCacheKey(config: config, probeSchemaVersion: 2)
+    let versionedKey = AIProviderCapabilityCacheKey(
+      config: config, probeSchemaVersion: AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1
+    )
     XCTAssertEqual(versionedKey.preset, defaultKey.preset)
     XCTAssertEqual(versionedKey.endpointIdentity, defaultKey.endpointIdentity)
     XCTAssertEqual(versionedKey.model, defaultKey.model)
-    XCTAssertEqual(versionedKey.probeSchemaVersion, 2)
+    XCTAssertEqual(
+      versionedKey.probeSchemaVersion, AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1)
     XCTAssertNotEqual(versionedKey, defaultKey)
   }
 

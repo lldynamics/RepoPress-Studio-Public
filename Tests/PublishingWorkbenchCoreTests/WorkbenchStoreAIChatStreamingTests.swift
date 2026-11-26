@@ -61,6 +61,12 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       [],
       [#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#, ""],
       [#"data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}"#, ""],
+      [
+        #"data: {"choices":[{"delta":{"content":" "}}]}"#,
+        "",
+        #"data: {"choices":[{"delta":{"content":"\n\n"}}]}"#,
+        "",
+      ],
     ]
     for general in [false, true] {
       for events in acceptedEvents {
@@ -81,7 +87,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: persistenceURL) }
         let store = WorkbenchStore(
           persistence: WorkbenchPersistence(fileURL: persistenceURL),
-          keychainTokenStore: aiTokenStoreForTest(),
+          keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+          deploymentTokenStore: .inMemoryDeployment(),
           aiPublishingAssistantService: AIPublishingAssistantService(
             client: AIChatCompletionClient(transport: transport)
           ),
@@ -212,7 +219,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(client: client),
       aiDataSharingConsentStore: consent
     )
@@ -272,7 +280,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       XCTAssertTrue(store.updateAIConnectionProfile(connection))
     case "storage": store.aiStore.setAICredentialStorageMode(.session)
     case "site-connection":
-      let connection = store.createAIConnectionProfile(named: "Other", preset: .custom)
+      let connection = try XCTUnwrap(
+        store.createAIConnectionProfile(named: "Other", preset: .custom))
       XCTAssertTrue(store.selectAIConnectionProfile(connection.id))
     default: XCTFail("Unrecognized mutation \(mutation)")
     }
@@ -316,7 +325,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: persistenceURL) }
         let store = WorkbenchStore(
           persistence: WorkbenchPersistence(fileURL: persistenceURL),
-          keychainTokenStore: aiTokenStoreForTest(),
+          keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+          deploymentTokenStore: .inMemoryDeployment(),
           aiPublishingAssistantService: AIPublishingAssistantService(client: client),
           aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
         )
@@ -447,7 +457,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       .appendingPathComponent("AIInitialStreamingGateFailure-\(UUID().uuidString).json")
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(client: client),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
@@ -467,7 +478,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     let transport = InterruptibleAIChatStreamingTransport()
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -496,19 +508,23 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     try await transport.waitForFirstRequest()
     // Revoke only after the UI has actually received text. A request entering
     // the transport alone does not prove that any response has been consumed.
-    func visibleReply() -> String? {
+    func visibleReply() -> AIPublishingChatMessage? {
       if let conversationID {
-        return store.aiConversations.first(where: { $0.id == conversationID })?.messages.last?
-          .content
+        return store.aiConversations.first(where: { $0.id == conversationID })?.messages.last
       }
-      return store.ai.chatMessages.last?.content
+      return store.ai.chatMessages.last
     }
     for _ in 0..<200 {
-      if visibleReply() == "partial" { break }
+      if visibleReply()?.content == "partial" { break }
       await transport.publishCheckpoint()
       try await Task.sleep(for: .milliseconds(10))
     }
-    XCTAssertEqual(visibleReply(), "partial", "general=\(general)")
+    let provisionalReply = try XCTUnwrap(visibleReply())
+    XCTAssertEqual(provisionalReply.content, "partial", "general=\(general)")
+    XCTAssertFalse(provisionalReply.allowsDraftAppend)
+    XCTAssertNil(
+      AIPublishingChatDraftApplicationService.applyAssistantMessage(
+        provisionalReply, to: draft, mode: .replaceBody))
     switch mutation {
     case "remote-off":
       store.aiStore.setRemoteAIEnabled(false)
@@ -529,7 +545,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     case "storage":
       store.aiStore.setAICredentialStorageMode(.session)
     case "site-connection":
-      let newConnection = store.createAIConnectionProfile(named: "Other", preset: .custom)
+      let newConnection = try XCTUnwrap(
+        store.createAIConnectionProfile(named: "Other", preset: .custom))
       XCTAssertTrue(store.selectAIConnectionProfile(newConnection.id))
     default:
       break
@@ -540,6 +557,7 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     let shouldStop = mutation != nil && !(general && mutation == "site-connection")
     XCTAssertEqual(count, shouldStop ? 1 : 2, "general=\(general), mutation=\(mutation ?? "none")")
     XCTAssertEqual(reply?.content, shouldStop ? "partial" : "partial complete")
+    XCTAssertEqual(reply?.allowsDraftAppend, !shouldStop)
   }
 
   func testStoreStreamsAIChatReplyIntoCurrentConversationWithoutPerRequestPayloadPrompt()
@@ -564,7 +582,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -616,7 +635,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let draft = try XCTUnwrap(store.selectedDraft)
@@ -643,6 +663,90 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     XCTAssertEqual(store.aiStore.aiChatSessionLifecycleRevision, lifecycleRevision + 1)
   }
 
+  func testGeneralStreamingMessageReplacementsBypassRetentionUntilDurableBoundary() throws {
+    let persistenceURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+      .appendingPathExtension("json")
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
+    )
+    let conversation = try XCTUnwrap(store.aiStore.startNewGeneralAIChatConversation())
+    store.aiStore.updateGeneralConversationMessages(conversation.id) { messages in
+      messages.append(AIPublishingChatMessage(role: .assistant, content: "0"))
+    }
+    store.aiStore.aiConversationRetentionPassCount = 0
+    let lifecycleRevision = store.aiStore.aiChatSessionLifecycleRevision
+
+    for value in 1...100 {
+      store.aiStore.updateGeneralConversationMessages(conversation.id, streaming: true) {
+        messages in
+        messages[messages.count - 1].content = "\(value)"
+      }
+    }
+
+    XCTAssertEqual(store.aiStore.aiConversationRetentionPassCount, 0)
+    XCTAssertEqual(store.aiStore.aiChatSessionLifecycleRevision, lifecycleRevision)
+    XCTAssertEqual(
+      store.aiStore.generalAIChatConversation(withID: conversation.id)?.messages.last?.content,
+      "100"
+    )
+
+    store.aiStore.updateGeneralConversationMessages(conversation.id) { _ in }
+    XCTAssertEqual(store.aiStore.aiConversationRetentionPassCount, 1)
+    XCTAssertEqual(store.aiStore.aiChatSessionLifecycleRevision, lifecycleRevision + 1)
+  }
+
+  func testGeneralStreamNormalizesOnlyAtCompletion() async throws {
+    let transport = ScriptedAIChatStreamingTransport(
+      attempts: [
+        ScriptedAIChatStreamAttempt(
+          lines: [
+            #"data: {"choices":[{"delta":{"content":"streamed"}}]}"#,
+            #"data: {"choices":[{"delta":{"content":"-answer"},"finish_reason":"stop"}]}"#,
+            "",
+          ],
+          lineDelayNanoseconds: 60_000_000
+        )
+      ]
+    )
+    let persistenceURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("GeneralStreamingBoundary-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: persistenceURL) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
+      aiPublishingAssistantService: AIPublishingAssistantService(
+        client: AIChatCompletionClient(transport: transport)
+      ),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
+    )
+    var profile = store.activeProfile
+    profile.aiProviderConfig = streamingSupportedConfig(remoteAIConfig)
+    store.updateActiveProfile(profile)
+    let conversation = try XCTUnwrap(store.aiStore.startNewGeneralAIChatConversation())
+    store.aiStore.aiConversationRetentionPassCount = 0
+    let lifecycleRevision = store.aiStore.aiChatSessionLifecycleRevision
+
+    let reply = await store.ai.sendGeneralChatMessage(
+      "stream the answer", conversationID: conversation.id
+    )
+
+    XCTAssertEqual(reply?.content, "streamed-answer")
+    XCTAssertEqual(
+      store.aiStore.generalAIChatConversation(withID: conversation.id)?.messages.map(\.content),
+      ["stream the answer", "streamed-answer"]
+    )
+    // User and placeholder creation are structural writes; all stream ticks
+    // are transient, and the completed reply is normalised once.
+    XCTAssertEqual(store.aiStore.aiConversationRetentionPassCount, 3)
+    XCTAssertEqual(store.aiStore.aiChatSessionLifecycleRevision, lifecycleRevision + 3)
+  }
+
   func testExpectedArticleContextChangeFailsClosedBeforeTransport() async throws {
     let transport = RecordingAIChatTransport(
       data: Data(),
@@ -654,7 +758,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -691,7 +796,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -733,7 +839,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -779,7 +886,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -843,7 +951,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -906,7 +1015,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -935,7 +1045,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -961,7 +1072,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -994,7 +1106,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1033,7 +1146,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1198,7 +1312,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1253,7 +1368,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1300,7 +1416,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1375,7 +1492,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1440,7 +1558,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1481,7 +1600,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1519,7 +1639,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1585,7 +1706,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1664,7 +1786,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1707,7 +1830,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1768,7 +1892,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: persistenceURL) }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(client: client),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
@@ -1835,7 +1960,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -1890,7 +2016,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(client: client),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
@@ -1954,7 +2081,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       try? FileManager.default.removeItem(at: persistenceURL)
     }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let firstDraft = try XCTUnwrap(store.selectedDraft)
@@ -1991,7 +2119,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       try? FileManager.default.removeItem(at: persistenceURL)
     }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let firstDraft = try XCTUnwrap(store.selectedDraft)
@@ -2047,7 +2176,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       persistence: WorkbenchPersistence(
         fileURL: FileManager.default.temporaryDirectory
           .appendingPathComponent(UUID().uuidString)
-          .appendingPathExtension("json")),
+          .appendingPathExtension("json")), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     var drafts = [try XCTUnwrap(store.selectedDraft)]
@@ -2085,7 +2215,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let persistence = WorkbenchPersistence(fileURL: persistenceURL)
     let store = WorkbenchStore(
-      persistence: persistence,
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     var draft = try XCTUnwrap(store.selectedDraft)
@@ -2122,7 +2253,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     await store.waitForPendingSave()
 
     let reloaded = WorkbenchStore(
-      persistence: persistence,
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let reloadedDraft = try XCTUnwrap(reloaded.drafts.first { $0.id == draft.id })
@@ -2155,7 +2287,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       try? FileManager.default.removeItem(at: persistenceURL)
     }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL),
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: testConsentDefaults)
     )
     let draft = try XCTUnwrap(store.selectedDraft)
@@ -2216,7 +2349,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
     }
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -2302,7 +2436,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
         fileURL: directory.appendingPathComponent("workbench.json")
       ),
       knowledgeLibraryService: library,
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -2368,7 +2503,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
         fileURL: directory.appendingPathComponent("workbench.json")
       ),
       knowledgeLibraryService: library,
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),
@@ -2444,7 +2580,8 @@ final class WorkbenchStoreAIChatStreamingTests: XCTestCase {
       .appendingPathComponent("AIOutboundCredentialTOCTOU-\(suffix)-\(UUID().uuidString).json")
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: aiTokenStoreForTest(),
+      keychainTokenStore: aiTokenStoreForTest(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: AIChatCompletionClient(transport: transport)
       ),

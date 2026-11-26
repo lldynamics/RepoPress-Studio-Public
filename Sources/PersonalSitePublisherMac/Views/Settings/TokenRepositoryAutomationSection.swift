@@ -5,8 +5,8 @@ struct TokenRepositoryAutomationSection: View {
   @ObservedObject var automationSettings: WorkbenchAutomationSettingsFeatureFacade
 
   var body: some View {
-    Section("当前工作区自动化") {
-      Toggle("启用当前工作区自动检查远端", isOn: repositoryAutoSyncEnabledBinding)
+    Section("自动同步") {
+      Toggle("自动检查远端", isOn: repositoryAutoSyncEnabledBinding)
         .toggleStyle(.switch)
         .accessibilityLabel("启用当前工作区自动检查远端")
         .accessibilityValue(
@@ -14,7 +14,7 @@ struct TokenRepositoryAutomationSection: View {
         )
         .accessibilityIdentifier("token-repository-auto-sync-enabled")
 
-      Picker("当前工作区最短检查间隔", selection: repositoryAutoSyncIntervalBinding) {
+      Picker("最短检查间隔", selection: repositoryAutoSyncIntervalBinding) {
         ForEach(TokenRepositoryAutomationSettingsSupport.intervalOptions, id: \.self) { minutes in
           Text("\(minutes) 分钟").tag(minutes)
         }
@@ -28,7 +28,7 @@ struct TokenRepositoryAutomationSection: View {
       .accessibilityIdentifier("token-repository-auto-sync-interval")
 
       Toggle("检查前 fetch upstream", isOn: repositoryAutoSyncFetchBeforeScanBinding)
-        .toggleStyle(.checkbox)
+        .toggleStyle(.switch)
         .disabled(!automationSettings.repositoryAutoSyncSettings.isEnabled)
         .accessibilityLabel("当前工作区检查前 fetch upstream")
         .accessibilityValue(
@@ -37,7 +37,7 @@ struct TokenRepositoryAutomationSection: View {
         .accessibilityIdentifier("token-repository-auto-sync-fetch-upstream")
 
       Toggle("自动导入远端文章", isOn: repositoryAutoImportRemoteArticlesBinding)
-        .toggleStyle(.checkbox)
+        .toggleStyle(.switch)
         .disabled(!automationSettings.repositoryAutoSyncSettings.isEnabled)
         .accessibilityLabel("当前工作区自动导入远端文章")
         .accessibilityValue(
@@ -45,7 +45,7 @@ struct TokenRepositoryAutomationSection: View {
         )
         .accessibilityIdentifier("token-repository-auto-sync-auto-import")
 
-      Text("这些选项只作用于当前工作区；保存、发布、切换分支或回到前台时会按需检查，所选分钟数用于限制最短重检间隔。")
+      Text("仅作用于当前站点工作区；按最短间隔自动检查并同步远端状态。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
     }

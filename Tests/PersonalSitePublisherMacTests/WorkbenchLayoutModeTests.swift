@@ -69,14 +69,30 @@ final class WorkbenchLayoutModeTests: XCTestCase {
 
   func testCompactWritingCanRevealInspectorByYieldingSidebar() {
     XCTAssertFalse(
-      WorkbenchLayoutMode.canManuallyRevealInspector(width: 959)
+      WorkbenchLayoutMode.canManuallyRevealInspector(width: 899)
     )
     XCTAssertTrue(
-      WorkbenchLayoutMode.canManuallyRevealInspector(width: 960)
+      WorkbenchLayoutMode.canManuallyRevealInspector(width: 900)
     )
     XCTAssertFalse(
       WorkbenchLayoutMode.canManuallyRevealInspector(width: 1244)
     )
+  }
+
+  func testCompactInspectorResizeBudgetPreservesTheEditorAtMinimumWindowWidth() {
+    let remainingEditorWidth =
+      WorkbenchLayoutMode.minimumWindowWidth
+      - WorkbenchLayoutMode.primaryNavigationRailWidth
+      - WorkbenchLayoutMode.workspaceSplitDividerBudget
+      - WorkbenchLayoutMode.compactInspectorMaximumWidth
+    XCTAssertEqual(remainingEditorWidth, 460)
+    XCTAssertGreaterThanOrEqual(
+      WorkbenchLayoutMode.compactInspectorMaximumWidth,
+      WorkbenchLayoutMode.inspectorIdealWidth
+    )
+    XCTAssertTrue(WorkbenchLayoutMode.canManuallyRevealInspector(width: 959))
+    XCTAssertTrue(WorkbenchLayoutMode.canManuallyRevealInspector(width: 960))
+    XCTAssertTrue(WorkbenchLayoutMode.canManuallyRevealInspector(width: 1243))
   }
 
   func testInspectorLayoutTemporarilyCompressesWideSidebar() {
@@ -112,6 +128,20 @@ final class WorkbenchLayoutModeTests: XCTestCase {
     XCTAssertEqual(width(900), 240)
     XCTAssertEqual(width(1_000), 243.36, accuracy: 0.001)
     XCTAssertEqual(width(1_473), 300)
+  }
+
+  func testDefaultExpandedWorkspaceKeepsRSSReaderSplitOpenAlongsideInspector() {
+    let defaultCenterWidth =
+      WorkbenchLayoutMode.defaultWindowWidth
+      - WorkbenchLayoutMode.primaryNavigationRailWidth
+      - WorkbenchLayoutMode.workspaceSplitDividerBudget
+      - WorkbenchLayoutMode.defaultSidebarWidth
+      - WorkbenchLayoutMode.inspectorIdealWidth
+    XCTAssertFalse(
+      WorkbenchLayoutMode.isCompactRSSReader(width: defaultCenterWidth),
+      "Default 1473pt workspace with open sidebar and Inspector (\(defaultCenterWidth)pt center) must keep RSS list + reader side-by-side."
+    )
+    XCTAssertTrue(WorkbenchLayoutMode.isCompactRSSReader(width: 759))
   }
 
 }

@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -23,7 +24,8 @@ final class AsyncPublishPreviewRefreshTests: XCTestCase {
       title: "Background Preview",
       slug: "background-preview",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough to exercise background publishing preview refresh."
+      bodyMarkdown:
+        "This body is intentionally long enough to exercise background publishing preview refresh."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
@@ -68,7 +70,7 @@ final class AsyncPublishPreviewRefreshTests: XCTestCase {
             kind: .markdown,
             status: .added,
             byteSize: Int64(package.markdownFile?.content?.utf8.count ?? 0)
-          ),
+          )
         ],
         issues: [],
         generatedAt: Date(timeIntervalSince1970: TimeInterval(invocationNumber))
@@ -145,7 +147,7 @@ final class AsyncPublishPreviewRefreshTests: XCTestCase {
               kind: .markdown,
               status: .added,
               byteSize: Int64(package.markdownFile?.content?.utf8.count ?? 0)
-            ),
+            )
           ],
           issues: []
         )
@@ -398,13 +400,16 @@ final class AsyncPublishPreviewRefreshTests: XCTestCase {
     XCTAssertEqual(actual.reviewChecklist, expected.reviewChecklist)
   }
 
-  private func assertEquivalent(_ actual: LocalPublishReadiness, _ expected: LocalPublishReadiness) {
+  private func assertEquivalent(_ actual: LocalPublishReadiness, _ expected: LocalPublishReadiness)
+  {
     XCTAssertEqual(actual.writeReadiness, expected.writeReadiness)
     XCTAssertEqual(actual.commitReadiness, expected.commitReadiness)
     XCTAssertEqual(actual.changedFileCount, expected.changedFileCount)
     XCTAssertEqual(actual.fileCount, expected.fileCount)
-    XCTAssertEqual(issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
-    XCTAssertEqual(issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
+    XCTAssertEqual(
+      issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
+    XCTAssertEqual(
+      issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
     XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
   }
 

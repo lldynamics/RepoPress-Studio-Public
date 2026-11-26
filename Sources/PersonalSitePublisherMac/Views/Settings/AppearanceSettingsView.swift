@@ -3,12 +3,11 @@ import SwiftUI
 struct AppearanceSettingsView: View {
   let autoRunPreflightBinding: Binding<Bool>
   @Binding var scanRepositoryOnLaunch: Bool
+  let masksPrivateContent: Binding<Bool>
   @AppStorage(WorkbenchAccentPalette.storageKey)
-  private var accentPaletteRawValue = WorkbenchAccentPalette.system.rawValue
+  private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
   @AppStorage(WorkbenchAppearanceMode.storageKey)
   private var appearanceModeRawValue = WorkbenchAppearanceMode.system.rawValue
-  @AppStorage(WorkbenchInterfaceDensity.storageKey)
-  private var interfaceDensityRawValue = WorkbenchInterfaceDensity.comfortable.rawValue
   @AppStorage(WorkbenchTextScalePreference.storageKey)
   private var textScaleRawValue = WorkbenchTextScalePreference.standard.rawValue
   @WorkspaceModuleVisibilityStorage
@@ -20,10 +19,6 @@ struct AppearanceSettingsView: View {
 
   private var selectedAppearanceMode: WorkbenchAppearanceMode {
     WorkbenchAppearanceMode.resolved(rawValue: appearanceModeRawValue)
-  }
-
-  private var selectedInterfaceDensity: WorkbenchInterfaceDensity {
-    WorkbenchInterfaceDensity.resolved(rawValue: interfaceDensityRawValue)
   }
 
   private var selectedTextScale: WorkbenchTextScalePreference {
@@ -44,19 +39,27 @@ struct AppearanceSettingsView: View {
           .settingsSubsectionAnchor(.appearanceTheme)
       }
       WorkspaceModuleSettingsSection(visibility: $moduleVisibility)
+      PrivacySettingsVisibilitySection(
+        masksPrivateContent: masksPrivateContent,
+        subsectionAnchor: .privacyMasking
+      )
+      SettingsPrivacySupportSection()
     }
     .formStyle(.grouped)
     .padding(WorkbenchSpacing.content)
     .tint(selectedPalette.color)
+    .reportSettingsPreferenceChanges([
+      accentPaletteRawValue, appearanceModeRawValue, textScaleRawValue,
+      String(moduleVisibility.rssEnabled), String(moduleVisibility.libraryEnabled),
+      String(moduleVisibility.imagesEnabled), String(autoRunPreflightBinding.wrappedValue),
+      String(scanRepositoryOnLaunch),
+    ])
     .onAppear {
       if accentPaletteRawValue != selectedPalette.rawValue {
         accentPaletteRawValue = selectedPalette.rawValue
       }
       if appearanceModeRawValue != selectedAppearanceMode.rawValue {
         appearanceModeRawValue = selectedAppearanceMode.rawValue
-      }
-      if interfaceDensityRawValue != selectedInterfaceDensity.rawValue {
-        interfaceDensityRawValue = selectedInterfaceDensity.rawValue
       }
       if textScaleRawValue != selectedTextScale.rawValue {
         textScaleRawValue = selectedTextScale.rawValue
@@ -69,17 +72,16 @@ struct AppearanceSettingsView: View {
   private var appearanceSection: some View {
     VStack(spacing: 0) {
       appearancePreferenceRow(
-        title: "外观模式",
-        subtitle: "选择应用的主题模式。"
+        title: "外观模式"
       ) {
         appearanceModePicker()
       }
+      .settingsControlAnchor(.appearanceMode)
 
       Divider()
 
       appearancePreferenceRow(
-        title: "强调色",
-        subtitle: "选择应用中按钮、链接等高亮元素的颜色。"
+        title: "强调色"
       ) {
         HStack(spacing: WorkbenchSpacing.card) {
           ForEach(WorkbenchAccentPalette.allCases) { palette in
@@ -90,6 +92,7 @@ struct AppearanceSettingsView: View {
         .accessibilityLabel("强调色")
         .accessibilityIdentifier("settings-accent-color-picker")
       }
+      .settingsControlAnchor(.accentColor)
 
       Divider()
 
@@ -99,15 +102,7 @@ struct AppearanceSettingsView: View {
       ) {
         textScalePicker()
       }
-
-      Divider()
-
-      appearancePreferenceRow(
-        title: "界面密度",
-        subtitle: "调整界面控件的紧凑程度。"
-      ) {
-        interfaceDensityPicker()
-      }
+      .settingsControlAnchor(.interfaceTextScale)
     }
   }
 
@@ -140,7 +135,8 @@ struct AppearanceSettingsView: View {
   @ViewBuilder
   private func appearanceModeOptions() -> some View {
     ForEach(WorkbenchAppearanceMode.allCases) { mode in
-      Text(mode.title).tag(mode.rawValue)
+      Label(mode.title, systemImage: mode.iconName)
+        .tag(mode.rawValue)
     }
   }
 
@@ -157,42 +153,9 @@ struct AppearanceSettingsView: View {
   }
 
   @ViewBuilder
-  private func interfaceDensityPicker() -> some View {
-    if selectedTextScale == .standard {
-      Picker("界面密度", selection: $interfaceDensityRawValue) {
-        interfaceDensityOptions()
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .controlSize(.regular)
-      .frame(width: 240)
-      .accessibilityLabel("界面密度")
-      .accessibilityValue(selectedInterfaceDensity.title)
-      .accessibilityIdentifier("settings-interface-density-picker")
-    } else {
-      WorkbenchScaledMenuPicker(
-        title: String(localized: "界面密度"),
-        selection: $interfaceDensityRawValue,
-        options: WorkbenchInterfaceDensity.allCases.map {
-          .init(value: $0.rawValue, title: $0.title)
-        },
-        accessibilityIdentifier: "settings-interface-density-picker"
-      )
-      .frame(minWidth: 170, alignment: .leading)
-    }
-  }
-
-  @ViewBuilder
-  private func interfaceDensityOptions() -> some View {
-    ForEach(WorkbenchInterfaceDensity.allCases) { density in
-      Text(density.title).tag(density.rawValue)
-    }
-  }
-
-  @ViewBuilder
   private func appearancePreferenceRow<Content: View>(
     title: LocalizedStringKey,
-    subtitle: LocalizedStringKey,
+    subtitle: LocalizedStringKey? = nil,
     @ViewBuilder content: () -> Content
   ) -> some View {
     ViewThatFits(in: .horizontal) {
@@ -214,17 +177,22 @@ struct AppearanceSettingsView: View {
 
   private func preferenceLabel(
     title: LocalizedStringKey,
-    subtitle: LocalizedStringKey
+    subtitle: LocalizedStringKey?
   ) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
       Text(title)
         .font(.workbenchBody.weight(.semibold))
-      Text(subtitle)
-        .font(.workbenchBody)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
+      if let subtitle {
+        Text(subtitle)
+          .font(.workbenchBody)
+          .foregroundStyle(.workbenchSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
   }
+
+  private static let accentSwatchHitDiameter: CGFloat = 34
+  private static let accentSwatchFocusCornerRadius: CGFloat = accentSwatchHitDiameter / 2
 
   private func accentPaletteButton(_ palette: WorkbenchAccentPalette) -> some View {
     let isSelected = palette == selectedPalette
@@ -245,10 +213,21 @@ struct AppearanceSettingsView: View {
               .padding(-4)
           }
         }
-        .frame(width: 34, height: 34)
+        .overlay {
+          if isSelected {
+            Image(systemName: "checkmark")
+              .font(.workbenchBody.weight(.bold))
+              .foregroundStyle(
+                Color(
+                  nsColor: AppearancePreviewContrast.foregroundColor(for: NSColor(palette.color)))
+              )
+              .accessibilityHidden(true)
+          }
+        }
+        .frame(width: Self.accentSwatchHitDiameter, height: Self.accentSwatchHitDiameter)
         .contentShape(Circle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: Self.accentSwatchFocusCornerRadius))
     .help(palette.title)
     .accessibilityLabel(palette.title)
     .accessibilityAddTraits(isSelected ? .isSelected : [])

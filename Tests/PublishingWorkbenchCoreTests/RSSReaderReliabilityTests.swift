@@ -215,6 +215,9 @@ final class RSSReaderReliabilityTests: XCTestCase {
     XCTAssertEqual(store.feeds.first?.title, "原订阅")
     XCTAssertEqual(store.feeds.first?.lastUpdatedAt, originalUpdatedAt)
     XCTAssertEqual(store.articleHeaders.map(\.title), ["旧内容"])
+    // The fault trigger has served its assertion; ordinary reopen rejects
+    // persisted executable schema, so remove only this test-owned object.
+    try executeSQLite("DROP TRIGGER block_new_rss_article;", at: fileURL)
     let reopened = RSSReaderStore(fileURL: fileURL)
     XCTAssertEqual(reopened.feeds.first?.title, "原订阅")
     XCTAssertEqual(
@@ -275,16 +278,17 @@ final class RSSReaderReliabilityTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let fileURL = rootURL.appendingPathComponent("reader.sqlite")
     let script = RSSReliabilityFetchScript(steps: [
-      .result(makeResult(
-        title: "暂时有文章",
-        articles: [
-          RSSParsedArticle(
-            id: "cached",
-            title: "已缓存文章",
-            contentHTML: "emptyfeedretentionmarker"
-          ),
-        ]
-      )),
+      .result(
+        makeResult(
+          title: "暂时有文章",
+          articles: [
+            RSSParsedArticle(
+              id: "cached",
+              title: "已缓存文章",
+              contentHTML: "emptyfeedretentionmarker"
+            )
+          ]
+        )),
       .result(makeResult(title: "当前为空", articles: [])),
     ])
     let store = makeStore(fileURL: fileURL, script: script)
@@ -301,12 +305,14 @@ final class RSSReaderReliabilityTests: XCTestCase {
     XCTAssertEqual(store.articleHeaders(for: .all, searchText: "emptyfeedretentionmarker").count, 1)
     XCTAssertEqual(try querySQLiteInt("SELECT COUNT(*) FROM rss_articles;", at: fileURL), 1)
     XCTAssertEqual(try querySQLiteInt("SELECT COUNT(*) FROM rss_articles_fts;", at: fileURL), 1)
-    XCTAssertEqual(try querySQLiteInt("SELECT COUNT(*) FROM rss_article_highlights;", at: fileURL), 1)
+    XCTAssertEqual(
+      try querySQLiteInt("SELECT COUNT(*) FROM rss_article_highlights;", at: fileURL), 1)
 
     let reopened = RSSReaderStore(fileURL: fileURL)
     XCTAssertEqual(reopened.articleHeaders.map(\.id), [articleID])
     XCTAssertEqual(reopened.highlights.map(\.id), [highlight.id])
-    XCTAssertEqual(reopened.articleHeaders(for: .all, searchText: "emptyfeedretentionmarker").count, 1)
+    XCTAssertEqual(
+      reopened.articleHeaders(for: .all, searchText: "emptyfeedretentionmarker").count, 1)
   }
 
   func testRemoteContentUpdatePreservesLocalStateHighlightsAndRefreshesFTS() async throws {
@@ -360,7 +366,8 @@ final class RSSReaderReliabilityTests: XCTestCase {
     XCTAssertEqual(article.tags, ["本地标签"])
     XCTAssertEqual(store.highlights.map(\.id), [highlight.id])
     XCTAssertTrue(store.articleHeaders(for: .all, searchText: "oldcontentmarker").isEmpty)
-    XCTAssertEqual(store.articleHeaders(for: .all, searchText: "newcontentmarker").map(\.id), [articleID])
+    XCTAssertEqual(
+      store.articleHeaders(for: .all, searchText: "newcontentmarker").map(\.id), [articleID])
 
     let reopened = RSSReaderStore(fileURL: fileURL)
     let loadedPersistedArticle = try await reopened.loadArticle(id: articleID)
@@ -371,7 +378,8 @@ final class RSSReaderReliabilityTests: XCTestCase {
     XCTAssertEqual(persisted.tags, ["本地标签"])
     XCTAssertEqual(reopened.highlights.map(\.id), [highlight.id])
     XCTAssertTrue(reopened.articleHeaders(for: .all, searchText: "oldcontentmarker").isEmpty)
-    XCTAssertEqual(reopened.articleHeaders(for: .all, searchText: "newcontentmarker").map(\.id), [articleID])
+    XCTAssertEqual(
+      reopened.articleHeaders(for: .all, searchText: "newcontentmarker").map(\.id), [articleID])
     XCTAssertEqual(try querySQLiteInt("SELECT COUNT(*) FROM rss_articles_fts;", at: fileURL), 1)
   }
 
@@ -418,16 +426,17 @@ final class RSSReaderReliabilityTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let fileURL = rootURL.appendingPathComponent("reader.sqlite")
     let script = RSSReliabilityFetchScript(steps: [
-      .result(makeResult(
-        title: "轻量状态更新",
-        articles: [
-          RSSParsedArticle(
-            id: "stable-content",
-            title: "不重写正文",
-            contentHTML: "lightweightstatemarker"
-          ),
-        ]
-      )),
+      .result(
+        makeResult(
+          title: "轻量状态更新",
+          articles: [
+            RSSParsedArticle(
+              id: "stable-content",
+              title: "不重写正文",
+              contentHTML: "lightweightstatemarker"
+            )
+          ]
+        ))
     ])
     let store = makeStore(fileURL: fileURL, script: script)
     let feedID = try store.addFeed(url: try feedURL("lightweight-state.xml"))
@@ -452,14 +461,18 @@ final class RSSReaderReliabilityTests: XCTestCase {
     XCTAssertTrue(updated.isRead)
     XCTAssertTrue(updated.isStarred)
     XCTAssertEqual(updated.tags, ["本地标签"])
-    XCTAssertEqual(store.articleHeaders(for: .all, searchText: "lightweightstatemarker").map(\.id), [articleID])
+    XCTAssertEqual(
+      store.articleHeaders(for: .all, searchText: "lightweightstatemarker").map(\.id), [articleID])
 
+    try executeSQLite("DROP TRIGGER block_local_state_article_reinsert;", at: fileURL)
     let reopened = RSSReaderStore(fileURL: fileURL)
     let persisted = try XCTUnwrap(reopened.articleHeaders.first)
     XCTAssertTrue(persisted.isRead)
     XCTAssertTrue(persisted.isStarred)
     XCTAssertEqual(persisted.tags, ["本地标签"])
-    XCTAssertEqual(reopened.articleHeaders(for: .all, searchText: "lightweightstatemarker").map(\.id), [articleID])
+    XCTAssertEqual(
+      reopened.articleHeaders(for: .all, searchText: "lightweightstatemarker").map(\.id),
+      [articleID])
   }
 
   func testUpdatingFeedURLPreservesLocalKnowledgeAndClearsRequestState() async throws {
@@ -467,13 +480,14 @@ final class RSSReaderReliabilityTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let fileURL = rootURL.appendingPathComponent("reader.sqlite")
     let script = RSSReliabilityFetchScript(steps: [
-      .result(makeResult(
-        title: "可改址订阅",
-        articleID: "kept",
-        articleTitle: "保留文章",
-        etag: "old-etag",
-        lastModified: "old-modified"
-      )),
+      .result(
+        makeResult(
+          title: "可改址订阅",
+          articleID: "kept",
+          articleTitle: "保留文章",
+          etag: "old-etag",
+          lastModified: "old-modified"
+        )),
       .issue(RSSFeedIssue.http(statusCode: 404)),
     ])
     let store = makeStore(fileURL: fileURL, script: script)
@@ -512,13 +526,14 @@ final class RSSReaderReliabilityTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let fileURL = rootURL.appendingPathComponent("reader.sqlite")
     let script = RSSReliabilityFetchScript(steps: [
-      .result(makeResult(
-        title: "批量阅读",
-        articles: [
-          RSSParsedArticle(id: "one", title: "文章一"),
-          RSSParsedArticle(id: "two", title: "文章二"),
-        ]
-      )),
+      .result(
+        makeResult(
+          title: "批量阅读",
+          articles: [
+            RSSParsedArticle(id: "one", title: "文章一"),
+            RSSParsedArticle(id: "two", title: "文章二"),
+          ]
+        ))
     ])
     let store = makeStore(fileURL: fileURL, script: script)
     let feedID = try store.addFeed(url: try feedURL("batch.xml"))
@@ -603,7 +618,8 @@ final class RSSReaderReliabilityTests: XCTestCase {
 
   private func temporaryRoot(_ name: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("RSSReaderReliability-\(name)-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "RSSReaderReliability-\(name)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
   }
@@ -614,12 +630,13 @@ final class RSSReaderReliabilityTests: XCTestCase {
 
   private func executeSQLite(_ sql: String, at fileURL: URL) throws {
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(
-      fileURL.path,
-      &handle,
-      SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-      nil
-    ) == SQLITE_OK,
+    guard
+      sqlite3_open_v2(
+        fileURL.path,
+        &handle,
+        SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+        nil
+      ) == SQLITE_OK,
       let handle
     else {
       defer { if let handle { sqlite3_close(handle) } }
@@ -628,7 +645,8 @@ final class RSSReaderReliabilityTests: XCTestCase {
     defer { sqlite3_close(handle) }
     var errorMessage: UnsafeMutablePointer<CChar>?
     guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
-      let message = errorMessage.map { String(cString: $0) }
+      let message =
+        errorMessage.map { String(cString: $0) }
         ?? String(cString: sqlite3_errmsg(handle))
       sqlite3_free(errorMessage)
       throw RSSReliabilitySQLiteError(message: message)
@@ -642,7 +660,7 @@ final class RSSReaderReliabilityTests: XCTestCase {
   private func querySQLiteInt64(_ sql: String, at fileURL: URL) throws -> Int64 {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(fileURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-          let handle
+      let handle
     else { throw RSSReliabilitySQLiteError(message: "SQLite open failed") }
     defer { sqlite3_close(handle) }
     var statement: OpaquePointer?
@@ -659,7 +677,7 @@ final class RSSReaderReliabilityTests: XCTestCase {
   private func querySQLiteText(_ sql: String, at fileURL: URL) throws -> String {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(fileURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-          let handle
+      let handle
     else { throw RSSReliabilitySQLiteError(message: "SQLite open failed") }
     defer { sqlite3_close(handle) }
     var statement: OpaquePointer?
@@ -668,7 +686,7 @@ final class RSSReaderReliabilityTests: XCTestCase {
     }
     defer { sqlite3_finalize(statement) }
     guard sqlite3_step(statement) == SQLITE_ROW,
-          let value = sqlite3_column_text(statement, 0)
+      let value = sqlite3_column_text(statement, 0)
     else { throw RSSReliabilitySQLiteError(message: "SQLite text query failed") }
     return String(cString: value)
   }
@@ -698,9 +716,9 @@ private actor RSSReliabilityFetchScript {
       throw RSSReaderError.network("Reliability test fetch script exhausted")
     }
     switch steps.removeFirst() {
-    case let .result(result):
+    case .result(let result):
       return result
-    case let .issue(issue):
+    case .issue(let issue):
       throw RSSReaderError.issue(issue)
     }
   }

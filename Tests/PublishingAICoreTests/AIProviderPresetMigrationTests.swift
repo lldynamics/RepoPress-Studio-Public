@@ -96,7 +96,7 @@ final class AIProviderPresetMigrationTests: XCTestCase {
     XCTAssertEqual(config.normalizedRequestModel, AIProviderPreset.local.defaultModel)
   }
 
-  func testCodexPresetUsesManagedAccountWithoutTreatingLocalProcessAsLocalAI() {
+  func testRetiredAccountPresetPreservesHistoricalMetadataWithoutRequestURL() {
     var config = AIProviderConfig(preset: .codexAppServer)
 
     config.applyPresetDefaults()
@@ -107,17 +107,15 @@ final class AIProviderPresetMigrationTests: XCTestCase {
     XCTAssertEqual(config.dataSharingDestination, "Codex / ChatGPT")
     XCTAssertFalse(config.isLocalEndpoint)
     XCTAssertEqual(config.dataSharingConsentIdentifier, "codexAppServer|chatgpt")
-    XCTAssertNotNil(config.chatCompletionsURL)
+    XCTAssertNil(config.chatCompletionsURL)
   }
 
   func testConnectionTemplatesContainOneUnbrandedCustomCloudEndpoint() throws {
     XCTAssertEqual(AIConnectionProfile.templates.count, 4)
     XCTAssertFalse(AIConnectionProfile.templates.contains { $0.name.contains("RepoPress") })
 
-    let codex = try XCTUnwrap(
-      AIConnectionProfile.templates.first { $0.config.preset == .codexAppServer }
-    )
-    XCTAssertFalse(codex.config.requiresAPIKey)
+    XCTAssertFalse(AIConnectionProfile.templates.contains { $0.config.isRetiredAccountConnection })
+    XCTAssertTrue(AIConnectionProfile.advancedTemplates.isEmpty)
 
     let custom = try XCTUnwrap(
       AIConnectionProfile.templates.first { $0.config.preset == .custom }

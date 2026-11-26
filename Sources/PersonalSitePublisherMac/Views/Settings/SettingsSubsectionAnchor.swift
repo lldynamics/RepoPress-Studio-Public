@@ -45,6 +45,75 @@ extension View {
   }
 }
 
+/// Stable targets for individual controls. Keep these separate from subsection
+/// IDs so existing sidebar routes and deep links retain their meaning.
+enum SettingsControl: String, CaseIterable, Sendable {
+  case appearanceMode
+  case accentColor
+  case interfaceTextScale
+  case interfaceDensity
+  case editorBodyFont
+  case editorFontSize
+  case editorLineSpacing
+  case editorBodyWidth
+  case editorSpellCheck
+  case editorWarmPaperBackground
+  case editorAutomaticPairing
+  case editorLiveBlockPreviews
+  case editorRealtimeAnalysis
+  case rssBackgroundRefresh
+  case rssAutomaticPruning
+  case privacyMasking
+
+  var id: String { "settings-control-\(rawValue)" }
+
+  var subsection: SettingsSubsection {
+    switch self {
+    case .appearanceMode, .accentColor, .interfaceTextScale, .interfaceDensity:
+      return .appearanceTheme
+    case .editorBodyFont, .editorFontSize, .editorLineSpacing, .editorBodyWidth:
+      return .editorTypography
+    case .editorSpellCheck, .editorWarmPaperBackground, .editorAutomaticPairing:
+      return .editorAssistance
+    case .editorLiveBlockPreviews, .editorRealtimeAnalysis:
+      return .editorAutomation
+    case .rssBackgroundRefresh: return .rssRefresh
+    case .rssAutomaticPruning: return .rssCleanup
+    case .privacyMasking: return .privacyMasking
+    }
+  }
+}
+
+extension View {
+  /// Attach to the complete visible control row, including its label. This
+  /// preserves the row's layout, native accessibility and hit testing.
+  func settingsControlAnchor(_ control: SettingsControl) -> some View {
+    self
+      .id(control.id)
+      .background {
+        GeometryReader { proxy in
+          Color.clear.preference(
+            key: SettingsControlAnchorFramePreferenceKey.self,
+            value: [control: proxy.frame(in: .named(SettingsSubsectionAnchor.coordinateSpaceName))]
+          )
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+        }
+      }
+  }
+}
+
+struct SettingsControlAnchorFramePreferenceKey: PreferenceKey {
+  static let defaultValue: [SettingsControl: CGRect] = [:]
+
+  static func reduce(
+    value: inout [SettingsControl: CGRect],
+    nextValue: () -> [SettingsControl: CGRect]
+  ) {
+    value.merge(nextValue(), uniquingKeysWith: { _, newest in newest })
+  }
+}
+
 struct SettingsSubsectionAnchorFramePreferenceKey: PreferenceKey {
   static let defaultValue: [SettingsSubsection: CGRect] = [:]
 
@@ -94,9 +163,16 @@ enum SettingsSubsectionVisibilityPolicy {
 struct SettingsSubsectionScrollRequest: Equatable, Identifiable {
   let id: UUID
   let subsection: SettingsSubsection
+  let control: SettingsControl?
 
-  init(subsection: SettingsSubsection, id: UUID = UUID()) {
+  init(
+    subsection: SettingsSubsection,
+    control: SettingsControl? = nil,
+    id: UUID = UUID()
+  ) {
     self.id = id
     self.subsection = subsection
+    // A malformed request must never scroll a control on a different page.
+    self.control = control?.subsection == subsection ? control : nil
   }
 }

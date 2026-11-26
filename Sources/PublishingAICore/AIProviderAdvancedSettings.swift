@@ -13,9 +13,8 @@ public struct AIProviderAdvancedSettings: Codable, Hashable, Sendable {
   public var temperature: Double?
   public var maximumOutputTokens: Int?
   public var reasoningPreference: AIProviderReasoningPreference
-  /// Optional App Server reasoning level selected for the authenticated
-  /// ChatGPT/Codex account. A raw string keeps this forward compatible with
-  /// levels added by the service after this build.
+  /// Historical account reasoning choice preserved for settings round trips.
+  /// Runtime requests do not apply this retired account-only override.
   public var reasoningEffortOverride: String?
   /// Optional proxy URL for network requests (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7890).
   public var proxyURL: String?

@@ -1,7 +1,7 @@
 import Foundation
+import PublishingDomainContracts
 import XCTest
 
-import PublishingDomainContracts
 @testable import PublishingGitCore
 
 final class PublishPackageAssemblerTests: XCTestCase {

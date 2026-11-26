@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 
 public struct RepositorySafeSyncChange: Hashable, Sendable, Identifiable {
   public let status: String
@@ -161,27 +162,40 @@ public enum RepositorySafeSyncError: Error, LocalizedError, Hashable, Sendable {
 
   public var errorDescription: String? {
     switch self {
-    case .missingRepositoryRoot: "未选择本地仓库。"
-    case .invalidRepository(let message): "Git 仓库状态无效：\(message)"
-    case .detachedHead: "当前处于 detached HEAD，不能安全同步。"
-    case .branchMismatch(let expected, let actual): "当前分支 \(actual) 与目标分支 \(expected) 不一致。"
-    case .originMismatch(let value): "origin 与当前站点仓库不匹配：\(value)"
-    case .upstreamMismatch(let expected, let actual): "upstream 必须是 \(expected)，当前为 \(actual)。"
-    case .remoteBranchMissing(let branch): "远端分支 origin/\(branch) 不存在。"
+    case .missingRepositoryRoot: CoreL10n.text("未选择本地仓库。")
+    case .invalidRepository(let message): CoreL10n.format("Git 仓库状态无效：%@", message)
+    case .detachedHead: CoreL10n.text("当前处于 detached HEAD，不能安全同步。")
+    case .branchMismatch(let expected, let actual):
+      CoreL10n.format("当前分支 %@ 与目标分支 %@ 不一致。", actual, expected)
+    case .originMismatch(let value): CoreL10n.format("origin 与当前站点仓库不匹配：%@", value)
+    case .upstreamMismatch(let expected, let actual):
+      CoreL10n.format("upstream 必须是 %@，当前为 %@。", expected, actual)
+    case .remoteBranchMissing(let branch): CoreL10n.format("远端分支 origin/%@ 不存在。", branch)
     case .notBehind(let ahead, let behind):
-      "仅支持本地未领先且落后远端的 fast-forward（当前领先 \(ahead)，落后 \(behind)）。"
-    case .stagedChanges(let paths): "存在暂存内容，不能安全同步：\(paths.joined(separator: "、"))"
-    case .unmergedPaths(let paths): "存在未合并路径：\(paths.joined(separator: "、"))"
-    case .unsafeLocalChanges(let paths): "本地改动不能安全保留：\(paths.joined(separator: "、"))"
-    case .unsafeRemoteChanges(let paths): "远端改动与本地工作区交叠：\(paths.joined(separator: "、"))"
-    case .collisionMismatch(let paths): "同路径文件内容或权限不完全一致：\(paths.joined(separator: "、"))"
-    case .snapshotDrift: "审阅后的仓库、远端或文件状态已变化，请重新确认。"
-    case .gitFailed(let command, let output): "Git 命令失败：\(command)\n\(output)"
-    case .recoveryRequired(_, let message): "同步未完成，已保留恢复备份：\(message)"
+      CoreL10n.format(
+        "仅支持本地未领先且落后远端的 fast-forward（当前领先 %lld，落后 %lld）。",
+        Int64(ahead),
+        Int64(behind)
+      )
+    case .stagedChanges(let paths):
+      CoreL10n.format("存在暂存内容，不能安全同步：%@", paths.joined(separator: "、"))
+    case .unmergedPaths(let paths):
+      CoreL10n.format("存在未合并路径：%@", paths.joined(separator: "、"))
+    case .unsafeLocalChanges(let paths):
+      CoreL10n.format("本地改动不能安全保留：%@", paths.joined(separator: "、"))
+    case .unsafeRemoteChanges(let paths):
+      CoreL10n.format("远端改动与本地工作区交叠：%@", paths.joined(separator: "、"))
+    case .collisionMismatch(let paths):
+      CoreL10n.format("同路径文件内容或权限不完全一致：%@", paths.joined(separator: "、"))
+    case .snapshotDrift: CoreL10n.text("审阅后的仓库、远端或文件状态已变化，请重新确认。")
+    case .gitFailed(let command, let output):
+      CoreL10n.format("Git 命令失败：%@\n%@", command, output)
+    case .recoveryRequired(_, let message):
+      CoreL10n.format("同步未完成，已保留恢复备份：%@", message)
     case .partial(let recoveryDirectory, let message):
       recoveryDirectory.isEmpty
-        ? "同步结果不完整且不会回退 HEAD：\(message)"
-        : "同步结果不完整，已保留恢复备份：\(message)"
+        ? CoreL10n.format("同步结果不完整且不会回退 HEAD：%@", message)
+        : CoreL10n.format("同步结果不完整，已保留恢复备份：%@", message)
     }
   }
 }

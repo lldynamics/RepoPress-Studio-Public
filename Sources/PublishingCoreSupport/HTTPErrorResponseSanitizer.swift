@@ -30,10 +30,12 @@ package enum HTTPErrorResponseSanitizer {
     sourceWasTruncated: Bool
   ) -> String {
     var sanitized = text
-    for value in sensitiveValues
+    for value
+      in sensitiveValues
       .map(\.trimmedForPublishing)
       .filter({ $0.count >= 4 })
-      .sorted(by: { $0.count > $1.count }) {
+      .sorted(by: { $0.count > $1.count })
+    {
       sanitized = sanitized.replacingOccurrences(of: value, with: "[REDACTED]")
     }
 
@@ -44,12 +46,14 @@ package enum HTTPErrorResponseSanitizer {
     )
     sanitized = replacingMatches(
       in: sanitized,
-      pattern: #"(?i)([\"']?(?:authorization|api[_-]?key|access[_-]?token|private[_-]?token|client[_-]?secret|token|secret|password)[\"']?\s*[:=]\s*)[\"']?[^\"'\s,}\]]{4,}[\"']?"#,
+      pattern:
+        #"(?i)([\"']?(?:authorization|api[_-]?key|access[_-]?token|private[_-]?token|client[_-]?secret|token|secret|password)[\"']?\s*[:=]\s*)[\"']?[^\"'\s,}\]]{4,}[\"']?"#,
       template: "$1\"[REDACTED]\""
     )
     sanitized = replacingMatches(
       in: sanitized,
-      pattern: #"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,})\b"#,
+      pattern:
+        #"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,})\b"#,
       template: "[REDACTED]"
     )
 

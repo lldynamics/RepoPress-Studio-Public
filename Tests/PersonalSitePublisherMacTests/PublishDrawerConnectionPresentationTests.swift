@@ -36,6 +36,40 @@ final class PublishDrawerConnectionPresentationTests: XCTestCase {
     XCTAssertEqual(PublishReadinessIssueGrouping.coalesced(issues).count, 2)
   }
 
+  func testPublishBlockersPresentationCountMatchesRowsAndKeepsMergedDetails() {
+    let issues: [PreflightIssue] = [
+      .init(
+        severity: .warning, title: "远端检查", message: "刷新状态", field: "repository",
+        code: .remoteStatusUnconfirmed),
+      .init(
+        severity: .error, title: "远端检查", message: "检查路径", field: "repository",
+        code: .remoteSamePathChanges),
+      .init(
+        severity: .error, title: "远端检查", message: "远端未确认", field: "repository",
+        code: .remoteStatusUnconfirmed),
+      .init(
+        severity: .warning, title: "图片缺失", message: "找不到图片", field: "attachments",
+        relatedValue: "a.png"),
+    ]
+
+    let presentation = PublishBlockersPresentation(issues: issues, draftID: UUID())
+
+    XCTAssertEqual(presentation.title, "发布前需要处理 3 个问题")
+    XCTAssertEqual(presentation.items.count, 3)
+    XCTAssertEqual(presentation.items[0].severity, .error)
+    XCTAssertTrue(presentation.items[0].message.contains("刷新状态"))
+    XCTAssertTrue(presentation.items[0].message.contains("远端未确认"))
+    XCTAssertEqual(presentation.items[1].target, .preflight(issues[1]))
+    XCTAssertEqual(presentation.items[2].target, .preflight(issues[3]))
+  }
+
+  func testPublishBlockersPresentationEmptyStateHasZeroCount() {
+    let presentation = PublishBlockersPresentation(issues: [], draftID: UUID())
+
+    XCTAssertEqual(presentation.title, "发布前需要处理 0 个问题")
+    XCTAssertTrue(presentation.items.isEmpty)
+  }
+
   func testInspectorUsesExplicitWindowDraftAndRejectsOtherProfile() {
     let profileID = UUID()
     let draft = ArticleDraft(siteProfileID: profileID, title: "Window article")
@@ -64,12 +98,48 @@ final class PublishDrawerConnectionPresentationTests: XCTestCase {
     XCTAssertEqual(firstRow.id, refreshedRow.id)
     XCTAssertEqual(firstRow.draftID, draftID)
     XCTAssertEqual(firstRow.target, .body(query: "/posts/missing"))
-    XCTAssertTrue(firstRow.supportsAIFix)
+    XCTAssertNil(firstRow.aiFixField)
+    XCTAssertFalse(firstRow.supportsAIFix)
     let date = PreflightIssue(severity: .warning, title: "时间在未来", message: "确认时间", field: "date")
     let dateRow = PublishDrawerReadinessIssue.preflight(date, draftID: draftID, prefix: "date")
     XCTAssertEqual(dateRow.actionTitle, "修改时间")
     XCTAssertEqual(dateRow.target, .metadata(field: "date"))
     XCTAssertFalse(dateRow.supportsAIFix)
+  }
+
+  func testPublishReadinessAIFixIsLimitedToKnownArticleMetadataFields() {
+    let draftID = UUID()
+    for field in AIPublishingMetadataField.allCases {
+      let issue = PreflightIssue(
+        severity: .warning, title: "检查 \(field.rawValue)", message: "建议更新",
+        field: field.rawValue)
+      let row = PublishDrawerReadinessIssue.preflight(issue, draftID: draftID, prefix: "field")
+      XCTAssertEqual(row.aiFixField, field)
+      XCTAssertTrue(row.supportsAIFix)
+    }
+
+    let unsupportedTargets: [PublishReadinessTarget] = [
+      .body(query: "missing"), .seo, .images(attachmentID: UUID()), .repository,
+      .metadata(field: "date"), .metadata(field: "body"), .metadata(field: "SEO"),
+      .metadata(field: "unknown"), .metadata(field: nil),
+    ]
+    for target in unsupportedTargets {
+      let row = PublishDrawerReadinessIssue(
+        id: "unsupported", draftID: draftID, target: target, severity: .warning,
+        classification: .warning, title: "检查", message: "说明")
+      XCTAssertNil(row.aiFixField, "Unexpected AI field for target: \(target)")
+      XCTAssertFalse(row.supportsAIFix, "Unexpected AI action for target: \(target)")
+    }
+  }
+
+  func testMetadataAIFixFieldDoesNotRequireDraftForFieldClassification() {
+    let issue = PreflightIssue(
+      severity: .warning, title: "摘要缺失", message: "建议补充", field: "summary")
+    let row = PublishDrawerReadinessIssue.preflight(issue, draftID: nil, prefix: "missing-draft")
+    XCTAssertNil(row.draftID)
+    XCTAssertEqual(row.aiFixField, .summary)
+    XCTAssertTrue(row.supportsAIFix)
+    // The button separately requires a live draft before dispatching the action.
   }
 
   func testPendingChecksAreNotReportedAsPassedAndBlockersPrecedeWarningsAcrossGroups() {

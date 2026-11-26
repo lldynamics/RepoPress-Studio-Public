@@ -52,30 +52,14 @@ struct UnifiedPublishReadinessPresentation: Equatable {
     let newImagePaths = Set(
       imageDiffs.filter { $0.status == .added }.map(\.path)
     )
-    let mode =
-      preview?.mode
-      ?? (profile.repositoryPublishStrategy == .reviewRequest ? .reviewRequest : .directCommit)
-    let provider = preview?.provider ?? profile.repositoryProvider
-    let targetBranch =
-      preview?.targetBranch.nilIfEmpty
-      ?? profile.branch.nilIfEmpty
-      ?? "main"
+    let provider = profile.repositoryProvider
+    let targetBranch = profile.branch.nilIfEmpty ?? "main"
 
-    let planBlockingIssues =
-      items
-      .flatMap(\.allIssues)
-      .filter { $0.severity == .error }
     let preflight: (String, String)
     if plan == nil {
       preflight = (String(localized: "正在汇总发布检查"), "clock.arrow.circlepath")
-    } else if mode == .directCommit && preview?.remoteRiskState == .conflict {
-      preflight = (String(localized: "远端版本冲突，未执行写入"), "xmark.octagon.fill")
-    } else if let issue = preview?.blockingIssues.first ?? planBlockingIssues.first {
-      preflight = (issue.title, "xmark.octagon.fill")
-    } else if preview == nil || (mode == .directCommit && preview?.remoteRiskState == .unknown) {
-      preflight = (String(localized: "内容检查通过，远端将在发布时预检"), "checkmark.shield")
     } else {
-      preflight = (String(localized: "全部通过（已检查项未发现公开风险）"), "checkmark.shield.fill")
+      preflight = (String(localized: "发布前会检查内容并核对 Git 远端"), "checkmark.shield")
     }
 
     return Self(
@@ -88,12 +72,8 @@ struct UnifiedPublishReadinessPresentation: Equatable {
       preflightTitle: preflight.0,
       preflightSystemImage: preflight.1,
       targetTitle: "\(targetBranch) · \(provider.localizedDisplayName)",
-      pipelineTitle: mode == .reviewRequest
-        ? String(localized: "生成发布包 → 内容检查 → 远端预检 → 创建 PR/MR")
-        : String(localized: "生成发布包 → 内容检查 → 远端预检 → 提交 → 部署检查"),
-      actionTitle: mode == .reviewRequest
-        ? String(localized: "审阅并创建 PR/MR…")
-        : String(localized: "审阅并发布…"),
+      pipelineTitle: String(localized: "内容检查 → 审阅文件 → Git 提交并推送 → 检查网站"),
+      actionTitle: String(localized: "审阅并发布…"),
       contentHealth: contentHealth
     )
   }
@@ -187,7 +167,7 @@ struct PublishDrawerReadinessChecklist: View {
             .padding(.vertical, WorkbenchSpacing.icon)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .accessibilityValue(showsOptionalImprovements ? Text("已展开") : Text("已收起"))
           .accessibilityIdentifier("publish-drawer-optional-improvements-toggle")
           if showsOptionalImprovements {
@@ -329,10 +309,10 @@ struct PublishDrawerReadinessChecklist: View {
           selectedIssueID = issue.id
           onRequestAIFix(issue)
         } label: {
-          Label("AI 修复", systemImage: "sparkles")
+          Label("生成字段建议", systemImage: "sparkles")
         }
-        .accessibilityLabel("AI 修复：\(issue.title)")
-        .accessibilityHint("打开 AI 助手准备修复请求")
+        .accessibilityLabel("生成字段建议：\(issue.title)")
+        .accessibilityHint("打开字段配置并审阅建议")
         .accessibilityIdentifier("publish-readiness-ai-fix-\(issue.id)")
         if onNavigate == nil {
           button
@@ -384,14 +364,14 @@ struct PublishDrawerAttentionSummary: View {
   var body: some View {
     if blockingCount > 0 {
       Text(String(format: String(localized: "阻止发布 · %d"), blockingCount))
-        .font(.workbenchMetadata.weight(.semibold)).foregroundStyle(.red)
+        .font(.workbenchMetadata.weight(.semibold)).foregroundStyle(WorkbenchTheme.risk)
     }
     if pendingCount > 0 {
       Text(String(format: String(localized: "需要处理 · %d"), pendingCount))
         .font(.workbenchMetadata.weight(.semibold)).foregroundStyle(.workbenchSecondary)
     } else if isReady {
       Text("可发布")
-        .font(.workbenchMetadata.weight(.semibold)).foregroundStyle(.green)
+        .font(.workbenchMetadata.weight(.semibold)).foregroundStyle(WorkbenchTheme.success)
     }
     if optimizationCount > 0 {
       Text(String(format: String(localized: "可选优化 · %d"), optimizationCount))

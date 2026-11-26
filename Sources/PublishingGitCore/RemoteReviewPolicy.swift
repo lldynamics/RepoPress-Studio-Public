@@ -50,7 +50,8 @@ public struct RepositoryReviewURLBuilder: Sendable {
 
     switch input.provider {
     case .github:
-      components.path = "/" + owner + "/" + repositoryName
+      components.path =
+        "/" + owner + "/" + repositoryName
         + "/compare/" + input.targetBranch + "..." + input.sourceBranch
       components.queryItems = [
         URLQueryItem(name: "quick_pull", value: "1"),

@@ -86,6 +86,10 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     )
   }
 
+  deinit {
+    cancelSources()
+  }
+
   public var watchedDirectoryCount: Int {
     queue.sync { directorySourceDescriptors.count }
   }
@@ -294,10 +298,10 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
 
   private func openFileSystemObject(at path: String) -> Int32? {
     #if canImport(Darwin)
-      let descriptor = open(path, O_EVTONLY | O_NOFOLLOW)
+      let descriptor = open(path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
       return descriptor >= 0 ? descriptor : nil
     #else
-      let descriptor = open(path, O_RDONLY | O_NOFOLLOW)
+      let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
       return descriptor >= 0 ? descriptor : nil
     #endif
   }
@@ -312,7 +316,7 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
       return [".next", "out"]
     case .quartz:
       return [".quartz-cache", "public"]
-    case .zola, .hugo, .hexo:
+    case .zola, .jinfang, .hugo, .hexo:
       return ["public"]
     case .jekyll, .foam, .mkDocs:
       return []

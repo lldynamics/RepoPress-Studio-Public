@@ -10,12 +10,12 @@ final class KnowledgeContextQueryServiceTests: XCTestCase {
       summary: "整理服务端组件的边界与数据流。",
       tags: ["React", "架构"],
       bodyMarkdown: """
-      # React Server Components
+        # React Server Components
 
-      ## 数据获取
+        ## 数据获取
 
-      这里讨论服务端渲染、客户端边界和缓存策略。
-      """
+        这里讨论服务端渲染、客户端边界和缓存策略。
+        """
     )
 
     let query = KnowledgeContextQueryService.query(
@@ -32,10 +32,10 @@ final class KnowledgeContextQueryServiceTests: XCTestCase {
 
   func testQueryPrioritizesParagraphAtCaret() {
     let bodyMarkdown = """
-    第一段讨论导入流程和资料整理。
+      第一段讨论导入流程和资料整理。
 
-    第二段讨论本地语义索引和向量检索。
-    """
+      第二段讨论本地语义索引和向量检索。
+      """
     let caret = (bodyMarkdown as NSString).range(of: "向量检索").location
     let input = KnowledgeContextQueryInput(
       title: "段落上下文",

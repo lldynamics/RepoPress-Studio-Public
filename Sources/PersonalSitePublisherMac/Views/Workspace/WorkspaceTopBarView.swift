@@ -68,6 +68,14 @@ enum WorkspaceTopBarPresentation {
     return .minimal
   }
 
+  static func density(for band: WorkspaceResponsiveLayoutSnapshot.Band) -> Density {
+    switch band {
+    case .constrained: .minimal
+    case .compactInspector: .compact
+    case .standardInspector: .expanded
+    }
+  }
+
   static func searchWidth(for density: Density) -> CGFloat {
     switch density {
     case .expanded: 340
@@ -104,7 +112,7 @@ struct WorkspaceToolbarMenuLabel: View {
   let title: String
   let systemImage: String
   let showsTitle: Bool
-  var iconColor: Color = .secondary
+  var iconColor: Color = WorkbenchTheme.secondaryText
   var siteKindDisplayName: String = ""
 
   var body: some View {
@@ -178,7 +186,9 @@ struct OmniCommandSearchBar: View {
         }
       }
       .padding(.horizontal, WorkbenchSpacing.control)
-      .frame(width: WorkspaceTopBarPresentation.searchWidth(for: density), height: 28)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .frame(width: WorkspaceTopBarPresentation.searchWidth(for: density))
+      .frame(minHeight: 28)
       .background(
         Color.primary.opacity(0.06),
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
@@ -203,6 +213,7 @@ enum WorkspaceToolbarButtonProminence: Equatable {
 
 struct WorkspaceToolbarIconButtonStyle: ButtonStyle {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @Environment(\.workbenchProminentActionFill) private var workbenchProminentActionFill
   let isActive: Bool
   let showsTitle: Bool
   let prominence: WorkspaceToolbarButtonProminence
@@ -233,13 +244,14 @@ struct WorkspaceToolbarIconButtonStyle: ButtonStyle {
       .background {
         let shape = RoundedRectangle(
           cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
-        shape
-          .fill(backgroundColor(isPressed: configuration.isPressed))
-          .overlay {
-            if prominence == .primaryAction, isEnabled, configuration.isPressed {
-              shape.fill(Color.black.opacity(0.12))
-            }
-          }
+        WorkspaceToolbarHoverBackground(
+          shape: shape,
+          baseFill: backgroundColor(isPressed: configuration.isPressed),
+          prominence: prominence,
+          isEnabled: isEnabled,
+          isActive: isActive,
+          isPressed: configuration.isPressed
+        )
       }
       .overlay {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
@@ -265,7 +277,7 @@ struct WorkspaceToolbarIconButtonStyle: ButtonStyle {
     guard isEnabled else { return Color(nsColor: .tertiaryLabelColor) }
     switch prominence {
     case .standard:
-      return isActive ? workbenchAccentColor : Color.secondary
+      return isActive ? workbenchAccentColor : WorkbenchTheme.secondaryText
     case .primaryAction:
       return WorkbenchTheme.primaryActionForeground
     }
@@ -274,9 +286,7 @@ struct WorkspaceToolbarIconButtonStyle: ButtonStyle {
   private func backgroundColor(isPressed: Bool) -> Color {
     if prominence == .primaryAction {
       guard isEnabled else { return Color.primary.opacity(0.08) }
-      // Every primary action shares the brand fill; selection keeps following
-      // the user's accent, so the CTA stays distinct from selected controls.
-      return WorkbenchTheme.primaryActionFill
+      return isPressed ? workbenchProminentActionFill.opacity(0.88) : workbenchProminentActionFill
     }
     if isPressed {
       return Color.primary.opacity(0.08)
@@ -285,6 +295,35 @@ struct WorkspaceToolbarIconButtonStyle: ButtonStyle {
       return workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground)
     }
     return .clear
+  }
+}
+
+private struct WorkspaceToolbarHoverBackground: View {
+  let shape: RoundedRectangle
+  let baseFill: Color
+  let prominence: WorkspaceToolbarButtonProminence
+  let isEnabled: Bool
+  let isActive: Bool
+  let isPressed: Bool
+  @State private var isHovered = false
+
+  var body: some View {
+    shape
+      .fill(baseFill)
+      .overlay {
+        if isEnabled {
+          if prominence == .primaryAction {
+            if isPressed {
+              shape.fill(Color.black.opacity(0.12))
+            } else if isHovered {
+              shape.fill(Color.white.opacity(0.08))
+            }
+          } else if isHovered && !isPressed && !isActive {
+            shape.fill(Color.primary.opacity(0.06))
+          }
+        }
+      }
+      .onHover { isHovered = $0 }
   }
 }
 
@@ -374,14 +413,6 @@ struct WorkspaceKnowledgeToolbar: View {
       isEnabled: commandRouter.knowledgeLibraryCommandActions != nil,
       action: { commandRouter.knowledgeLibraryCommandActions?.importSources() }
     )
-
-    WorkspaceToolbarActionButton(
-      title: String(localized: "新建笔记"),
-      systemImage: "note.text.badge.plus",
-      accessibilityIdentifier: "workspace-library-new-note",
-      isEnabled: commandRouter.knowledgeLibraryCommandActions != nil,
-      action: { commandRouter.knowledgeLibraryCommandActions?.createNote() }
-    )
   }
 }
 
@@ -420,12 +451,6 @@ struct WorkspacePreviewToolbarButton: View {
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.visible)
-    .buttonStyle(
-      WorkspaceToolbarIconButtonStyle(
-        isActive: false,
-        showsTitle: showsTitle
-      )
-    )
     .help(
       availability.defaultAction == .browser
         ? String(localized: "在系统浏览器中打开当前文章；按住可打开菜单")
@@ -497,9 +522,6 @@ struct WorkspaceToolbarLeadingContent: View {
     }
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
-    .buttonStyle(
-      WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge, lineWidth: 1.5)
-    )
     .help(
       String(
         localized:

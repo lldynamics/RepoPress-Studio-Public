@@ -161,17 +161,15 @@ extension WritingDraftColumn {
       draftListLoadingTask?.cancel()
     }
     resetDraftPagination(refreshFilter: false)
+    synchronizePublicationDateExpansionState(revealSelection: true)
     refreshDraftCountsWithoutFiltering()
     refreshDraftListLoadingState()
   }
 
   func handleFilteredDraftCountChange(_ newCount: Int) {
-    if newCount == 0 {
-      draftListLimit = 0
-    } else if newCount < draftListLimit {
-      draftListLimit = newCount
-    }
-    updateFolderEntriesCache()
+    draftListLimit = WritingDraftListCache.reconciledPageLimit(
+      currentLimit: draftListLimit, resultCount: newCount, pageSize: draftPageStep)
+    refreshVisibleRowPresentations()
     refreshDraftCountsWithoutFiltering()
   }
 
@@ -326,26 +324,52 @@ extension WritingDraftColumn {
     let visibleDrafts = visibleDraftSnapshot
     let query = debouncedSearchText
     let draftTaskQueueStateVersion = draftListState.taskQueueStateVersion
+    let statusRevision = draftListState.articleStatusRevision
 
     guard
       didRefreshPresentation || query != draftListCache.searchText
         || draftListCache.filter != debouncedFilter || draftListCache.sortOrder != sortOrder
         || draftListCache.draftTaskQueueStateVersion != draftTaskQueueStateVersion
+        || draftListCache.articleStatusRevision != statusRevision
     else {
       return
     }
 
-    let taskQueueStates: [UUID: DraftTaskQueueState] =
-      debouncedFilter.requiresTaskQueueState
-      ? store.draftTaskQueueStates(for: visibleDrafts)
-      : [:]
+    if debouncedFilter.requiresTaskQueueState,
+      didRefreshPresentation || draftListCache.filter != debouncedFilter
+        || draftListCache.draftTaskQueueStateVersion != draftTaskQueueStateVersion
+    {
+      let siteDrafts = visibleDrafts.filter { !$0.isGeneralDraft }
+      draftListCache.filterTaskStates =
+        siteDrafts.isEmpty ? [:] : store.draftTaskQueueStates(for: siteDrafts)
+    }
+    let liveDrafts = Dictionary(
+      uniqueKeysWithValues: store.draftsIncludingPendingBodyEdits(
+        for: Set(draftListCache.sourceDraftIDs)
+      ).map { ($0.id, $0) })
     draftListCache.searchText = query
     draftListCache.filter = debouncedFilter
     draftListCache.sortOrder = sortOrder
     draftListCache.draftTaskQueueStateVersion = draftTaskQueueStateVersion
+    draftListCache.articleStatusRevision = statusRevision
     let searchableDrafts = visibleDrafts.filter { draft in
-      debouncedFilter.matches(
-        draft, taskState: debouncedFilter.requiresTaskQueueState ? taskQueueStates[draft.id] : nil)
+      let current = liveDrafts[draft.id] ?? draft
+      let needsRepositoryState = debouncedFilter == .pendingChanges || debouncedFilter == .attention
+      let state =
+        needsRepositoryState
+        ? draftListCache.repositoryState(for: current, profile: store.profile(for: current)) : nil
+      var hasAdditionalRisk = false
+      if debouncedFilter == .attention {
+        if case .failed = store.siteDraftFileSaveStates[draft.id] { hasAdditionalRisk = true }
+        hasAdditionalRisk =
+          hasAdditionalRisk
+          || store.cachedPreflightResult(for: draft.id)?.issues.contains {
+            $0.severity == .error || ($0.severity == .warning && !$0.isOptionalOptimization)
+          } == true
+      }
+      return debouncedFilter.matches(
+        current, taskState: draftListCache.filterTaskStates[draft.id],
+        repositoryState: state, hasAdditionalRisk: hasAdditionalRisk)
     }
     let matchedDrafts =
       query.isEmpty
@@ -369,20 +393,23 @@ extension WritingDraftColumn {
     // signature, so an unchanged page does not rerun publish checks.
     let siteDrafts = visibleDrafts.filter { !$0.isGeneralDraft }
     let taskStates = siteDrafts.isEmpty ? [:] : store.draftTaskQueueStates(for: siteDrafts)
+    let liveDrafts = store.draftsIncludingPendingBodyEdits(for: Set(siteDrafts.map(\.id)))
+    var attentionByID: [UUID: WritingDraftRowAttention] = [:]
+    for draft in liveDrafts {
+      let profile = store.profile(for: draft)
+      let state = draftListCache.repositoryState(for: draft, profile: profile)
+      attentionByID[draft.id] = WritingDraftRowAttention(
+        articleIssueCount: taskStates[draft.id]?.articleErrorCount ?? 0,
+        needsSync: WritingDraftRowAttention.syncNeedsAttention(state),
+        repositoryBadge: WritingDraftRepositoryBadge.resolve(
+          draft: draft, profile: profile, state: state))
+    }
     draftListCache.updateRowPresentations(
       sourceDraftIDs: Set(draftListCache.sourceDraftIDs),
       visibleDrafts: visibleDrafts[...],
       profileFor: { store.profile(for: $0) },
       displayFor: { store.privateContentDisplay(for: $0) },
-      attentionFor: { draft in
-        guard !draft.isGeneralDraft else { return .none }
-        return WritingDraftRowAttention(
-          articleIssueCount: taskStates[draft.id]?.articleErrorCount ?? 0,
-          needsSync: WritingDraftRowAttention.syncNeedsAttention(
-            draft.repositorySyncState(for: store.profile(for: draft))
-          )
-        )
-      }
+      attentionFor: { attentionByID[$0.id] ?? .none }
     )
     updateFolderEntriesCache()
   }

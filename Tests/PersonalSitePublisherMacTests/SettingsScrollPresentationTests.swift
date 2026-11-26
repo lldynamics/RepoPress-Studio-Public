@@ -5,6 +5,44 @@ import XCTest
 
 @MainActor
 final class SettingsScrollPresentationTests: XCTestCase {
+  func testInitialScrollObservationIsDeferredForShortDocument() async throws {
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    let documentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+    let marker = SettingsDetailScrollBridge.MarkerView(frame: .zero)
+    documentView.addSubview(marker)
+    scrollView.documentView = documentView
+    var observations: [SettingsDetailScrollPosition] = []
+    let coordinator = SettingsDetailScrollBridge.Coordinator { observations.append($0) }
+    coordinator.connect(marker: marker)
+    defer { coordinator.disconnect() }
+
+    XCTAssertTrue(observations.isEmpty)
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+    XCTAssertEqual(observations.count, 1)
+    XCTAssertFalse(try XCTUnwrap(observations.last).isAtBottom)
+  }
+
+  func testDetachedScrollMarkerDiscardsItsPendingObservation() async {
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    let documentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+    let marker = SettingsDetailScrollBridge.MarkerView()
+    scrollView.documentView = documentView
+    documentView.addSubview(marker)
+
+    var observations: [SettingsDetailScrollPosition] = []
+    let coordinator = SettingsDetailScrollBridge.Coordinator { observations.append($0) }
+    defer { coordinator.disconnect() }
+    coordinator.connect(marker: marker)
+    marker.removeFromSuperview()
+    coordinator.connect(marker: marker)
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+    XCTAssertTrue(observations.isEmpty)
+  }
+
   func testDetailStylingHonorsTheSystemScrollerPreferenceWithoutRemovingTheDocumentView() {
     let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
     let documentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 960))

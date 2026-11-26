@@ -1,8 +1,6 @@
-import CryptoKit
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
-import os
 
 enum RSSArticleHTMLRenderer {
   private struct SanitizedBody {
@@ -31,17 +29,18 @@ enum RSSArticleHTMLRenderer {
     pattern: "<!--[\\s\\S]*?-->",
     options: [.caseInsensitive]
   )
+  private static let dangerousBlockPattern =
+    "<(script|style|iframe|object|embed|form|svg|math|noscript|template)\\b[^>]*>"
   private static let dangerousBlockExpression = try? NSRegularExpression(
-    pattern:
-      "<(script|style|iframe|object|embed|form|svg|math|noscript|template)\\b[^>]*>(?:[\\s\\S]*?</\\1\\s*>|[\\s\\S]*$)",
-    options: [.caseInsensitive]
-  )
+    pattern: "\(dangerousBlockPattern)[\\s\\S]*?</\\1\\s*>", options: [.caseInsensitive])
+  private static let unclosedDangerousBlockExpression = try? NSRegularExpression(
+    pattern: "\(dangerousBlockPattern)[\\s\\S]*$", options: [.caseInsensitive])
   private static let dangerousVoidExpression = try? NSRegularExpression(
     pattern: "<(script|style|iframe|object|embed|form|svg|math|noscript|template)\\b[^>]*/\\s*>",
     options: [.caseInsensitive]
   )
   private static let tagTokenExpression = try? NSRegularExpression(
-    pattern: "<[^>]*>",
+    pattern: "<(?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+>",
     options: [.caseInsensitive]
   )
   private static let closingTagExpression = try? NSRegularExpression(
@@ -66,94 +65,14 @@ enum RSSArticleHTMLRenderer {
     options: [.caseInsensitive]
   )
 
-  final class RSSArticleRenderCache: Sendable {
-    static let shared = RSSArticleRenderCache()
-    static let defaultCostLimit = 4 * 1024 * 1024
-
-    private struct Entry: Sendable {
-      let html: String
-      let byteCost: Int
-    }
-
-    private struct State: Sendable {
-      var cache: [String: Entry] = [:]
-      var keys: [String] = []
-      var currentCost = 0
-    }
-
-    private let costLimit: Int
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(costLimit: Int = RSSArticleRenderCache.defaultCostLimit) {
-      self.costLimit = max(1, costLimit)
-      self.state = OSAllocatedUnfairLock(initialState: State())
-    }
-
-    func html(forKey key: String) -> String? {
-      state.withLock { state in
-        guard let entry = state.cache[key] else { return nil }
-        touch(key, in: &state)
-        return entry.html
-      }
-    }
-
-    func setHTML(_ html: String, forKey key: String) {
-      state.withLock { state in
-        let byteCost = html.utf8.count
-        if let previous = state.cache.removeValue(forKey: key) {
-          state.currentCost -= previous.byteCost
-          state.keys.removeAll { $0 == key }
-        }
-        guard byteCost <= costLimit else {
-          return
-        }
-        while state.currentCost + byteCost > costLimit, let oldest = state.keys.first {
-          state.keys.removeFirst()
-          if let removed = state.cache.removeValue(forKey: oldest) {
-            state.currentCost -= removed.byteCost
-          }
-        }
-        state.keys.append(key)
-        state.cache[key] = Entry(html: html, byteCost: byteCost)
-        state.currentCost += byteCost
-      }
-    }
-
-    func invalidate(articleID: String) {
-      state.withLock { state in
-        let matchingKeys = state.cache.keys.filter { $0.hasPrefix("\(articleID)|") }
-        for key in matchingKeys {
-          if let removed = state.cache.removeValue(forKey: key) {
-            state.currentCost -= removed.byteCost
-          }
-        }
-        state.keys.removeAll { matchingKeys.contains($0) }
-      }
-    }
-
-    var byteCost: Int {
-      state.withLock { $0.currentCost }
-    }
-
-    var count: Int {
-      state.withLock { $0.cache.count }
-    }
-
-    func clear() {
-      state.withLock { state in
-        state.cache.removeAll()
-        state.keys.removeAll()
-        state.currentCost = 0
-      }
-    }
-
-    private func touch(_ key: String, in state: inout State) {
-      state.keys.removeAll { $0 == key }
-      state.keys.append(key)
-    }
+  static func preferredSanitizedBodyHTML(for article: RSSArticle) -> String {
+    preferredSanitizedBody(
+      for: article,
+      allowRemoteImages: false,
+      mediaAssets: [],
+      mediaCacheDirectoryURL: nil
+    ).html
   }
-
-  private static let renderCacheKeyVersion = 2
 
   static func render(
     article: RSSArticle,
@@ -170,7 +89,8 @@ enum RSSArticleHTMLRenderer {
     codeHighlightTheme: ReaderCodeHighlightTheme = ReaderTypographyConfiguration
       .defaultCodeHighlightTheme,
     theme: RSSReadingTheme = .system,
-    initialReadingProgress: Double = 0
+    initialReadingProgress: Double = 0,
+    locale: Locale = .autoupdatingCurrent
   ) -> String {
     let cacheKey = renderCacheKey(
       article: article,
@@ -186,7 +106,8 @@ enum RSSArticleHTMLRenderer {
       textAlignment: textAlignment,
       codeHighlightTheme: codeHighlightTheme,
       theme: theme,
-      initialReadingProgress: initialReadingProgress
+      initialReadingProgress: initialReadingProgress,
+      locale: locale
     )
     if let cached = RSSArticleRenderCache.shared.html(forKey: cacheKey) {
       return cached
@@ -196,7 +117,8 @@ enum RSSArticleHTMLRenderer {
       for: article,
       allowRemoteImages: allowRemoteImages,
       mediaAssets: mediaAssets,
-      mediaCacheDirectoryURL: mediaCacheDirectoryURL
+      mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+      locale: locale
     )
     let rendered = renderDocument(
       title: article.title,
@@ -215,70 +137,11 @@ enum RSSArticleHTMLRenderer {
       textAlignment: textAlignment,
       codeHighlightTheme: codeHighlightTheme,
       theme: theme,
-      initialReadingProgress: initialReadingProgress
+      initialReadingProgress: initialReadingProgress,
+      locale: locale
     )
     RSSArticleRenderCache.shared.setHTML(rendered, forKey: cacheKey)
     return rendered
-  }
-
-  static func renderCacheKey(
-    article: RSSArticle,
-    feedTitle: String?,
-    readingMinutes: Int?,
-    allowRemoteImages: Bool,
-    mediaAssets: [RSSMediaAsset],
-    mediaCacheDirectoryURL: URL?,
-    fontSize: Double,
-    lineSpacing: Double,
-    paragraphSpacing: Double,
-    fontFamily: ReaderFontFamily,
-    textAlignment: ReaderTextAlignment,
-    codeHighlightTheme: ReaderCodeHighlightTheme,
-    theme: RSSReadingTheme,
-    initialReadingProgress: Double
-  ) -> String {
-    let mediaToken = mediaAssets.map { asset in
-      "\(stableStringToken(asset.id)):\(stableStringToken(asset.relativePath))"
-    }.joined(separator: ",")
-    let identity = [
-      "version=\(renderCacheKeyVersion)",
-      "article.id=\(stableStringToken(article.id))",
-      "article.link=\(stableStringToken(article.link?.absoluteString))",
-      "article.title=\(stableStringToken(article.title))",
-      "article.author=\(stableStringToken(article.author))",
-      "article.publishedAt=\(stableDateToken(article.publishedAt))",
-      "article.summaryHTML=\(stableStringToken(article.summaryHTML))",
-      "article.contentHTML=\(stableStringToken(article.contentHTML))",
-      "article.webPageSnapshotHTML=\(stableStringToken(article.webPageSnapshotHTML))",
-      "article.fetchedAt=\(stableDateToken(article.fetchedAt))",
-      "feedTitle=\(stableStringToken(feedTitle))",
-      "readingMinutes=\(readingMinutes.map(String.init) ?? "nil")",
-      "allowRemoteImages=\(allowRemoteImages ? "true" : "false")",
-      "fontSize=\(ReaderTypographyConfiguration.normalizedFontSize(fontSize).bitPattern)",
-      "lineSpacing=\(ReaderTypographyConfiguration.normalizedLineSpacing(lineSpacing).bitPattern)",
-      "paragraphSpacing=\(ReaderTypographyConfiguration.normalizedParagraphSpacing(paragraphSpacing).bitPattern)",
-      "fontFamily=\(fontFamily.rawValue)",
-      "textAlignment=\(textAlignment.rawValue)",
-      "codeHighlightTheme=\(codeHighlightTheme.rawValue)",
-      "theme=\(theme.rawValue)",
-      "initialReadingProgress=\(initialReadingProgress.bitPattern)",
-      "mediaCacheDirectoryURL=\(stableStringToken(mediaCacheDirectoryURL?.absoluteString))",
-      "mediaToken=\(mediaToken)",
-    ].joined(separator: "\u{001F}")
-    let digest = SHA256.hash(data: Data(identity.utf8))
-      .map { String(format: "%02x", $0) }
-      .joined()
-    return "\(article.id)|v\(renderCacheKeyVersion)|\(digest)"
-  }
-
-  private static func stableStringToken(_ value: String?) -> String {
-    guard let value else { return "nil" }
-    return "\(value.utf8.count):\(value)"
-  }
-
-  private static func stableDateToken(_ value: Date?) -> String {
-    guard let value else { return "nil" }
-    return String(value.timeIntervalSince1970.bitPattern)
   }
 
   static func hasRenderableBody(article: RSSArticle) -> Bool {
@@ -318,14 +181,16 @@ enum RSSArticleHTMLRenderer {
     codeHighlightTheme: ReaderCodeHighlightTheme = ReaderTypographyConfiguration
       .defaultCodeHighlightTheme,
     theme: RSSReadingTheme = .system,
-    initialReadingProgress: Double = 0
+    initialReadingProgress: Double = 0,
+    locale: Locale = .autoupdatingCurrent
   ) -> String {
     let body = sanitizedBody(
       source: source,
       baseURL: baseURL,
       allowRemoteImages: allowRemoteImages,
       mediaAssets: mediaAssets,
-      mediaCacheDirectoryURL: mediaCacheDirectoryURL
+      mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+      locale: locale
     )
     return renderDocument(
       body: body.html,
@@ -337,7 +202,8 @@ enum RSSArticleHTMLRenderer {
       textAlignment: textAlignment,
       codeHighlightTheme: codeHighlightTheme,
       theme: theme,
-      initialReadingProgress: initialReadingProgress
+      initialReadingProgress: initialReadingProgress,
+      locale: locale
     )
   }
 
@@ -356,7 +222,8 @@ enum RSSArticleHTMLRenderer {
     textAlignment: ReaderTextAlignment,
     codeHighlightTheme: ReaderCodeHighlightTheme,
     theme: RSSReadingTheme,
-    initialReadingProgress: Double
+    initialReadingProgress: Double,
+    locale: Locale = .autoupdatingCurrent
   ) -> String {
     let normalizedFontSize = ReaderTypographyConfiguration.normalizedFontSize(fontSize)
     let normalizedLineSpacing = ReaderTypographyConfiguration.normalizedLineSpacing(lineSpacing)
@@ -380,14 +247,13 @@ enum RSSArticleHTMLRenderer {
         )
       }
       if let publishedAt {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        metaItems.append(
-          "<span class=\"rss-meta-item\">\(escapeText(formatter.string(from: publishedAt)))</span>")
+        let dateText = formattedPublicationDate(publishedAt, locale: locale)
+        metaItems.append("<span class=\"rss-meta-item\">\(escapeText(dateText))</span>")
       }
       if let readingMinutes, readingMinutes > 0 {
-        metaItems.append("<span class=\"rss-meta-item\">约 \(readingMinutes) 分钟读完</span>")
+        let readingTime = CoreL10n.format(
+          "约 %lld 分钟读完", locale: locale, arguments: [Int64(readingMinutes)])
+        metaItems.append("<span class=\"rss-meta-item\">\(escapeText(readingTime))</span>")
       }
 
       let metaHTML =
@@ -412,6 +278,7 @@ enum RSSArticleHTMLRenderer {
       <!doctype html>
       <html lang="\(escapeAttribute(languageTag))" data-reading-theme="\(theme.rawValue)" data-code-theme="\(codeHighlightTheme.rawValue)">
       <head>
+        <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: file:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
         <style>
@@ -461,6 +328,7 @@ enum RSSArticleHTMLRenderer {
           .remote-image-disabled { display: inline-block; padding: 0.55em 0.8em; border: 1px dashed var(--rss-secondary-foreground); border-radius: 7px; color: var(--rss-secondary-foreground); }
           mark.rss-highlight { background: color-mix(in srgb, #ffd60a 55%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
           mark.rss-speech-highlight { background: color-mix(in srgb, #0a84ff 32%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; box-shadow: inset 0 -1px 0 color-mix(in srgb, #0a84ff 72%, transparent); }
+          \(RSSHTMLHeadingImageSupport.extraCSS)
         </style>
       </head>
       <body data-initial-reading-progress="\(normalizedProgress)"><article id="rss-article-container">\(headerHTML)<main id="rss-article-body">\(body)</main></article></body>
@@ -472,14 +340,16 @@ enum RSSArticleHTMLRenderer {
     for article: RSSArticle,
     allowRemoteImages: Bool,
     mediaAssets: [RSSMediaAsset],
-    mediaCacheDirectoryURL: URL?
+    mediaCacheDirectoryURL: URL?,
+    locale: Locale = .autoupdatingCurrent
   ) -> SanitizedBody {
     let content = sanitizedBody(
       source: article.contentHTML,
       baseURL: article.link,
       allowRemoteImages: allowRemoteImages,
       mediaAssets: mediaAssets,
-      mediaCacheDirectoryURL: mediaCacheDirectoryURL
+      mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+      locale: locale
     )
     guard !content.hasRenderableContent else { return content }
     let summary = sanitizedBody(
@@ -487,7 +357,8 @@ enum RSSArticleHTMLRenderer {
       baseURL: article.link,
       allowRemoteImages: allowRemoteImages,
       mediaAssets: mediaAssets,
-      mediaCacheDirectoryURL: mediaCacheDirectoryURL
+      mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+      locale: locale
     )
     if summary.hasRenderableContent { return summary }
     let snapshot = sanitizedBody(
@@ -495,7 +366,8 @@ enum RSSArticleHTMLRenderer {
       baseURL: article.link,
       allowRemoteImages: allowRemoteImages,
       mediaAssets: mediaAssets,
-      mediaCacheDirectoryURL: mediaCacheDirectoryURL
+      mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+      locale: locale
     )
     return snapshot.hasRenderableContent ? snapshot : content
   }
@@ -505,22 +377,20 @@ enum RSSArticleHTMLRenderer {
     baseURL: URL?,
     allowRemoteImages: Bool,
     mediaAssets: [RSSMediaAsset],
-    mediaCacheDirectoryURL: URL?
+    mediaCacheDirectoryURL: URL?,
+    locale: Locale = .autoupdatingCurrent
   ) -> SanitizedBody {
     let withoutComments = replacingMatches(
       in: source,
       using: commentExpression,
       with: " "
     )
+    let withoutVoidDangerous = replacingMatches(
+      in: withoutComments, using: dangerousVoidExpression, with: " ")
+    let withoutPairedDangerous = replacingMatches(
+      in: withoutVoidDangerous, using: dangerousBlockExpression, with: " ")
     let withoutDangerousBlocks = replacingMatches(
-      in: replacingMatches(
-        in: withoutComments,
-        using: dangerousVoidExpression,
-        with: " "
-      ),
-      using: dangerousBlockExpression,
-      with: " "
-    )
+      in: withoutPairedDangerous, using: unclosedDangerousBlockExpression, with: " ")
 
     let sourceRange = NSRange(withoutDangerousBlocks.startIndex..., in: withoutDangerousBlocks)
     var output = ""
@@ -554,7 +424,7 @@ enum RSSArticleHTMLRenderer {
     tagTokenExpression?.enumerateMatches(in: withoutDangerousBlocks, range: sourceRange) {
       match, _, _ in
       guard let match else { return }
-      let tokenRange = Range(match.range, in: withoutDangerousBlocks)!
+      guard let tokenRange = Range(match.range, in: withoutDangerousBlocks) else { return }
       if cursor < tokenRange.lowerBound {
         appendText(String(withoutDangerousBlocks[cursor..<tokenRange.lowerBound]))
       }
@@ -563,7 +433,8 @@ enum RSSArticleHTMLRenderer {
         baseURL: baseURL,
         allowRemoteImages: allowRemoteImages,
         mediaAssets: mediaAssets,
-        mediaCacheDirectoryURL: mediaCacheDirectoryURL
+        mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+        locale: locale
       )
       output += tag.html
       hasRenderableContent = hasRenderableContent || tag.hasRenderableContent
@@ -588,7 +459,8 @@ enum RSSArticleHTMLRenderer {
     baseURL: URL?,
     allowRemoteImages: Bool,
     mediaAssets: [RSSMediaAsset],
-    mediaCacheDirectoryURL: URL?
+    mediaCacheDirectoryURL: URL?,
+    locale: Locale = .autoupdatingCurrent
   ) -> SanitizedTag {
     if let match = closingTagExpression?.firstMatch(
       in: source,
@@ -634,15 +506,17 @@ enum RSSArticleHTMLRenderer {
         mediaAssets: mediaAssets,
         mediaCacheDirectoryURL: mediaCacheDirectoryURL
       ) {
+        let localSource = escapeAttribute(localURL.absoluteString)
         return SanitizedTag(
           html:
-            "<img src=\"\(escapeAttribute(localURL.absoluteString))\" alt=\"\(alt)\" loading=\"lazy\">",
+            "<img class=\"rss-cached-image\" data-rss-image-src=\"\(localSource)\" src=\"\(localSource)\" alt=\"\(alt)\" loading=\"lazy\">",
           hasRenderableContent: true
         )
       }
       guard allowRemoteImages else {
+        let message = CoreL10n.text("远程图片已关闭，可点击“加载远程图片”查看", locale: locale)
         return SanitizedTag(
-          html: "<span class=\"remote-image-disabled\">远程图片已关闭，可点击“加载远程图片”查看</span>",
+          html: "<span class=\"remote-image-disabled\">\(escapeText(message))</span>",
           hasRenderableContent: true
         )
       }
@@ -652,9 +526,9 @@ enum RSSArticleHTMLRenderer {
       // reopen loopback/private-network access and DNS-rebinding redirects.
       // Only images that have already crossed the safe downloader boundary
       // and are present in the local media cache are rendered as images.
-      guard !altText.isEmpty else { return .empty }
+      let placeholder = altText.isEmpty ? CoreL10n.text("图片尚未缓存", locale: locale) : altText
       return SanitizedTag(
-        html: "<span class=\"remote-image-disabled\">\(escapeText(altText))</span>",
+        html: "<span class=\"remote-image-disabled\">\(escapeText(placeholder))</span>",
         hasRenderableContent: true
       )
     }
@@ -683,7 +557,7 @@ enum RSSArticleHTMLRenderer {
   }
 
   private static func outputTagName(for sourceName: String) -> String {
-    sourceName == "main" ? "div" : sourceName
+    (sourceName == "main" || sourceName == "article") ? "div" : sourceName
   }
 
   private static func normalizedCodeLanguage(

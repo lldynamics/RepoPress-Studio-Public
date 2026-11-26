@@ -179,7 +179,11 @@ struct WorkspacePrimarySidebar: View {
     case .library:
       KnowledgeSourceListColumn(store: store, knowledge: store.knowledge)
     case .rss:
-      RSSReaderWorkspaceSidebar(store: rssStore, presentation: rssPresentation)
+      RSSReaderWorkspaceSidebar(
+        store: rssStore,
+        presentation: rssPresentation,
+        workbenchStore: store
+      )
     default:
       EmptyView()
     }

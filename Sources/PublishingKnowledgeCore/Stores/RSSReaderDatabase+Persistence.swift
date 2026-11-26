@@ -9,8 +9,11 @@ extension RSSReaderDatabase {
       INSERT INTO rss_feeds (
         id, title, url, site_url, icon_url, added_at, last_updated_at,
         etag, last_modified, last_error, last_refresh_attempt_at,
-        refresh_failure_count, next_retry_at, last_refresh_duration, last_issue_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        refresh_failure_count, next_retry_at, last_refresh_duration, last_issue_json,
+        folder, custom_title, is_pinned, is_paused, is_muted_from_unread_counts,
+        is_vip, auto_full_text_override, auto_translate_override,
+        custom_refresh_interval_minutes, pending_permanent_redirect_url, next_page_url
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         url = excluded.url,
@@ -25,7 +28,18 @@ extension RSSReaderDatabase {
         refresh_failure_count = excluded.refresh_failure_count,
         next_retry_at = excluded.next_retry_at,
         last_refresh_duration = excluded.last_refresh_duration,
-        last_issue_json = excluded.last_issue_json;
+        last_issue_json = excluded.last_issue_json,
+        folder = excluded.folder,
+        custom_title = excluded.custom_title,
+        is_pinned = excluded.is_pinned,
+        is_paused = excluded.is_paused,
+        is_muted_from_unread_counts = excluded.is_muted_from_unread_counts,
+        is_vip = excluded.is_vip,
+        auto_full_text_override = excluded.auto_full_text_override,
+        auto_translate_override = excluded.auto_translate_override,
+        custom_refresh_interval_minutes = excluded.custom_refresh_interval_minutes,
+        pending_permanent_redirect_url = excluded.pending_permanent_redirect_url,
+        next_page_url = excluded.next_page_url;
       """)
     defer { sqlite3_finalize(statement) }
     bind(feed.id.uuidString, at: 1, to: statement)
@@ -43,6 +57,17 @@ extension RSSReaderDatabase {
     bindOptional(feed.nextRetryAt?.timeIntervalSince1970, at: 13, to: statement)
     bindOptional(feed.lastRefreshDuration, at: 14, to: statement)
     bindOptional(try encodeIssue(feed.lastIssue), at: 15, to: statement)
+    bindOptional(feed.normalizedFolder, at: 16, to: statement)
+    bindOptional(feed.customTitle, at: 17, to: statement)
+    sqlite3_bind_int(statement, 18, feed.isPinned ? 1 : 0)
+    sqlite3_bind_int(statement, 19, feed.isPaused ? 1 : 0)
+    sqlite3_bind_int(statement, 20, feed.isMutedFromUnreadCounts ? 1 : 0)
+    sqlite3_bind_int(statement, 21, feed.isVIP ? 1 : 0)
+    bindOptionalBool(feed.autoFullTextOverride, at: 22, to: statement)
+    bindOptionalBool(feed.autoTranslateOverride, at: 23, to: statement)
+    bindOptionalInt(feed.customRefreshIntervalMinutes, at: 24, to: statement)
+    bindOptional(feed.pendingPermanentRedirectURL?.absoluteString, at: 25, to: statement)
+    bindOptional(feed.nextPageURL?.absoluteString, at: 26, to: statement)
     guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
   }
 
@@ -51,8 +76,9 @@ extension RSSReaderDatabase {
       """
       INSERT INTO rss_articles (
         id, feed_id, title, link, cover_url, author, published_at, summary_html,
-        content_html, web_page_snapshot_html, fetched_at, read_at, is_starred, tags_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        content_html, web_page_snapshot_html, fetched_at, read_at, is_starred,
+        tags_json, enclosures_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         feed_id = excluded.feed_id,
         title = excluded.title,
@@ -69,7 +95,8 @@ extension RSSReaderDatabase {
         fetched_at = excluded.fetched_at,
         read_at = excluded.read_at,
         is_starred = excluded.is_starred,
-        tags_json = excluded.tags_json;
+        tags_json = excluded.tags_json,
+        enclosures_json = excluded.enclosures_json;
       """)
     defer { sqlite3_finalize(statement) }
     bind(article.id, at: 1, to: statement)
@@ -86,6 +113,7 @@ extension RSSReaderDatabase {
     bindOptional(article.readAt?.timeIntervalSince1970, at: 12, to: statement)
     sqlite3_bind_int(statement, 13, article.isStarred ? 1 : 0)
     bind(json(article.tags), at: 14, to: statement)
+    bind(jsonEnclosures(article.enclosures), at: 15, to: statement)
     guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
 
     try reindexArticleFullTextUnlocked(articleID: article.id)
@@ -117,13 +145,14 @@ extension RSSReaderDatabase {
     let statement = try prepareUnlocked(
       """
       INSERT INTO rss_article_highlights (
-        id, article_id, text, note, tags_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        id, article_id, text, note, tags_json, color, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         article_id = excluded.article_id,
         text = excluded.text,
         note = excluded.note,
         tags_json = excluded.tags_json,
+        color = excluded.color,
         updated_at = excluded.updated_at;
       """)
     defer { sqlite3_finalize(statement) }
@@ -132,9 +161,11 @@ extension RSSReaderDatabase {
     bind(highlight.text, at: 3, to: statement)
     bind(highlight.note, at: 4, to: statement)
     bind(json(highlight.tags), at: 5, to: statement)
-    sqlite3_bind_double(statement, 6, highlight.createdAt.timeIntervalSince1970)
-    sqlite3_bind_double(statement, 7, highlight.updatedAt.timeIntervalSince1970)
+    bind(highlight.color.rawValue, at: 6, to: statement)
+    sqlite3_bind_double(statement, 7, highlight.createdAt.timeIntervalSince1970)
+    sqlite3_bind_double(statement, 8, highlight.updatedAt.timeIntervalSince1970)
     guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
+    try reindexArticleFullTextUnlocked(articleID: highlight.articleID)
   }
 
   func decodeFeed(_ statement: OpaquePointer?) throws -> RSSFeed {
@@ -168,7 +199,18 @@ extension RSSReaderDatabase {
       lastRefreshAttemptAt: lastRefreshAttemptAt,
       refreshFailureCount: max(0, Int(sqlite3_column_int(statement, 11))),
       nextRetryAt: optionalDate(statement, 12),
-      lastRefreshDuration: optionalDouble(statement, 13)
+      lastRefreshDuration: optionalDouble(statement, 13),
+      folder: text(statement, 15),
+      customTitle: text(statement, 16),
+      isPinned: sqlite3_column_int(statement, 17) != 0,
+      isPaused: sqlite3_column_int(statement, 18) != 0,
+      isMutedFromUnreadCounts: sqlite3_column_int(statement, 19) != 0,
+      isVIP: sqlite3_column_int(statement, 20) != 0,
+      autoFullTextOverride: optionalBool(statement, 21),
+      autoTranslateOverride: optionalBool(statement, 22),
+      customRefreshIntervalMinutes: optionalInt(statement, 23),
+      pendingPermanentRedirectURL: optionalURL(statement, 24),
+      nextPageURL: optionalURL(statement, 25)
     )
   }
 
@@ -187,7 +229,8 @@ extension RSSReaderDatabase {
       fetchedAt: date(statement, 10),
       readAt: optionalDate(statement, 11),
       isStarred: sqlite3_column_int(statement, 12) != 0,
-      tags: decodeStringArray(text(statement, 13))
+      tags: decodeStringArray(text(statement, 13)),
+      enclosures: decodeEnclosures(text(statement, 14))
     )
   }
 
@@ -204,7 +247,8 @@ extension RSSReaderDatabase {
       fetchedAt: date(statement, 8),
       readAt: optionalDate(statement, 9),
       isStarred: sqlite3_column_int(statement, 10) != 0,
-      tags: decodeStringArray(text(statement, 11))
+      tags: decodeStringArray(text(statement, 11)),
+      enclosures: decodeEnclosures(text(statement, 12))
     )
   }
 
@@ -215,6 +259,7 @@ extension RSSReaderDatabase {
       text: text(statement, 2) ?? "",
       note: text(statement, 3) ?? "",
       tags: decodeStringArray(text(statement, 4)),
+      color: RSSHighlightColor.normalized(rawValue: text(statement, 7)),
       createdAt: date(statement, 5),
       updatedAt: date(statement, 6)
     )
@@ -239,6 +284,21 @@ extension RSSReaderDatabase {
       let decoded = try? JSONDecoder().decode([String].self, from: data)
     else { return [] }
     return RSSArticle.normalizedTags(decoded)
+  }
+
+  func decodeEnclosures(_ value: String?) -> [RSSArticleEnclosure] {
+    guard let value, !value.isEmpty, value != "[]", let data = value.data(using: .utf8),
+      let decoded = try? JSONDecoder().decode([RSSArticleEnclosure].self, from: data)
+    else { return [] }
+    return decoded
+  }
+
+  func jsonEnclosures(_ values: [RSSArticleEnclosure]) -> String {
+    guard !values.isEmpty,
+      let data = try? JSONEncoder().encode(values),
+      let value = String(data: data, encoding: .utf8)
+    else { return "[]" }
+    return value
   }
 
   func json(_ values: [String]) -> String {

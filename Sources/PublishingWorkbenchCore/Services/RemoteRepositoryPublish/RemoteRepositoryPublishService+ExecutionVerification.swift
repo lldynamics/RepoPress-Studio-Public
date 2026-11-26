@@ -12,6 +12,8 @@ extension RemoteRepositoryPublishService {
     profile: SiteProfile, preview: RemoteRepositoryPublishPreview
   ) throws -> PublishExecutionPlan {
     var frozen = try normalizedPublishPackage(package)
+    _ = try RemoteRepositoryPublishBranchPolicy.destination(
+      package: frozen, targetBranch: preview.targetBranch, mode: preview.mode)
     var sha256: [String: String] = [:]
     var blobSHA: [String: String] = [:]
     for index in frozen.files.indices where frozen.files[index].operation == .upsert {

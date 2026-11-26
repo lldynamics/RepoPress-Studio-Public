@@ -40,7 +40,7 @@
 
 ## 文档类型与适用范围
 
-共同维护并随公开快照导出的指南：本文、[直发指南](direct-release.md)、[版本规则](release-versioning.md)、[性能指南](performance-profiling.md)、[模块依赖指南](module-dependencies.md)。脚本职责目录随脚本目录导出。
+共同维护并随公开快照导出的指南：[英文用户快速入门](quick-start.en.md)、本文、[直发指南](direct-release.md)、[版本规则](release-versioning.md)、[性能指南](performance-profiling.md)、[模块依赖指南](module-dependencies.md)。脚本职责目录随脚本目录导出。
 
 以下为**开发仓索引**，不随公开快照导出；路径用于在开发仓定位，内容中的历史证据仍受原始日期和源码范围限制：
 
@@ -50,7 +50,7 @@
 | `docs/notes-interchange-v1.md` | 跨 iOS/macOS 的笔记交换格式与隐私、导入边界 |
 | `docs/notes-icloud-sync-v2.md` | 跨 iOS/macOS 的 CloudKit 笔记同步记录格式、附件拆分与验收要求 |
 | `docs/workspace-backups.md` | Mac 工作区按类别备份、iCloud 状态与恢复预览说明 |
-| `docs/rss-history-backfill.md` | 当前阅读指南：单订阅手动历史补齐、来源支持、正文与检查点边界 |
+| `docs/rss-history-backfill.md` | 已退役界面与保留实现的历史记录：来源支持、正文与检查点边界 |
 | `docs/workspace-exchange.md` | iOS/macOS 草稿与附件单文件交换格式、导入边界及云盘同步限制 |
 | `docs/ai-chat-evolution-design.md` | 当前架构说明：写作任务、连接管理、授权边界与 Agent 历史 |
 | `docs/view-directory-structure.md` | 当前维护指南：视图领域与源码目录 |

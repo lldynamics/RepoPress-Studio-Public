@@ -7,8 +7,6 @@ struct AISiteSettingsView: View {
   let activeProfileBinding: Binding<SiteProfile>
   let connectionProfiles: [AIConnectionProfile]
   let selectedConnectionProfileID: Binding<UUID>
-  let createConnectionProfile: (String, AIProviderPreset) -> AIConnectionProfile
-  let duplicateConnectionProfile: (UUID) -> AIConnectionProfile?
   let currentActionMessage: () -> String?
   let writingStyleArticles: [ArticleDraft]
   let writingStylePreview: AIWritingStyleProfilePreview?
@@ -16,7 +14,6 @@ struct AISiteSettingsView: View {
   let generateWritingStylePreview: (Set<UUID>) async -> AIWritingStyleProfilePreview?
   let applyWritingStylePreview: (AIWritingStyleProfilePreview) -> Bool
   let discardWritingStylePreview: () -> Void
-  let warnsWhenBodyH1DuplicatesTitle: Binding<Bool>
 
   var body: some View {
     Group {
@@ -24,11 +21,8 @@ struct AISiteSettingsView: View {
         profiles: connectionProfiles,
         referencingSiteProfiles: [],
         selectedProfileID: selectedConnectionProfileID,
-        updateProfile: { _ in },
-        createProfile: createConnectionProfile,
-        duplicateProfileForCurrentSite: duplicateConnectionProfile,
-        currentActionMessage: currentActionMessage,
-        deleteProfile: { _ in },
+        createProfile: { _, _ in nil },
+        deleteProfile: { _ in false },
         deletableProfiles: [],
         presentation: .siteSelection,
         currentSiteName: activeProfile.name,
@@ -36,23 +30,9 @@ struct AISiteSettingsView: View {
       )
 
       AIWritingStyleScopeNotice(siteName: activeProfile.name)
-      Section("写作检查") {
-        Toggle("提示正文 H1 与标题重复", isOn: warnsWhenBodyH1DuplicatesTitle)
-          .help("启用后，正文 H1 与 Front Matter title 相同会在 SEO 检查中显示一条非阻断建议。")
-          .accessibilityIdentifier("site-h1-duplicate-warning")
-        Text(
-          String(
-            format: String(localized: "此设置应用到“%@”的所有文章。"),
-            activeProfile.name
-          )
-        )
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-      }
       AIWritingStyleSection(
         siteProfileID: activeProfile.id,
         presetBinding: aiWritingStylePresetBinding,
-        presetDisplayName: activeProfile.resolvedAIWritingStyle.preset.localizedDisplayName,
         toneText: aiWritingStyleTextBinding(\.tone),
         audienceText: aiWritingStyleTextBinding(\.audience),
         summaryGuidanceText: aiWritingStyleTextBinding(\.summaryGuidance),

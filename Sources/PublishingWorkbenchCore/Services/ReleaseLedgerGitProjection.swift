@@ -5,7 +5,8 @@ struct ReleaseLedgerGitProjection {
   func records(
     legacyRecords: [ReleaseRecord],
     history: RepositoryReleaseHistorySnapshot,
-    profile: SiteProfile
+    profile: SiteProfile,
+    remoteCommitSHAs: Set<String> = []
   ) -> [ReleaseRecord] {
     guard history.historyAvailability == .available else {
       return legacyRecords
@@ -22,15 +23,25 @@ struct ReleaseLedgerGitProjection {
       grouping: history.tags,
       by: { $0.targetSHA.lowercased() }
     )
+    let verifiedRemoteSHAs = Set(
+      remoteCommitSHAs.map { $0.trimmedForPublishing.lowercased() }
+        .filter { !$0.isEmpty }
+    )
 
     var representedSHAs: Set<String> = []
     var projected = legacyRecords.map { record in
       guard let sha = record.commitSHA?.trimmedForPublishing.nilIfEmpty?.lowercased(),
-            let commit = commitsBySHA[sha] else {
+        let commit = commitsBySHA[sha]
+      else {
         return record
       }
       representedSHAs.insert(sha)
-      return reconciled(record: record, commit: commit, profile: profile)
+      return reconciled(
+        record: record,
+        commit: commit,
+        profile: profile,
+        remoteCommitSHAs: verifiedRemoteSHAs
+      )
     }
 
     var usedIDs = Set(projected.map(\.id))
@@ -39,6 +50,9 @@ struct ReleaseLedgerGitProjection {
       let note = notesBySHA[sha]
       let tags = (tagsBySHA[sha] ?? []).sorted { $0.name < $1.name }
       var record = gitRecord(commit: commit, tags: tags, note: note, profile: profile)
+      record = promotedIfVerified(
+        record: record, commitSHA: sha, profile: profile, remoteCommitSHAs: verifiedRemoteSHAs
+      )
       if usedIDs.contains(record.id) {
         record.id = deterministicReleaseID(for: sha)
       }
@@ -57,8 +71,11 @@ struct ReleaseLedgerGitProjection {
   private func reconciled(
     record: ReleaseRecord,
     commit: RepositoryCommitInfo,
-    profile: SiteProfile
+    profile: SiteProfile,
+    remoteCommitSHAs: Set<String>
   ) -> ReleaseRecord {
+    // Tracking records are frozen operation inputs; presentation must not rewrite them.
+    guard record.articlePublishTrackingRequest == nil else { return record }
     var record = record
     record.commitSHA = commit.sha
     record.siteProfileID = record.siteProfileID ?? profile.id
@@ -67,13 +84,45 @@ struct ReleaseLedgerGitProjection {
     record.repositoryBaseURL = record.repositoryBaseURL ?? profile.repositoryBaseURL
     record.repoOwner = record.repoOwner ?? profile.repoOwner
     record.repoName = record.repoName ?? profile.repoName
+    record = promotedIfVerified(
+      record: record,
+      commitSHA: commit.sha.lowercased(),
+      profile: profile,
+      remoteCommitSHAs: remoteCommitSHAs
+    )
     switch record.kind {
     case .directCommit, .remoteDirectCommit, .remoteRollback:
       record.createdAt = commit.date
     case .localWrite, .batchLocalWrite, .reviewBranch, .remotePreviewBranch, .remoteReviewRequest,
-         .remotePublishFailure, .remoteReviewWithdrawal:
+      .remotePublishFailure, .remoteReviewWithdrawal:
       break
     }
+    return record
+  }
+
+  private func promotedIfVerified(
+    record: ReleaseRecord,
+    commitSHA: String,
+    profile: SiteProfile,
+    remoteCommitSHAs: Set<String>
+  ) -> ReleaseRecord {
+    guard record.kind == .directCommit,
+      remoteCommitSHAs.contains(commitSHA.lowercased()),
+      record.siteProfileID == nil || record.siteProfileID == profile.id,
+      record.repositoryProvider == nil || record.repositoryProvider == profile.repositoryProvider,
+      record.repositoryBaseURL == nil || record.repositoryBaseURL == profile.repositoryBaseURL,
+      record.repoOwner == nil || record.repoOwner == profile.repoOwner,
+      record.repoName == nil || record.repoName == profile.repoName,
+      record.deploymentBranchName == nil || record.deploymentBranchName == profile.branch
+    else {
+      return record
+    }
+
+    var record = record
+    record.kind = .remoteDirectCommit
+    let branch = profile.branch.trimmedForPublishing.nilIfEmpty
+    record.branchName = record.branchName?.trimmedForPublishing.nilIfEmpty ?? branch
+    record.targetBranch = record.targetBranch?.trimmedForPublishing.nilIfEmpty ?? branch
     return record
   }
 
@@ -84,13 +133,15 @@ struct ReleaseLedgerGitProjection {
     profile: SiteProfile
   ) -> ReleaseRecord {
     let metadata = note?.metadata ?? [:]
-    let firstMessageLine = commit.message
+    let firstMessageLine =
+      commit.message
       .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true)
       .first
       .map(String.init)
       ?? commit.message
     let kind = metadata["kind"].flatMap(ReleaseRecordKind.init(rawValue:)) ?? .directCommit
-    let noteID = metadata["releaseID"].flatMap(UUID.init(uuidString:))
+    let noteID =
+      metadata["releaseID"].flatMap(UUID.init(uuidString:))
       ?? metadata["id"].flatMap(UUID.init(uuidString:))
 
     var summaryParts = [CoreL10n.format("Git · %@", commit.author)]
@@ -138,6 +189,7 @@ struct ReleaseLedgerGitProjection {
     let fourth = String(decoding: bytes[16..<20], as: UTF8.self)
     let fifth = String(decoding: bytes[20..<32], as: UTF8.self)
     let uuidText = "\(first)-\(second)-\(third)-\(fourth)-\(fifth)"
-    return UUID(uuidString: uuidText) ?? UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    return UUID(uuidString: uuidText)
+      ?? UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
   }
 }

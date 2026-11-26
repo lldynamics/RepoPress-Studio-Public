@@ -6,9 +6,11 @@ extension LocalRepositoryService {
     profile: SiteProfile,
     request: RepositoryReleaseHistoryRequest = .init()
   ) -> RepositoryReleaseHistorySnapshot {
-    guard let snapshot = profile.withLocalRepositoryRootAccess({ rootURL in
-      releaseHistory(rootURL: rootURL, request: request)
-    }) else {
+    guard
+      let snapshot = profile.withLocalRepositoryRootAccess({ rootURL in
+        releaseHistory(rootURL: rootURL, request: request)
+      })
+    else {
       return RepositoryReleaseHistorySnapshot(
         historyAvailability: .unavailable,
         notesAvailability: .unavailable,
@@ -46,7 +48,8 @@ extension LocalRepositoryService {
       rootURL: rootURL
     )
     guard repositoryResult.terminationStatus == 0,
-          repositoryResult.standardOutput.trimmedForPublishing == "true" else {
+      repositoryResult.standardOutput.trimmedForPublishing == "true"
+    else {
       return unavailableReleaseHistory(
         source: "repository",
         result: repositoryResult,
@@ -60,7 +63,8 @@ extension LocalRepositoryService {
     )
     guard headResult.terminationStatus == 0 else {
       if !headResult.didTimeOut,
-         headResult.terminationStatus == 1 || headResult.terminationStatus == 128 {
+        headResult.terminationStatus == 1 || headResult.terminationStatus == 128
+      {
         return RepositoryReleaseHistorySnapshot(
           historyAvailability: .available,
           notesAvailability: .unavailable,
@@ -165,7 +169,8 @@ extension LocalRepositoryService {
         .enumerated()
         .compactMap { index, value in
           guard index.isMultiple(of: 2) == false,
-                RepositoryReleaseHistoryRequest.isValidCursor(value) else {
+            RepositoryReleaseHistoryRequest.isValidCursor(value)
+          else {
             return nil
           }
           return value.lowercased()

@@ -1,4 +1,5 @@
 import Foundation
+import PublishingMarkdownCore
 
 public struct ImageMetadataUpdateResult: Equatable, Sendable {
   public var draft: ArticleDraft
@@ -73,10 +74,6 @@ public struct ImageMetadataEditingService {
       in: markdown,
       range: NSRange(location: 0, length: source.length)
     )
-    guard !matches.isEmpty else {
-      return (markdown, 0)
-    }
-
     let updated = NSMutableString(string: markdown)
     let escapedAlt = normalizedMarkdownAlt(altText)
     var replacementCount = 0
@@ -90,7 +87,16 @@ public struct ImageMetadataEditingService {
       updated.replaceCharacters(in: match.range(at: 1), with: escapedAlt)
       replacementCount += 1
     }
-    return (updated as String, replacementCount)
+    let htmlUpdated = MarkdownImageSource.replacingHTMLImages(in: updated as String) { image in
+      guard image.reference == imagePath, !onlyIfEmpty || image.altText.isEmpty else {
+        return image
+      }
+      replacementCount += 1
+      return MarkdownImageSource(
+        reference: image.reference, altText: normalizedAltText(altText), title: image.title,
+        widthPercent: image.widthPercent, alignment: image.alignment)
+    }
+    return (htmlUpdated, replacementCount)
   }
 
   private static func normalizedAltText(_ text: String) -> String {

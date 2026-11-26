@@ -2,6 +2,7 @@ import Foundation
 import PublishingBackupCore
 import XCTest
 
+@testable import PublishingKnowledgeCore
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -93,9 +94,12 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       )
     }
     let knowledgeManifestPath = "\(WorkspaceBackupService.knowledgePackageName)/manifest.json"
-    let firstNestedManifest = try Data(contentsOf: packages[0].appendingPathComponent(knowledgeManifestPath))
-    let secondNestedManifest = try Data(contentsOf: packages[1].appendingPathComponent(knowledgeManifestPath))
-    XCTAssertNotEqual(firstNestedManifest, secondNestedManifest,
+    let firstNestedManifest = try Data(
+      contentsOf: packages[0].appendingPathComponent(knowledgeManifestPath))
+    let secondNestedManifest = try Data(
+      contentsOf: packages[1].appendingPathComponent(knowledgeManifestPath))
+    XCTAssertNotEqual(
+      firstNestedManifest, secondNestedManifest,
       "nested knowledge manifests should differ by creation time")
     XCTAssertEqual(
       scheduler.manifestContentFingerprint(at: packages[0]),
@@ -140,12 +144,15 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
 
     let firstFingerprint = scheduler.manifestContentFingerprint(at: firstURL)
     let secondFingerprint = scheduler.manifestContentFingerprint(at: secondURL)
-    let diagnostic = firstFingerprint == secondFingerprint ? "" : [
-      "first fingerprint: \(firstFingerprint ?? "nil")",
-      "second fingerprint: \(secondFingerprint ?? "nil")",
-      "first manifest records (path|bytes|sha256): \(manifestRecordDiagnostics(at: firstURL))",
-      "second manifest records (path|bytes|sha256): \(manifestRecordDiagnostics(at: secondURL))",
-    ].joined(separator: "\n")
+    let diagnostic =
+      firstFingerprint == secondFingerprint
+      ? ""
+      : [
+        "first fingerprint: \(firstFingerprint ?? "nil")",
+        "second fingerprint: \(secondFingerprint ?? "nil")",
+        "first manifest records (path|bytes|sha256): \(manifestRecordDiagnostics(at: firstURL))",
+        "second manifest records (path|bytes|sha256): \(manifestRecordDiagnostics(at: secondURL))",
+      ].joined(separator: "\n")
     XCTAssertEqual(
       firstFingerprint,
       secondFingerprint,
@@ -551,21 +558,26 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     scheduler.setSelectedCategories([.operationHistory])
 
     await scheduler.refreshRecentBackups()
-    XCTAssertEqual(try automaticBackupCount(in: harness.injectedBackupURL),
+    XCTAssertEqual(
+      try automaticBackupCount(in: harness.injectedBackupURL),
       WorkspaceBackupScheduler.automaticRetentionCount + 2)
 
     await scheduler.runBackupNow()
-    XCTAssertEqual(scheduler.statusLevel, .success, scheduler.statusMessage ?? "missing backup status")
-    XCTAssertEqual(try automaticBackupCount(in: harness.injectedBackupURL),
+    XCTAssertEqual(
+      scheduler.statusLevel, .success, scheduler.statusMessage ?? "missing backup status")
+    XCTAssertEqual(
+      try automaticBackupCount(in: harness.injectedBackupURL),
       WorkspaceBackupScheduler.automaticRetentionCount + 3)
 
     XCTAssertTrue(scheduler.setPreserveAutomaticBackupHistoryOnSelectedDisk(false))
     await scheduler.refreshRecentBackups()
-    XCTAssertEqual(try automaticBackupCount(in: harness.injectedBackupURL),
+    XCTAssertEqual(
+      try automaticBackupCount(in: harness.injectedBackupURL),
       WorkspaceBackupScheduler.automaticRetentionCount + 3,
       "switching back to bounded retention must not prune during refresh")
     await scheduler.runBackupNow()
-    XCTAssertEqual(try automaticBackupCount(in: harness.injectedBackupURL),
+    XCTAssertEqual(
+      try automaticBackupCount(in: harness.injectedBackupURL),
       WorkspaceBackupScheduler.automaticRetentionCount,
       "the next successful backup applies the bounded retention policy")
   }
@@ -597,9 +609,12 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     await scheduler.refreshRecentBackups()
 
     XCTAssertEqual(scheduler.destinationFolderURL, harness.injectedBackupURL)
-    XCTAssertEqual(scheduler.statusLevel, .warning, scheduler.statusMessage ?? "missing inventory status")
-    XCTAssertLessThanOrEqual(scheduler.recentBackups.count, WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit)
-    XCTAssertEqual(scheduler.invalidRecentBackupCount, WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit)
+    XCTAssertEqual(
+      scheduler.statusLevel, .warning, scheduler.statusMessage ?? "missing inventory status")
+    XCTAssertLessThanOrEqual(
+      scheduler.recentBackups.count, WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit)
+    XCTAssertEqual(
+      scheduler.invalidRecentBackupCount, WorkspaceBackupScheduler.selectedDiskRecentInventoryLimit)
     XCTAssertEqual(try automaticBackupCount(in: harness.injectedBackupURL), 14)
   }
 
@@ -626,7 +641,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     let harness = try makeHarness()
     defer { harness.cleanup() }
     let homeURL = harness.rootURL.appendingPathComponent("FakeHome", isDirectory: true)
-    let cloudURL = homeURL.appendingPathComponent("Library/CloudStorage/GoogleDrive-user/Backups", isDirectory: true)
+    let cloudURL = homeURL.appendingPathComponent(
+      "Library/CloudStorage/GoogleDrive-user/Backups", isDirectory: true)
     let siblingURL = homeURL.appendingPathComponent("Library/CloudStorageBackup", isDirectory: true)
     XCTAssertTrue(WorkspaceBackupScheduler.isCloudFileProviderURL(cloudURL, homeURL: homeURL))
     XCTAssertFalse(WorkspaceBackupScheduler.isCloudFileProviderURL(siblingURL, homeURL: homeURL))
@@ -640,7 +656,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       .appendingPathComponent("Library/CloudStorage/GoogleDrive-test/Backups", isDirectory: true)
     try scheduler.setDestinationFolder(actualCloudURL)
 
-    XCTAssertFalse(scheduler.settings.destinationIsICloud,
+    XCTAssertFalse(
+      scheduler.settings.destinationIsICloud,
       "Google Drive must not be represented as iCloud")
     XCTAssertFalse(scheduler.settings.preserveAutomaticBackupHistoryOnSelectedDisk)
     XCTAssertTrue(scheduler.settings.deferAutomaticBackupPruningUntilNextBackup)
@@ -651,7 +668,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
   func testUnmountedSelectedVolumeCannotFallBackToSystemDisk() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
-    let path = URL(fileURLWithPath: "/Volumes/CodexMissing-\(UUID().uuidString)/Backups", isDirectory: true)
+    let path = URL(
+      fileURLWithPath: "/Volumes/CodexMissing-\(UUID().uuidString)/Backups", isDirectory: true)
     try persist(
       WorkspaceBackupScheduleSettings(destinationPath: path.path),
       in: harness.defaults
@@ -972,6 +990,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
       isDirectory: true
     )
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: false)
+    _ = try KnowledgeDatabase(
+      fileURL: rootURL.appendingPathComponent("KnowledgeLibrary/library.sqlite"))
     let suiteName = "WorkspaceBackupSchedulerTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     let injectedBackupURL = rootURL.appendingPathComponent(
@@ -992,7 +1012,8 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
         rootDirectoryURL: rootURL.appendingPathComponent("ManagedAttachments")
       ),
       rssReaderFileURL: rootURL.appendingPathComponent("RSSReader/reader.sqlite"),
-      workspaceBackupDirectoryURL: injectedBackupURL
+      workspaceBackupDirectoryURL: injectedBackupURL, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     return WorkspaceBackupSchedulerHarness(
       rootURL: rootURL,

@@ -1,4 +1,5 @@
 import AppKit
+import PublishingMarkdownCore
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -10,7 +11,7 @@ extension MacMarkdownComposerView {
       selectedText: selectedText(in: editorBody),
       isAIEnabled: isAIEnabledForDraft,
       activeAction: activeSelectionAIAction,
-      isAIActionRunning: editorState.isAIActionRunning
+      isAIActionRunning: editorState.isAIActionRunning || articleInfoAssist.isGenerating
     )
   }
 
@@ -66,7 +67,9 @@ extension MacMarkdownComposerView {
     )
   }
 
-  func activeAIActionForAvailability(fallback kind: AIPublishingActionKind) -> AIPublishingActionKind? {
+  func activeAIActionForAvailability(fallback kind: AIPublishingActionKind)
+    -> AIPublishingActionKind?
+  {
     activeSelectionAIAction ?? (editorState.isAIActionRunning ? kind : nil)
   }
 
@@ -87,13 +90,15 @@ extension MacMarkdownComposerView {
     aiPromptClipboardTask = Task { @MainActor in
       let prompt = await store.publishingAIPromptInBackground(for: requestedDraft)
       guard !Task.isCancelled,
-            aiPromptClipboardRequestID == requestID else {
+        aiPromptClipboardRequestID == requestID
+      else {
         return
       }
       aiPromptClipboardTask = nil
       aiPromptClipboardRequestID = nil
       guard draft.id == requestedDraft.id,
-            editorBody == requestedBody else {
+        editorBody == requestedBody
+      else {
         store.setPublishActionMessage(
           String(localized: "文章已变化，未复制陈旧 AI Prompt；请重试。"),
           status: .warning
@@ -153,6 +158,7 @@ extension MacMarkdownComposerView {
     }
 
     cancelInlineGhostText()
+    articleInfoAssist.cancel()
     let requestedDraft = previewDraft
     let requestedProfileID = editorState.profile(for: requestedDraft).id
     let requestID = UUID()
@@ -160,7 +166,7 @@ extension MacMarkdownComposerView {
     selectionAIActionRequestID = requestID
     isInlineSelectionAIAction = presentsInlineResult
     let actionName = convergence?.localizedDisplayName ?? kind.localizedDisplayName
-    selectionActionMessage = "\(actionName)处理中…"
+    selectionActionMessage = String(localized: "\(actionName)处理中…")
     if !presentsInlineResult {
       showWritingContextPanel(.selectionTools)
     }
@@ -169,7 +175,9 @@ extension MacMarkdownComposerView {
     selectionAIActionTask = Task { @MainActor in
       defer {
         if selectionAIActionRequestID == requestID {
-          if selectionActionMessage == actionName + "处理中…" { selectionActionMessage = "" }
+          if selectionActionMessage == String(localized: "\(actionName)处理中…") {
+            selectionActionMessage = ""
+          }
           finishSelectionAIAction(requestID: requestID)
         }
       }
@@ -196,31 +204,15 @@ extension MacMarkdownComposerView {
       guard !Task.isCancelled, draft.id == requestedDraft.id else { return }
 
       if let result {
-        let citationPlan = KnowledgeCitationMarkdownService.applicationPlan(
-          for: result.content,
-          candidates: result.knowledgeCitations,
-          existingMarkdown: requestedDraft.bodyMarkdown
-        )
-        let preview = AIPublishingSelectionEditPreview(
-          draftID: requestedDraft.id,
-          sourceBodyMarkdown: requestedDraft.bodyMarkdown,
-          kind: result.kind,
+        presentAIActionResult(
+          result,
+          for: requestedDraft,
+          convergence: convergence,
           range: previewRange,
           originalText: rawSelectedText,
-          replacementText: citationPlan.renderedContent,
           application: selectionEditApplication(for: result.kind),
-          providerName: result.providerName,
-          model: result.model,
-          knowledgeCitations: citationPlan.referencedCitations
-        )
-        selectionEditPreview = preview
-        if !presentsInlineResult {
-          showWritingContextPanel(.aiReview)
-        }
-        selectionActionMessage = actionName + "预览已生成。"
-        EditorAccessibilityAnnouncementCenter.announceAIPreview(
-          kind: result.kind.localizedDisplayName,
-          characterCount: (preview.trimmedReplacementText as NSString).length
+          actionName: actionName,
+          opensReview: !presentsInlineResult
         )
       } else {
         if selectionActionMessage == "\(actionName)处理中…" {
@@ -251,19 +243,27 @@ extension MacMarkdownComposerView {
 
     cancelInlineGhostText()
     cancelSelectionAIAction()
+    articleInfoAssist.cancel()
+    if let fields = ArticleInfoReviewProjection.requestedFields(for: kind, convergence: convergence)
+    {
+      presentArticleInfoPicker(fields: fields)
+      return
+    }
     let requestedDraft = previewDraft
     let requestedProfileID = editorState.profile(for: requestedDraft).id
     let requestID = UUID()
     activeSelectionAIAction = kind
     selectionAIActionRequestID = requestID
     let actionName = convergence?.localizedDisplayName ?? kind.localizedDisplayName
-    selectionActionMessage = "\(actionName)处理中…"
+    selectionActionMessage = String(localized: "\(actionName)处理中…")
     let previewRange = articleInsertionRange(for: kind)
     selectionEditPreview = nil
     selectionAIActionTask = Task { @MainActor in
       defer {
         if selectionAIActionRequestID == requestID {
-          if selectionActionMessage == actionName + "处理中…" { selectionActionMessage = "" }
+          if selectionActionMessage == String(localized: "\(actionName)处理中…") {
+            selectionActionMessage = ""
+          }
           finishSelectionAIAction(requestID: requestID)
         }
       }
@@ -282,40 +282,75 @@ extension MacMarkdownComposerView {
       guard !Task.isCancelled, draft.id == requestedDraft.id else { return }
 
       if let result {
-        if result.kind.producesMetadataSuggestion, editorState.aiMetadataSuggestion != nil {
-          selectionActionMessage = actionName + "已生成，可在元数据建议中应用。"
-          EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
-        } else {
-          let citationPlan = KnowledgeCitationMarkdownService.applicationPlan(
-            for: result.content,
-            candidates: result.knowledgeCitations,
-            existingMarkdown: requestedDraft.bodyMarkdown
-          )
-          let preview = AIPublishingSelectionEditPreview(
-            draftID: requestedDraft.id,
-            sourceBodyMarkdown: requestedDraft.bodyMarkdown,
-            kind: result.kind,
-            range: previewRange,
-            originalText: "",
-            replacementText: citationPlan.renderedContent,
-            application: .insertAtRange,
-            providerName: result.providerName,
-            model: result.model,
-            knowledgeCitations: citationPlan.referencedCitations
-          )
-          selectionEditPreview = preview
-          showWritingContextPanel(.aiReview)
-          selectionActionMessage = actionName + "预览已生成。"
-          EditorAccessibilityAnnouncementCenter.announceAIPreview(
-            kind: result.kind.localizedDisplayName,
-            characterCount: (preview.trimmedReplacementText as NSString).length
-          )
-        }
+        presentAIActionResult(
+          result,
+          for: requestedDraft,
+          convergence: convergence,
+          range: previewRange,
+          originalText: "",
+          application: .insertAtRange,
+          actionName: actionName
+        )
       } else {
         if selectionActionMessage == "\(actionName)处理中…" {
           selectionActionMessage = ""
         }
       }
+    }
+  }
+
+  func presentAIActionResult(
+    _ result: AIPublishingActionResult,
+    for requestedDraft: ArticleDraft,
+    convergence: AIPublishingActionConvergence? = nil,
+    range: NSRange,
+    originalText: String,
+    application: AIPublishingSelectionEditApplication,
+    actionName: String,
+    opensReview: Bool = true
+  ) {
+    if result.kind.producesMetadataSuggestion, !result.isTruncated,
+      editorState.aiMetadataSuggestion?.rawContent == result.content
+    {
+      selectionActionMessage = String(
+        format: String(localized: "%@已生成，可在元数据建议中应用。"), actionName)
+      EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
+      return
+    }
+
+    let citationPlan =
+      result.kind.resultDestination == .bodyEdit
+      ? KnowledgeCitationMarkdownService.applicationPlan(
+        for: result.content,
+        candidates: result.knowledgeCitations,
+        existingMarkdown: requestedDraft.bodyMarkdown
+      )
+      : nil
+    let preview = AIPublishingSelectionEditPreview(
+      draftID: requestedDraft.id,
+      sourceBodyMarkdown: requestedDraft.bodyMarkdown,
+      kind: result.kind,
+      convergence: convergence,
+      range: range,
+      originalText: originalText,
+      replacementText: citationPlan?.renderedContent ?? result.content,
+      application: application,
+      providerName: result.providerName,
+      model: result.model,
+      knowledgeCitations: citationPlan?.referencedCitations ?? [],
+      isTruncated: result.isTruncated
+    )
+    selectionEditPreview = preview
+    if opensReview { showWritingContextPanel(.aiReview) }
+    selectionActionMessage =
+      SelectionEditPreviewPresentation(preview: preview).completionMessage(actionName: actionName)
+    if preview.canApply {
+      EditorAccessibilityAnnouncementCenter.announceAIPreview(
+        kind: actionName,
+        characterCount: (preview.trimmedReplacementText as NSString).length
+      )
+    } else {
+      EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
     }
   }
 
@@ -357,7 +392,9 @@ extension MacMarkdownComposerView {
     }
   }
 
-  func selectionEditApplication(for kind: AIPublishingActionKind) -> AIPublishingSelectionEditApplication {
+  func selectionEditApplication(for kind: AIPublishingActionKind)
+    -> AIPublishingSelectionEditApplication
+  {
     switch kind {
     case .continueAfterSelection, .explainSelection:
       return .insertAfterRange
@@ -378,27 +415,36 @@ extension MacMarkdownComposerView {
     let content: String
     if summary.isClear {
       content = "选中文本未命中密钥、私钥、内网地址或本机路径规则。"
-      selectionActionMessage = "选区未发现公开风险。"
+      selectionActionMessage = String(localized: "选区未发现公开风险。")
     } else {
       let issueLines = summary.issues.map {
         "- \($0.severity.localizedDisplayName)：\($0.title) - \($0.message)"
       }
       content = "选中文本公开风险：\n\(issueLines.joined(separator: "\n"))"
-      selectionActionMessage = "选区有 \(summary.issueCount) 项公开风险。"
+      selectionActionMessage = String(localized: "选区有 \(summary.issueCount) 项公开风险。")
     }
     aiActions.setActionResult(AIPublishingActionResult(kind: .privacyReview, content: content))
     aiActions.setActionMessage(selectionActionMessage)
   }
 
   func applyLatestAIReplyToSelection() {
+    guard !aiActions.isChatRunning else { return }
     guard let message = latestAssistantMessageForCurrentDraft else {
-      selectionActionMessage = "当前文章还没有可应用的 AI 回复。"
+      selectionActionMessage = String(localized: "当前文章还没有可应用的 AI 回复。")
       return
     }
 
+    guard !message.isTruncated else {
+      selectionActionMessage = AIPublishingTruncationNotice.blockedEdit
+      return
+    }
+    guard message.allowsDraftAppend else {
+      selectionActionMessage = String(localized: "当前文章还没有可应用的 AI 回复。")
+      return
+    }
     let range = clamped(selectedRange, length: (editorBody as NSString).length)
     guard range.length > 0 else {
-      selectionActionMessage = "请先选择要替换的正文。"
+      selectionActionMessage = String(localized: "请先选择要替换的正文。")
       return
     }
 
@@ -407,29 +453,32 @@ extension MacMarkdownComposerView {
       candidates: message.knowledgeCitations,
       existingMarkdown: previewDraft.bodyMarkdown
     )
-    guard let result = AIPublishingChatDraftApplicationService.applyAssistantContent(
-        citationPlan.renderedContent,
-        to: previewDraft,
-      mode: .replaceSelection,
-      selectionRange: range
-    ) else {
-      selectionActionMessage = "AI 回复为空或选区无效。"
+    if let sourceRange = Range(range, in: editorBody),
+      citationPlan.renderedContent.trimmedForPublishing == String(editorBody[sourceRange])
+    {
+      selectionActionMessage =
+        AIPublishingSelectionEditPreviewApplyError.unchangedReplacement.localizedDescription
+      return
+    }
+    guard
+      let preview = AIPublishingSelectionEditPreviewService.chatReplyPreview(
+        for: message,
+        renderedContent: citationPlan.renderedContent,
+        knowledgeCitations: citationPlan.referencedCitations,
+        draft: previewDraft,
+        range: range
+      )
+    else {
+      selectionActionMessage = String(localized: "AI 回复为空或选区无效。")
       return
     }
 
-    let replacementLength = (citationPlan.renderedContent as NSString).length
-    var citedDraft = result.draft
-    citedDraft.bodyMarkdown = KnowledgeCitationMarkdownService.appendingMissingDefinitions(
-      to: citedDraft.bodyMarkdown,
-      citations: citationPlan.referencedCitations
-    )
-    guard requestUndoableBodyUpdate(citedDraft, selectionOverride: range) else { return }
-    selectedRange = NSRange(location: range.location + replacementLength, length: 0)
-    recordKnowledgeCitations(
-      citationPlan.referencedCitations,
-      for: citedDraft
-    )
-    selectionActionMessage = result.action.statusMessage
+    cancelSelectionAIAction()
+    selectionEditPreview = preview
+    showWritingContextPanel(.aiReview)
+    selectionActionMessage =
+      SelectionEditPreviewPresentation(preview: preview).completionMessage(
+        actionName: String(localized: "AI 回复"))
   }
 
   func showAIContextInspector() {
@@ -454,7 +503,8 @@ extension MacMarkdownComposerView {
       let newSelectionLocation: Int
       switch preview.application {
       case .replaceRange:
-        newSelectionLocation = preview.range.location + (preview.trimmedReplacementText as NSString).length
+        newSelectionLocation =
+          preview.range.location + (preview.trimmedReplacementText as NSString).length
       case .insertAfterRange:
         newSelectionLocation = preview.range.location + preview.range.length + insertedLength
       case .insertAtRange:
@@ -469,17 +519,21 @@ extension MacMarkdownComposerView {
       selectionEditPreview = nil
       isInlineSelectionAIAction = false
       activeWritingContextPanel = hasSelectedText ? .selectionTools : nil
-      selectionActionMessage = "\(preview.kind.localizedDisplayName)已应用。"
+      selectionActionMessage = String(localized: "\(preview.kind.localizedDisplayName)已应用。")
     } catch {
       selectionActionMessage = error.localizedDescription
     }
   }
 
   func discardSelectionEditPreview() {
+    let isBodyEdit = selectionEditPreview?.destination == .bodyEdit
+    if activeSelectionAIAction != nil {
+      cancelSelectionAIAction()
+    }
     selectionEditPreview = nil
     isInlineSelectionAIAction = false
     activeWritingContextPanel = hasSelectedText ? .selectionTools : nil
-    selectionActionMessage = "已丢弃 AI 预览。"
+    selectionActionMessage = isBodyEdit ? "已丢弃 AI 预览。" : ""
   }
 
   private func recordKnowledgeCitations(
@@ -530,5 +584,14 @@ extension MacMarkdownComposerView {
         EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage, priority: .high)
       }
     }
+  }
+}
+
+enum MarkdownInlineAICompletionPolicy {
+  static var truncationNotice: String { AIPublishingTruncationNotice.actionCompleted }
+
+  static func continuation(from result: AIPublishingActionResult?) -> String? {
+    guard let result, !result.isTruncated else { return nil }
+    return MarkdownInlineAIContextService().normalizedContinuation(result.content)
   }
 }

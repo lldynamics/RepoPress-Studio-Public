@@ -64,4 +64,47 @@ final class MarkdownWritingStatisticsServiceTests: XCTestCase {
       0
     )
   }
+
+  func testSavedBodyChangeRecordsRealAdditionsAndDeletions() {
+    let addition = MarkdownWritingStatisticsService.savedBodyChange(from: "你好", to: "你好世界")
+    XCTAssertEqual(addition.addedWritingUnits, 2)
+    XCTAssertEqual(addition.removedWritingUnits, 0)
+    XCTAssertEqual(addition.netWritingUnits, 2)
+    let deletion = MarkdownWritingStatisticsService.savedBodyChange(from: "你好世界", to: "你好")
+    XCTAssertEqual(deletion.addedWritingUnits, 0)
+    XCTAssertEqual(deletion.removedWritingUnits, 2)
+  }
+
+  func testSameLengthReplacementHasBothInsertionsAndDeletions() {
+    let change = MarkdownWritingStatisticsService.savedBodyChange(from: "你好", to: "再见")
+    XCTAssertEqual(change.netWritingUnits, 0)
+    XCTAssertEqual(change.addedWritingUnits, 2)
+    XCTAssertEqual(change.removedWritingUnits, 2)
+  }
+
+  func testDiffUnitCountMatchesCanonicalMultilingualStatistics() {
+    let text = "中文 hello e\u{301} 123 русский — test"
+    let change = MarkdownWritingStatisticsService.savedBodyChange(from: "", to: text)
+    XCTAssertEqual(
+      change.currentWritingUnits,
+      MarkdownWritingStatisticsService.statistics(in: text).writingUnitCount)
+    XCTAssertEqual(change.addedWritingUnits, change.currentWritingUnits)
+    XCTAssertEqual(change.removedWritingUnits, 0)
+  }
+
+  func testOversizedDisjointRewriteLeavesGrossCountsUnknownEvenAtZeroNet() {
+    let change = MarkdownWritingStatisticsService.savedBodyChange(
+      from: String(repeating: "old ", count: 3_000), to: String(repeating: "new ", count: 3_000))
+    XCTAssertEqual(change.netWritingUnits, 0)
+    XCTAssertNil(change.addedWritingUnits)
+    XCTAssertNil(change.removedWritingUnits)
+  }
+
+  func testLargeCommonPrefixDoesNotPreventARecordedSmallAppend() {
+    let original = String(repeating: "中", count: 10_000)
+    let change = MarkdownWritingStatisticsService.savedBodyChange(
+      from: original, to: original + "新增")
+    XCTAssertEqual(change.addedWritingUnits, 2)
+    XCTAssertEqual(change.removedWritingUnits, 0)
+  }
 }

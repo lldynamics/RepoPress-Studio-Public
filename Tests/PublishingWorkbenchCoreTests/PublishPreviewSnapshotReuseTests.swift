@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -22,37 +23,39 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
       title: "Snapshot Reuse",
       slug: "snapshot-reuse",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough for publish preview snapshot reuse coverage."
+      bodyMarkdown:
+        "This body is intentionally long enough for publish preview snapshot reuse coverage."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
-    store.setRepositoryReport(RepositoryScanReport(
-      rootPath: profile.localRepositoryRootPath,
-      detectedKind: profile.siteKind,
-      expectedKind: profile.siteKind,
-      hasGitDirectory: false,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      changedFiles: [],
-      remoteChangedFiles: [
-        RepositoryChangedFile(
-          status: "M",
-          path: "content/posts/snapshot-reuse.md",
-          kind: .modified
-        ),
-      ],
-      preflightIssues: [
-        PreflightIssue(
-          severity: .error,
-          title: "未发现 .git",
-          message: "当前目录不是 Git 仓库。",
+    store.setRepositoryReport(
+      RepositoryScanReport(
+        rootPath: profile.localRepositoryRootPath,
+        detectedKind: profile.siteKind,
+        expectedKind: profile.siteKind,
+        hasGitDirectory: false,
+        contentRootExists: true,
+        assetRootExists: true,
+        markdownFileCount: 0,
+        imageFileCount: 0,
+        changedFiles: [],
+        remoteChangedFiles: [
+          RepositoryChangedFile(
+            status: "M",
+            path: "content/posts/snapshot-reuse.md",
+            kind: .modified
+          )
+        ],
+        preflightIssues: [
+          PreflightIssue(
+            severity: .error,
+            title: "未发现 .git",
+            message: "当前目录不是 Git 仓库。",
             field: "repository",
             code: .missingGitDirectory
-        ),
-      ]
-    ))
+          )
+        ]
+      ))
 
     let package = store.publishingPackage(for: draft)
     let localPreview = store.localPublishPreview(for: draft)
@@ -129,8 +132,10 @@ final class PublishPreviewSnapshotReuseTests: XCTestCase {
     XCTAssertEqual(actual.commitReadiness, expected.commitReadiness)
     XCTAssertEqual(actual.changedFileCount, expected.changedFileCount)
     XCTAssertEqual(actual.fileCount, expected.fileCount)
-    XCTAssertEqual(issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
-    XCTAssertEqual(issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
+    XCTAssertEqual(
+      issueSignatures(actual.writeBlockingIssues), issueSignatures(expected.writeBlockingIssues))
+    XCTAssertEqual(
+      issueSignatures(actual.commitBlockingIssues), issueSignatures(expected.commitBlockingIssues))
     XCTAssertEqual(issueSignatures(actual.warningIssues), issueSignatures(expected.warningIssues))
   }
 

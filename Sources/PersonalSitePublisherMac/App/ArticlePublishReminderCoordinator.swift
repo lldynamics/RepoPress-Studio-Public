@@ -120,23 +120,37 @@ final class ArticlePublishReminderCoordinator: NSObject, UNUserNotificationCente
     return abs(date.timeIntervalSince(plan.date)) < 1
   }
 
+  nonisolated static func shouldPresentNotification(identifier: String) -> Bool {
+    identifier.hasPrefix(ArticlePublishReminderPlan.identifierPrefix)
+      || identifier.hasPrefix(RSSNotificationCoordinator.sharedIdentifierPrefix)
+  }
+
+  nonisolated static func shortcutRequest(
+    for userInfo: [AnyHashable: Any]
+  ) -> WorkbenchShortcutRequest? {
+    if let rawID = userInfo["draftID"] as? String,
+      let draftID = UUID(uuidString: rawID)
+    {
+      return .openArticle(draftID)
+    }
+    return RSSNotificationCoordinator.shortcutRequest(from: userInfo)
+  }
+
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification
   ) async -> UNNotificationPresentationOptions {
-    guard notification.request.identifier.hasPrefix(ArticlePublishReminderPlan.identifierPrefix)
-    else { return [] }
-    return [.banner, .list, .sound]
+    Self.shouldPresentNotification(identifier: notification.request.identifier)
+      ? [.banner, .list, .sound] : []
   }
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
   ) async {
     guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-      let rawID = response.notification.request.content.userInfo["draftID"] as? String,
-      let draftID = UUID(uuidString: rawID)
+      let request = Self.shortcutRequest(for: response.notification.request.content.userInfo)
     else { return }
     await MainActor.run {
-      WorkbenchShortcutCoordinator.shared.enqueue(.openArticle(draftID))
+      WorkbenchShortcutCoordinator.shared.enqueue(request)
       self.openWorkbench?()
     }
   }

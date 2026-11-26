@@ -27,6 +27,9 @@ public struct RSSReaderBootstrap: Sendable {
   public let articleHeaders: [RSSArticleHeader]
   public let highlights: [RSSArticleHighlight]
   public let mediaAssets: [RSSMediaAsset]
+  public let smartViews: [RSSSmartView]
+  public let automationRules: [RSSAutomationRule]
+  public let aiSummaries: [RSSArticleAISummary]
   public let legacyArticles: [RSSArticle]
   public let articleCount: Int
   public let loadedAllArticleHeaders: Bool
@@ -46,6 +49,9 @@ public struct RSSReaderBootstrap: Sendable {
     articleHeaders: [RSSArticleHeader],
     highlights: [RSSArticleHighlight],
     mediaAssets: [RSSMediaAsset],
+    smartViews: [RSSSmartView] = RSSSmartView.builtInViews,
+    automationRules: [RSSAutomationRule] = [],
+    aiSummaries: [RSSArticleAISummary] = [],
     legacyArticles: [RSSArticle],
     articleCount: Int,
     loadedAllArticleHeaders: Bool,
@@ -59,6 +65,9 @@ public struct RSSReaderBootstrap: Sendable {
     self.articleHeaders = articleHeaders
     self.highlights = highlights
     self.mediaAssets = mediaAssets
+    self.smartViews = Self.mergedSmartViews(stored: smartViews)
+    self.automationRules = automationRules
+    self.aiSummaries = aiSummaries
     self.legacyArticles = legacyArticles
     self.articleCount = max(0, articleCount)
     self.loadedAllArticleHeaders = loadedAllArticleHeaders
@@ -97,93 +106,14 @@ public struct RSSReaderBootstrap: Sendable {
     // the utility task avoids crossing a mutable manager between actors.
     _ = fileManager
     return await Task.detached(priority: .utility) {
-      let fileManager = FileManager.default
-      let databaseURL = RSSReaderStore.databaseFileURL(for: requestedFileURL)
-      let legacyURL = RSSReaderStore.legacyFileURL(for: requestedFileURL)
-
-      do {
-        let database = try RSSReaderDatabase(fileURL: databaseURL, fileManager: fileManager)
-        if try database.isEmpty, fileManager.fileExists(atPath: legacyURL.path) {
-          let snapshot = try loadLegacySnapshot(at: legacyURL)
-          try database.replaceSnapshot(snapshot)
-          let headers = try database.articleHeaders(limit: normalizedPageSize)
-          let articleCount = try database.articleHeaderCount()
-          return RSSReaderBootstrap(
-            databaseURL: databaseURL,
-            legacyURL: legacyURL,
-            feeds: try database.feeds(),
-            articleHeaders: headers,
-            highlights: try database.highlights(),
-            mediaAssets: try database.mediaAssets(),
-            legacyArticles: [],
-            articleCount: articleCount,
-            loadedAllArticleHeaders: headers.count >= articleCount,
-            statusMessage: "已将旧版 RSS 缓存迁移到 SQLite，原 JSON 已保留为备份。",
-            errorMessage: nil,
-            database: database
-          )
-        }
-
-        let headers = try database.articleHeaders(limit: normalizedPageSize)
-        let articleCount = try database.articleHeaderCount()
-        return RSSReaderBootstrap(
-          databaseURL: databaseURL,
-          legacyURL: legacyURL,
-          feeds: try database.feeds(),
-          articleHeaders: headers,
-          highlights: try database.highlights(),
-          mediaAssets: try database.mediaAssets(),
-          legacyArticles: [],
-          articleCount: articleCount,
-          loadedAllArticleHeaders: headers.count >= articleCount,
-          statusMessage: nil,
-          errorMessage: nil,
-          database: database
-        )
-      } catch {
-        let databaseError = "RSS SQLite 缓存读取失败，将尝试兼容 JSON：\(error.localizedDescription)"
-        do {
-          let snapshot = try loadLegacySnapshot(at: legacyURL)
-          let sortedArticles = snapshot.articles.sorted(by: articleSort)
-          let headers =
-            sortedArticles
-            .prefix(normalizedPageSize)
-            .map(RSSArticleHeader.init(article:))
-          return RSSReaderBootstrap(
-            databaseURL: databaseURL,
-            legacyURL: legacyURL,
-            feeds: snapshot.feeds,
-            articleHeaders: headers,
-            highlights: snapshot.highlights,
-            mediaAssets: snapshot.mediaAssets,
-            legacyArticles: sortedArticles,
-            articleCount: sortedArticles.count,
-            loadedAllArticleHeaders: headers.count >= sortedArticles.count,
-            statusMessage: nil,
-            errorMessage: databaseError,
-            database: nil
-          )
-        } catch {
-          return RSSReaderBootstrap(
-            databaseURL: databaseURL,
-            legacyURL: legacyURL,
-            feeds: [],
-            articleHeaders: [],
-            highlights: [],
-            mediaAssets: [],
-            legacyArticles: [],
-            articleCount: 0,
-            loadedAllArticleHeaders: true,
-            statusMessage: nil,
-            errorMessage: "\(databaseError)\nRSS 本地缓存读取失败：\(error.localizedDescription)",
-            database: nil
-          )
-        }
-      }
+      prepareSynchronously(
+        fileURL: requestedFileURL,
+        fileManager: FileManager.default,
+        pageSize: normalizedPageSize
+      )
     }.value
   }
 
-  @MainActor
   private static func prepareSynchronously(
     fileURL: URL,
     fileManager: FileManager,
@@ -193,25 +123,11 @@ public struct RSSReaderBootstrap: Sendable {
     let legacyURL = RSSReaderStore.legacyFileURL(for: fileURL)
     do {
       let database = try RSSReaderDatabase(fileURL: databaseURL, fileManager: fileManager)
+      var migrationMessage: String?
       if try database.isEmpty, fileManager.fileExists(atPath: legacyURL.path) {
         let snapshot = try loadLegacySnapshot(at: legacyURL)
         try database.replaceSnapshot(snapshot)
-        let headers = try database.articleHeaders(limit: pageSize)
-        let articleCount = try database.articleHeaderCount()
-        return RSSReaderBootstrap(
-          databaseURL: databaseURL,
-          legacyURL: legacyURL,
-          feeds: try database.feeds(),
-          articleHeaders: headers,
-          highlights: try database.highlights(),
-          mediaAssets: try database.mediaAssets(),
-          legacyArticles: [],
-          articleCount: articleCount,
-          loadedAllArticleHeaders: headers.count >= articleCount,
-          statusMessage: "已将旧版 RSS 缓存迁移到 SQLite，原 JSON 已保留为备份。",
-          errorMessage: nil,
-          database: database
-        )
+        migrationMessage = "已将旧版 RSS 缓存迁移到 SQLite，原 JSON 已保留为备份。"
       }
       let headers = try database.articleHeaders(limit: pageSize)
       let articleCount = try database.articleHeaderCount()
@@ -222,10 +138,13 @@ public struct RSSReaderBootstrap: Sendable {
         articleHeaders: headers,
         highlights: try database.highlights(),
         mediaAssets: try database.mediaAssets(),
+        smartViews: try database.smartViews(),
+        automationRules: try database.automationRules(),
+        aiSummaries: try database.aiSummaries(),
         legacyArticles: [],
         articleCount: articleCount,
         loadedAllArticleHeaders: headers.count >= articleCount,
-        statusMessage: nil,
+        statusMessage: migrationMessage,
         errorMessage: nil,
         database: database
       )
@@ -242,6 +161,9 @@ public struct RSSReaderBootstrap: Sendable {
           articleHeaders: headers,
           highlights: snapshot.highlights,
           mediaAssets: snapshot.mediaAssets,
+          smartViews: snapshot.smartViews,
+          automationRules: snapshot.automationRules,
+          aiSummaries: snapshot.aiSummaries,
           legacyArticles: sortedArticles,
           articleCount: sortedArticles.count,
           loadedAllArticleHeaders: headers.count >= sortedArticles.count,
@@ -257,6 +179,9 @@ public struct RSSReaderBootstrap: Sendable {
           articleHeaders: [],
           highlights: [],
           mediaAssets: [],
+          smartViews: RSSSmartView.builtInViews,
+          automationRules: [],
+          aiSummaries: [],
           legacyArticles: [],
           articleCount: 0,
           loadedAllArticleHeaders: true,
@@ -265,6 +190,19 @@ public struct RSSReaderBootstrap: Sendable {
           database: nil
         )
       }
+    }
+  }
+
+  static func mergedSmartViews(stored: [RSSSmartView]) -> [RSSSmartView] {
+    var byID = Dictionary(
+      uniqueKeysWithValues: RSSSmartView.builtInViews.map { ($0.id, $0) }
+    )
+    for view in stored {
+      byID[view.id] = view
+    }
+    return byID.values.sorted { lhs, rhs in
+      if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+      return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
     }
   }
 

@@ -1,112 +1,113 @@
-import XCTest
 import PublishingAICore
+import XCTest
 
 final class AIProviderPresetCapabilitySupportTests: XCTestCase {
-  private static let businessSupportMatrix: [
-    (preset: AIProviderPreset, capability: AIProviderCapability, support: AIProviderCapabilitySupport)
-  ] = [
-    (.codexAppServer, .chat, .supported),
-    (.codexAppServer, .streamingResponse, .supported),
-    (.codexAppServer, .visionInput, .unsupported),
-    (.codexAppServer, .reasoningControl, .supported),
-    (.codexAppServer, .localService, .unsupported),
-    (.codexAppServer, .modelDiscovery, .supported),
-    (.openAICompatible, .chat, .supported),
-    (.openAICompatible, .streamingResponse, .supported),
-    (.openAICompatible, .visionInput, .unknown),
-    (.openAICompatible, .reasoningControl, .unsupported),
-    (.openAICompatible, .localService, .unsupported),
-    (.openAICompatible, .modelDiscovery, .supported),
-    (.deepSeek, .chat, .supported),
-    (.deepSeek, .streamingResponse, .supported),
-    (.deepSeek, .visionInput, .unsupported),
-    (.deepSeek, .reasoningControl, .supported),
-    (.deepSeek, .localService, .unsupported),
-    (.deepSeek, .modelDiscovery, .supported),
-    (.anthropic, .chat, .supported),
-    (.anthropic, .streamingResponse, .supported),
-    (.anthropic, .visionInput, .unknown),
-    (.anthropic, .reasoningControl, .unknown),
-    (.anthropic, .localService, .unsupported),
-    (.anthropic, .modelDiscovery, .supported),
-    (.gemini, .chat, .supported),
-    (.gemini, .streamingResponse, .supported),
-    (.gemini, .visionInput, .unknown),
-    (.gemini, .reasoningControl, .supported),
-    (.gemini, .localService, .unsupported),
-    (.gemini, .modelDiscovery, .supported),
-    (.siliconFlow, .chat, .supported),
-    (.siliconFlow, .streamingResponse, .supported),
-    (.siliconFlow, .visionInput, .unknown),
-    (.siliconFlow, .reasoningControl, .supported),
-    (.siliconFlow, .localService, .unsupported),
-    (.siliconFlow, .modelDiscovery, .supported),
-    (.moonshot, .chat, .supported),
-    (.moonshot, .streamingResponse, .supported),
-    (.moonshot, .visionInput, .unknown),
-    (.moonshot, .reasoningControl, .supported),
-    (.moonshot, .localService, .unsupported),
-    (.moonshot, .modelDiscovery, .supported),
-    (.zhipu, .chat, .supported),
-    (.zhipu, .streamingResponse, .supported),
-    (.zhipu, .visionInput, .unknown),
-    (.zhipu, .reasoningControl, .supported),
-    (.zhipu, .localService, .unsupported),
-    (.zhipu, .modelDiscovery, .supported),
-    (.openRouter, .chat, .supported),
-    (.openRouter, .streamingResponse, .supported),
-    (.openRouter, .visionInput, .unknown),
-    (.openRouter, .reasoningControl, .unknown),
-    (.openRouter, .localService, .unsupported),
-    (.openRouter, .modelDiscovery, .supported),
-    (.local, .chat, .supported),
-    (.local, .streamingResponse, .supported),
-    (.local, .visionInput, .unknown),
-    (.local, .reasoningControl, .unknown),
-    (.local, .localService, .supported),
-    (.local, .modelDiscovery, .supported),
-    (.custom, .chat, .unknown),
-    (.custom, .streamingResponse, .unknown),
-    (.custom, .visionInput, .unknown),
-    (.custom, .reasoningControl, .unknown),
-    (.custom, .localService, .unknown),
-    (.custom, .modelDiscovery, .unknown),
-  ]
+  private static let businessSupportMatrix:
+    [(
+      preset: AIProviderPreset, capability: AIProviderCapability,
+      support: AIProviderCapabilitySupport
+    )] = [
+      (.codexAppServer, .chat, .unsupported),
+      (.codexAppServer, .streamingResponse, .unsupported),
+      (.codexAppServer, .visionInput, .unsupported),
+      (.codexAppServer, .reasoningControl, .unsupported),
+      (.codexAppServer, .localService, .unsupported),
+      (.codexAppServer, .modelDiscovery, .unsupported),
+      (.openAICompatible, .chat, .supported),
+      (.openAICompatible, .streamingResponse, .supported),
+      (.openAICompatible, .visionInput, .unknown),
+      (.openAICompatible, .reasoningControl, .unsupported),
+      (.openAICompatible, .localService, .unsupported),
+      (.openAICompatible, .modelDiscovery, .supported),
+      (.deepSeek, .chat, .supported),
+      (.deepSeek, .streamingResponse, .supported),
+      (.deepSeek, .visionInput, .unsupported),
+      (.deepSeek, .reasoningControl, .supported),
+      (.deepSeek, .localService, .unsupported),
+      (.deepSeek, .modelDiscovery, .supported),
+      (.anthropic, .chat, .supported),
+      (.anthropic, .streamingResponse, .supported),
+      (.anthropic, .visionInput, .unknown),
+      (.anthropic, .reasoningControl, .unknown),
+      (.anthropic, .localService, .unsupported),
+      (.anthropic, .modelDiscovery, .supported),
+      (.gemini, .chat, .supported),
+      (.gemini, .streamingResponse, .supported),
+      (.gemini, .visionInput, .unknown),
+      (.gemini, .reasoningControl, .supported),
+      (.gemini, .localService, .unsupported),
+      (.gemini, .modelDiscovery, .supported),
+      (.siliconFlow, .chat, .supported),
+      (.siliconFlow, .streamingResponse, .supported),
+      (.siliconFlow, .visionInput, .unknown),
+      (.siliconFlow, .reasoningControl, .supported),
+      (.siliconFlow, .localService, .unsupported),
+      (.siliconFlow, .modelDiscovery, .supported),
+      (.moonshot, .chat, .supported),
+      (.moonshot, .streamingResponse, .supported),
+      (.moonshot, .visionInput, .unknown),
+      (.moonshot, .reasoningControl, .supported),
+      (.moonshot, .localService, .unsupported),
+      (.moonshot, .modelDiscovery, .supported),
+      (.zhipu, .chat, .supported),
+      (.zhipu, .streamingResponse, .supported),
+      (.zhipu, .visionInput, .unknown),
+      (.zhipu, .reasoningControl, .supported),
+      (.zhipu, .localService, .unsupported),
+      (.zhipu, .modelDiscovery, .supported),
+      (.openRouter, .chat, .supported),
+      (.openRouter, .streamingResponse, .supported),
+      (.openRouter, .visionInput, .unknown),
+      (.openRouter, .reasoningControl, .unknown),
+      (.openRouter, .localService, .unsupported),
+      (.openRouter, .modelDiscovery, .supported),
+      (.local, .chat, .supported),
+      (.local, .streamingResponse, .supported),
+      (.local, .visionInput, .unknown),
+      (.local, .reasoningControl, .unknown),
+      (.local, .localService, .supported),
+      (.local, .modelDiscovery, .supported),
+      (.custom, .chat, .unknown),
+      (.custom, .streamingResponse, .unknown),
+      (.custom, .visionInput, .unknown),
+      (.custom, .reasoningControl, .unknown),
+      (.custom, .localService, .unknown),
+      (.custom, .modelDiscovery, .unknown),
+    ]
 
-  private static let protocolSupportMatrix: [
-    (
+  private static let protocolSupportMatrix:
+    [(
       preset: AIProviderPreset,
       capability: AIProviderProtocolCapability,
       support: AIProviderCapabilitySupport
-    )
-  ] = [
-    (.codexAppServer, .toolCalling, .supported),
-    (.codexAppServer, .structuredOutput, .unknown),
-    (.openAICompatible, .toolCalling, .unknown),
-    (.openAICompatible, .structuredOutput, .unknown),
-    (.deepSeek, .toolCalling, .supported),
-    (.deepSeek, .structuredOutput, .unknown),
-    (.anthropic, .toolCalling, .supported),
-    (.anthropic, .structuredOutput, .unknown),
-    (.gemini, .toolCalling, .supported),
-    (.gemini, .structuredOutput, .unknown),
-    (.siliconFlow, .toolCalling, .supported),
-    (.siliconFlow, .structuredOutput, .unknown),
-    (.moonshot, .toolCalling, .supported),
-    (.moonshot, .structuredOutput, .unknown),
-    (.zhipu, .toolCalling, .supported),
-    (.zhipu, .structuredOutput, .unknown),
-    (.openRouter, .toolCalling, .unknown),
-    (.openRouter, .structuredOutput, .unknown),
-    (.local, .toolCalling, .unknown),
-    (.local, .structuredOutput, .unknown),
-    (.custom, .toolCalling, .unknown),
-    (.custom, .structuredOutput, .unknown),
-  ]
+    )] = [
+      (.codexAppServer, .toolCalling, .unsupported),
+      (.codexAppServer, .structuredOutput, .unsupported),
+      (.openAICompatible, .toolCalling, .unknown),
+      (.openAICompatible, .structuredOutput, .unknown),
+      (.deepSeek, .toolCalling, .supported),
+      (.deepSeek, .structuredOutput, .unknown),
+      (.anthropic, .toolCalling, .supported),
+      (.anthropic, .structuredOutput, .unknown),
+      (.gemini, .toolCalling, .supported),
+      (.gemini, .structuredOutput, .unknown),
+      (.siliconFlow, .toolCalling, .supported),
+      (.siliconFlow, .structuredOutput, .unknown),
+      (.moonshot, .toolCalling, .supported),
+      (.moonshot, .structuredOutput, .unknown),
+      (.zhipu, .toolCalling, .supported),
+      (.zhipu, .structuredOutput, .unknown),
+      (.openRouter, .toolCalling, .unknown),
+      (.openRouter, .structuredOutput, .unknown),
+      (.local, .toolCalling, .unknown),
+      (.local, .structuredOutput, .unknown),
+      (.custom, .toolCalling, .unknown),
+      (.custom, .structuredOutput, .unknown),
+    ]
 
   func testEveryPresetBusinessCapabilitySupportMatrixIsExact() {
     XCTAssertEqual(Self.businessSupportMatrix.count, 11 * 6)
-    XCTAssertEqual(AIProviderPreset.allCases.count, 11)
+    XCTAssertEqual(AIProviderPreset.allCases.count, 10)
     XCTAssertEqual(AIProviderCapability.allCases.count, 6)
 
     for row in Self.businessSupportMatrix {
@@ -116,7 +117,7 @@ final class AIProviderPresetCapabilitySupportTests: XCTestCase {
 
   func testEveryPresetProtocolCapabilitySupportMatrixIsExact() {
     XCTAssertEqual(Self.protocolSupportMatrix.count, 11 * 2)
-    XCTAssertEqual(AIProviderPreset.allCases.count, 11)
+    XCTAssertEqual(AIProviderPreset.allCases.count, 10)
     XCTAssertEqual(AIProviderProtocolCapability.allCases.count, 2)
 
     for row in Self.protocolSupportMatrix {
@@ -154,7 +155,8 @@ final class AIProviderPresetCapabilitySupportTests: XCTestCase {
         $0.capability == row.capability
       }
 
-      XCTAssertEqual(collectionMatches.count, 1, "\(row.preset.rawValue):\(row.capability.rawValue)")
+      XCTAssertEqual(
+        collectionMatches.count, 1, "\(row.preset.rawValue):\(row.capability.rawValue)")
       let collectionDescriptor = try XCTUnwrap(collectionMatches.first)
       XCTAssertEqual(singular, collectionDescriptor)
       XCTAssertEqual(singular.support, row.support)

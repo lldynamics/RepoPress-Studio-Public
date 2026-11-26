@@ -37,7 +37,6 @@ struct RepositoryImageInspectorHost: View {
         )
       }
     }
-    .background(.bar)
   }
 }
 
@@ -99,7 +98,7 @@ private struct RepositoryImageInspectorContent: View {
       )
       if let failure = saveStatus.saveFailure, currentUsage != nil {
         VStack(alignment: .leading, spacing: 6) {
-          Text(failure.message).font(.workbenchMetadata).foregroundStyle(.red)
+          Text(failure.message).font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.risk)
           if failure.canRetry {
             Button("重试保存") { saveStatus.retrySave() }.buttonStyle(.bordered)
           }

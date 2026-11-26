@@ -1,11 +1,13 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class RetiredScheduledPublishArchiveTests: XCTestCase {
   func testSavingLegacySnapshotArchivesScheduledPublishJobsBeforeRemoval() throws {
     let directoryURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("RetiredScheduledPublishArchive-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "RetiredScheduledPublishArchive-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: directoryURL) }
     let persistence = WorkbenchPersistence(
       fileURL: directoryURL.appendingPathComponent("workbench.json")
@@ -21,11 +23,13 @@ final class RetiredScheduledPublishArchiveTests: XCTestCase {
       JSONSerialization.jsonObject(with: JSONEncoder.workbench.encode(snapshot)) as? [String: Any]
     )
     legacyObject["formatVersion"] = 5
-    legacyObject["scheduledPublishJobs"] = [[
-      "id": "11111111-1111-1111-1111-111111111111",
-      "draftTitle": "Legacy scheduled article",
-      "status": "scheduled",
-    ]]
+    legacyObject["scheduledPublishJobs"] = [
+      [
+        "id": "11111111-1111-1111-1111-111111111111",
+        "draftTitle": "Legacy scheduled article",
+        "status": "scheduled",
+      ]
+    ]
     try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
     try JSONSerialization.data(withJSONObject: legacyObject).write(
       to: persistence.fileURL,

@@ -1,4 +1,6 @@
+import AppKit
 import PublishingKnowledgeCore
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -18,7 +20,7 @@ final class EditorAndRSSSettingsTests: XCTestCase {
     XCTAssertEqual(Set(keys).count, keys.count)
     XCTAssertEqual(MarkdownEditorComfortConfiguration.defaultFontSize, 16)
     XCTAssertEqual(MarkdownEditorComfortConfiguration.defaultLineSpacing, 4)
-    XCTAssertEqual(MarkdownEditorComfortConfiguration.defaultBodyWidth, 720)
+    XCTAssertEqual(MarkdownEditorComfortConfiguration.defaultBodyWidth, 1080)
   }
 
   func testRSSReaderDefaultsAreOffAndUseCentralizedKeys() {
@@ -96,5 +98,26 @@ final class EditorAndRSSSettingsTests: XCTestCase {
       ReaderTypographyConfiguration.normalizedParagraphSpacing(-10),
       ReaderTypographyConfiguration.paragraphSpacingRange.lowerBound
     )
+  }
+}
+
+@MainActor
+extension EditorAndRSSSettingsTests {
+  func testMountedLiveBlockPreferenceChangesOnlyIsolatedDefaults() async throws {
+    let suite = "HostedEditorPreferences-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let key = MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey
+    defaults.set(false, forKey: key)
+    let ui = EditorAccessibilityFixture(
+      EditorSettingsView().defaultAppStorage(defaults), width: 760, height: 1600)
+    defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "editor-live-block-previews") != nil }
+    let toggle = try XCTUnwrap(ui.element(identifier: "editor-live-block-previews"))
+    XCTAssertTrue(toggle.isAccessibilityEnabled())
+    try ui.press(identifier: "editor-live-block-previews")
+    try await ui.wait { defaults.bool(forKey: key) }
+    try ui.press(identifier: "editor-live-block-previews")
+    try await ui.wait { !defaults.bool(forKey: key) }
   }
 }

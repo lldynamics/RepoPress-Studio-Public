@@ -64,8 +64,7 @@ final class MacMarkdownComposerDuplicateTitleTests: MarkdownEditorAppKitInteract
     coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
     let target = MarkdownEditorCommandTarget()
     let draftID = UUID()
-    target.documentID = draftID
-    target.coordinator = coordinator
+    target.bind(to: coordinator, documentID: draftID)
     XCTAssertEqual(coordinator.text, body)
     XCTAssertTrue(target.flushPendingWrites(for: draftID))
     let latest = coordinator.bodyMarkdown

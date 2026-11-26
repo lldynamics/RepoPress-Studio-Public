@@ -107,11 +107,13 @@ extension WorkbenchDataRootMigrationTests {
       from: JSONEncoder.workbench.encode(snapshot)
     )
     legacyObject["formatVersion"] = 5
-    legacyObject["scheduledPublishJobs"] = [[
-      "id": "11111111-1111-1111-1111-111111111111",
-      "draftTitle": "Retired scheduled draft",
-      "status": "scheduled"
-    ]]
+    legacyObject["scheduledPublishJobs"] = [
+      [
+        "id": "11111111-1111-1111-1111-111111111111",
+        "draftTitle": "Retired scheduled draft",
+        "status": "scheduled",
+      ]
+    ]
     try JSONSerialization.data(withJSONObject: legacyObject).write(
       to: persistence.fileURL,
       options: .atomic
@@ -197,7 +199,7 @@ extension WorkbenchDataRootMigrationTests {
     let candidates = [
       ("managed-active.png", managedAttachmentURL),
       ("external-active.png", externalAttachmentURL),
-      ("unknown-root-active.png", unknownRootAttachmentURL)
+      ("unknown-root-active.png", unknownRootAttachmentURL),
     ]
     draft.attachments = candidates.compactMap { filename, sourceURL in
       sourceURL.map { fixtureAttachment(filename: filename, sourceURL: $0) }

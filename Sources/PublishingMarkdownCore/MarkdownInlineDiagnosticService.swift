@@ -9,15 +9,17 @@ public enum MarkdownInlineDiagnosticService {
     let source = markdown as NSString
     let codeRanges = MarkdownCodeRangeScanner.scan(markdown).allRanges
     var result: [MarkdownInlineDiagnostic] = []
-    result.append(contentsOf: imageAltDiagnostics(in: markdown, source: source))
-    result.append(contentsOf: headingDiagnostics(in: markdown))
-    result.append(contentsOf: footnoteDiagnostics(in: markdown, source: source))
+    result.append(
+      contentsOf: imageAltDiagnostics(in: markdown, source: source, codeRanges: codeRanges))
+    result.append(contentsOf: headingDiagnostics(in: markdown, codeRanges: codeRanges))
+    result.append(
+      contentsOf: footnoteDiagnostics(in: markdown, source: source, codeRanges: codeRanges))
     result.append(contentsOf: bareURLDiagnostics(
       in: markdown,
       source: source,
       codeRanges: codeRanges
     ))
-    result.append(contentsOf: orderedListDiagnostics(in: markdown))
+    result.append(contentsOf: orderedListDiagnostics(in: markdown, codeRanges: codeRanges))
     result.append(contentsOf: unclosedFenceDiagnostics(in: markdown))
     result.append(contentsOf: internalLinkDiagnostics(
       in: markdown,
@@ -38,8 +40,13 @@ public enum MarkdownInlineDiagnosticService {
   ) -> MarkdownSmartEdit? {
     guard let replacement = diagnostic.replacement else { return nil }
     let source = markdown as NSString
-    guard diagnostic.range.location >= 0,
-          NSMaxRange(diagnostic.range) <= source.length else { return nil }
+    guard diagnostic.range.location >= 0, diagnostic.range.length >= 0,
+      diagnostic.range.location <= source.length,
+      diagnostic.range.length <= source.length - diagnostic.range.location,
+      diagnostics(in: markdown).contains(where: {
+        $0.id == diagnostic.id && $0.range == diagnostic.range && $0.replacement == replacement
+      })
+    else { return nil }
     return MarkdownSmartEdit(
       replacedRange: diagnostic.range,
       replacement: replacement,
@@ -50,27 +57,36 @@ public enum MarkdownInlineDiagnosticService {
     )
   }
 
-  private static func imageAltDiagnostics(in markdown: String, source: NSString) -> [MarkdownInlineDiagnostic] {
+  private static func imageAltDiagnostics(
+    in markdown: String,
+    source: NSString,
+    codeRanges: [NSRange]
+  ) -> [MarkdownInlineDiagnostic] {
     guard let regex = try? NSRegularExpression(pattern: #"!\[\s*\]\(([^)]+)\)"#) else { return [] }
-    return regex.matches(in: markdown, range: NSRange(location: 0, length: source.length)).enumerated().map { index, match in
-      let path = match.numberOfRanges > 1 ? source.substring(with: match.range(at: 1)) : "image"
-      let fileName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-        .replacingOccurrences(of: "-", with: " ")
-        .replacingOccurrences(of: "_", with: " ")
-        .trimmedForPublishing
-      let alt = fileName.nilIfEmpty ?? "图片说明"
-      return MarkdownInlineDiagnostic(
-        id: "image-alt-\(index)-\(match.range.location)",
-        severity: .warning,
-        title: "图片缺少 alt",
-        message: "补充替代文本可改善无障碍与搜索表现。",
-        range: match.range,
-        replacement: "![\(alt)](\(path))"
-      )
-    }
+    return regex.matches(in: markdown, range: NSRange(location: 0, length: source.length))
+      .enumerated().compactMap { index, match in
+        guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
+        else { return nil }
+        let path = match.numberOfRanges > 1 ? source.substring(with: match.range(at: 1)) : "image"
+        let fileName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+          .replacingOccurrences(of: "-", with: " ")
+          .replacingOccurrences(of: "_", with: " ")
+          .trimmedForPublishing
+        let alt = fileName.nilIfEmpty ?? "图片说明"
+        return MarkdownInlineDiagnostic(
+          id: "image-alt-\(index)-\(match.range.location)",
+          severity: .warning,
+          title: "图片缺少 alt",
+          message: "补充替代文本可改善无障碍与搜索表现。",
+          range: match.range,
+          replacement: "![\(alt)](\(path))"
+        )
+      }
   }
 
-  private static func headingDiagnostics(in markdown: String) -> [MarkdownInlineDiagnostic] {
+  private static func headingDiagnostics(in markdown: String, codeRanges: [NSRange])
+    -> [MarkdownInlineDiagnostic]
+  {
     let lines = markdown.components(separatedBy: "\n")
     var location = 0
     var previousLevel: Int?
@@ -81,9 +97,12 @@ public enum MarkdownInlineDiagnosticService {
       let lineLength = (line as NSString).length
       let hashes = line.prefix { $0 == "#" }.count
       let isHeading = hashes > 0 && hashes <= 6 && line.dropFirst(hashes).first == " "
-      if isHeading {
+      let range = NSRange(location: location, length: lineLength)
+      let markerRange = NSRange(location: location, length: hashes)
+      if isHeading
+        && !codeRanges.contains(where: { NSIntersectionRange($0, markerRange).length > 0 })
+      {
         let title = String(line.dropFirst(hashes)).trimmedForPublishing
-        let range = NSRange(location: location, length: lineLength)
         if let previousLevel, hashes > previousLevel + 1 {
           let replacementLevel = previousLevel + 1
           let replacement = String(repeating: "#", count: replacementLevel) + " " + title
@@ -113,15 +132,27 @@ public enum MarkdownInlineDiagnosticService {
     return result
   }
 
-  private static func footnoteDiagnostics(in markdown: String, source: NSString) -> [MarkdownInlineDiagnostic] {
+  private static func footnoteDiagnostics(
+    in markdown: String,
+    source: NSString,
+    codeRanges: [NSRange]
+  ) -> [MarkdownInlineDiagnostic] {
     guard let referenceRegex = try? NSRegularExpression(pattern: #"\[\^([^\]]+)\]"#),
-          let definitionRegex = try? NSRegularExpression(pattern: #"(?m)^\[\^([^\]]+)\]:"#) else { return [] }
+      let definitionRegex = try? NSRegularExpression(pattern: #"(?m)^\[\^([^\]]+)\]:"#)
+    else { return [] }
     let fullRange = NSRange(location: 0, length: source.length)
-    let definitions = Set(definitionRegex.matches(in: markdown, range: fullRange).compactMap { match -> String? in
-      guard match.numberOfRanges > 1 else { return nil }
-      return source.substring(with: match.range(at: 1))
-    })
-    return referenceRegex.matches(in: markdown, range: fullRange).enumerated().compactMap { index, match in
+    let definitions = Set(
+      definitionRegex.matches(in: markdown, range: fullRange).compactMap { match -> String? in
+        guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
+        else { return nil }
+        guard match.numberOfRanges > 1 else { return nil }
+        return source.substring(with: match.range(at: 1))
+      })
+    return referenceRegex.matches(in: markdown, range: fullRange).enumerated().compactMap {
+      index, match in
+      guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else {
+        return nil
+      }
       guard match.numberOfRanges > 1 else { return nil }
       let name = source.substring(with: match.range(at: 1))
       guard !definitions.contains(name) else { return nil }
@@ -201,7 +232,8 @@ public enum MarkdownInlineDiagnosticService {
   }
 
   private static func orderedListDiagnostics(
-    in markdown: String
+    in markdown: String,
+    codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
     guard
       let expression = try? NSRegularExpression(
@@ -217,19 +249,30 @@ public enum MarkdownInlineDiagnosticService {
 
     for (lineIndex, line) in lines.enumerated() {
       let lineSource = line as NSString
+      let lineRange = NSRange(location: location, length: lineSource.length)
+      if codeRanges.contains(where: {
+        $0.location <= lineRange.location && NSMaxRange($0) >= NSMaxRange(lineRange)
+      }) {
+        location += lineSource.length + (lineIndex + 1 < lines.count ? 1 : 0)
+        continue
+      }
       let match = expression.firstMatch(
         in: line,
         range: NSRange(location: 0, length: lineSource.length)
       )
       if let match, match.numberOfRanges > 2 {
+        let numberRange = NSRange(
+          location: location + match.range(at: 2).location,
+          length: match.range(at: 2).length
+        )
+        if codeRanges.contains(where: { NSIntersectionRange($0, numberRange).length > 0 }) {
+          location += lineSource.length + (lineIndex + 1 < lines.count ? 1 : 0)
+          continue
+        }
         let indent = lineSource.substring(with: match.range(at: 1))
         let numberText = lineSource.substring(with: match.range(at: 2))
         let number = Int(numberText) ?? 1
         if let expected = expectedByIndent[indent], number != expected {
-          let numberRange = NSRange(
-            location: location + match.range(at: 2).location,
-            length: match.range(at: 2).length
-          )
           result.append(
             MarkdownInlineDiagnostic(
               id: "ordered-list-sequence-\(lineIndex)-\(numberRange.location)",

@@ -137,54 +137,6 @@ public struct LocalPublishPreviewService: Sendable {
     }.value
   }
 
-  public func write(package: PublishPackage, profile: SiteProfile) throws -> [String] {
-    guard
-      let writtenPaths = try profile.withLocalRepositoryRootAccess({ rootURL in
-        try requireRepositoryRootForProfileWrite(profile: profile, rootURL: rootURL)
-        return try write(package: package, rootURL: rootURL)
-      })
-    else {
-      throw LocalPublishPreviewError.missingRepositoryRoot
-    }
-
-    return writtenPaths
-  }
-
-  public func write(preview: LocalPublishPreview, profile: SiteProfile) throws -> [String] {
-    guard
-      let writtenPaths = try profile.withLocalRepositoryRootAccess({ rootURL in
-        try requireRepositoryRootForProfileWrite(profile: profile, rootURL: rootURL)
-        return try write(preview: preview, rootURL: rootURL)
-      })
-    else {
-      throw LocalPublishPreviewError.missingRepositoryRoot
-    }
-
-    return writtenPaths
-  }
-
-  public func writeAsync(package: PublishPackage, profile: SiteProfile) async throws -> [String] {
-    guard let rootURL = profile.localRepositoryRootURL else {
-      throw LocalPublishPreviewError.missingRepositoryRoot
-    }
-    return try await Task.detached(priority: .userInitiated) {
-      try requireRepositoryRootForProfileWrite(profile: profile, rootURL: rootURL)
-      return try write(package: package, rootURL: rootURL)
-    }.value
-  }
-
-  public func writeAsync(preview: LocalPublishPreview, profile: SiteProfile) async throws
-    -> [String]
-  {
-    guard let rootURL = profile.localRepositoryRootURL else {
-      throw LocalPublishPreviewError.missingRepositoryRoot
-    }
-    return try await Task.detached(priority: .userInitiated) {
-      try requireRepositoryRootForProfileWrite(profile: profile, rootURL: rootURL)
-      return try write(preview: preview, rootURL: rootURL)
-    }.value
-  }
-
   /// Profile-backed writes materialize content inside a repository selected by
   /// the user. Publishing and repository-backup profiles must point at the
   /// repository root itself; otherwise autosave could silently write into an
@@ -250,25 +202,6 @@ public struct LocalPublishPreviewService: Sendable {
     else {
       throw LocalPublishPreviewError.notGitRepositoryRoot(repositoryRootURL.path)
     }
-  }
-
-  func requireRepositoryRootForProfileWrite(
-    profile: SiteProfile,
-    rootURL: URL
-  ) throws {
-    try validateRepositoryRoot(profile: profile, rootURL: rootURL)
-  }
-
-  func write(package: PublishPackage, rootURL: URL) throws -> [String] {
-    try writeWithEvidence(package: package, rootURL: rootURL).writtenPaths
-  }
-
-  func write(preview: LocalPublishPreview, rootURL: URL) throws -> [String] {
-    try writeWithEvidence(
-      package: preview.package,
-      rootURL: rootURL,
-      preview: preview
-    ).writtenPaths
   }
 
   private func repositoryRootAvailabilityError(
@@ -414,13 +347,6 @@ struct PreparedLocalPublishWrite {
   let expectedSourceState: LocalPublishSourceFileState?
 }
 
-struct LocalPublishRollbackEntry {
-  let destinationURL: URL
-  let backupURL: URL?
-  var appliedState: LocalPublishFileState?
-  var didMutateDestination: Bool
-}
-
 struct PreparedLocalPublishRecovery {
   let destinationURL: URL
   let backupURL: URL?
@@ -432,6 +358,7 @@ struct PreparedLocalPublishRecovery {
 enum LocalPublishTransactionPhase: String, Codable {
   case applying
   case committed
+  case rolledBack
 }
 
 struct LocalPublishTransactionEntry: Codable {

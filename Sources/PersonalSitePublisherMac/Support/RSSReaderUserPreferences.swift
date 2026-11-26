@@ -9,14 +9,20 @@ enum RSSReaderUserPreferences {
   static let backgroundRefreshIntervalMinutesKey = "rssReaderBackgroundRefreshIntervalMinutes"
   static let automaticMarkReadAtEndEnabledKey = "rssReaderAutomaticMarkReadAtEndEnabled"
   static let automaticTranslationEnabledKey = "rssReaderAutomaticTranslationEnabled"
+  // Retained only for preference compatibility; list-title translation no longer runs.
+  // Do not remove persisted values when retiring the former automation.
   static let automaticTitleTranslationEnabledKey = "rssReaderAutomaticTitleTranslationEnabled"
   /// Persist only the raw backend identifier so the reader and maintenance
   /// settings share one stable preference without coupling UserDefaults to a
   /// view-local binding.
   static let translationBackendKey = "rssReaderTranslationBackend"
   static let remoteImagesEnabledKey = "rssReaderRemoteImagesEnabled"
-  static let offlineCacheFullTextOnRefreshEnabledKey = "rssReaderOfflineCacheFullTextOnRefreshEnabled"
+  static let offlineCacheFullTextOnRefreshEnabledKey =
+    "rssReaderOfflineCacheFullTextOnRefreshEnabled"
   static let automaticFullTextExtractionEnabledKey = "rssReaderAutomaticFullTextExtractionEnabled"
+  static let crossFeedDeduplicationEnabledKey = RSSReaderStore.crossFeedDeduplicationDefaultsKey
+  static let vipNotificationsEnabledKey = RSSReaderStore.vipNotificationsDefaultsKey
+  static let menuBarPeekEnabledKey = RSSReaderStore.menuBarPeekDefaultsKey
 
   static let defaultBackgroundRefreshEnabled = true
   static let defaultBackgroundRefreshIntervalMinutes = 30
@@ -35,6 +41,9 @@ enum RSSReaderUserPreferences {
   static let defaultRemoteImagesEnabled = false
   static let defaultOfflineCacheFullTextOnRefreshEnabled = false
   static let defaultAutomaticFullTextExtractionEnabled = false
+  static let defaultCrossFeedDeduplicationEnabled = false
+  static let defaultVIPNotificationsEnabled = true
+  static let defaultMenuBarPeekEnabled = false
 
   /// The menu intentionally exposes a small set of predictable values. Keep
   /// this list in one place so persisted values, settings UI, and launch
@@ -63,7 +72,8 @@ enum RSSReaderUserPreferences {
   }
 
   static func backgroundRefreshIntervalMinutes(defaults: UserDefaults = .standard) -> Int {
-    let storedValue = defaults.object(forKey: backgroundRefreshIntervalMinutesKey) as? Int
+    let storedValue =
+      defaults.object(forKey: backgroundRefreshIntervalMinutesKey) as? Int
       ?? defaultBackgroundRefreshIntervalMinutes
     return normalizedBackgroundRefreshIntervalMinutes(storedValue)
   }
@@ -78,7 +88,8 @@ enum RSSReaderUserPreferences {
       ?? defaultAutomaticTitleTranslationEnabled
   }
 
-  static func translationBackend(defaults: UserDefaults = .standard) -> RSSArticleTranslationBackend {
+  static func translationBackend(defaults: UserDefaults = .standard) -> RSSArticleTranslationBackend
+  {
     guard
       let rawValue = defaults.string(forKey: translationBackendKey),
       let backend = RSSArticleTranslationBackend(rawValue: rawValue)
@@ -116,10 +127,25 @@ enum RSSReaderUserPreferences {
     previousProgress: Double?,
     progress: Double
   ) -> Bool {
-    enabled && RSSReadingCompletionPolicy.didCrossCompletionThreshold(
-      previousProgress: previousProgress,
-      progress: progress
-    )
+    enabled
+      && RSSReadingCompletionPolicy.didCrossCompletionThreshold(
+        previousProgress: previousProgress,
+        progress: progress
+      )
+  }
+
+  static func effectiveAutomaticFullTextExtraction(
+    feed: RSSFeed?,
+    globalDefault: Bool
+  ) -> Bool {
+    feed?.autoFullTextOverride ?? globalDefault
+  }
+
+  static func effectiveAutomaticTranslation(
+    feed: RSSFeed?,
+    globalDefault: Bool
+  ) -> Bool {
+    feed?.autoTranslateOverride ?? globalDefault
   }
 }
 

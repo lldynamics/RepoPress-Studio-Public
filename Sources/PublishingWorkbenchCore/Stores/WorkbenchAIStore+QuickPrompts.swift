@@ -51,6 +51,29 @@ extension WorkbenchAIStore {
     return true
   }
 
+  @discardableResult
+  public func prepareGeneralAIChatWorkspace() -> UUID? {
+    let conversationID: UUID?
+    if let existingID = activeGeneralAIChatConversationID {
+      conversationID = existingID
+    } else {
+      conversationID =
+        startNewGeneralAIChatConversation(
+          connectionProfileID: store.activeAIConnectionProfile.id
+        )?.id
+    }
+    guard let conversationID else {
+      return nil
+    }
+    if aiChatContextMode != .general {
+      aiChatContextMode = .general
+      cacheCurrentAIChatSessionForAIStore()
+    }
+    isAIPublishingAssistantPresented = true
+    store.setInspectorPresented(true)
+    return conversationID
+  }
+
   /// Compatibility for standalone callers. Window-owned requests always need
   /// the explicit surface identity and cannot be consumed through this entry.
   public func consumePendingAIQuickPrompt() -> AIPublishingQuickPrompt? {

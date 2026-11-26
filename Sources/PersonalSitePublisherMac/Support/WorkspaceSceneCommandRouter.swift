@@ -35,6 +35,8 @@ final class WorkspaceSceneCommandRouter: @preconcurrency ObservableObject {
     let canUseFindReplace: Bool
     var canSaveDocument: Bool = false
     var canExportDocument: Bool = false
+    var canCopyForWeChatAndZhihu: Bool = false
+    var isSplitPreviewPresented: Bool = false
   }
 
   struct RSSPresentation: Equatable {
@@ -209,7 +211,9 @@ final class WorkspaceSceneCommandRouter: @preconcurrency ObservableObject {
           canRewriteSelection: $0.canRewriteSelection,
           canUseFindReplace: $0.canUseFindReplace,
           canSaveDocument: $0.saveDocument != nil,
-          canExportDocument: $0.exportDocument != nil
+          canExportDocument: $0.exportDocument != nil,
+          canCopyForWeChatAndZhihu: $0.copyForWeChatAndZhihu != nil,
+          isSplitPreviewPresented: $0.isSplitPreviewPresented
         )
       },
       writingOwner: writingOwner,
@@ -269,7 +273,8 @@ extension MarkdownEditorCommandActions {
       draftID: draftID,
       canRewriteSelection: canRewriteSelection,
       canUseFindReplace: canUseFindReplace,
-      canSaveDocument: saveDocument != nil
+      canSaveDocument: saveDocument != nil,
+      canCopyForWeChatAndZhihu: copyForWeChatAndZhihu != nil
     )
   }
 }

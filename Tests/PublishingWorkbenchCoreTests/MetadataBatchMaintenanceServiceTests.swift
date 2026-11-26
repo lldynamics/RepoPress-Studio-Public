@@ -71,7 +71,9 @@ final class MetadataBatchMaintenanceServiceTests: XCTestCase {
   func testStoreRejectsEntireBatchWhenOneFieldBaselineConflicts() throws {
     let persistenceURL = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var first = try XCTUnwrap(store.selectedDraft)
     first.tags = ["旧标签"]
     store.updateDraft(first)
@@ -111,7 +113,9 @@ final class MetadataBatchMaintenanceServiceTests: XCTestCase {
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     try Data("block".utf8).write(to: blockingParentURL)
     let persistenceURL = blockingParentURL.appendingPathComponent("workbench.json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var draft = try XCTUnwrap(store.selectedDraft)
     draft.tags = ["原标签"]
     store.updateDraft(draft)
@@ -132,7 +136,9 @@ final class MetadataBatchMaintenanceServiceTests: XCTestCase {
   func testStoreSuccessPreservesBodyAndUnmanagedFrontMatterSource() throws {
     let persistenceURL = temporaryPersistenceURL()
     defer { try? FileManager.default.removeItem(at: persistenceURL.deletingLastPathComponent()) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var draft = try XCTUnwrap(store.selectedDraft)
     let sourceBody = "---\ncustom_front_matter: keep-me\n---\n\n正文保持原样"
     draft.tags = ["旧标签"]

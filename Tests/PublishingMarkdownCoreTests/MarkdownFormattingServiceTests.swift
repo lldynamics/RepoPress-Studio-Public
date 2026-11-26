@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingMarkdownCore
 
 final class MarkdownFormattingServiceTests: XCTestCase {
@@ -71,7 +72,8 @@ final class MarkdownFormattingServiceTests: XCTestCase {
   func testHeadingAddsChangesAndTogglesCurrentLine() throws {
     let markdown = "Intro\nHeading text\nEnd"
     let cursor = (markdown as NSString).range(of: "text").location
-    let h2 = try edit(markdown, range: NSRange(location: cursor, length: 0), command: .heading(level: 2))
+    let h2 = try edit(
+      markdown, range: NSRange(location: cursor, length: 0), command: .heading(level: 2))
     let h2Markdown = applying(h2, to: markdown)
     XCTAssertEqual(h2Markdown, "Intro\n## Heading text\nEnd")
     XCTAssertEqual(h2.selectedRange.location, cursor + 3)
@@ -90,7 +92,8 @@ final class MarkdownFormattingServiceTests: XCTestCase {
     let edit = try self.edit(markdown, range: selection, command: .heading(level: 2))
 
     XCTAssertEqual(applying(edit, to: markdown), "## One\n\n## Two\nEnd")
-    XCTAssertEqual(edit.selectedRange, NSRange(location: 0, length: ("## One\n\n## Two\n" as NSString).length))
+    XCTAssertEqual(
+      edit.selectedRange, NSRange(location: 0, length: ("## One\n\n## Two\n" as NSString).length))
   }
 
   func testHeadingDoesNotModifyFencedCode() {

@@ -10,7 +10,7 @@ struct AIAuthorizedGeneralChatAttempt {
 }
 
 extension WorkbenchAIStore {
-  private var generalConversationScopeKey: String {
+  var generalConversationScopeKey: String {
     AIConversationScope.general.storageKey
   }
 
@@ -44,6 +44,7 @@ extension WorkbenchAIStore {
         }
         return $0.createdAt > $1.createdAt
       }
+      .map { generalChatRetryPreview?.applying(to: $0) ?? $0 }
   }
 
   public var activeGeneralAIChatConversationID: UUID? {
@@ -57,7 +58,7 @@ extension WorkbenchAIStore {
 
   public var activeGeneralAIChatConversation: AIConversation? {
     guard let id = activeGeneralAIChatConversationID else { return nil }
-    return aiConversations.first { $0.id == id }
+    return generalAIChatConversation(withID: id)
   }
 
   public var activeGeneralAIChatKnowledgePolicy: KnowledgeRetrievalPolicy {
@@ -68,44 +69,12 @@ extension WorkbenchAIStore {
     withID conversationID: UUID,
     includingArchived: Bool = true
   ) -> AIConversation? {
-    aiConversations.first {
+    let conversation = aiConversations.first {
       $0.id == conversationID
         && $0.scope == .general
         && (includingArchived || !$0.isArchived)
     }
-  }
-
-  @discardableResult
-  public func startNewGeneralAIChatConversation(
-    connectionProfileID: UUID? = nil
-  ) -> AIConversation? {
-    guard !isAIChatRunning else {
-      aiChatMessage = "请先停止当前 AI 回复，再新建对话。"
-      return nil
-    }
-    let connection: AIConnectionProfile
-    if let connectionProfileID {
-      guard let requestedConnection = store.aiConnectionProfile(for: connectionProfileID) else {
-        aiChatMessage = "找不到指定的 AI 连接档案，未创建通用对话。"
-        return nil
-      }
-      connection = requestedConnection
-    } else {
-      connection = store.activeAIConnectionProfile
-    }
-    let now = Date()
-    let conversation = AIConversation(
-      scope: .general,
-      connectionProfileID: connection.id,
-      contextMode: .general,
-      createdAt: now
-    )
-    aiConversations.append(conversation)
-    activeAIConversationIDsByScope[generalConversationScopeKey] = conversation.id
-    aiGeneralChatManualRetryState = nil
-    aiChatMessage = "已新建通用 AI 对话。"
-    store.save()
-    return conversation
+    return conversation.map { generalChatRetryPreview?.applying(to: $0) ?? $0 }
   }
 
   @discardableResult
@@ -125,33 +94,6 @@ extension WorkbenchAIStore {
     activeAIConversationIDsByScope[generalConversationScopeKey] = conversation.id
     aiGeneralChatManualRetryState = nil
     aiChatMessage = "已切换通用 AI 对话。"
-    store.save()
-    return true
-  }
-
-  @discardableResult
-  public func setGeneralAIChatConnectionProfile(
-    _ connectionProfileID: UUID,
-    conversationID: UUID? = nil
-  ) -> Bool {
-    guard !isAIChatRunning else {
-      aiChatMessage = "请先停止当前 AI 回复，再切换连接档案。"
-      return false
-    }
-    guard store.aiConnectionProfile(for: connectionProfileID) != nil else {
-      return false
-    }
-    let resolvedID = conversationID ?? activeGeneralAIChatConversationID
-    guard let resolvedID,
-      let index = aiConversations.firstIndex(where: {
-        $0.id == resolvedID && $0.scope == .general
-      })
-    else { return false }
-    var updated = aiConversations
-    updated[index].connectionProfileID = connectionProfileID
-    updated[index].updatedAt = Date()
-    aiConversations = updated
-    aiChatMessage = "已切换通用 AI 连接档案。"
     store.save()
     return true
   }
@@ -254,25 +196,6 @@ extension WorkbenchAIStore {
     return true
   }
 
-  func aiChatAvailableAPIKey(for connection: AIConnectionProfile) throws -> String? {
-    let config = connection.config
-    let consent = aiDataSharingConsentStore.presentation(for: config)
-    guard consent.isGranted else {
-      throw AIPublishingAssistantError.dataSharingConsentRequired(
-        providerName: consent.providerName,
-        destination: consent.destination
-      )
-    }
-    guard config.requiresAPIKey else { return nil }
-    guard
-      let token = try aiCredentialStore
-        .token(forConnectionProfileID: connection.id)?.nilIfEmpty
-    else {
-      throw AIPublishingAssistantError.missingAPIKey
-    }
-    return token
-  }
-
   func generalAIChatRequest(
     for conversation: AIConversation
   ) async throws -> AIChatRequest {
@@ -283,99 +206,15 @@ extension WorkbenchAIStore {
     )
   }
 
-  private func authorizedGeneralAIChatAttempt(
-    for conversation: AIConversation,
-    transportConfig: AIProviderConfig,
-    transportVariant: AIOutboundPayloadTransportVariant? = nil,
-    initialRequest: AIChatRequest? = nil
-  ) async throws -> AIAuthorizedGeneralChatAttempt {
-    let privacyService = AIOutboundPayloadPrivacyService()
-    let resolvedInitialRequest: AIChatRequest
-    if let initialRequest {
-      resolvedInitialRequest = initialRequest
-    } else {
-      resolvedInitialRequest = await assembledGeneralAIChatRequest(
-        for: conversation,
-        privacyService: privacyService,
-        knowledgeContextAssembly: .derive
-      )
-    }
-    let initialTransport = try aiPublishingAssistantService.prepareTransport(
-      for: resolvedInitialRequest,
-      config: transportConfig,
-      privacyService: privacyService,
-      transportVariant: transportVariant
-    )
-    let outcome = await AIOutboundPayloadApprovalBroker.shared.requestApproval(
-      for: initialTransport.payload.preview,
-      scopeID: conversation.id
-    )
-    guard case .confirmed(let confirmation) = outcome else {
-      throw AIOutboundPayloadConfirmationError.cancelled
-    }
-    guard !Task.isCancelled else {
-      throw CancellationError()
-    }
-    try await requireValidAIKnowledgeAuthorization(
-      resolvedInitialRequest.context.knowledgeContext?.authorizationBindings ?? [],
-      policy: resolvedInitialRequest.context.knowledgePolicy
-    )
-    guard
-      let refreshedConversation = aiConversations.first(where: {
-        $0.id == conversation.id && $0.scope == .general && !$0.isArchived
-      }),
-      let connectionProfileID = refreshedConversation.connectionProfileID,
-      let refreshedConnection = store.aiConnectionProfile(for: connectionProfileID)
-    else {
-      throw AIOutboundPayloadConfirmationError.drifted
-    }
-    let refreshedRequest = await assembledGeneralAIChatRequest(
-      for: refreshedConversation,
-      privacyService: privacyService,
-      knowledgeContextAssembly: .frozenKnowledge(
-        resolvedInitialRequest.context.knowledgeContext
-      )
-    )
-    let refreshedConfig = privacyService.sanitizedProviderConfig(refreshedConnection.config)
-    guard refreshedConfig == transportConfig else {
-      throw AIOutboundPayloadConfirmationError.drifted
-    }
-    let refreshedTransport = try aiPublishingAssistantService.prepareTransport(
-      for: refreshedRequest,
-      config: refreshedConfig,
-      privacyService: privacyService,
-      transportVariant: transportVariant,
-      now: initialTransport.payload.preview.createdAt,
-      nonce: initialTransport.payload.preview.nonce
-    )
-    try privacyService.validate(
-      confirmation: confirmation,
-      prepared: refreshedTransport.payload
-    )
-    let authorizedTransport = refreshedTransport.bindingAuthorizationDeadline(
-      refreshedTransport.payload.preview.expiresAt
-    )
-    return AIAuthorizedGeneralChatAttempt(
-      transport: authorizedTransport,
-      authorization: AIOutboundPayloadTransportAuthorization(
-        confirmation: confirmation,
-        prepared: authorizedTransport.payload,
-        privacyService: privacyService
-      ),
-      knowledgeAuthorizationBindings: resolvedInitialRequest.context.knowledgeContext?
-        .authorizationBindings ?? [],
-      knowledgePolicy: resolvedInitialRequest.context.knowledgePolicy,
-      providerConfig: refreshedConfig,
-      connectionProfileID: connectionProfileID
-    )
-  }
-
-  private func assembledGeneralAIChatRequest(
+  func assembledGeneralAIChatRequest(
     for conversation: AIConversation,
     privacyService: AIOutboundPayloadPrivacyService,
-    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive
+    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive,
+    retry: AIGeneralChatRetryAttempt? = nil
   ) async -> AIChatRequest {
-    let latestUserMessage = conversation.messages.last(where: { $0.role == .user })
+    var messages = conversation.messages
+    retry?.removeReplacedMessage(from: &messages)
+    let latestUserMessage = messages.last(where: { $0.role == .user })
     let explicitReferences = latestUserMessage?.contextReferences ?? []
     let explicitPrompt: String?
     let knowledgeContext: KnowledgeContextSnapshot?
@@ -422,7 +261,7 @@ extension WorkbenchAIStore {
       knowledgeContext: privacyService.sanitizedKnowledgeContext(knowledgeContext)
     )
     return AIChatRequest(
-      messages: privacyService.sanitizedChatMessages(conversation.messages),
+      messages: privacyService.sanitizedChatMessages(messages),
       context: envelope,
       modelGrade: conversation.modelGrade,
       reasoningLevel: conversation.reasoningLevel,
@@ -589,7 +428,7 @@ extension WorkbenchAIStore {
     }
   }
 
-  private func updateGeneralConversation(
+  func updateGeneralConversation(
     _ conversationID: UUID,
     update: (inout AIConversation) -> Void
   ) -> AIConversation? {
@@ -605,21 +444,25 @@ extension WorkbenchAIStore {
     return aiConversations.first { $0.id == conversationID }
   }
 
-  func updateGeneralConversationMessages(
-    _ conversationID: UUID,
-    update: (inout [AIPublishingChatMessage]) -> Void
-  ) {
-    _ = updateGeneralConversation(conversationID) { conversation in
-      update(&conversation.messages)
-    }
-  }
-
-  private func generateGeneralAIChatReply(
+  func generateGeneralAIChatReply(
     conversationID: UUID,
     operationID: UUID,
-    config: AIProviderConfig
+    config: AIProviderConfig,
+    retry: AIGeneralChatRetryAttempt? = nil
   ) async -> AIPublishingChatMessage? {
-    defer { finishAIChatOperation(operationID) }
+    var completed = false
+    var failure: AIChatCompletionClientError?
+    var cancelledAfterPartialContent = false
+    defer {
+      clearGeneralChatRetryPreview(operationID: operationID)
+      if !completed {
+        settleGeneralChatFailure(
+          failure, conversationID: conversationID, operationID: operationID,
+          retry: retry, cancelledAfterPartialContent: cancelledAfterPartialContent
+        )
+      }
+      finishAIChatOperation(operationID)
+    }
     let minimizedConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(config)
     guard
       let conversation = aiConversations.first(where: {
@@ -633,31 +476,24 @@ extension WorkbenchAIStore {
       operationID: operationID, config: minimizedConfig,
       connectionID: conversation.connectionProfileID
     )
-
     if generalAIChatRequestsDraftCreation(
       conversation.messages.last(where: { $0.role == .user })?.content ?? ""
     ) {
       store.setAIChatMessage(CoreL10n.text("请使用“新建文章”创建草稿，再让写作助手生成或修改内容。"))
       return nil
     }
-    let initialRequest = await assembledGeneralAIChatRequest(
-      for: conversation,
-      privacyService: AIOutboundPayloadPrivacyService(),
-      knowledgeContextAssembly: .derive
-    )
-
     let attempt: AIAuthorizedGeneralChatAttempt
     do {
       attempt = try await authorizedGeneralAIChatAttempt(
         for: conversation,
         transportConfig: minimizedConfig,
-        initialRequest: initialRequest
+        retry: retry
       )
     } catch is CancellationError {
       store.setAIChatMessage("AI 回复已停止。")
       return nil
     } catch let error as AIOutboundPayloadConfirmationError where error == .drifted {
-      discardUnsentGeneralAIChatUserMessage(conversationID: conversationID)
+      if retry == nil { discardUnsentGeneralAIChatUserMessage(conversationID: conversationID) }
       store.setAIChatMessage(
         CoreL10n.text("AI 连接配置已变化，本次未发送；输入已保留，请重新确认后发送。")
       )
@@ -679,46 +515,56 @@ extension WorkbenchAIStore {
         connectionProfileID: attempt.connectionProfileID
       )
       try checkAIChatOperation(operationID)
+      try validateModelBudgetCredential(
+        for: attempt.transport, connectionID: attempt.connectionProfileID, apiKey: token
+      )
       try attempt.authorization.consume()
+      let reply: AIPublishingChatMessage
       switch attempt.transport.preparedRequest.mode {
       case .streaming:
-        return try await generateStreamingGeneralAIChatReply(
+        reply = try await generateStreamingGeneralAIChatReply(
           attempt: attempt,
           conversationID: conversationID,
           operationID: operationID,
-          apiKey: token
+          apiKey: token,
+          retry: retry
         )
       case .nonStreaming:
-        return try await generateCompleteGeneralAIChatReply(
+        reply = try await generateCompleteGeneralAIChatReply(
           attempt: attempt,
           conversationID: conversationID,
           operationID: operationID,
-          apiKey: token
+          apiKey: token,
+          retry: retry
         )
       }
+      if let retry { try commitGeneralChatRetryReply(reply, retry: retry) }
+      completed = true
+      store.setAIChatMessage(
+        reply.isTruncated ? AIPublishingTruncationNotice.marker : "AI 已回复。")
+      return reply
     } catch is CancellationError {
       store.setAIChatMessage("AI 回复已停止。")
-      return aiConversations.first(where: { $0.id == conversationID })?.messages.last {
-        $0.role == .assistant
-      }
-    } catch let error as AIChatCompletionClientError {
-      configureGeneralManualRetry(
-        for: error,
-        conversationID: conversationID,
-        operationID: operationID
+      let partialReply = generalChatPartialReply(
+        conversationID: conversationID, operationID: operationID, retry: retry
       )
+      cancelledAfterPartialContent = partialReply != nil
+      return partialReply
+    } catch let error as AIChatCompletionClientError {
       if error == .requestAuthorizationChanged {
-        discardUnsentGeneralAIChatUserMessage(conversationID: conversationID)
+        if retry == nil { discardUnsentGeneralAIChatUserMessage(conversationID: conversationID) }
+      } else {
+        failure = error
       }
       store.setAIChatFailureMessage(CoreL10n.format("AI 通用对话失败：%@", error.localizedDescription))
       if error.didReceivePartialContent {
-        return aiConversations.first(where: { $0.id == conversationID })?.messages.last {
-          $0.role == .assistant
-        }
+        return generalChatPartialReply(
+          conversationID: conversationID, operationID: operationID, retry: retry
+        )
       }
       return nil
     } catch let error as AIOutboundPayloadConfirmationError where error == .drifted {
-      discardUnsentGeneralAIChatUserMessage(conversationID: conversationID)
+      if retry == nil { discardUnsentGeneralAIChatUserMessage(conversationID: conversationID) }
       store.setAIChatMessage(
         CoreL10n.text("AI 连接配置已变化，本次未发送；输入已保留，请重新确认后发送。")
       )
@@ -808,97 +654,5 @@ extension WorkbenchAIStore {
       throw AIOutboundPayloadConfirmationError.drifted
     }
     return try aiChatAvailableAPIKey(for: connection)
-  }
-
-  @discardableResult
-  public func retryLastFailedGeneralAIChatReply(
-    confirmingPossibleDuplicateCharge: Bool = false,
-    conversationID: UUID? = nil,
-    operationID: UUID? = nil,
-    ownerToken: UUID? = nil
-  ) async -> AIPublishingChatMessage? {
-    guard let retryState = aiGeneralChatManualRetryState else {
-      store.setAIChatMessage("当前没有可重试的通用 AI 请求。")
-      return nil
-    }
-    if let conversationID, retryState.conversationID != conversationID {
-      store.setAIChatMessage("当前对话没有可重试的通用 AI 请求。")
-      return nil
-    }
-    if let operationID, retryState.operationID != operationID {
-      store.setAIChatMessage("当前通用 AI 请求已变化，未执行旧任务重试。")
-      return nil
-    }
-    guard
-      let conversation = aiConversations.first(where: {
-        $0.id == retryState.conversationID && $0.scope == .general && !$0.isArchived
-      })
-    else {
-      store.setAIChatMessage("请先切回发生错误的通用 AI 对话，再重试回复。")
-      return nil
-    }
-    if let retryAfter = retryState.retryAfter, retryAfter > Date() {
-      let remainingSeconds = max(1, Int(ceil(retryAfter.timeIntervalSinceNow)))
-      store.setAIChatMessage("服务器要求稍后重试，请等待约 \(remainingSeconds) 秒。")
-      return nil
-    }
-    if retryState.requiresDuplicateChargeConfirmation,
-      !confirmingPossibleDuplicateCharge
-    {
-      store.setAIChatMessage(CoreL10n.text("再次生成可能产生重复内容和费用，请确认后手动重新生成。"))
-      return nil
-    }
-    guard let boundConnectionProfileID = conversation.connectionProfileID,
-      let connection = store.aiConnectionProfile(for: boundConnectionProfileID)
-    else {
-      store.setAIChatMessage("当前通用对话绑定的 AI 连接档案已不存在，请先重新绑定。")
-      return nil
-    }
-    do {
-      _ = try aiChatAvailableAPIKey(for: connection)
-    } catch {
-      store.setAIChatFailureMessage(CoreL10n.format("AI 通用对话失败：%@", error.localizedDescription))
-      return nil
-    }
-    guard
-      let operationID = beginAIChatOperation(
-        statusMessage: "AI 正在重新生成回复...",
-        clearsManualRetryState: false,
-        ownerToken: ownerToken,
-        target: .generalAIConversation(conversation.id)
-      )
-    else {
-      return nil
-    }
-
-    // Do not destroy the partial assistant or retry state until every
-    // preflight check and operation admission has succeeded.
-    var updated = conversation
-    if updated.messages.last?.role == .assistant {
-      updated.messages.removeLast()
-    }
-    aiConversations = aiConversations.map { $0.id == updated.id ? updated : $0 }
-    aiGeneralChatManualRetryState = nil
-
-    let result = await runAIChatRequestTask(operationID: operationID) { [weak self] in
-      guard let self else { return nil }
-      return await self.generateGeneralAIChatReply(
-        conversationID: conversation.id, operationID: operationID, config: connection.config
-      )
-    }
-    let didCompleteRetry =
-      result != nil
-      && aiGeneralChatManualRetryState == nil
-      && aiChatMessage == "AI 已回复。"
-    if !didCompleteRetry {
-      // Cancellation and non-retryable failure must not turn a retryable
-      // partial response into an unrecoverable empty history. This also
-      // restores the original partial response when a second retry receives
-      // another partial stream before failing.
-      aiConversations = aiConversations.map { $0.id == conversation.id ? conversation : $0 }
-      aiGeneralChatManualRetryState = retryState
-      store.save()
-    }
-    return result
   }
 }

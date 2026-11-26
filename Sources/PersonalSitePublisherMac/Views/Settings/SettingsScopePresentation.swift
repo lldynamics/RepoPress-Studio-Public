@@ -13,7 +13,7 @@ enum SettingsScopePresentation: Equatable, Sendable {
     case .shared:
       return String(localized: "全局共享")
     case .sharedConnection:
-      return String(localized: "共享连接与当前站点")
+      return String(localized: "连接全局共享")
     }
   }
 

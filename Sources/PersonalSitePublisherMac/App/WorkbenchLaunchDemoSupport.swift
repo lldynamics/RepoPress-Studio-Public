@@ -10,7 +10,8 @@ enum WorkbenchLaunchDemoSupport {
   ) {
     let inMemory: Bool
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
-      inMemory = ScreenshotDemoDataService.isEnabledFromEnvironment
+      inMemory =
+        CandidateWorkspaceIsolation.isActive || ScreenshotDemoDataService.isEnabledFromEnvironment
     #else
       inMemory = false
     #endif
@@ -27,12 +28,14 @@ enum WorkbenchLaunchDemoSupport {
   }
 
   static func prepareRSSReaderFixture(in store: RSSReaderStore) {
+    guard !CandidateWorkspaceIsolation.isActive else { return }
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
       ScreenshotDemoDataService.prepareRSSReaderFixtureIfEnabled(in: store)
     #endif
   }
 
   static func applyRequestedSurface(to store: WorkbenchStore) {
+    guard !CandidateWorkspaceIsolation.isActive else { return }
     #if DEBUG || SCREENSHOT_CAPTURE_BUILD
       if ScreenshotDemoDataService.isEnabledFromEnvironment {
         ScreenshotDemoDataService.applyRequestedSurfaceIfEnabled(to: store)

@@ -190,7 +190,6 @@ extension WritingDraftColumn {
   }
 
   func openDataManagement(_ section: DataManagementSection) {
-    dataManagementRequestedSection = section.rawValue
     SettingsNavigation.present(
       destination: .data(SettingsDataDestination(rawValue: section.rawValue) ?? .drafts),
       workspaceAction: settingsWorkspaceCommandAction

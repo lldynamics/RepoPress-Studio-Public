@@ -2,46 +2,12 @@ import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
-private enum AssetResourceManagerFilter: String, CaseIterable, Identifiable {
-  case all
-  case orphaned
-  case broken
-  case compressible
-
-  var id: String { rawValue }
-
-  var title: String {
-    switch self {
-    case .all: String(localized: "全部")
-    case .orphaned: String(localized: "孤立资源")
-    case .broken: String(localized: "失效引用")
-    case .compressible: String(localized: "可瘦身")
-    }
-  }
-}
-
-private enum AssetResourceManagerPendingAction: String, Identifiable {
-  case cleanup
-  case compress
-
-  var id: String { rawValue }
-}
-
-private struct ImageCompressionAchievement: Identifiable {
-  let id = UUID()
-  let optimizedCount: Int
-  let savedBytes: Int64
-  let savedPercentage: Double
-  let totalProcessed: Int
-}
-
 struct AssetResourceManagerView: View {
   let store: WorkbenchStore
+  private let serviceFactory: @Sendable () -> AssetResourceManagerService
   @ObservedObject private var imageWorkbench: WorkbenchImageWorkbenchFeatureFacade
   @Environment(\.openSettings) private var openSettings
   @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
-  @AppStorage("dataManagementRequestedSection") private var dataManagementRequestedSection =
-    DataManagementSection.drafts.rawValue
 
   @State private var report: AssetResourceScanReport?
   @State private var errorMessage: String?
@@ -62,8 +28,12 @@ struct AssetResourceManagerView: View {
   @State private var repairRecoveryDraftID: UUID?
   @State private var activeScanID: UUID?
 
-  init(store: WorkbenchStore) {
+  init(
+    store: WorkbenchStore,
+    serviceFactory: @escaping @Sendable () -> AssetResourceManagerService = { .init() }
+  ) {
     self.store = store
+    self.serviceFactory = serviceFactory
     _imageWorkbench = ObservedObject(wrappedValue: store.imageWorkbench)
   }
 
@@ -166,7 +136,7 @@ struct AssetResourceManagerView: View {
     VStack(alignment: .leading, spacing: 5) {
       Label("资源管理大总管", systemImage: "archivebox")
         .font(.workbenchPageTitle)
-      Text("扫描全仓库 Markdown 引用，识别孤立图片/附件、失效本地相对路径和可瘦身图片。")
+      Text("扫描 Markdown 和常见站点文件中的静态引用，找出待确认资源、失效路径和可瘦身图片。")
         .font(.workbenchPageSubtitle)
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -191,7 +161,7 @@ struct AssetResourceManagerView: View {
       }
       .workbenchProminentActionStyle()
       .disabled(isLoading)
-      .accessibilityLabel("重新扫描资源和 Markdown 引用")
+      .accessibilityLabel("重新扫描资源和站点引用")
       .accessibilityIdentifier("asset-manager-refresh")
     }
     .controlSize(.regular)
@@ -201,7 +171,7 @@ struct AssetResourceManagerView: View {
     VStack(alignment: .leading, spacing: 14) {
       summary(report)
 
-      if report.wasTruncated || report.skippedMarkdownFileCount > 0 {
+      if !report.isComplete {
         Label {
           Text(scanWarning(report))
         } icon: {
@@ -239,7 +209,8 @@ struct AssetResourceManagerView: View {
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
         MetricTile(title: "资源总数", value: "\(report.assets.count)", systemImage: "photo.stack")
         MetricTile(
-          title: "孤立资源", value: "\(report.orphanedAssets.count)", systemImage: "questionmark.folder"
+          title: "待确认资源", value: "\(report.orphanedAssets.count)",
+          systemImage: "questionmark.folder"
         )
         MetricTile(
           title: "失效引用", value: "\(report.brokenReferences.count)", systemImage: "link.badge.plus")
@@ -248,10 +219,12 @@ struct AssetResourceManagerView: View {
           systemImage: "arrow.down.right.and.arrow.up.left")
       }
 
-      Text("已扫描 \(report.scannedMarkdownFileCount) 个 Markdown 文件；远程 URL、代码块和行内代码不会被当作本地资源。")
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
+      Text(
+        "已扫描 \(report.scannedMarkdownFileCount) 个 Markdown 文件和 \(report.scannedSupplementalFileCount ?? 0) 个站点辅助文件。"
+      )
+      .font(.workbenchSupporting)
+      .foregroundStyle(.workbenchSecondary)
+      .fixedSize(horizontal: false, vertical: true)
     }
     .padding(WorkbenchSpacing.content)
     .background(
@@ -303,7 +276,7 @@ struct AssetResourceManagerView: View {
           items: report.orphanedAssets.filter { selectedOrphanPaths.contains($0.repositoryPath) }
         )
       } label: {
-        Label("清理孤立资源（\(selectedOrphanPaths.count)）", systemImage: "trash")
+        Label("清理所选资源（\(selectedOrphanPaths.count)）", systemImage: "trash")
       }
       .buttonStyle(.bordered)
       .disabled(
@@ -339,12 +312,12 @@ struct AssetResourceManagerView: View {
     switch filter {
     case .all:
       assetSection(
-        title: "孤立资源",
-        detail: "这些图片或附件目前没有被任何仓库 Markdown 引用；勾选后可移入废纸篓。",
+        title: "未发现引用",
+        detail: "扫描范围内未发现这些资源的静态引用，请确认后勾选清理。",
         items: report.orphanedAssets,
         selection: .orphaned,
-        emptyTitle: "没有发现孤立资源",
-        emptyMessage: "当前资源目录中的图片和附件都能在 Markdown 中找到引用。"
+        emptyTitle: "没有待确认资源",
+        emptyMessage: "扫描结果中的资源均发现了静态引用。"
       )
       assetSection(
         title: "可瘦身图片",
@@ -357,12 +330,12 @@ struct AssetResourceManagerView: View {
       brokenSection(report)
     case .orphaned:
       assetSection(
-        title: "孤立资源",
-        detail: "清理操作会把选中项移入 macOS 废纸篓，不会永久删除。",
+        title: "未发现引用",
+        detail: "勾选需要清理的资源；确认后将移入 macOS 废纸篓。",
         items: report.orphanedAssets,
         selection: .orphaned,
-        emptyTitle: "没有发现孤立资源",
-        emptyMessage: "当前资源目录中的图片和附件都能在 Markdown 中找到引用。"
+        emptyTitle: "没有待确认资源",
+        emptyMessage: "扫描结果中的资源均发现了引用；请留意扫描范围及完整性。"
       )
     case .compressible:
       assetSection(
@@ -560,7 +533,7 @@ struct AssetResourceManagerView: View {
   private var loadingState: some View {
     WorkbenchStateView(
       presentation: WorkbenchStatePresentation(
-        kind: .loading(detail: String(localized: "正在扫描资源和 Markdown 引用…"))
+        kind: .loading(detail: String(localized: "正在扫描资源和站点引用…"))
       )
     )
     .frame(maxWidth: .infinity, minHeight: 180, alignment: .center)
@@ -675,7 +648,8 @@ struct AssetResourceManagerView: View {
     let orphanSelection = AssetResourceSelectionPolicy.normalizedSelection(
       currentSelection: selectedOrphanPaths,
       candidates: orphanPaths,
-      hasInitializedSelection: hasInitializedOrphanSelection
+      hasInitializedSelection: hasInitializedOrphanSelection,
+      selectsInitially: false
     )
     selectedOrphanPaths = orphanSelection.selection
     hasInitializedOrphanSelection = orphanSelection.hasInitializedSelection
@@ -857,7 +831,6 @@ struct AssetResourceManagerView: View {
       return
     }
     store.flushDraftBodyEditorBuffers()
-    dataManagementRequestedSection = DataManagementSection.drafts.rawValue
     SettingsNavigation.present(
       destination: .data(.drafts),
       workspaceAction: settingsWorkspaceCommandAction
@@ -939,39 +912,26 @@ struct AssetResourceManagerView: View {
     let loadingDetail = String(localized: "正在校验并移入废纸篓…")
     guard
       let operationID = imageWorkbench.beginAssetResourceOperation(
-        for: profile.id,
-        operationTitle: String(localized: "清理孤立资源（\(items.count)）"),
-        loadingDetail: loadingDetail
-      )
-    else {
-      return
-    }
+        for: profile.id, operationTitle: String(localized: "清理所选资源（\(items.count)）"),
+        loadingDetail: loadingDetail)
+    else { return }
+    let makeService = serviceFactory
     Task { @MainActor in
       var completionPresentation: AssetResourceOperationPresentation?
       defer {
         imageWorkbench.finishAssetResourceOperation(
-          operationID,
-          for: profile.id,
-          presentation: completionPresentation
-        )
+          operationID, for: profile.id, presentation: completionPresentation)
       }
       do {
         let result = try await Task.detached(priority: .utility) {
-          try AssetResourceManagerService().moveOrphanedAssetsToTrash(
+          try makeService().moveOrphanedAssetsToTrash(
             profile: profile, items: items, reviewedReport: review.report)
         }.value
-        var parts = ["已移入废纸篓 \(result.movedToTrashPaths.count) 个资源"]
-        if !result.needsReviewPaths.isEmpty {
-          parts.append("\(result.needsReviewPaths.count) 个已完成但未返回废纸篓位置，需复核")
-        }
-        if !result.failedPaths.isEmpty {
-          parts.append("\(result.failedPaths.count) 个未处理")
-        }
-        let detail = parts.joined(separator: "；") + "。"
-        completionPresentation =
-          result.needsReviewPaths.isEmpty && result.failedPaths.isEmpty
-          ? .success(detail: detail)
-          : .partialSuccess(detail: detail)
+        let outcome = AssetResourceManagerPresentation.cleanupOutcome(
+          movedToTrashCount: result.movedToTrashPaths.count,
+          needsReviewCount: result.needsReviewPaths.count, failedCount: result.failedPaths.count)
+        completionPresentation = Self.operationPresentation(
+          isPartialSuccess: outcome.isPartialSuccess, detail: outcome.detail)
         guard imageWorkbench.isCurrentAssetResourceOperation(operationID, for: profile.id)
         else { return }
         if store.activeProfile.id == profile.id {
@@ -1012,35 +972,19 @@ struct AssetResourceManagerView: View {
         )
       }
       do {
+        let makeService = serviceFactory
         let result = try await Task.detached(priority: .utility) {
-          try AssetResourceManagerService().optimizeAssets(profile: profile, items: items)
+          try makeService().optimizeAssets(profile: profile, items: items)
         }.value
-        var parts: [String] = []
-        var achievement: ImageCompressionAchievement?
-        if !result.optimizedPaths.isEmpty {
-          let origBytes = items.filter { result.optimizedPaths.contains($0.repositoryPath) }.reduce(
-            0
-          ) { $0 + $1.byteSize }
-          let pct = origBytes > 0 ? (Double(result.savedBytes) / Double(origBytes) * 100.0) : 0.0
-          achievement = ImageCompressionAchievement(
-            optimizedCount: result.optimizedPaths.count,
-            savedBytes: result.savedBytes,
-            savedPercentage: pct,
-            totalProcessed: items.count
-          )
-          parts.append(
-            "已瘦身 \(result.optimizedPaths.count) 张图片，减少 \(ByteCountFormatter.string(fromByteCount: result.savedBytes, countStyle: .file))"
-          )
-        } else {
-          parts.append("没有图片在优化后变得更小")
-        }
-        if !result.skippedPaths.isEmpty { parts.append("\(result.skippedPaths.count) 张保留原文件") }
-        if !result.failedPaths.isEmpty { parts.append("\(result.failedPaths.count) 张处理失败") }
-        let detail = parts.joined(separator: "；") + "。"
-        completionPresentation =
-          result.skippedPaths.isEmpty && result.failedPaths.isEmpty
-          ? .success(detail: detail)
-          : .partialSuccess(detail: detail)
+        let origBytes = items.filter { result.optimizedPaths.contains($0.repositoryPath) }
+          .reduce(0) { $0 + $1.byteSize }
+        let outcome = AssetResourceManagerPresentation.compressionOutcome(
+          optimizedCount: result.optimizedPaths.count, originalOptimizedBytes: origBytes,
+          savedBytes: result.savedBytes, skippedCount: result.skippedPaths.count,
+          failedCount: result.failedPaths.count, totalProcessed: items.count)
+        let achievement = outcome.achievement
+        completionPresentation = Self.operationPresentation(
+          isPartialSuccess: outcome.isPartialSuccess, detail: outcome.detail)
         guard imageWorkbench.isCurrentAssetResourceOperation(operationID, for: profile.id)
         else { return }
         if store.activeProfile.id == profile.id {
@@ -1055,15 +999,18 @@ struct AssetResourceManagerView: View {
     }
   }
 
+  static func operationPresentation(
+    isPartialSuccess: Bool, detail: String
+  ) -> AssetResourceOperationPresentation {
+    isPartialSuccess ? .partialSuccess(detail: detail) : .success(detail: detail)
+  }
+
   private func scanWarning(_ report: AssetResourceScanReport) -> String {
-    var parts: [String] = []
-    if report.skippedMarkdownFileCount > 0 {
-      parts.append("有 \(report.skippedMarkdownFileCount) 个 Markdown 文件过大或无法读取")
-    }
-    if report.wasTruncated {
-      parts.append("扫描达到安全数量或累计读取字节预算")
-    }
-    return parts.joined(separator: "；") + "，结果不完整；不会开放孤立资源清理，请先处理后重新扫描。"
+    AssetResourceManagerPresentation.incompleteScanWarning(
+      skippedMarkdownFileCount: report.skippedMarkdownFileCount,
+      scannedSupplementalFileCount: report.scannedSupplementalFileCount,
+      skippedSupplementalFileCount: report.skippedSupplementalFileCount,
+      wasTruncated: report.wasTruncated)
   }
 
   private func openAssetDirectory() {
@@ -1111,7 +1058,7 @@ private struct ImageCompressionAchievementCard: View {
           .foregroundStyle(.workbenchSecondary)
           .padding(WorkbenchSpacing.icon)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .accessibilityLabel("关闭瘦身成就卡片")
     }
     .padding(WorkbenchSpacing.card)
@@ -1141,22 +1088,14 @@ private struct AssetCleanupConfirmationSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      HStack {
-        Label("确认清理孤立资源？", systemImage: "trash")
-          .font(.workbenchHeadline)
-        Spacer()
-        Button("取消") {
-          onCancel()
-          dismiss()
-        }
-        .keyboardShortcut(.cancelAction)
-      }
+      Label("确认移入废纸篓？", systemImage: "trash")
+        .font(.workbenchHeadline)
 
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
           Image(systemName: "arrow.uturn.backward.circle.fill")
             .foregroundStyle(WorkbenchTheme.success)
-          Text("可随时在 macOS 废纸篓恢复")
+          Text("清空废纸篓前可在 macOS 废纸篓恢复")
             .font(.workbenchMetadata.weight(.medium))
             .foregroundStyle(WorkbenchTheme.success)
         }
@@ -1167,7 +1106,7 @@ private struct AssetCleanupConfirmationSheet: View {
           in: Capsule()
         )
 
-        Text("以下选中的 \(items.count) 个资源未在任何 Markdown 文章中找到引用。执行后将移入系统废纸篓，不会被永久删除。")
+        Text("以下 \(items.count) 个资源在扫描范围内未发现静态引用。动态引用和未扫描文件仍可能使用它们；请确认后再移入废纸篓。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
       }
@@ -1228,6 +1167,7 @@ private struct AssetCleanupConfirmationSheet: View {
           onCancel()
           dismiss()
         }
+        .keyboardShortcut(.cancelAction)
         Spacer()
         Button(role: .destructive) {
           onConfirm()
@@ -1236,11 +1176,12 @@ private struct AssetCleanupConfirmationSheet: View {
           Label("移入废纸篓（\(items.count) 个）", systemImage: "trash")
         }
         .workbenchProminentActionStyle()
+        .accessibilityIdentifier("asset-manager-cleanup-confirm")
       }
     }
     .padding(WorkbenchSpacing.content)
     .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 460)
-    .accessibilityLabel("孤立资源清理确认")
+    .accessibilityLabel("资源清理确认")
   }
 }
 
@@ -1258,20 +1199,6 @@ private struct AssetResourceScanInput: Hashable {
   let assetRoot: String
   let contentRevision: UInt64
   let resourceOperationCompletionRevision: UInt64
-}
-
-private enum AssetResourceIdentifier {
-  static func token(for path: String) -> String {
-    path.unicodeScalars
-      .map { scalar in
-        scalar.isASCII
-          && (scalar == "-" || scalar == "_" || scalar == "." || scalar == "/"
-            || scalar.properties.isASCIIHexDigit || scalar.properties.isAlphabetic)
-          ? String(scalar) : "-"
-      }
-      .joined()
-      .replacingOccurrences(of: "/", with: "-")
-  }
 }
 
 private struct AssetResourceManagerRow: View {
@@ -1311,7 +1238,7 @@ private struct AssetResourceManagerRow: View {
     .accessibilityElement(children: .combine)
     .accessibilityLabel(item.filename)
     .accessibilityValue(
-      "\(item.kind.workbenchLocalizedDisplayName)，\(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))，\(item.references.count) 个 Markdown 引用"
+      "\(item.kind.workbenchLocalizedDisplayName)，\(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))，\(item.references.count) 个已识别引用"
     )
   }
 }

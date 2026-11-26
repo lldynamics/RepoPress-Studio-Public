@@ -9,6 +9,7 @@ struct TokenDeploymentTokenSection: View {
   let onDeleteToken: () -> Void
   let onRefreshTokenState: () -> Void
   @State private var isDeleteConfirmationPresented = false
+  @State private var isTokenRevealed = false
   @State private var isJustSaved = false
   @State private var saveFailureMessage: String?
   @State private var saveFeedbackResetTask: Task<Void, Never>?
@@ -16,10 +17,32 @@ struct TokenDeploymentTokenSection: View {
 
   var body: some View {
     Section("部署凭据") {
-      SecureField(String(localized: "部署平台访问令牌"), text: deploymentTokenInput)
-        .focused($isDeploymentTokenFocused)
-        .accessibilityLabel("部署平台访问令牌")
-        .accessibilityHint(deploymentTokenHint)
+      HStack(spacing: 8) {
+        if isTokenRevealed {
+          TextField(String(localized: "部署平台访问令牌"), text: deploymentTokenInput)
+            .focused($isDeploymentTokenFocused)
+            .font(.workbenchBody.monospaced())
+            .accessibilityLabel("部署平台访问令牌")
+        } else {
+          SecureField(String(localized: "部署平台访问令牌"), text: deploymentTokenInput)
+            .focused($isDeploymentTokenFocused)
+            .accessibilityLabel("部署平台访问令牌")
+        }
+
+        Button {
+          isTokenRevealed.toggle()
+        } label: {
+          Image(systemName: isTokenRevealed ? "eye.slash" : "eye")
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(isTokenRevealed ? "隐藏令牌" : "显示令牌明文")
+        .accessibilityLabel(isTokenRevealed ? "隐藏部署访问令牌" : "显示部署访问令牌明文")
+      }
+      .accessibilityLabel("部署平台访问令牌")
+      .accessibilityHint(deploymentTokenHint)
 
       HStack(alignment: .center, spacing: 10) {
         Button(String(localized: "保存部署访问令牌")) {
@@ -101,7 +124,7 @@ struct TokenDeploymentTokenSection: View {
           .textSelection(.enabled)
       }
 
-      Text("部署访问令牌与仓库访问令牌使用独立的钥匙串项；切换部署平台后需要保存该平台自己的令牌。旧共用令牌不会自动作为部署访问令牌使用，需要重新保存。")
+      Text("部署访问令牌与仓库访问令牌使用独立的钥匙串项；切换部署平台后需要保存该平台自己的令牌。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
     }
@@ -141,7 +164,7 @@ struct TokenDeploymentTokenSection: View {
     case .available:
       return WorkbenchTheme.success
     case .missing:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .accessFailed:
       return WorkbenchTheme.warning
     }

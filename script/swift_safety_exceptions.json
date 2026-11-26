@@ -2,16 +2,6 @@
   "schemaVersion": 1,
   "uncheckedSendable": [
     {
-      "file": "Tests/PublishingWorkbenchCoreTests/DraftAISuggestionStateTests.swift",
-      "declaration": "PublishingKnowledgeSearchGate",
-      "rationale": "The test-only query embedding gate protects its expected-query state with NSLock; its immutable DispatchSemaphore references are thread-safe, and the lock is released before the bounded wait."
-    },
-    {
-      "file": "Tests/PublishingKnowledgeCoreTests/WorkspacePaletteContentSearchTests.swift",
-      "declaration": "RSSQueryProgressGate",
-      "rationale": "The test-only SQLite cancellation gate protects its sole mutable one-shot flag with NSLock; its two immutable DispatchSemaphore references are thread-safe, and the lock is released before waiting."
-    },
-    {
       "file": "Sources/PersonalSitePublisherMac/Views/Knowledge/KnowledgeImageDocumentView.swift",
       "declaration": "KnowledgeDecodedImage",
       "rationale": "The wrapper owns an immutable CGImage produced by ImageIO; the reference crosses one detached decode boundary and is only read by SwiftUI rendering."
@@ -22,34 +12,14 @@
       "rationale": "All JSONDecoder access is serialized by the wrapper lock."
     },
     {
-      "file": "Sources/PublishingAICore/Services/CodexAppServerProcessTransport.swift",
-      "declaration": "CodexAppServerProcessTransport",
-      "rationale": "Process and pipe lifecycle state is protected by one NSLock, while a separate write lock serializes complete JSONL frames; termination never waits on a potentially blocked writer and closes the pipe to unblock it."
-    },
-    {
-      "file": "Sources/PublishingAICore/Services/CodexRuntimeVersionProbe.swift",
-      "declaration": "CodexRuntimeVersionProbe",
-      "rationale": "POSIX process-group lifecycle callbacks, bounded output, stop state, timeout ownership, and the single continuation are protected by one NSLock; group cleanup and reader cleanup are each admitted exactly once before callbacks cross queues."
-    },
-    {
       "file": "Sources/PublishingPreviewCore/Services/LocalSitePreviewHTTPMetadataProbe.swift",
       "declaration": "LocalSitePreviewHTTPMetadataTransaction",
       "rationale": "All mutable connection lifecycle, cancellation, timeout, receive-buffer, and continuation state is confined to one private serial DispatchQueue; immutable request metadata is established before the transaction crosses task and Network callbacks."
     },
     {
       "file": "Tests/PublishingWorkbenchCoreTests/LocalSitePreviewPageReadinessServiceTests.swift",
-      "declaration": "LockedProbeCounter",
-      "rationale": "The test-only counter protects its sole mutable integer with one NSLock while async probe closures execute on concurrent tasks."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalSitePreviewPageReadinessServiceTests.swift",
       "declaration": "LocalSitePreviewStreamingHTTPServer",
       "rationale": "The test-only listener and immutable URL cross Network callback queues; its mutable connection collection is read and changed only while holding one NSLock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalSitePreviewPageReadinessServiceTests.swift",
-      "declaration": "LocalSitePreviewListenerStartupState",
-      "rationale": "The test-only listener readiness port and failure description are read and written only while holding one NSLock as Network state callbacks cross queues."
     },
     {
       "file": "Sources/PublishingGitCore/GitCommandRunner.swift",
@@ -60,11 +30,6 @@
       "file": "Sources/PublishingGitCore/GitCommandRunner.swift",
       "declaration": "GitCommandAsyncOperation",
       "rationale": "Process startup, cancellation, timeout, writer completion, termination, and continuation completion are serialized on one private lifecycle queue; the single finish path consumes the continuation once."
-    },
-    {
-      "file": "Sources/PublishingGitCore/GitCommandRunner.swift",
-      "declaration": "GitPipeDrainCoordinator",
-      "rationale": "File-handle callback admission and the active drain count are protected by one NSCondition before the coordinator crosses callback queues."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/Services/KeychainTokenStore.swift",
@@ -112,21 +77,6 @@
       "rationale": "Value service stores immutable sendable command dependencies; filesystem objects remain operation-local."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Services/LocalSitePreviewService.swift",
-      "declaration": "LocalSitePreviewProcessService",
-      "rationale": "Process lifecycle mutations are protected by the service lock."
-    },
-    {
-      "file": "Sources/PublishingPreviewCore/Services/LocalSitePreviewTrustStore.swift",
-      "declaration": "LocalSitePreviewTrustStore",
-      "rationale": "Trust-document reads and writes are serialized by one NSLock, and store configuration is immutable after initialization."
-    },
-    {
-      "file": "Sources/PublishingWorkbenchCore/Services/SiteDraftFileStore.swift",
-      "declaration": "SiteDraftFileStore",
-      "rationale": "Mutable repository-path cache access is serialized by the instance lock; immutable publishing dependencies conform to Sendable."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootPathStore.swift",
       "declaration": "WorkbenchDataRootPathStore",
       "rationale": "The immutable UserDefaults handle and probe callback are configured at initialization, and the store is only used for serialized preference reads and writes."
@@ -152,89 +102,14 @@
       "rationale": "SQLite access and mutable database state are confined to the database queue."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchPersistenceStore.swift",
-      "declaration": "WorkbenchPersistenceCommitCoordinator",
-      "rationale": "Commit sequencing state is protected by the coordinator lock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/CodexAppServerTransportConcurrencyTests.swift",
-      "declaration": "HandshakeReplacementTransportFactory",
-      "rationale": "The test factory's one-shot transport selection flag is read and mutated only while holding its NSLock; the two immutable transport references are actors."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/KnowledgeLibraryServiceTests.swift",
-      "declaration": "KnowledgeSearchCancellationProbe",
-      "rationale": "Test probe state is protected by its lock and is only used to assert cancellation."
-    },
-    {
-      "file": "Tests/PublishingKnowledgeCoreTests/KnowledgeWebDownloadClientTests.swift",
-      "declaration": "TransportProbe",
-      "rationale": "Test transport observations are protected by the probe lock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/TokenCredentialScopeTests.swift",
-      "declaration": "ConcurrentTokenFailureRecorder",
-      "rationale": "Test recorder mutations are protected by its lock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/WorkbenchPersistenceTests.swift",
-      "declaration": "ControlledPersistenceCommit",
-      "rationale": "Test commit coordination state is protected by its lock and continuation handoff."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/WorkbenchProjectionTests.swift",
-      "declaration": "LedgerThreadRecorder",
-      "rationale": "The test hook records and reads its main-thread observations only while holding one NSLock as persistence callbacks cross task boundaries."
-    },
-    {
-      "file": "Sources/PublishingWorkbenchCore/Models/DraftRecoveryModels.swift",
-      "declaration": "DraftRecoveryJournalWriteCoordinator",
-      "rationale": "Journal generation state and the synchronous write path are serialized by the coordinator lock."
-    },
-    {
-      "file": "Sources/PublishingWorkbenchCore/Services/LocalContentImportIndexStore.swift",
-      "declaration": "LocalContentImportIndexStore",
-      "rationale": "Index mutations are serialized by the static lock; instance dependencies are immutable and filesystem access uses the SendableFileManager boundary."
-    },
-    {
       "file": "Sources/PublishingPreviewCore/Services/LocalSitePreviewFileWatcher.swift",
       "declaration": "LocalSitePreviewFileWatcher",
       "rationale": "Mutable watcher sources are confined to its serial queue and lifecycle flags are protected by the state lock."
     },
     {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalContentImportServiceTests.swift",
-      "declaration": "LocalContentImportInvocationCounter",
-      "rationale": "Test invocation state is protected by its NSLock while callbacks may cross task boundaries."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalSitePreviewServiceTests.swift",
-      "declaration": "LockedWatcherTestState",
-      "rationale": "Test watcher observations and fulfillment state are protected by the state lock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalSitePreviewServiceTests.swift",
-      "declaration": "LockedPreviewWatcherClassificationState",
-      "rationale": "The watcher callback can cross task boundaries; its only mutable classification state is read and written under one NSLock."
-    },
-    {
-      "file": "Tests/PersonalSitePublisherMacTests/WorkbenchLaunchCoordinatorTests.swift",
-      "declaration": "PathProbeRecorder",
-      "rationale": "Off-main path-probe observations are protected by one NSLock while the injected callback crosses task boundaries."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/AICredentialStore.swift",
       "declaration": "AICredentialStore",
       "rationale": "The recursive lock serializes storage-mode, session, generation, Keychain, and local-file mutations before the class crosses Sendable task boundaries."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/AICredentialStoreTests.swift",
-      "declaration": "BackupExclusionRecorder",
-      "rationale": "The test callback's observed backup-exclusion paths are protected by one NSLock while callbacks and assertions may run across task boundaries."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/WorkbenchPersistenceTests.swift",
-      "declaration": "PersistencePreparationProbe",
-      "rationale": "The probe's invocation and main-thread flags are protected by one NSLock while background-save callbacks report to the test assertions."
     },
     {
       "file": "Sources/PublishingAICore/Services/AIDataSharingConsentStore.swift",
@@ -247,24 +122,9 @@
       "rationale": "Each test owns its stub, and the model discovery service awaits its paginated requests serially before assertions inspect the recorded values."
     },
     {
-      "file": "Tests/PublishingWorkbenchCoreTests/AIModelDiscoveryServiceTests.swift",
+      "file": "Tests/PublishingWorkbenchCoreTests/AIConnectionProfileCommandsTests.swift",
       "declaration": "BlockingModelDiscoveryStubTransport",
       "rationale": "The transport stores immutable response fixtures and delegates cross-task coordination to the ModelDiscoveryRequestBarrier actor."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/CodexAppServerClientTests.swift",
-      "declaration": "SequencedCodexTransportFactory",
-      "rationale": "The factory generation counter is protected by its NSLock before transports are created across client tasks."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/CodexAppServerLoginLifecycleTests.swift",
-      "declaration": "LoginTransportFactory",
-      "rationale": "The test-only factory reads and mutates its transport array and generation count only under one NSLock; each selected transport is an actor."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/KnowledgeLibraryServiceTests.swift",
-      "declaration": "ControlledDenseProvider",
-      "rationale": "The test provider only shares its passage-enabled fixture flag; every read and write of that mutable flag is serialized by its NSLock."
     },
     {
       "file": "Sources/PersonalSitePublisherMac/Support/WorkbenchThumbnailView.swift",
@@ -282,21 +142,6 @@
       "rationale": "The gate owns only two immutable DispatchSemaphore handles; cross-task state transitions use the semaphores' thread-safe signal and wait operations."
     },
     {
-      "file": "Tests/PublishingWorkbenchCoreTests/LocalRepositoryServiceTests.swift",
-      "declaration": "LocalRepositoryCancellationProbe",
-      "rationale": "cancelAfterCheck is immutable, and checkCount is incremented only while holding the probe's NSLock before each callback returns its cancellation decision."
-    },
-    {
-      "file": "Tests/PublishingMarkdownCoreTests/MarkdownFindReplaceServiceTests.swift",
-      "declaration": "MarkdownFindCancellationCounter",
-      "rationale": "cancelAfter is immutable, and both count mutation and checkCount observation are serialized by the same NSLock while the scanner invokes the cancellation callback."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/RepositoryImportBackgroundTests.swift",
-      "declaration": "ImportThreadProbe",
-      "rationale": "total and main are mutated and observed only while holding the same NSLock; record reads Thread.isMainThread inside that critical section before publishing counters across import callbacks."
-    },
-    {
       "file": "Sources/PersonalSitePublisherMac/Support/WorkbenchThumbnailView.swift",
       "declaration": "WorkbenchDecodedImage",
       "rationale": "ImageIO creates the CGImage before the detached task returns it; this wrapper exposes only the immutable image value and no mutable Core Graphics state crosses the task boundary."
@@ -307,49 +152,14 @@
       "rationale": "Vocabulary ranks and the compiled regular expression are assigned once during initialization and only read during encoding; no mutable reference state is exposed after construction."
     },
     {
-      "file": "Sources/PublishingCoreSupport/LocalBPETokenizer.swift",
-      "declaration": "VocabularyCache",
-      "rationale": "The shared cache dictionary is accessed only while holding its NSLock; cached Vocabulary instances are immutable after parsing and resource loads publish through the same lock."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/RepositoryContentChangeMonitor.swift",
       "declaration": "RepositoryContentChangeMonitor",
       "rationale": "Configuration and generation state are protected by stateLock, while stream, debounce, and pending-event state are confined to the monitor's serial queue; the FSEvents callback enters only through this synchronization boundary."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryContentChangeMonitor.swift",
+      "file": "Sources/PublishingWorkbenchCore/Services/RepositoryContentChangeMonitorCoordinator.swift",
       "declaration": "EventSink",
       "rationale": "The sink stores only a weak coordinator reference assigned before publication; notify immediately hops to MainActor and performs no off-actor mutable access."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/RepositoryEventDrivenRefreshTests.swift",
-      "declaration": "LockedRepositoryEventState",
-      "rationale": "The test callback may run on the monitor queue, so callback count, paths, and full-scan state are all mutated and observed through one NSLock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/KnowledgePersistenceBoundaryTests.swift",
-      "declaration": "RecordingKnowledgePersistenceLifecycle",
-      "rationale": "The injected test lifecycle protects its recorded URL array with one NSLock while initialization work and assertions may cross concurrency boundaries."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/RSSArticlePageClientTests.swift",
-      "declaration": "Probe",
-      "rationale": "The async download test probe protects every captured request field with one NSLock before observations cross task boundaries."
-    },
-    {
-      "file": "Sources/PublishingWorkbenchCore/Services/AIComponentProcessRunner.swift",
-      "declaration": "AIComponentProcessRunner",
-      "rationale": "Process identity, output buffers, stop reasons, timeout task, pipe state, and the single continuation are all read or mutated while holding one NSLock; callbacks only publish immutable output fragments."
-    },
-    {
-      "file": "Sources/PublishingCoreSupport/ManagedURLSession.swift",
-      "declaration": "ManagedURLSession",
-      "rationale": "Lazy session creation and cached-session access are serialized by one NSLock; injected session ownership is immutable and deinit only invalidates an owned session."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/ManagedURLSessionTests.swift",
-      "declaration": "SessionFactoryProbe",
-      "rationale": "The test factory's sole mutable creation count is protected by one NSLock while it is called from a Sendable factory closure."
     },
     {
       "file": "Tests/PublishingWorkbenchCoreTests/ManagedURLSessionTests.swift",
@@ -357,76 +167,15 @@
       "rationale": "The delegate protects its invalidation counter with one NSLock before assertions read it; XCTest expectation fulfillment is thread-safe."
     },
     {
-      "file": "Tests/PublishingWorkbenchCoreTests/RepositoryRebaseSyncServiceTests.swift",
-      "declaration": "RecoveryPhaseRecorder",
-      "rationale": "The test recorder's phase array is appended and read only while holding one NSLock as recovery callbacks may cross concurrency boundaries."
-    },
-    {
       "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteSnapshotBackupService.swift",
       "declaration": "KnowledgeNoteSnapshotPreferences",
       "rationale": "The wrapper holds one immutable UserDefaults reference and forwards each call to it; UserDefaults is documented as thread-safe, so no additional state crosses isolation domains."
-    },
-    {
-      "file": "Tests/PublishingKnowledgeCoreTests/KnowledgeNoteSnapshotBackupTests.swift",
-      "declaration": "SnapshotTestClock",
-      "rationale": "The test-only clock protects its sole mutable Date with NSLock on every read and advance."
-    },
-    {
-      "file": "Tests/PublishingKnowledgeCoreTests/KnowledgeNoteSnapshotBackupTests.swift",
-      "declaration": "SnapshotTestCounter",
-      "rationale": "The test-only counter protects its sole mutable Int with NSLock on every read and increment."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/CodexAppServerAccountEventTests.swift",
-      "declaration": "AccountEventTransportFactory",
-      "rationale": "The test-only factory reads and mutates its transport queue and generation count only inside one NSLock; each selected transport is an actor."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/RepositoryPublishSafetyAnalyzerTests.swift",
-      "declaration": "LockedStringSet",
-      "rationale": "The scoped build test records observations across Sendable runner callbacks; every read and write of its sole mutable value is protected by NSLock."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/RepositoryPublishSafetyAnalyzerTests.swift",
-      "declaration": "LockedBool",
-      "rationale": "The scoped build test records observations across Sendable runner callbacks; every read and write of its sole mutable value is protected by NSLock."
     }
   ],
-  "forcedOperations": [
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/AIDataSharingConsentStoreTests.swift",
-      "kind": "try!",
-      "contains": "try! XCTUnwrap(store.codexAccountBindingDigest)",
-      "rationale": "The preceding grant assertions require a stored account-binding digest; absence is invalid test setup and should fail immediately."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/AIModelDiscoveryServiceTests.swift",
-      "kind": "try!",
-      "contains": "try! JSONSerialization.data(withJSONObject: payload)",
-      "rationale": "The pagination response payload is a fixed JSON-compatible test fixture and serialization failure should abort the test."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/WorkbenchGeneralAIChatTests.swift",
-      "kind": "try!",
-      "contains": "let argumentsData = try! JSONSerialization.data(",
-      "rationale": "The general-agent tool arguments are fixed JSON-compatible test fixtures and serialization failure should abort immediately."
-    },
-    {
-      "file": "Tests/PublishingWorkbenchCoreTests/WorkbenchGeneralAIChatTests.swift",
-      "kind": "try!",
-      "contains": "try! JSONSerialization.data(withJSONObject: [",
-      "rationale": "The general-agent response envelopes are fixed JSON-compatible fixtures and serialization failure should abort immediately."
-    },
-    {
-      "file": "Tests/PublishingKnowledgeCoreTests/RPNotesPackageCodecTests.swift",
-      "kind": "try!",
-      "contains": "JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])",
-      "rationale": "The fixture manifest is a fixed JSON-compatible dictionary built by the test; a serialization failure is a broken fixture and should abort the test immediately."
-    }
-  ],
+  "forcedOperations": [],
   "optionalOperations": [
     {
-      "file": "Sources/PublishingGitCore/GitCommandRunner.swift",
+      "file": "Sources/PublishingGitCore/GitCommandRunner+RepositoryConfiguration.swift",
       "category": "validationFallback",
       "contains": "try? SafeFileReader.utf8String(",
       "rationale": "Git configuration validation treats an unreadable or oversized file as unsafe; the caller converts nil into an explicit validation error naming the affected configuration file."
@@ -446,7 +195,7 @@
     {
       "file": "Sources/PublishingAICore/Services/AIModelDiscoveryService.swift",
       "category": "parsing",
-      "contains": "try? parsePage(from: data)",
+      "contains": "try? parsePage(from: data, config: config)",
       "rationale": "The public non-throwing compatibility parser maps malformed model-list payloads to an empty list without caching or mutating provider state."
     },
     {
@@ -480,6 +229,12 @@
       "rationale": "Optional feed discovery is a non-mutating enhancement; the UI keeps the current feed state when discovery fails."
     },
     {
+      "file": "Sources/PersonalSitePublisherMac/Support/RSSInspectorContent.swift",
+      "category": "parsing",
+      "contains": "let nodes = try? document.nodes(forXPath: \"//a[@href]\")",
+      "rationale": "The bounded, local RSS inspector link projection is optional read-only enrichment; XPath failure leaves the original article unchanged and returns an empty link list."
+    },
+    {
       "file": "Sources/PublishingKnowledgeCore/Models/RSSReaderModels.swift",
       "category": "parsing",
       "contains": "try? container.decodeIfPresent(Date.self",
@@ -492,28 +247,16 @@
       "rationale": "The output handle is closed during temporary backup cleanup after the package operation has completed."
     },
     {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
+      "category": "ioBestEffort",
+      "contains": "try? input.close()",
+      "rationale": "The read-only validation descriptor closes in defer after the checksum, size, budget, or cancellation outcome is determined; close failure must not replace that primary result and cannot publish or mutate backup data."
+    },
+    {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+FileSystem.swift",
       "category": "ioBestEffort",
       "contains": "try? input.close()",
       "rationale": "The source handle closes in defer after the copy result is already determined; a close failure must not hide the primary copy or cancellation outcome."
-    },
-    {
-      "file": "Sources/PublishingAICore/Services/CodexAppServerProcessTransport.swift",
-      "category": "ioBestEffort",
-      "contains": "try? inputPipe.fileHandleForReading.close()",
-      "rationale": "After posix_spawn duplicates the child stdin descriptor, closing the parent-only end is required for EOF and cannot change the launch outcome."
-    },
-    {
-      "file": "Sources/PublishingAICore/Services/CodexAppServerProcessTransport.swift",
-      "category": "ioBestEffort",
-      "contains": "try? outputPipe.fileHandleForWriting.close()",
-      "rationale": "After posix_spawn duplicates the child stdout descriptor, closing the parent-only write end is required for EOF and cannot change the launch outcome."
-    },
-    {
-      "file": "Sources/PublishingAICore/Services/CodexAppServerProcessTransport.swift",
-      "category": "ioBestEffort",
-      "contains": "try? errorPipe.fileHandleForWriting.close()",
-      "rationale": "After posix_spawn duplicates the child stderr descriptor, closing the parent-only write end prevents a retained pipe and cannot change the launch outcome."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+FileSystem.swift",
@@ -588,7 +331,7 @@
       "rationale": "Persisted feed issue JSON is optional diagnostic metadata; malformed metadata does not invalidate the feed row."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore.swift",
+      "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore+RemoteAccess.swift",
       "category": "probeFallback",
       "contains": "try? remoteRepositoryPublishService.apiBaseURL(for: profile)",
       "rationale": "Comparing a cached permission check is a conservative non-mutating probe; an invalid current profile cannot be treated as a verified match."
@@ -690,12 +433,6 @@
       "rationale": "Release recording accepts a draft only after its on-disk file can be read, decoded, and matched to the frozen review entry; any read failure returns no record."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchStore+SafeTermination.swift",
-      "category": "validationFallback",
-      "contains": "try? savedSnapshotMatches(proof.snapshot)",
-      "rationale": "Termination proof is valid only when the primary persisted snapshot can be read and matches exactly; failure rejects safe termination."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/WorkbenchDataRootMigrator+Payload.swift",
       "category": "validationFallback",
       "contains": "try? persistence.loadStoredSnapshot(at: snapshotURL)",
@@ -712,12 +449,6 @@
       "category": "validationFallback",
       "contains": "try? recordManifest(from: $0)",
       "rationale": "The writer lock and currentStorageVersion reject future storage before this probe. A corrupt marker selects a new generation and the original bytes are preserved before marker replacement."
-    },
-    {
-      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchRecordPersistence.swift",
-      "category": "validationFallback",
-      "contains": "try? loadRecordSnapshot(existingManifest)",
-      "rationale": "Generation reuse requires a fully validated current snapshot. Failure selects a fresh generation, retaining the old database and its independent recovery copy; unsupported versions already fail closed at the locked revision check."
     },
     {
       "file": "Sources/PersonalSitePublisherMac/Views/Knowledge/KnowledgeNoteSnapshotBackupSheet.swift",
@@ -838,6 +569,84 @@
       "category": "probeFallback",
       "contains": "try? handle.read(upToCount: ThemeShortcodeCatalogService.maximumFileBytes + 1)",
       "rationale": "A template read failure or invalid UTF-8 makes the non-mutating H1 probe unavailable; the bounded detector returns unavailable instead of guessing a title layout."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore+ExternalPublication.swift",
+      "category": "validationFallback",
+      "contains": "try? await service.verifyAvailableRemote(",
+      "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore+ExternalPublication.swift",
+      "category": "validationFallback",
+      "contains": "try? service.readUTF8Blob(",
+      "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/RepositoryStore+ExternalPublication.swift",
+      "category": "validationFallback",
+      "contains": "try? String(",
+      "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/DeploymentStatus/DeploymentStatusService+LegacyBody.swift",
+      "category": "validationFallback",
+      "contains": "try? await service.verifyAvailableRemote(",
+      "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchPersistenceArchives.swift",
+      "category": "parsing",
+      "contains": "let sourceData = try? BoundedFileReader.data(",
+      "rationale": "Retired-feature migration probing skips unreadable candidate snapshot files while preserving the original file on disk."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Stores/WorkbenchRecordPersistence.swift",
+      "category": "probeFallback",
+      "contains": "let existingData = try? BoundedFileReader.data(",
+      "rationale": "Reading the existing manifest before save is an optional reuse probe; unreadable or missing manifest data safely falls back to allocating a fresh record generation."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/DeploymentStatus/DeploymentStatusService+LegacyBody.swift",
+      "category": "validationFallback",
+      "contains": "try? service.readUTF8Blob(",
+      "rationale": "Read-only publication evidence is optional. Any remote verification, blob read, or local file read failure rejects reconciliation or legacy body verification and preserves the existing unverified publication state."
+    },
+    {
+      "file": "Sources/PublishingAICore/Services/AIProviderHTTPErrorIdentifiers.swift",
+      "category": "validationFallback",
+      "contains": "let data = try? JSONSerialization.data(",
+      "rationale": "Only fixed allowlisted string identifiers are serialized into a diagnostic envelope. Serialization failure discards the optional classification and falls back to the existing bounded, sanitized provider error; raw secrets are never returned by this helper."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/LocalRepositoryService+UpstreamAuthorization.swift",
+      "category": "validationFallback",
+      "contains": "let output = try? upstreamOutput(",
+      "rationale": "A failed or truncated Git diff is represented as no authorized snapshot. The caller fails the whole automatic-import batch rather than importing or confirming deletions without source evidence."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+Restore.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? restoreFS.remove(stagingURL)",
+      "rationale": "Best-effort cleanup is restricted to the uniquely named anchored staging directory. It never substitutes for transaction rollback; cleanup failure retains the temporary evidence and cannot remove a live component."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+RestorePreparation.swift",
+      "category": "temporaryCleanup",
+      "contains": "defer { try? restoreFS.remove(temporaryURL) }",
+      "rationale": "The defer removes only this operation's exclusive anchored selective-restore staging directory. A failure preserves that temporary directory and does not authorize live-data replacement."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? restoreFS.remove(temporaryURL)",
+      "rationale": "On staging cancellation or failure, cleanup targets only the exclusive operation-created pending-package temporary sibling. Failure preserves the temporary package; it never ignores a failed restore mutation."
+    },
+    {
+      "file": "Sources/PublishingBackupCore/WorkspaceRestoreFileSystem.swift",
+      "category": "temporaryCleanup",
+      "contains": "try? remove(temporary)",
+      "rationale": "Atomic journal publication cleans only its UUID-named exclusive temporary sibling. Cleanup failure cannot publish a partial final marker or replace live data, and the original write/sync/rename error remains thrown."
     }
   ],
   "optionalOperationRules": [
@@ -1004,7 +813,7 @@
       "rationale": "The browser/protocol response has a valid empty-object fallback when an optional value cannot be encoded."
     },
     {
-      "file": "Sources/PersonalSitePublisherMac/App/PersonalSitePublisherMacApp.swift",
+      "file": "Sources/PersonalSitePublisherMac/App/WorkbenchLaunchPreparation.swift",
       "category": "debugSupport",
       "contains": "try? FileManager.default.createDirectory(",
       "rationale": "Inside the explicitly enabled screenshot/demo branch only, create the isolated synthetic knowledge directory before opening SQLite. Failure leaves fixture setup unavailable; no production save or user data directory is modified."

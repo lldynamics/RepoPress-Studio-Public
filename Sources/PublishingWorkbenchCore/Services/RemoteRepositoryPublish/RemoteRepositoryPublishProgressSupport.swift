@@ -14,8 +14,9 @@ extension RemoteRepositoryPublishService {
       return Int64(content.utf8.count)
     }
     if let sourceFilePath = file.sourceFilePath,
-       let attributes = try? FileManager.default.attributesOfItem(atPath: sourceFilePath),
-       let fileSize = attributes[.size] as? NSNumber {
+      let attributes = try? FileManager.default.attributesOfItem(atPath: sourceFilePath),
+      let fileSize = attributes[.size] as? NSNumber
+    {
       return max(0, fileSize.int64Value)
     }
     return 0

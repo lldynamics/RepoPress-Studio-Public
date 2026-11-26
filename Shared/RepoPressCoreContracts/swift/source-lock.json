@@ -10,9 +10,10 @@
     "Sources/RepoPressAppleSupport/RemotePublishIntegrity.swift": "12736330a939b55e270b3db211d85deb2e841df81f1be53aede1aefd3a1aa5dd",
     "Sources/RepoPressCore/CredentialSafeRedirectPolicy.swift": "9c18eebcf81b724284da952b4d1a76c5ff04925576ff205fc49094ce9a76d672",
     "Sources/RepoPressCore/FrontMatterDocumentRenderer.swift": "d0c12fad975c84f6aba221a7e9225463f68c8c460f6d24b5a10e12a6829b5f95",
-    "Sources/RepoPressCore/ImportedFrontMatter.swift": "b7a42069ef2667796fa53628fb3b1c2cfb121ce65787e1c805ffb202f012f046",
+    "Sources/RepoPressCore/ImportedFrontMatter.swift": "10a017789d8360cc03f854917976614ed325ae280e40ddf95920b1dd3bcb5945",
+    "Sources/RepoPressCore/MarkdownOutlineParser.swift": "79b2150b1d95290dc47e4619e11ca94a36dff412fe7c53e9c8edf6cb5b4fe51c",
     "Sources/RepoPressCore/PublishConflictDiffBuilder.swift": "a383dc644aa3fa362737656bf0bed6993e91114759a84930efa2331da0361f51",
-    "Sources/RepoPressCore/RepositoryEndpoint.swift": "06d5d141998b1b7da88d7675e9e2c560c24ba42301ff85310cca5cd608cf4440",
+    "Sources/RepoPressCore/RepositoryEndpoint.swift": "e39fdb68b6f015ff45c565a7887ba6825b6c9d0f4e2ba312775ca271534ad28a",
     "Tests/RepoPressAppleSupportTests/CredentialSafeRedirectDelegateTests.swift": "ccd6eda66c019e784cd079021ecc88ce3f978a3c38e9ecb28be6d1cb616ba73e",
     "Tests/RepoPressAppleSupportTests/Fixtures/note-golden.json": "0aa5d1f93a90fabd2804078af8714663d35e9722124c50c0c7159619fe57bfb9",
     "Tests/RepoPressAppleSupportTests/NoteGoldenFixtureTests.swift": "b7fe64a8ca5d6847a144cf3c29b73ff626f97c7b215c6bd66978adfcd9e79785",
@@ -22,9 +23,11 @@
     "Tests/RepoPressAppleSupportTests/RemotePublishIntegrityTests.swift": "0bf76165dae7df9a4c54f2b4ee7f8cd1ee9652e69eafacd97aa782bb434f40f2",
     "Tests/RepoPressCoreTests/FixtureConformanceTests.swift": "f0dc9956e75a69845d09ac1e711e0ab01e33cae096623820dfb9f176a0487681",
     "Tests/RepoPressCoreTests/FrontMatterDocumentRendererTests.swift": "8c6dc400bbc265b268fee5f8a304521956ab1eddac5a9dcb50732c6746b8d7f7",
-    "Tests/RepoPressCoreTests/ImportedFrontMatterTests.swift": "fba0fb22f5e88ef3e1784d5f895b164685422b6295373d026146da5c14f50fae",
+    "Tests/RepoPressCoreTests/ImportedFrontMatterTests.swift": "77b8746c0399f06f1ab0c01360e576a83ac21ea84fdf77fb1fe8707cac693313",
+    "Tests/RepoPressCoreTests/MarkdownOutlineCancellationTests.swift": "3441574fea08bfc48b4b562a24d6733a023c39c016188ca10337700d00156bbf",
+    "Tests/RepoPressCoreTests/MarkdownOutlineParserTests.swift": "826a702d899b23264d5d1250d77fee43f128d9656a0d48780799a6271e276ef4",
     "Tests/RepoPressCoreTests/PublishConflictDiffBuilderTests.swift": "d8d60e6e67f7f6b0b09ee3fd2f6a33014587ee91928c88e86271c3b0df036a2a",
-    "Tests/RepoPressCoreTests/RepositoryEndpointTests.swift": "7f540dace3592fe624014515915ae564064a06bbc8ae0935ad0b9632eff356e9",
+    "Tests/RepoPressCoreTests/RepositoryEndpointTests.swift": "88d283c8c67678b546dafa2c9b30c5a29801870017690006885064fb9fc264ef",
     "contracts/fixtures/v1/front-matter-document/front-invalid-null-optional.json": "3feee45dd60309096e2b294c00386179ce05f52599585c779c267dc8277697d6",
     "contracts/fixtures/v1/front-matter-document/front-toml-authors-only-render.json": "29da9ed5579806e0fa921c92c9fbfab6bca29421c429191f20301510b42797d0",
     "contracts/fixtures/v1/front-matter-document/front-toml-direct-cover-render.json": "28e29635b7815a860a2f095332a58f70295374003e1cc5d90849c89ad64ae9c2",
@@ -69,7 +72,7 @@
     "verify-source.py": "5c7ed75fd251345e048897fa41533656c0235403739f0114e5f4a470f7632fdf"
   },
   "formatVersion": 1,
-  "snapshotSHA256": "b061cc9b5e36582449160ffd1e19ffba5d55202606600b98ba4521aea391f6b0",
+  "snapshotSHA256": "d38127f5fa9f10371ee5b2599d24510841105ba05b71b8198f5f509e7ecdcc71",
   "source": "RepoPressCore/swift",
-  "sourceCommit": "6f298bec3652006a4ac7fbf5f4c6227bd95355c2"
+  "sourceCommit": "4a1727abc8a9a09fc3f47b5c35481d7518a041c9"
 }

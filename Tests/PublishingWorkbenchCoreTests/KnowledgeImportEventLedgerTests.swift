@@ -20,7 +20,8 @@ final class KnowledgeImportEventLedgerTests: XCTestCase {
       initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: nil)),
       knowledgeLibraryService: KnowledgeLibraryService(
         rootURL: root.appendingPathComponent("library", isDirectory: true)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     let preview = try await store.knowledge.makeImportPreview(sourceURL: source)

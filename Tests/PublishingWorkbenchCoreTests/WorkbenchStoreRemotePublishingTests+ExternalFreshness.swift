@@ -38,8 +38,11 @@ final class WorkbenchStoreRemotePublishingExternalFreshnessTests:
 
     let localHEAD = try git(["rev-parse", "HEAD"], rootURL: localRoot)
     let externalHEAD = try git(["rev-parse", "HEAD"], rootURL: externalRoot)
-    let store = WorkbenchStore(persistence: try TestWorkbenchFactory.persistence())
+    let store = WorkbenchStore(
+      persistence: try TestWorkbenchFactory.persistence(), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
+    profile.repositoryBaseURL = bareRoot.absoluteString
     profile.rememberLocalRepositoryRoot(localRoot)
     store.updateActiveProfile(profile)
 
@@ -199,7 +202,8 @@ final class WorkbenchStoreRemotePublishingExternalFreshnessTests:
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github

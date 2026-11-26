@@ -27,7 +27,7 @@ struct KnowledgeNoteImportPreviewSheet: View {
 
       if !preview.blockedTitles.isEmpty {
         Text("以下资料与包内笔记使用相同标识，不能导入。请先处理这些资料。")
-          .foregroundStyle(.red)
+          .foregroundStyle(WorkbenchTheme.risk)
         ForEach(preview.blockedTitles.indices, id: \.self) { index in
           Text(preview.blockedTitles[index])
         }

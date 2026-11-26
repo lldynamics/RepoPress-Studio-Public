@@ -1,21 +1,17 @@
+import Foundation
 import Observation
+import PublishingKnowledgeCore
 import XCTest
 
+@testable import PublishingAICore
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class AIBatchMaintenanceStoreTests: XCTestCase {
   private let summary = "这是一段根据文章内容生成的摘要，保留原文事实并说明主要内容。"
 
-  private func makeStore() throws -> WorkbenchStore {
-    WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(prefix: "AIBatchMaintenanceStoreTests"),
-      keychainTokenStore: KeychainTokenStore(
-        service: "AIBatchMaintenanceStoreTests.\(UUID().uuidString)",
-        accountPrefix: "test",
-        inMemory: true
-      )
-    )
+  private func makeStore(client: AIChatCompletionClient? = nil) throws -> WorkbenchStore {
+    try makeIsolatedUtilityStore(client: client)
   }
 
   private func makeDrafts(store: WorkbenchStore, count: Int = 2) -> [ArticleDraft] {
@@ -309,7 +305,7 @@ final class AIBatchMaintenanceStoreTests: XCTestCase {
   func testPromptBoundsAndReviewOnlyUsesNonPrivateSameSiteTargets() {
     let profile = SiteProfile.defaultProfile
     let draft = ArticleDraft(
-      siteProfileID: profile.id, title: "正文", bodyMarkdown: String(repeating: "文", count: 25_000))
+      siteProfileID: profile.id, title: "正文", bodyMarkdown: String(repeating: "文", count: 50_000))
     var hidden = ArticleDraft(siteProfileID: profile.id, title: "秘密文章名称", bodyMarkdown: "secret")
     hidden.visibility = .private
     let other = ArticleDraft(siteProfileID: UUID(), title: "其它站点名称", bodyMarkdown: "other")
@@ -323,7 +319,24 @@ final class AIBatchMaintenanceStoreTests: XCTestCase {
     XCTAssertFalse(text.contains("秘密文章名称"))
     XCTAssertFalse(text.contains("其它站点名称"))
     XCTAssertTrue(text.contains("正文已截取"))
-    XCTAssertFalse(text.contains(String(repeating: "文", count: 24_001)))
+    XCTAssertFalse(text.contains(String(repeating: "文", count: 48_001)))
+    XCTAssertTrue(text.contains(String(repeating: "文", count: 48_000)))
+  }
+
+  func testBatchMetadataAsksForArticleLanguageAndKeepsFieldLabels() {
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Local previews",
+      bodyMarkdown: "This article explains how to preview a static site before publishing.")
+    let messages = AIBatchMaintenanceService().messages(
+      operation: .metadata, draft: draft, profile: profile, relatedDrafts: [])
+    let text = messages.compactMap { message -> String? in
+      guard case .text(let text) = message.content else { return nil }
+      return text
+    }.joined()
+    XCTAssertTrue(text.contains("主要语言为英语"))
+    XCTAssertTrue(text.contains("摘要：后接"))
+    XCTAssertTrue(text.contains("标签：后接"))
   }
 
   func testProductionRunnerUsesConfiguredTransportAndDoesNotApplyAutomatically() async throws {
@@ -332,15 +345,7 @@ final class AIBatchMaintenanceStoreTests: XCTestCase {
     ]
     let transport = RecordingAIChatTransport(
       data: try JSONSerialization.data(withJSONObject: payload), statusCode: 200)
-    let store = WorkbenchStore(
-      persistence: try TestWorkbenchFactory.persistence(),
-      keychainTokenStore: KeychainTokenStore(
-        service: "AIBatchMaintenanceStoreTests.\(UUID().uuidString)",
-        accountPrefix: "test",
-        inMemory: true
-      ),
-      aiPublishingAssistantService: AIPublishingAssistantService(
-        client: AIChatCompletionClient(transport: transport)))
+    let store = try makeStore(client: AIChatCompletionClient(transport: transport))
     var connection = store.activeAIConnectionProfile
     connection.config = AIProviderConfig(
       preset: .local, baseURL: "http://localhost:11434/v1", model: "batch-test-model",
@@ -379,5 +384,492 @@ final class AIBatchMaintenanceStoreTests: XCTestCase {
     XCTAssertEqual(batch.queue(for: store.activeProfileID)?.failedCount, 1)
     XCTAssertEqual(batch.queue(for: store.activeProfileID)?.pendingCount, 1)
     XCTAssertTrue(batch.queue(for: store.activeProfileID)?.isPaused == true)
+  }
+}
+
+@MainActor
+final class AIUtilityRequestLifecycleTests: XCTestCase {
+  private enum Change: CaseIterable {
+    case consent, master, key, endpoint, connection, legacyConfig, legacyConnection
+    case articlePrivacy, relatedPrivacy
+  }
+
+  func testRSSRevalidatesBeforeFirstTransmission() async throws {
+    try await exerciseChanges(batch: false)
+  }
+
+  func testBatchRevalidatesBeforeFirstTransmission() async throws {
+    try await exerciseChanges(batch: true)
+  }
+
+  private func exerciseChanges(batch: Bool) async throws {
+    for change in Change.allCases {
+      if !batch, change == .articlePrivacy || change == .relatedPrivacy { continue }
+      let transport = UtilityLifecycleTransport()
+      let gate = UtilityAuthorizationGate(pauseAt: 1)
+      let store = try makeIsolatedUtilityStore(
+        client: makeClient(transport, gate: gate), remote: true)
+      let task = Task { try await dispatch(store, batch: batch) }
+      try await waitUntil { await gate.isWaiting }
+      try changeState(change, store: store)
+      await gate.release()
+      do {
+        _ = try await task.value
+        XCTFail("Invalidated utility request completed: \(change)")
+      } catch {
+        XCTAssertTrue(error is CancellationError, "\(change): \(error)")
+      }
+      let calls = await transport.requestCount
+      XCTAssertEqual(calls, 0, "\(change)")
+      XCTAssertTrue(store.aiStore.aiRequests.isEmpty)
+      XCTAssertFalse(store.isAIActionRunning)
+    }
+  }
+
+  func testConsentStoreChangesBlockFirstSendWithoutCancellationNotification() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport()
+      let gate = UtilityAuthorizationGate(pauseAt: 1)
+      let store = try makeIsolatedUtilityStore(
+        client: makeClient(transport, gate: gate), remote: true)
+      let task = Task { try await dispatch(store, batch: batch) }
+      try await waitUntil { await gate.isWaiting }
+      store.aiStore.aiDataSharingConsentStore.revoke(for: store.activeAIConnectionProfile.config)
+      await gate.release()
+      do {
+        _ = try await task.value
+        XCTFail("Revoked grant was reused")
+      } catch {
+        XCTAssertTrue(error is CancellationError)
+      }
+      let calls = await transport.requestCount
+      XCTAssertEqual(calls, 0)
+    }
+  }
+
+  func testAuthorizedRSSAndBatchExplicitRetryStillSucceeds() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport(failFirst: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+      do {
+        _ = try await dispatch(store, batch: batch)
+        XCTFail("Utility transport failure unexpectedly replayed automatically")
+      } catch {
+        guard case .networkFailure = error as? AIChatCompletionClientError else {
+          return XCTFail("Unexpected first-attempt error: \(error)")
+        }
+      }
+      let firstAttemptCount = await transport.requestCount
+      XCTAssertEqual(firstAttemptCount, 1)
+      let result = try await dispatch(store, batch: batch)
+      XCTAssertFalse(result.isEmpty)
+      let requests = await transport.requests
+      XCTAssertEqual(requests.count, 2)
+      XCTAssertEqual(requests[0].httpBody, requests[1].httpBody)
+      XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer fixture-key")
+    }
+  }
+
+  func testExplicitUtilityRetryRequiresCurrentAuthorization() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport(failFirst: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+      do {
+        _ = try await dispatch(store, batch: batch)
+        XCTFail("Utility failure unexpectedly replayed automatically")
+      } catch {
+        guard case .networkFailure = error as? AIChatCompletionClientError else {
+          return XCTFail("Unexpected first-attempt error: \(error)")
+        }
+      }
+      store.aiStore.revokeAIDataSharingConsent()
+      do {
+        _ = try await dispatch(store, batch: batch)
+        XCTFail("Explicit retry reused a revoked grant")
+      } catch {
+        guard case .dataSharingConsentRequired = error as? AIPublishingAssistantError else {
+          return XCTFail("Unexpected retry rejection: \(error)")
+        }
+      }
+      let calls = await transport.requestCount
+      XCTAssertEqual(calls, 1)
+    }
+  }
+
+  func testRevocationRejectsNonCooperativeLateSuccessAndRegrantDoesNotReviveIt() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport(holdResponse: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+      let task = Task { try await dispatch(store, batch: batch) }
+      try await waitUntil { await transport.isWaiting }
+      store.aiStore.revokeAIDataSharingConsent()
+      XCTAssertTrue(store.aiStore.aiRequests.isEmpty)
+      XCTAssertFalse(store.isAIActionRunning)
+      store.aiStore.grantAIDataSharingConsent()
+      await transport.release()
+      do {
+        _ = try await task.value
+        XCTFail("Late success revived a revoked generation")
+      } catch {
+        XCTAssertTrue(error is CancellationError)
+      }
+    }
+  }
+
+  func testLegacyProfileEditsCancelPendingUtilityRequests() async throws {
+    for change in [Change.legacyConfig, .legacyConnection] {
+      for batch in [false, true] {
+        let transport = UtilityLifecycleTransport(holdResponse: true)
+        let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+        let task = Task { try await dispatch(store, batch: batch) }
+        try await waitUntil { await transport.isWaiting }
+        try changeState(change, store: store)
+        XCTAssertTrue(store.aiStore.aiRequests.isEmpty)
+        await transport.release()
+        do {
+          _ = try await task.value
+          XCTFail("Legacy profile edit retained a stale result")
+        } catch {
+          XCTAssertTrue(error is CancellationError)
+        }
+      }
+    }
+  }
+
+  func testRemoteDisableDoesNotCancelLocalUtilityRequests() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport(holdResponse: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport))
+      store.aiStore.setRemoteAIEnabled(true)
+      let task = Task { try await dispatch(store, batch: batch) }
+      try await waitUntil { await transport.isWaiting }
+      store.aiStore.setRemoteAIEnabled(false)
+      XCTAssertFalse(store.aiStore.aiRequests.isEmpty)
+      await transport.release()
+      let result = try await task.value
+      XCTAssertFalse(result.isEmpty)
+    }
+  }
+
+  func testBatchInvalidationPausesRemainingArticles() async throws {
+    for change in Change.allCases {
+      let transport = UtilityLifecycleTransport(holdResponse: true)
+      let store = try makeIsolatedUtilityStore(
+        client: makeClient(transport), remote: true)
+      let batch = store.aiBatchMaintenance
+      let siteID = store.activeProfileID
+      XCTAssertTrue(
+        batch.create(
+          draftIDs: Set(store.drafts.map(\.id)), operation: .internalLinksReview,
+          siteProfileID: siteID))
+      batch.start(siteProfileID: siteID)
+      try await waitUntil { await transport.isWaiting }
+      try changeState(change, store: store)
+      await transport.release()
+      try await waitUntil { @MainActor in batch.runningSiteID == nil }
+      let queue = try XCTUnwrap(batch.queue(for: siteID))
+      XCTAssertTrue(queue.isPaused, "\(change)")
+      XCTAssertEqual(queue.failedCount, 1, "\(change)")
+      XCTAssertEqual(queue.pendingCount, 1, "\(change)")
+      XCTAssertEqual(queue.readyCount, 0)
+      let calls = await transport.requestCount
+      XCTAssertEqual(calls, 1, "\(change)")
+    }
+  }
+
+  func testBatchPrivacyChangeCancelsBeforeNonCooperativeResponseReturns() async throws {
+    for change in [Change.articlePrivacy, .relatedPrivacy] {
+      let transport = UtilityLifecycleTransport(holdResponse: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+      let task = Task { try await dispatch(store, batch: true) }
+      try await waitUntil { await transport.isWaiting }
+      try changeState(change, store: store)
+      try await waitUntil { @MainActor in store.aiStore.aiRequests.isEmpty }
+      XCTAssertFalse(store.isAIActionRunning)
+      await transport.release()
+      do {
+        _ = try await task.value
+        XCTFail("Private article result retained")
+      } catch {
+        XCTAssertTrue(error is CancellationError)
+      }
+    }
+  }
+
+  func testRSSSameArticleRequestsDoNotCancelEachOther() async throws {
+    let transport = UtilityLifecycleTransport(holdResponse: true)
+    let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+    let first = Task { try await dispatch(store, batch: false) }
+    let second = Task { try await dispatch(store, batch: false) }
+    try await waitUntil { await transport.requestCount == 2 }
+    XCTAssertEqual(store.aiStore.aiRequests.count, 2)
+    await transport.release()
+    let firstResult = try await first.value
+    let secondResult = try await second.value
+    XCTAssertFalse(firstResult.isEmpty)
+    XCTAssertFalse(secondResult.isEmpty)
+  }
+
+  func testCallerCancellationInvalidatesBeforeNonCooperativeResponse() async throws {
+    for batch in [false, true] {
+      let transport = UtilityLifecycleTransport(holdResponse: true)
+      let store = try makeIsolatedUtilityStore(client: makeClient(transport), remote: true)
+      let task = Task { try await dispatch(store, batch: batch) }
+      try await waitUntil { await transport.isWaiting }
+      task.cancel()
+      try await waitUntil { @MainActor in store.aiStore.aiRequests.isEmpty }
+      await transport.release()
+      do {
+        _ = try await task.value
+        XCTFail("Caller cancellation returned a usable result")
+      } catch {
+        XCTAssertTrue(error is CancellationError)
+      }
+    }
+  }
+
+  func testBatchTimestampOnlyChangePreservesExistingFingerprintContract() async throws {
+    let transport = UtilityLifecycleTransport()
+    let gate = UtilityAuthorizationGate(pauseAt: 1)
+    let store = try makeIsolatedUtilityStore(
+      client: makeClient(transport, gate: gate), remote: true)
+    let task = Task { try await dispatch(store, batch: true) }
+    try await waitUntil { await gate.isWaiting }
+    var drafts = store.drafts
+    drafts[0].updatedAt = drafts[0].updatedAt.addingTimeInterval(60)
+    store.setDrafts(drafts)
+    await gate.release()
+    let result = try await task.value
+    XCTAssertFalse(result.isEmpty)
+    let calls = await transport.requestCount
+    XCTAssertEqual(calls, 1)
+  }
+
+  func testRevocationUsesExactEndpointIdentityAcrossConnectionProfiles() throws {
+    for sameEndpoint in [false, true] {
+      let store = try makeIsolatedUtilityStore(remote: true)
+      let first = store.activeAIConnectionProfile
+      var otherConfig = first.config
+      otherConfig.baseURL =
+        sameEndpoint
+        ? first.config.baseURL : "https://utility.example.invalid/team-b/v1"
+      otherConfig.model = "other-model"
+      store.aiStore.grantAIDataSharingConsent(for: otherConfig)
+      let operation = try XCTUnwrap(
+        store.aiStore.beginAIChatOperation(
+          statusMessage: "Synthetic stream", target: .generalAIConversation(UUID())))
+      _ = store.aiStore.bindAIChatAuthorization(
+        operationID: operation, config: otherConfig, connectionID: UUID())
+      defer { store.aiStore.finishAIChatOperation(operation) }
+      store.aiStore.revokeAIDataSharingConsent(connectionProfileID: first.id)
+      XCTAssertEqual(store.aiStore.aiChatCancellationRequested(), sameEndpoint)
+      XCTAssertEqual(
+        store.aiStore.aiDataSharingConsentStore.presentation(for: otherConfig).isGranted,
+        !sameEndpoint)
+    }
+  }
+
+  private func changeState(_ change: Change, store: WorkbenchStore) throws {
+    switch change {
+    case .consent: store.aiStore.revokeAIDataSharingConsent()
+    case .master: store.aiStore.setRemoteAIEnabled(false)
+    case .key: XCTAssertTrue(store.aiStore.saveAIAPIKey("rotated-fixture-key"))
+    case .endpoint:
+      var connection = store.activeAIConnectionProfile
+      connection.config.baseURL = "https://utility.example.invalid/replaced/v1"
+      XCTAssertTrue(store.updateAIConnectionProfile(connection))
+    case .connection:
+      let replacement = try XCTUnwrap(
+        store.createAIConnectionProfile(named: "Other synthetic", preset: .local))
+      store.selectAIConnectionProfile(replacement.id)
+    case .legacyConfig:
+      var profile = store.activeProfile
+      profile.aiProviderConfig.model = "changed-legacy-model"
+      store.updateActiveProfile(profile)
+    case .legacyConnection:
+      let replacement = try XCTUnwrap(
+        store.createAIConnectionProfile(named: "Legacy replacement", preset: .local))
+      var profile = store.activeProfile
+      profile.aiConnectionProfileID = replacement.id
+      profile.aiProviderConfig = replacement.config
+      store.updateActiveProfile(profile)
+    case .articlePrivacy, .relatedPrivacy:
+      var draft = try XCTUnwrap(change == .articlePrivacy ? store.drafts.first : store.drafts.last)
+      draft.visibility = .private
+      store.updateDraft(draft)
+    }
+  }
+
+  private func dispatch(_ store: WorkbenchStore, batch: Bool) async throws -> String {
+    if batch {
+      let result = try await store.aiStore.generateBatchMaintenance(
+        operation: .internalLinksReview, draft: XCTUnwrap(store.drafts.first),
+        profile: store.activeProfile)
+      return result.content
+    }
+    return try await store.aiStore.translateRSSArticle(
+      RSSArticle(
+        id: "synthetic-rss", feedID: UUID(), title: "Synthetic source",
+        link: URL(string: "https://source.example.invalid/article"),
+        contentHTML: "<p>Fixture prose</p><pre><code>swift build</code></pre>"),
+      target: .english
+    ).translatedTitle
+  }
+
+  private func makeClient(
+    _ transport: UtilityLifecycleTransport, gate: UtilityAuthorizationGate? = nil
+  ) -> AIChatCompletionClient {
+    let client = AIChatCompletionClient(
+      transport: transport,
+      networkRecoveryPolicy: AIChatNetworkRecoveryPolicy(
+        firstByteTimeout: 10, resourceTimeout: 15, maximumAutomaticRetryCount: 1,
+        automaticRetryBaseDelay: 0))
+    return client.authorizingNonStreamingRequests { await gate?.arrive() }
+  }
+
+  private func waitUntil(_ condition: () async -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while !(await condition()), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    let satisfied = await condition()
+    XCTAssertTrue(satisfied, "Synthetic request did not reach the expected state")
+    if !satisfied { throw URLError(.timedOut) }
+  }
+}
+
+extension XCTestCase {
+  @MainActor
+  fileprivate func makeIsolatedUtilityStore(
+    client: AIChatCompletionClient? = nil, remote: Bool = false
+  ) throws -> WorkbenchStore {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "AIUtilityLifecycle")
+    let suite = "AIUtilityLifecycle.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    addTeardownBlock {
+      try? FileManager.default.removeItem(at: root)
+      UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
+    var profile = SiteProfile.defaultProfile
+    profile.aiProviderConfig = AIProviderConfig(
+      preset: remote ? .openAICompatible : .local,
+      baseURL: remote ? "https://utility.example.invalid/team-a/v1" : "http://127.0.0.1:11434/v1",
+      model: "synthetic-model", requiresAPIKey: remote)
+    let drafts = (0..<2).map {
+      ArticleDraft(
+        siteProfileID: profile.id, title: "Synthetic \($0)", slug: "fixture-\($0)",
+        bodyMarkdown: "Synthetic article \($0)")
+    }
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id, drafts: drafts, releaseRecords: [])
+    let keychain = KeychainTokenStore.inMemoryAI()
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      safeMode: true,
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: root.appendingPathComponent("knowledge")),
+      knowledgeStartsAutomaticServices: false,
+      managedAttachmentFileStore: ManagedAttachmentFileStore(
+        rootDirectoryURL: root.appendingPathComponent("attachments")),
+      rssReaderFileURL: root.appendingPathComponent("rss.json"),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("backups"),
+      keychainTokenStore: keychain,
+      aiCredentialStore: AICredentialStore(
+        keychainTokenStore: keychain, localFileURL: root.appendingPathComponent("credentials.json"),
+        userDefaults: defaults),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
+      aiPublishingAssistantService: AIPublishingAssistantService(
+        client: client ?? AIChatCompletionClient(transport: UtilityLifecycleTransport())),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: defaults),
+      newArticleFrontMatterPreset: { "" })
+    if remote {
+      store.aiStore.grantAIDataSharingConsent(
+        for: store.activeAIConnectionProfile.config, enablingRemoteAI: true)
+      XCTAssertTrue(store.aiStore.saveAIAPIKey("fixture-key"))
+    }
+    return store
+  }
+}
+
+private actor UtilityAuthorizationGate {
+  private let pauseAt: Int
+  private var count = 0
+  private var continuation: CheckedContinuation<Void, Never>?
+  var isWaiting: Bool { continuation != nil }
+  init(pauseAt: Int) { self.pauseAt = pauseAt }
+  func arrive() async {
+    count += 1
+    if count == pauseAt {
+      await withCheckedContinuation { continuation = $0 }
+    }
+  }
+  func release() {
+    continuation?.resume()
+    continuation = nil
+  }
+}
+
+private actor UtilityLifecycleTransport: AIChatTransport {
+  private let failFirst: Bool
+  private let holdResponse: Bool
+  private var continuations: [CheckedContinuation<Void, Never>] = []
+  private(set) var requests: [URLRequest] = []
+  var requestCount: Int { requests.count }
+  var isWaiting: Bool { !continuations.isEmpty }
+  init(failFirst: Bool = false, holdResponse: Bool = false) {
+    self.failFirst = failFirst
+    self.holdResponse = holdResponse
+  }
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    requests.append(request)
+    if failFirst && requests.count == 1 { throw URLError(.networkConnectionLost) }
+    if holdResponse { await withCheckedContinuation { continuations.append($0) } }
+    let content =
+      "{\"title\":\"Synthetic translation\",\"content_html\":\"<p>Translated fixture</p>\"}"
+    let body = try JSONSerialization.data(withJSONObject: [
+      "choices": [["message": ["role": "assistant", "content": content]]]
+    ])
+    let url = try XCTUnwrap(request.url)
+    let response = try XCTUnwrap(
+      HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+    return (body, response)
+  }
+  func release() {
+    let waiting = continuations
+    continuations = []
+    for continuation in waiting { continuation.resume() }
+  }
+}
+
+@MainActor
+final class WorkspaceBackgroundPersistenceTests: XCTestCase {
+  func testBackgroundEstimateCountsOnlySelectedFrozenInputs() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("RepoPressSyntheticEstimate-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data(repeating: 1, count: 123).write(to: root.appendingPathComponent("synthetic.bin"))
+    let result = try await Task.detached {
+      try WorkbenchBackupSourceAdapter.estimate(
+        snapshot: nil, retiredURL: root, knowledgeURL: root, rssURL: nil,
+        history: nil, fileManager: .default)
+    }.value
+    XCTAssertEqual(result, 123, "The unselected retired archive must not be counted")
+  }
+
+  func testCancelledEstimateStopsBeforeFilesystemTraversal() async throws {
+    let root = URL(fileURLWithPath: "/synthetic-path-not-read")
+    let worker = Task.detached {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try WorkbenchBackupSourceAdapter.estimate(
+        snapshot: nil, retiredURL: root, knowledgeURL: root, rssURL: nil,
+        history: nil, fileManager: .default)
+    }
+    do {
+      _ = try await worker.value
+      XCTFail("Cancellation must stop estimation")
+    } catch is CancellationError {
+    }
   }
 }

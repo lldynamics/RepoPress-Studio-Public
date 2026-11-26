@@ -79,6 +79,7 @@ public actor KnowledgeNoteAutomaticSnapshotBackup {
     service: KnowledgeLibraryService,
     fileManager: FileManager = .default
   ) async throws -> URL? {
+    guard service.allowsCloudTransfers else { return nil }
     guard preferences.bool(forKey: "knowledgeNoteICloudAutoBackupEnabled") else { return nil }
     let date = now()
     let previousAttempt = preferences.double(forKey: "knowledgeNoteICloudSnapshotLastAttemptAt")
@@ -255,10 +256,24 @@ public enum KnowledgeNoteSnapshotUploadStatus: String, Sendable, Equatable {
 public enum KnowledgeNoteSnapshotBackupService {
   public static func createICloudSnapshot(
     _ package: RPNotePackage,
+    service: KnowledgeLibraryService,
     timestamp: Date = Date(),
     fileManager: FileManager = .default
   ) throws -> KnowledgeNoteSnapshotCreation {
-    let directory = try iCloudNotesBackupDirectory(fileManager: fileManager)
+    try createICloudSnapshot(
+      package, service: service, timestamp: timestamp, fileManager: fileManager,
+      directoryProvider: { try iCloudNotesBackupDirectory(fileManager: fileManager) })
+  }
+
+  static func createICloudSnapshot(
+    _ package: RPNotePackage,
+    service: KnowledgeLibraryService,
+    timestamp: Date = Date(),
+    fileManager: FileManager = .default,
+    directoryProvider: () throws -> URL
+  ) throws -> KnowledgeNoteSnapshotCreation {
+    guard service.allowsCloudTransfers else { throw CocoaError(.featureUnsupported) }
+    let directory = try directoryProvider()
     let url = try createSnapshot(
       package, in: directory, timestamp: timestamp, fileManager: fileManager)
     return KnowledgeNoteSnapshotCreation(

@@ -12,69 +12,71 @@ struct KnowledgeLibraryInsertionActions: View {
   @State private var isInsertingImage = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
       Text("插入到当前文章")
         .font(.workbenchBody.weight(.semibold))
 
-      if document.kind == .image {
-        Button {
-          isInsertingImage = true
-          Task { @MainActor in
-            defer { isInsertingImage = false }
-            _ = await KnowledgeArticleInsertionService.insertImage(
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        if document.kind == .image {
+          Button {
+            isInsertingImage = true
+            Task { @MainActor in
+              defer { isInsertingImage = false }
+              _ = await KnowledgeArticleInsertionService.insertImage(
+                document: document,
+                selectedResult: activeSearchResult,
+                knowledge: knowledge,
+                into: store
+              )
+            }
+          } label: {
+            Label(
+              isInsertingImage ? String(localized: "正在插入图片") : String(localized: "插入图片"),
+              systemImage: isInsertingImage ? "hourglass" : "photo.badge.plus"
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .workbenchProminentActionStyle()
+          .disabled(isInsertingImage || knowledge.isBusy)
+          .help("将资料库托管副本复制到当前文章附件后插入")
+          .accessibilityIdentifier("knowledge-insert-current-image")
+        } else {
+          Button {
+            _ = KnowledgeArticleInsertionService.insertCurrentArticle(
               document: document,
-              selectedResult: activeSearchResult,
-              knowledge: knowledge,
+              text: knowledge.selectedDocumentText,
               into: store
             )
+          } label: {
+            Label("插入当前文章", systemImage: "text.insert")
+              .frame(maxWidth: .infinity, alignment: .leading)
           }
-        } label: {
-          Label(
-            isInsertingImage ? String(localized: "正在插入图片") : String(localized: "插入图片"),
-            systemImage: isInsertingImage ? "hourglass" : "photo.badge.plus"
+          .workbenchProminentActionStyle()
+          .disabled(
+            knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy
           )
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .help("将当前资料正文插入正在编辑的文章")
+          .accessibilityIdentifier("knowledge-insert-current-article")
         }
-        .workbenchProminentActionStyle()
-        .disabled(isInsertingImage || knowledge.isBusy)
-        .help("将资料库托管副本复制到当前文章附件后插入")
-        .accessibilityIdentifier("knowledge-insert-current-image")
-      } else {
+
         Button {
-          _ = KnowledgeArticleInsertionService.insertCurrentArticle(
+          _ = KnowledgeArticleInsertionService.insertCitation(
             document: document,
-            text: knowledge.selectedDocumentText,
+            selectedResult: activeSearchResult,
+            fallbackText: knowledge.selectedDocumentText,
             into: store
           )
         } label: {
-          Label("插入当前文章", systemImage: "text.insert")
+          Label("插入引用", systemImage: "quote.opening")
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .workbenchProminentActionStyle()
-        .disabled(
-          knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy
-        )
-        .help("将当前资料正文插入正在编辑的文章")
-        .accessibilityIdentifier("knowledge-insert-current-article")
+        .buttonStyle(.bordered)
+        .disabled(knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy)
+        .help("将当前选中片段作为引用插入正在编辑的文章")
+        .accessibilityIdentifier("knowledge-insert-citation")
       }
-
-      Button {
-        _ = KnowledgeArticleInsertionService.insertCitation(
-          document: document,
-          selectedResult: activeSearchResult,
-          fallbackText: knowledge.selectedDocumentText,
-          into: store
-        )
-      } label: {
-        Label("插入引用", systemImage: "quote.opening")
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .buttonStyle(.bordered)
-      .disabled(knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy)
-      .help("将当前选中片段作为引用插入正在编辑的文章")
-      .accessibilityIdentifier("knowledge-insert-citation")
+      .controlSize(.regular)
     }
-    .controlSize(.small)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("将当前资料插入文章")
     .accessibilityIdentifier("knowledge-library-insertion-actions")
@@ -94,7 +96,7 @@ struct KnowledgeLibraryInspectorPanel: View {
   let onOpenSourceHistory: () -> Void
   let onReportContentIssue: () -> Void
 
-  @State private var showsInsights = false
+  @State private var showsInsights = true
   @State private var showsRelatedContent = true
   @State private var showsQualityActions = false
   @State private var showsAllRelatedContent = false
@@ -109,7 +111,7 @@ struct KnowledgeLibraryInspectorPanel: View {
           Button(action: onEditMetadata) {
             Image(systemName: "pencil")
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .help("编辑元数据")
           .accessibilityLabel("编辑资料元数据")
         }
@@ -120,6 +122,9 @@ struct KnowledgeLibraryInspectorPanel: View {
           document: document,
           activeSearchResult: activeSearchResult
         )
+
+        KnowledgeLibraryIndexStatusView(knowledge: knowledge, document: document)
+          .id(document.currentRevisionID)
 
         Divider()
 
@@ -235,5 +240,89 @@ struct KnowledgeLibraryInspectorPanel: View {
 
   private var relatedTitle: String {
     document.kind == .book ? "相关章节" : "相关内容"
+  }
+}
+
+struct KnowledgeLibraryMetadataSummaryView: View {
+  let document: KnowledgeDocument
+  let folderName: String?
+  let readingStats: String
+  @Binding var isExpanded: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.card) {
+        Label(
+          folderName ?? String(localized: "未分类"),
+          systemImage: folderName == nil ? "tray" : "folder"
+        )
+        Text("·").foregroundStyle(.workbenchSecondary)
+        Text(readingStats)
+        if !document.tags.isEmpty {
+          Text("·").foregroundStyle(.workbenchSecondary)
+          Label(document.tags.joined(separator: "、"), systemImage: "tag").lineLimit(1)
+        }
+        Spacer(minLength: WorkbenchSpacing.control)
+        Button {
+          isExpanded.toggle()
+        } label: {
+          Label(
+            isExpanded ? String(localized: "收起详情") : String(localized: "详情"),
+            systemImage: isExpanded ? "chevron.up" : "chevron.down"
+          )
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .accessibilityIdentifier("knowledge-library-metadata-toggle")
+      }
+      .font(.workbenchMetadata)
+      .foregroundStyle(.workbenchSecondary)
+
+      if isExpanded {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          Label(
+            "添加于 \(document.importedAt.formatted(date: .abbreviated, time: .shortened))",
+            systemImage: "calendar.badge.plus"
+          )
+          if !document.authors.isEmpty {
+            Label(document.authors.joined(separator: "、"), systemImage: "person")
+          }
+          if let sourceURL = document.sourceURL {
+            if sourceURL.isFileURL {
+              Label(document.sourceName, systemImage: "link").textSelection(.enabled)
+            } else {
+              Link(destination: sourceURL) { Label(sourceURL.absoluteString, systemImage: "link") }
+                .buttonStyle(WorkbenchFocusRingButtonStyle())
+                .foregroundStyle(.tint)
+            }
+          } else if !document.sourceName.isEmpty {
+            Label(document.sourceName, systemImage: "archivebox")
+          }
+          Label(
+            document.allowsLocalSemanticIndex
+              ? String(localized: "已建立本地语义索引") : String(localized: "未建立本地语义索引"),
+            systemImage: document.allowsLocalSemanticIndex
+              ? "point.3.connected.trianglepath.dotted" : "slash.circle"
+          )
+          .foregroundStyle(
+            document.allowsLocalSemanticIndex ? Color.primary : WorkbenchTheme.secondaryText
+          )
+          Label(
+            document.kind == .image
+              ? (document.allowsRemoteAIUse
+                ? String(localized: "允许发送识别文字给远程 AI")
+                : String(localized: "禁止发送识别文字给远程 AI"))
+              : (document.allowsRemoteAIUse
+                ? String(localized: "允许发送给远程 AI")
+                : String(localized: "禁止发送给远程 AI")),
+            systemImage: document.allowsRemoteAIUse ? "arrow.up.shield" : "hand.raised"
+          )
+          .foregroundStyle(
+            document.allowsRemoteAIUse ? Color.primary : WorkbenchTheme.secondaryText
+          )
+        }
+        .font(.workbenchSupporting)
+        .padding(.top, WorkbenchSpacing.tight)
+      }
+    }
   }
 }

@@ -1,11 +1,10 @@
 import Foundation
-import XCTest
-
 import PublishingAICore
+import XCTest
 
 final class AIProviderCapabilityProbeModelsTests: XCTestCase {
   func testProbeValueModelsPreserveRawValuesDefaultsAndCodableContracts() throws {
-    XCTAssertEqual(AIProviderCapabilityCacheKey.currentProbeSchemaVersion, 1)
+    XCTAssertEqual(AIProviderCapabilityCacheKey.currentProbeSchemaVersion, 2)
     XCTAssertEqual(
       AIProviderCapabilityProbeCacheState.allCases.map(\.rawValue),
       ["hit", "partial_hit", "miss", "expired", "forced_refresh"]
@@ -89,7 +88,9 @@ final class AIProviderCapabilityProbeModelsTests: XCTestCase {
     XCTAssertTrue(evidence.isCurrent(at: Date(timeIntervalSince1970: 159.999)))
     XCTAssertFalse(evidence.isCurrent(at: Date(timeIntervalSince1970: 160)))
     XCTAssertFalse(
-      evidence.isCurrent(at: Date(timeIntervalSince1970: 120), schemaVersion: 2)
+      evidence.isCurrent(
+        at: Date(timeIntervalSince1970: 120),
+        schemaVersion: AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1)
     )
 
     let result = makeResult(evidence: evidence)
@@ -101,7 +102,10 @@ final class AIProviderCapabilityProbeModelsTests: XCTestCase {
     )
     XCTAssertTrue(entry.isCurrent(at: Date(timeIntervalSince1970: 120)))
     XCTAssertFalse(entry.isCurrent(at: Date(timeIntervalSince1970: 170)))
-    XCTAssertFalse(entry.isCurrent(at: Date(timeIntervalSince1970: 120), schemaVersion: 2))
+    XCTAssertFalse(
+      entry.isCurrent(
+        at: Date(timeIntervalSince1970: 120),
+        schemaVersion: AIProviderCapabilityCacheKey.currentProbeSchemaVersion + 1))
 
     let longLivedEvidence = makeEvidence(
       key: key,
@@ -194,13 +198,12 @@ final class AIProviderCapabilityProbeModelsTests: XCTestCase {
   func testProbeEvidenceAndReportMappingsCoverEveryOutcomeAndCapability() {
     let key = makeKey()
     let generatedAt = Date(timeIntervalSince1970: 120)
-    let supportExpectations: [
-      (outcome: AIProviderCapabilityProbeOutcome, support: AIProviderCapabilitySupport)
-    ] = [
-      (.supported, .supported),
-      (.unsupported, .unsupported),
-      (.inconclusive, .unknown),
-    ]
+    let supportExpectations:
+      [(outcome: AIProviderCapabilityProbeOutcome, support: AIProviderCapabilitySupport)] = [
+        (.supported, .supported),
+        (.unsupported, .unsupported),
+        (.inconclusive, .unknown),
+      ]
 
     for expectation in supportExpectations {
       let evidence = makeEvidence(

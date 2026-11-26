@@ -90,7 +90,8 @@ final class RemoteRepositoryRollbackSafetyTests: WorkbenchStoreRemotePublishingT
       let store = WorkbenchStore(
         persistence: try TestWorkbenchFactory.persistence(),
         remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-        repositoryTokenStore: tokenStore)
+        keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment())
       var originalProfile = configuredProfile()
       originalProfile.id = store.activeProfile.id
       store.updateActiveProfile(originalProfile)

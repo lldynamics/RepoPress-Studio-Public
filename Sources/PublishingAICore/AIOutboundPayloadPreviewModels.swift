@@ -8,6 +8,7 @@ public enum AIOutboundPayloadContextCategory: String, Codable, CaseIterable, Has
   case specifiedArticle
   case siteProfile
   case knowledgeEntry
+  case rssArticle
   case publishCheck
   case automaticKnowledge
   case imageAttachment

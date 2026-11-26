@@ -38,12 +38,11 @@ if [[ -f "$RELEASE_ARTIFACT_MANIFEST" ]]; then
 fi
 swift build \
   -c release \
-  --disable-sandbox \
   --product PersonalSitePublisherMac
 
-release_bin_dir="$(swift build -c release --disable-sandbox --show-bin-path)"
+release_bin_dir="$(swift build -c release --show-bin-path)"
 case "$release_bin_dir" in
-  */release) ;;
+  */release|*/Release) ;;
   *)
     echo "swift release build gate: SwiftPM returned a non-release binary directory: $release_bin_dir" >&2
     exit 1

@@ -54,6 +54,25 @@ enum ImageWorkbenchResourceMode: String, CaseIterable, Identifiable, Hashable {
   }
 }
 
+struct ImageWorkbenchResourceModePicker: View {
+  @Binding var selection: ImageWorkbenchResourceMode
+
+  var body: some View {
+    Picker("图片资源", selection: $selection) {
+      ForEach(ImageWorkbenchResourceMode.allCases) { mode in
+        Text(mode.title).tag(mode)
+      }
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .frame(maxWidth: 360)
+    .padding(WorkbenchSpacing.card)
+    .accessibilityLabel("图片资源")
+    .accessibilityValue(selection.accessibilityTitle)
+    .accessibilityIdentifier("image-workbench-resource-mode")
+  }
+}
+
 enum ImageWorkbenchResourceNavigationDestination: Equatable {
   case assetResourceManager
 }

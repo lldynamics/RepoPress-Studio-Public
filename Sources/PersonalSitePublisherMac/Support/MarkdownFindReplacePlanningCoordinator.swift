@@ -10,7 +10,12 @@ final class MarkdownFindReplacePlanningCoordinator: ObservableObject {
   typealias Planner = @Sendable (Request) -> Result
   enum Kind: Sendable {
     case current(selectedRange: NSRange)
-    case all(draftID: UUID, bodyRevision: UInt64, scope: MarkdownFindScope)
+    case all(
+      draftID: UUID,
+      bodyRevision: UInt64,
+      scope: MarkdownFindScope,
+      selectedRange: NSRange? = nil
+    )
   }
 
   struct Request: Sendable {
@@ -87,12 +92,13 @@ final class MarkdownFindReplacePlanningCoordinator: ObservableObject {
             replacement: request.replacement, selectedRange: selectedRange,
             options: request.options, service: service
           ))
-      case .all(let draftID, let bodyRevision, let scope):
+      case .all(let draftID, let bodyRevision, let scope, let selectedRange):
         return .preview(
           try MarkdownFindReplaceScopePlanner.previewReplaceAll(
             in: request.body, draftID: draftID, bodyRevision: bodyRevision,
             scope: scope, scopeRange: request.scopeRange, query: request.query,
-            replacement: request.replacement, options: request.options, service: service
+            replacement: request.replacement, options: request.options,
+            selectedRange: selectedRange, service: service
           ))
       }
     } catch {

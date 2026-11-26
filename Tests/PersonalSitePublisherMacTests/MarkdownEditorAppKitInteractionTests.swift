@@ -9,7 +9,8 @@ class MarkdownEditorAppKitInteractionTestCase: XCTestCase {
   func makeCoordinator(
     source: String,
     bodyMarkdown: String,
-    bodyUTF16Offset: Int
+    bodyUTF16Offset: Int,
+    onPasteMessage: @escaping (String) -> Void = { _ in }
   ) -> MacMarkdownTextView.Coordinator {
     var text = source
     var selectedRange = NSRange(location: 0, length: 0)
@@ -32,7 +33,7 @@ class MarkdownEditorAppKitInteractionTestCase: XCTestCase {
       comfortConfiguration: MarkdownEditorComfortConfiguration(),
       diagnostics: [],
       onStatisticsChanged: { _ in },
-      onPasteMessage: { _ in },
+      onPasteMessage: onPasteMessage,
       onScrollPositionChanged: { _ in },
       onDroppedFiles: { _ in }
     )

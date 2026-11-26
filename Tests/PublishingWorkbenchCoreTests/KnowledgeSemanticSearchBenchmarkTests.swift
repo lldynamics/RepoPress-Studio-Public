@@ -357,7 +357,8 @@ private final class KnowledgeSemanticSearchFixture {
   }
 
   static func make(chunkCount: Int, scratchPath: String?) throws -> Self {
-    let baseURL = scratchPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let baseURL =
+      scratchPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
       ?? FileManager.default.temporaryDirectory
     let rootURL = baseURL.appendingPathComponent(
       "knowledge-semantic-search-\(UUID().uuidString)",
@@ -424,8 +425,9 @@ private final class KnowledgeSemanticSearchFixture {
           """
         let embeddingSQL = """
           INSERT INTO knowledge_chunk_embeddings (
-            chunk_id, revision_id, model_id, dimension, vector, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?);
+            chunk_id, revision_id, model_id, dimension, vector,
+            input_hash, encoding_version, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
           """
 
         let timestamp = 1_700_000_000.0
@@ -502,7 +504,18 @@ private final class KnowledgeSemanticSearchFixture {
               at: 5,
               to: embeddingStatement
             )
-            sqlite3_bind_double(embeddingStatement, 6, timestamp)
+            let searchableText = [
+              "Semantic benchmark (\(chunkCount))",
+              "Deterministic semantic search benchmark",
+              "semantic benchmark chunk \(index)",
+            ].joined(separator: "\n")
+            database.bind(
+              KnowledgeChunkingService.contentHash(for: searchableText),
+              at: 6,
+              to: embeddingStatement
+            )
+            database.bind("legacy-v1", at: 7, to: embeddingStatement)
+            sqlite3_bind_double(embeddingStatement, 8, timestamp)
             try step(embeddingStatement, database: database)
           }
         }
@@ -530,24 +543,25 @@ private final class KnowledgeSemanticSearchFixture {
 
   private static func stableUUID(namespace: UInt8, index: Int) -> UUID {
     let value = UInt64(index)
-    return UUID(uuid: (
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      namespace,
-      UInt8((value >> 56) & 0xff),
-      UInt8((value >> 48) & 0xff),
-      UInt8((value >> 40) & 0xff),
-      UInt8((value >> 32) & 0xff),
-      UInt8((value >> 24) & 0xff),
-      UInt8((value >> 16) & 0xff),
-      UInt8((value >> 8) & 0xff),
-      UInt8(value & 0xff)
-    ))
+    return UUID(
+      uuid: (
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        namespace,
+        UInt8((value >> 56) & 0xff),
+        UInt8((value >> 48) & 0xff),
+        UInt8((value >> 40) & 0xff),
+        UInt8((value >> 32) & 0xff),
+        UInt8((value >> 24) & 0xff),
+        UInt8((value >> 16) & 0xff),
+        UInt8((value >> 8) & 0xff),
+        UInt8(value & 0xff)
+      ))
   }
 
   private static func vectorValues(for index: Int) -> [Float] {
@@ -587,7 +601,8 @@ private enum KnowledgeSemanticSearchBenchmarkError: Error, CustomStringConvertib
     case .invalidConfiguration(let message):
       return "Invalid semantic benchmark configuration: \(message)"
     case .semanticResultMismatch(let chunkCount, let expected, let actual):
-      return "Semantic benchmark correctness failed for \(chunkCount) chunks: expected \(expected), got \(actual)"
+      return
+        "Semantic benchmark correctness failed for \(chunkCount) chunks: expected \(expected), got \(actual)"
     }
   }
 }

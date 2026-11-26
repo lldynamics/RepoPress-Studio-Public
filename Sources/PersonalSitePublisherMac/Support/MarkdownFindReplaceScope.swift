@@ -79,7 +79,9 @@ enum MarkdownFindReplaceScopePlanner {
     case .body:
       return NSRange(location: 0, length: (body as NSString).length)
     case .selection:
-      guard let snapshot, snapshot.hasMatchingRevision(for: draftID, bodyRevision: bodyRevision, body: body) else {
+      guard let snapshot,
+        snapshot.hasMatchingRevision(for: draftID, bodyRevision: bodyRevision, body: body)
+      else {
         return nil
       }
       return snapshot.range
@@ -112,8 +114,10 @@ enum MarkdownFindReplaceScopePlanner {
     let source = body as NSString
     let scopedBody = source.substring(with: scopeRange)
     let relativeSelection = NSRange(
-      location: min(max(selectedRange.location - scopeRange.location, 0), (scopedBody as NSString).length),
-      length: selectedRange.location >= scopeRange.location && NSMaxRange(selectedRange) <= NSMaxRange(scopeRange)
+      location: min(
+        max(selectedRange.location - scopeRange.location, 0), (scopedBody as NSString).length),
+      length: selectedRange.location >= scopeRange.location
+        && NSMaxRange(selectedRange) <= NSMaxRange(scopeRange)
         ? selectedRange.length
         : 0
     )
@@ -124,7 +128,9 @@ enum MarkdownFindReplaceScopePlanner {
       selectedRange: relativeSelection,
       options: options
     )
-    guard scopedMutation.replacementCount > 0, let scopedEdit = scopedMutation.edit else { return nil }
+    guard scopedMutation.replacementCount > 0, let scopedEdit = scopedMutation.edit else {
+      return nil
+    }
     let globalSelection = NSRange(
       location: scopeRange.location + scopedEdit.selectedRange.location,
       length: scopedEdit.selectedRange.length
@@ -152,16 +158,47 @@ enum MarkdownFindReplaceScopePlanner {
     query: String,
     replacement: String,
     options: MarkdownFindOptions,
+    selectedRange: NSRange? = nil,
     service: MarkdownFindReplaceService
   ) throws -> MarkdownFindReplacePreview {
     let source = body as NSString
     let scopedBody = source.substring(with: scopeRange)
+    let scopedLength = (scopedBody as NSString).length
+    let relativeSelection: NSRange? = selectedRange.map { selection in
+      let relativeStart = min(max(selection.location - scopeRange.location, 0), scopedLength)
+      let relativeLen =
+        selection.location >= scopeRange.location && NSMaxRange(selection) <= NSMaxRange(scopeRange)
+        ? selection.length
+        : 0
+      return NSRange(location: relativeStart, length: relativeLen)
+    }
     let scopedMutation = try service.replaceAll(
       in: scopedBody,
       query: query,
       replacement: replacement,
-      options: options
+      options: options,
+      preservingSelection: relativeSelection
     )
+    let resolvedEdit: MarkdownSmartEdit
+    if relativeSelection != nil, let scopedEdit = scopedMutation.edit {
+      resolvedEdit = MarkdownSmartEdit(
+        replacedRange: NSRange(
+          location: scopeRange.location + scopedEdit.replacedRange.location,
+          length: scopedEdit.replacedRange.length
+        ),
+        replacement: scopedEdit.replacement,
+        selectedRange: NSRange(
+          location: scopeRange.location + scopedEdit.selectedRange.location,
+          length: scopedEdit.selectedRange.length
+        )
+      )
+    } else {
+      resolvedEdit = MarkdownSmartEdit(
+        replacedRange: scopeRange,
+        replacement: scopedMutation.edit?.replacement ?? scopedBody,
+        selectedRange: NSRange(location: scopeRange.location, length: 0)
+      )
+    }
     return MarkdownFindReplacePreview(
       draftID: draftID,
       bodyRevision: bodyRevision,
@@ -172,12 +209,8 @@ enum MarkdownFindReplaceScopePlanner {
       options: options,
       expectedBody: body,
       originalScope: scopedBody,
-      proposedScope: scopedMutation.edit?.replacement ?? scopedBody,
-      edit: MarkdownSmartEdit(
-        replacedRange: scopeRange,
-        replacement: scopedMutation.edit?.replacement ?? scopedBody,
-        selectedRange: NSRange(location: scopeRange.location, length: 0)
-      ),
+      proposedScope: scopedMutation.text,
+      edit: resolvedEdit,
       replacementCount: scopedMutation.replacementCount
     )
   }

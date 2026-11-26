@@ -155,6 +155,8 @@ final class WorkspaceTaskCenterNavigationTests: XCTestCase {
   private func makeStore() -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("task-center-navigation-" + UUID().uuidString + ".json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 }

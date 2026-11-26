@@ -104,7 +104,9 @@ public struct RepositoryScanReport: Codable, Hashable, Sendable {
     )
   }
 
-  public func changeQueueSections(contentRoot: String, assetRoot: String) -> [RepositoryChangeQueueSection] {
+  public func changeQueueSections(contentRoot: String, assetRoot: String)
+    -> [RepositoryChangeQueueSection]
+  {
     RepositoryChangedFileRole.allCases.compactMap { role in
       let files = changedFiles(role: role, contentRoot: contentRoot, assetRoot: assetRoot)
       guard !files.isEmpty else { return nil }
@@ -122,10 +124,12 @@ public struct RepositoryScanReport: Codable, Hashable, Sendable {
     }
   }
 
-  public func remoteChangeSummary(contentRoot: String, assetRoot: String) -> RepositoryChangeSummary {
+  public func remoteChangeSummary(contentRoot: String, assetRoot: String) -> RepositoryChangeSummary
+  {
     var counts: [RepositoryChangedFileRole: Int] = [:]
     for changedFile in remoteChangedFiles {
-      let role = Self.role(for: changedFile.destinationPath, contentRoot: contentRoot, assetRoot: assetRoot)
+      let role = Self.role(
+        for: changedFile.destinationPath, contentRoot: contentRoot, assetRoot: assetRoot)
       counts[role, default: 0] += 1
     }
 
@@ -148,12 +152,16 @@ public struct RepositoryScanReport: Codable, Hashable, Sendable {
     let assetRoot = assetRoot.normalizedRelativePath()
     let pathExtension = (normalizedPath as NSString).pathExtension.lowercased()
 
-    if (isWithin(normalizedPath, root: contentRoot) || isWithin(normalizedPath, root: privateContentRoot)),
-       ["md", "markdown", "mdx"].contains(pathExtension) {
+    if isWithin(normalizedPath, root: contentRoot)
+      || isWithin(normalizedPath, root: privateContentRoot),
+      ["md", "markdown", "mdx"].contains(pathExtension)
+    {
       return .article
     }
 
-    if isWithin(normalizedPath, root: assetRoot), ImageFileSupport.supportedExtensions.contains(pathExtension) {
+    if isWithin(normalizedPath, root: assetRoot),
+      ImageFileSupport.supportedExtensions.contains(pathExtension)
+    {
       return .image
     }
 

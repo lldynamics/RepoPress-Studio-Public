@@ -54,7 +54,7 @@ struct KnowledgeDocumentReader: View {
             .background {
               if block.id == highlightedBlockID {
                 RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-                  .fill(Color.yellow.opacity(0.13))
+                  .fill(WorkbenchTheme.star.opacity(0.14))
                   .overlay {
                     RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
                       .stroke(workbenchAccentColor.opacity(0.45), lineWidth: 1)
@@ -110,7 +110,7 @@ struct KnowledgeDocumentReader: View {
       .padding(.leading, WorkbenchSpacing.card)
       .overlay(alignment: .leading) {
         Rectangle()
-          .fill(Color.secondary.opacity(0.45))
+          .fill(Color.primary.opacity(0.24))
           .frame(width: 2)
           .accessibilityHidden(true)
       }

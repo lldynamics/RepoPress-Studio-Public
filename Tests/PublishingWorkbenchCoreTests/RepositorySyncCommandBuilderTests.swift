@@ -1,5 +1,6 @@
 import PublishingSyncCore
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class RepositorySyncCommandBuilderTests: XCTestCase {
@@ -64,7 +65,8 @@ final class RepositorySyncCommandBuilderTests: XCTestCase {
 
     XCTAssertEqual(plan?.title, "设置上游分支")
     XCTAssertTrue(plan?.commands.contains("git fetch --prune") == true)
-    XCTAssertTrue(plan?.commands.contains("git branch --set-upstream-to='origin/main' 'main'") == true)
+    XCTAssertTrue(
+      plan?.commands.contains("git branch --set-upstream-to='origin/main' 'main'") == true)
   }
 
   func testPlansStatusOnlyWhenBranchIsSynchronized() {

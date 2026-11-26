@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PublishingGitCore
+import PublishingPreviewCore
 import SwiftUI
 import UserNotifications
 import XCTest
@@ -9,6 +10,12 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class WorkspaceTopBarPresentationTests: XCTestCase {
+  func testResponsiveLayoutBandsSelectMatchingToolbarDensity() {
+    XCTAssertEqual(WorkspaceTopBarPresentation.density(for: .constrained), .minimal)
+    XCTAssertEqual(WorkspaceTopBarPresentation.density(for: .compactInspector), .compact)
+    XCTAssertEqual(WorkspaceTopBarPresentation.density(for: .standardInspector), .expanded)
+  }
+
   func testDensityUsesTheThreeToolbarWidthBands() {
     XCTAssertEqual(WorkspaceTopBarPresentation.density(for: 1_180), .expanded)
     XCTAssertEqual(WorkspaceTopBarPresentation.density(for: 1_179), .compact)
@@ -148,7 +155,8 @@ final class LocalSitePreviewPanelRenderingTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workspace.json")),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let general = ArticleDraft(
       siteProfileID: store.activeProfileID, scope: .general, title: "General draft"
@@ -421,7 +429,8 @@ final class LocalSitePreviewPanelRenderingTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(
         fileURL: directory.appendingPathComponent("workspace.json")),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let previewState = WorkbenchLocalSitePreviewFeatureFacade(store: store)
     let hostingView = NSHostingView(
@@ -439,6 +448,44 @@ final class LocalSitePreviewPanelRenderingTests: XCTestCase {
     hostingView.displayIfNeeded()
 
     XCTAssertGreaterThan(hostingView.fittingSize.width, 0)
+
+    let dynamicPortPlan = LocalSitePreviewPlan(
+      siteKind: .quartz,
+      rootPath: directory.path,
+      executablePath: "/opt/homebrew/bin/node",
+      arguments: [],
+      command: "quartz build",
+      previewURL: try XCTUnwrap(URL(string: "http://127.0.0.1")),
+      notes: [],
+      usesDynamicPort: true
+    )
+    let beforeStartSummary = LocalSitePreviewPanelView.endpointSummary(
+      plan: dynamicPortPlan,
+      runtimePreviewURL: nil
+    )
+    XCTAssertFalse(beforeStartSummary.contains("127.0.0.1:0"))
+
+    let runtimeURL = try XCTUnwrap(URL(string: "http://127.0.0.1:51423/"))
+    let runningSummary = LocalSitePreviewPanelView.endpointSummary(
+      plan: dynamicPortPlan,
+      runtimePreviewURL: runtimeURL
+    )
+    XCTAssertTrue(runningSummary.contains("127.0.0.1:51423"))
+
+    XCTAssertFalse(
+      LocalSitePreviewPanelView.canOpenInBrowser(
+        isRunning: false,
+        previewURL: try XCTUnwrap(URL(string: "http://127.0.0.1:1313")),
+        isCoordinatorBusy: false
+      )
+    )
+    XCTAssertTrue(
+      LocalSitePreviewPanelView.canOpenInBrowser(
+        isRunning: true,
+        previewURL: runtimeURL,
+        isCoordinatorBusy: false
+      )
+    )
   }
 
 }

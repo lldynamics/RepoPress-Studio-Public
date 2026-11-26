@@ -77,7 +77,8 @@ final class RSSReaderTests: XCTestCase {
     let coverURL = RSSArticleCoverResolver.coverURL(
       summaryHTML: #"<p><img src="/inline.jpg"></p>"#,
       contentHTML: "",
-      webPageSnapshotHTML: #"<meta property="og:image" content="/social.jpg?size=large&amp;format=webp">"#,
+      webPageSnapshotHTML:
+        #"<meta property="og:image" content="/social.jpg?size=large&amp;format=webp">"#,
       relativeTo: pageURL
     )
 
@@ -298,8 +299,10 @@ final class RSSReaderTests: XCTestCase {
 
     XCTAssertEqual(feed.title, "Atom XHTML")
     XCTAssertEqual(article.title, "文章标题")
-    XCTAssertTrue(article.contentHTML.contains("<p>正文 <a href=\"https://example.com/source\">来源</a></p>"))
-    XCTAssertTrue(article.contentHTML.contains("<img alt=\"配图\" src=\"https://cdn.example.com/image.jpg\">"))
+    XCTAssertTrue(
+      article.contentHTML.contains("<p>正文 <a href=\"https://example.com/source\">来源</a></p>"))
+    XCTAssertTrue(
+      article.contentHTML.contains("<img alt=\"配图\" src=\"https://cdn.example.com/image.jpg\">"))
     XCTAssertTrue(article.contentHTML.contains("<title>正文内标题</title>"))
     XCTAssertFalse(article.contentHTML.contains("<div"))
   }
@@ -479,33 +482,35 @@ final class RSSReaderTests: XCTestCase {
     )
     let feed = try XCTUnwrap(store.feeds.first { $0.id == feedID })
 
-    store.merge([
-      RSSParsedArticle(
-        id: "reused-guid",
-        title: "旧文章",
-        link: firstURL,
-        contentHTML: "旧正文"
-      )
-    ], into: feed)
+    store.merge(
+      [
+        RSSParsedArticle(
+          id: "reused-guid",
+          title: "旧文章",
+          link: firstURL,
+          contentHTML: "旧正文"
+        )
+      ], into: feed)
     let originalID = "\(feedID.uuidString):reused-guid"
     store.markRead(originalID)
     store.toggleStarred(originalID)
     store.setArticleTags(["旧标签"], for: originalID)
 
-    store.merge([
-      RSSParsedArticle(
-        id: "reused-guid",
-        title: "旧文章",
-        link: firstURL,
-        contentHTML: "旧正文"
-      ),
-      RSSParsedArticle(
-        id: "reused-guid",
-        title: "新文章",
-        link: secondURL,
-        contentHTML: "新正文"
-      )
-    ], into: feed)
+    store.merge(
+      [
+        RSSParsedArticle(
+          id: "reused-guid",
+          title: "旧文章",
+          link: firstURL,
+          contentHTML: "旧正文"
+        ),
+        RSSParsedArticle(
+          id: "reused-guid",
+          title: "新文章",
+          link: secondURL,
+          contentHTML: "新正文"
+        ),
+      ], into: feed)
 
     XCTAssertEqual(store.articleHeaders.count, 2)
     let original = try XCTUnwrap(store.articleHeaders.first { $0.link == firstURL })
@@ -531,7 +536,8 @@ final class RSSReaderTests: XCTestCase {
       title: "轻量列表",
       url: try XCTUnwrap(URL(string: "https://example.com/header.xml"))
     )
-    let fullPayload = "<article>\(String(repeating: "full-payload-marker-", count: 2_000))</article>"
+    let fullPayload =
+      "<article>\(String(repeating: "full-payload-marker-", count: 2_000))</article>"
     let article = RSSArticle(
       id: "header-payload-article",
       feedID: feed.id,
@@ -609,16 +615,17 @@ final class RSSReaderTests: XCTestCase {
     do {
       let database = try RSSReaderDatabase(fileURL: fileURL)
       try database.upsertFeed(feed)
-      try database.upsertArticles((0..<18).map { index in
-        RSSArticle(
-          id: "lazy-\(index)",
-          feedID: feed.id,
-          title: "文章 \(index)",
-          summaryHTML: "摘要 \(index)",
-          contentHTML: "<p>payload-\(index)-marker</p>",
-          fetchedAt: Date(timeIntervalSince1970: TimeInterval(1_000 + index))
-        )
-      })
+      try database.upsertArticles(
+        (0..<18).map { index in
+          RSSArticle(
+            id: "lazy-\(index)",
+            feedID: feed.id,
+            title: "文章 \(index)",
+            summaryHTML: "摘要 \(index)",
+            contentHTML: "<p>payload-\(index)-marker</p>",
+            fetchedAt: Date(timeIntervalSince1970: TimeInterval(1_000 + index))
+          )
+        })
     }
 
     let store = RSSReaderStore(fileURL: fileURL)
@@ -732,14 +739,15 @@ final class RSSReaderTests: XCTestCase {
     )
     let store = RSSReaderStore(fileURL: fileURL)
     let feed = try XCTUnwrap(store.feeds.first { $0.id == feedID })
-    store.merge([
-      RSSParsedArticle(
-        id: "fts-1",
-        title: "FTS 标题",
-        summaryHTML: "普通摘要",
-        contentHTML: "全文索引命中正文"
-      )
-    ], into: feed)
+    store.merge(
+      [
+        RSSParsedArticle(
+          id: "fts-1",
+          title: "FTS 标题",
+          summaryHTML: "普通摘要",
+          contentHTML: "全文索引命中正文"
+        )
+      ], into: feed)
     let article = try XCTUnwrap(store.articleHeaders.first)
     store.setArticleTags(["阅读", "阅读", "资料"], for: article.id)
     let highlight = try store.saveHighlight(
@@ -769,14 +777,15 @@ final class RSSReaderTests: XCTestCase {
       title: "后台搜索测试"
     )
     let feed = try XCTUnwrap(store.feeds.first { $0.id == feedID })
-    store.merge([
-      RSSParsedArticle(
-        id: "async-fts-1",
-        title: "后台 FTS 标题",
-        summaryHTML: "摘要",
-        contentHTML: "后台查询命中的正文"
-      )
-    ], into: feed)
+    store.merge(
+      [
+        RSSParsedArticle(
+          id: "async-fts-1",
+          title: "后台 FTS 标题",
+          summaryHTML: "摘要",
+          contentHTML: "后台查询命中的正文"
+        )
+      ], into: feed)
     let articleID = try XCTUnwrap(store.articleHeaders.first?.id)
 
     let result = await store.articleHeadersAsync(
@@ -846,8 +855,10 @@ final class RSSReaderTests: XCTestCase {
     let futureVersion = RSSReaderDatabase.currentSchemaVersion + 1
     try executeSQLite("PRAGMA user_version = \(futureVersion);", at: futureURL)
     XCTAssertThrowsError(try RSSReaderBackupService().inspectBackup(at: futureURL)) { error in
-      guard case .unsupportedDatabaseVersion(let found, let supported)? =
-        error as? RSSReaderBackupError else {
+      guard
+        case .unsupportedDatabaseVersion(let found, let supported)? =
+          error as? RSSReaderBackupError
+      else {
         return XCTFail("应报告 RSS 数据库版本不兼容，实际为：\(error)")
       }
       XCTAssertEqual(found, futureVersion)
@@ -1016,7 +1027,8 @@ final class RSSReaderTests: XCTestCase {
 
   func testHighlightedArticlesBeyondRetentionWindowAreKept() throws {
     let rootURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("RSSReaderHighlightRetentionTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "RSSReaderHighlightRetentionTests-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let fileURL = rootURL.appendingPathComponent("reader.json")
     let feedID = UUID()
@@ -1071,7 +1083,7 @@ final class RSSReaderTests: XCTestCase {
         <link rel="alternate" type="application/atom+xml" href="https://example.com/atom.xml">
       </head></html>
       """
-    let baseURL = try XCTUnwrap(URL(string: "https://example.com/blog/") )
+    let baseURL = try XCTUnwrap(URL(string: "https://example.com/blog/"))
     XCTAssertEqual(
       RSSFeedDiscoveryService.feedURLs(in: html, relativeTo: baseURL).map(\.absoluteString),
       ["https://example.com/feed.xml", "https://example.com/atom.xml"]
@@ -1083,7 +1095,8 @@ final class RSSReaderTests: XCTestCase {
       <a href="/feeds/news.xml">Duplicate</a>
       """
     XCTAssertEqual(
-      RSSFeedDiscoveryService.feedURLs(in: ordinaryPageHTML, relativeTo: baseURL).map(\.absoluteString),
+      RSSFeedDiscoveryService.feedURLs(in: ordinaryPageHTML, relativeTo: baseURL).map(
+        \.absoluteString),
       ["https://example.com/feeds/news.xml", "https://example.com/rss.xml"]
     )
   }
@@ -1117,7 +1130,7 @@ final class RSSReaderTests: XCTestCase {
     let duplicateData = try RSSOPMLWriter.makeDocument(
       subscriptions: [
         RSSOPMLSubscription(title: "第一个名称", url: url),
-        RSSOPMLSubscription(title: "第二个名称", url: url)
+        RSSOPMLSubscription(title: "第二个名称", url: url),
       ],
       privacyAction: .redactCredentialQueryValues
     )
@@ -1167,7 +1180,7 @@ final class RSSReaderTests: XCTestCase {
     XCTAssertThrowsError(
       try RSSFeedParser.parse(data: Data(rss.utf8), feedURL: feedURL)
     ) { error in
-      guard case let RSSReaderError.parseFailed(message) = error else {
+      guard case RSSReaderError.parseFailed(let message) = error else {
         return XCTFail("Expected RSS parse failure, got \(error)")
       }
       XCTAssertTrue(message.contains("DTD") || message.contains("实体"))
@@ -1219,13 +1232,14 @@ final class RSSReaderTests: XCTestCase {
 
   func testRSSAndOPMLXMLRejectElementDepthAndRecordLimits() throws {
     let feedURL = try XCTUnwrap(URL(string: "https://example.com/feed.xml"))
-    let nested = String(repeating: "<nested>", count: 300)
+    let nested =
+      String(repeating: "<nested>", count: 300)
       + String(repeating: "</nested>", count: 300)
     let deepRSS = "<rss><channel>\(nested)</channel></rss>"
     XCTAssertThrowsError(
       try RSSFeedParser.parse(data: Data(deepRSS.utf8), feedURL: feedURL)
     ) { error in
-      guard case let RSSReaderError.parseFailed(message) = error else {
+      guard case RSSReaderError.parseFailed(let message) = error else {
         return XCTFail("Expected RSS depth failure, got \(error)")
       }
       XCTAssertTrue(message.contains("深度") || message.contains("嵌套"))
@@ -1238,7 +1252,7 @@ final class RSSReaderTests: XCTestCase {
     XCTAssertThrowsError(
       try RSSFeedParser.parse(data: Data(largeRSS.utf8), feedURL: feedURL)
     ) { error in
-      guard case let RSSReaderError.parseFailed(message) = error else {
+      guard case RSSReaderError.parseFailed(let message) = error else {
         return XCTFail("Expected RSS record failure, got \(error)")
       }
       XCTAssertTrue(message.contains("记录"))
@@ -1249,7 +1263,7 @@ final class RSSReaderTests: XCTestCase {
     }.joined()
     let opml = "<opml version=\"2.0\"><body>\(items)</body></opml>"
     XCTAssertThrowsError(try RSSOPMLParser.parse(data: Data(opml.utf8))) { error in
-      guard case let RSSReaderError.invalidOPML(message) = error else {
+      guard case RSSReaderError.invalidOPML(let message) = error else {
         return XCTFail("Expected OPML record failure, got \(error)")
       }
       XCTAssertTrue(message.contains("条目"))
@@ -1380,15 +1394,16 @@ final class RSSReaderTests: XCTestCase {
       title: "备份测试"
     )
     let feed = try XCTUnwrap(store.feeds.first { $0.id == feedID })
-    store.merge([
-      RSSParsedArticle(
-        id: "backup-article",
-        title: "备份文章",
-        link: try XCTUnwrap(URL(string: "https://example.com/posts/backup")),
-        summaryHTML: "备份摘要",
-        contentHTML: "备份正文"
-      )
-    ], into: feed)
+    store.merge(
+      [
+        RSSParsedArticle(
+          id: "backup-article",
+          title: "备份文章",
+          link: try XCTUnwrap(URL(string: "https://example.com/posts/backup")),
+          summaryHTML: "备份摘要",
+          contentHTML: "备份正文"
+        )
+      ], into: feed)
     let article = try XCTUnwrap(store.articleHeaders.first)
     store.setArticleTags(["阅读", "资料"], for: article.id)
     _ = try store.saveHighlight(
@@ -1419,20 +1434,23 @@ final class RSSReaderTests: XCTestCase {
 
   private func executeSQLite(_ sql: String, at fileURL: URL) throws {
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(
-      fileURL.path,
-      &handle,
-      SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-      nil
-    ) == SQLITE_OK,
-      let handle else {
+    guard
+      sqlite3_open_v2(
+        fileURL.path,
+        &handle,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+        nil
+      ) == SQLITE_OK,
+      let handle
+    else {
       defer { if let handle { sqlite3_close(handle) } }
       throw sqliteTestError(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed")
     }
     defer { sqlite3_close(handle) }
     var errorMessage: UnsafeMutablePointer<CChar>?
     guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
-      let message = errorMessage.map { String(cString: $0) }
+      let message =
+        errorMessage.map { String(cString: $0) }
         ?? String(cString: sqlite3_errmsg(handle))
       sqlite3_free(errorMessage)
       throw sqliteTestError(message)
@@ -1441,13 +1459,15 @@ final class RSSReaderTests: XCTestCase {
 
   private func querySQLiteText(_ sql: String, at fileURL: URL) throws -> String {
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(
-      fileURL.path,
-      &handle,
-      SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
-      nil
-    ) == SQLITE_OK,
-      let handle else {
+    guard
+      sqlite3_open_v2(
+        fileURL.path,
+        &handle,
+        SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
+        nil
+      ) == SQLITE_OK,
+      let handle
+    else {
       defer { if let handle { sqlite3_close(handle) } }
       throw sqliteTestError(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed")
     }
@@ -1458,7 +1478,8 @@ final class RSSReaderTests: XCTestCase {
     }
     defer { sqlite3_finalize(statement) }
     guard sqlite3_step(statement) == SQLITE_ROW,
-          let value = sqlite3_column_text(statement, 0) else {
+      let value = sqlite3_column_text(statement, 0)
+    else {
       throw sqliteTestError(String(cString: sqlite3_errmsg(handle)))
     }
     return String(cString: value)
@@ -1466,13 +1487,15 @@ final class RSSReaderTests: XCTestCase {
 
   private func querySQLitePlanDetails(_ sql: String, at fileURL: URL) throws -> [String] {
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(
-      fileURL.path,
-      &handle,
-      SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
-      nil
-    ) == SQLITE_OK,
-      let handle else {
+    guard
+      sqlite3_open_v2(
+        fileURL.path,
+        &handle,
+        SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
+        nil
+      ) == SQLITE_OK,
+      let handle
+    else {
       defer { if let handle { sqlite3_close(handle) } }
       throw sqliteTestError(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed")
     }

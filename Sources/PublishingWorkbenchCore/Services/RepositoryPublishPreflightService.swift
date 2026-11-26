@@ -1,9 +1,5 @@
 import Foundation
-import PublishingAICore
-
-#if canImport(Darwin)
-  import Darwin
-#endif
+import PublishingCoreSupport
 
 /// Runs site-generator integrity checks before a Git publication.
 /// This is deliberately separate from Git mutation services: a failed result
@@ -11,21 +7,33 @@ import PublishingAICore
 public struct RepositoryPublishPreflightService: Sendable {
   public static let defaultTimeout: TimeInterval = 120
   public static let defaultMaximumOutputBytes = 64 * 1_024
+  public static let defaultJinfangTimeout: TimeInterval = 600
+  public static let defaultJinfangMaximumOutputBytes = 512 * 1_024
 
-  private let commandRunner: RepositoryPublishPreflightCommandRunner
+  let commandRunner: RepositoryPublishPreflightCommandRunner
   private let temporaryDirectory: @Sendable () -> URL
-  private let fileExists: @Sendable (String) -> Bool
-  private let createDirectory: @Sendable (URL) throws -> Void
-  private let removeItem: @Sendable (URL) -> Void
+  let fileExists: @Sendable (String) -> Bool
+  let createDirectory: @Sendable (URL) throws -> Void
+  let removeItem: @Sendable (URL) -> Void
   private let trustedZolaExecutable: @Sendable () -> String?
-  private let trustedExecutable: @Sendable (String) -> String?
+  let trustedExecutable: @Sendable (String) -> String?
   private let timeout: TimeInterval
   private let maximumOutputBytes: Int
+  let jinfangTimeout: TimeInterval
+  let jinfangMaximumOutputBytes: Int
+  private let authorizationProvider:
+    @Sendable (RepositoryPublishBuildAuthorizationRequest) -> RepositoryPublishBuildAuthorization?
 
   public init(
     commandRunner: RepositoryPublishPreflightCommandRunner = .production,
+    authorizationProvider:
+      @escaping @Sendable (RepositoryPublishBuildAuthorizationRequest) ->
+      RepositoryPublishBuildAuthorization? = { _ in nil },
     timeout: TimeInterval = RepositoryPublishPreflightService.defaultTimeout,
     maximumOutputBytes: Int = RepositoryPublishPreflightService.defaultMaximumOutputBytes,
+    jinfangTimeout: TimeInterval = RepositoryPublishPreflightService.defaultJinfangTimeout,
+    jinfangMaximumOutputBytes: Int = RepositoryPublishPreflightService
+      .defaultJinfangMaximumOutputBytes,
     temporaryDirectory: @escaping @Sendable () -> URL = {
       FileManager.default.temporaryDirectory
     },
@@ -46,8 +54,11 @@ public struct RepositoryPublishPreflightService: Sendable {
     trustedExecutable: @escaping @Sendable (String) -> String? = Self.resolveTrustedExecutable
   ) {
     self.commandRunner = commandRunner
+    self.authorizationProvider = authorizationProvider
     self.timeout = max(1, timeout)
     self.maximumOutputBytes = max(1_024, maximumOutputBytes)
+    self.jinfangTimeout = max(1, jinfangTimeout)
+    self.jinfangMaximumOutputBytes = max(1_024, jinfangMaximumOutputBytes)
     self.temporaryDirectory = temporaryDirectory
     self.fileExists = fileExists
     self.createDirectory = createDirectory
@@ -56,92 +67,146 @@ public struct RepositoryPublishPreflightService: Sendable {
     self.trustedExecutable = trustedExecutable
   }
 
-  public func run(profile: SiteProfile) -> RepositoryPublishPreflightResult {
-    guard profile.siteKind == .zola else {
-      return runAdditionalEngine(profile: profile)
-    }
+  public func run(
+    profile: SiteProfile,
+    authorization: RepositoryPublishBuildAuthorization? = nil
+  ) -> RepositoryPublishPreflightResult {
+    run(profile: profile, authorization: authorization, originalRepositoryPath: nil)
+  }
 
+  /// Only scoped snapshot assembly may substitute the physical source tree;
+  /// public callers cannot choose a different repository identity for a grant.
+  func run(
+    profile: SiteProfile,
+    authorization: RepositoryPublishBuildAuthorization?,
+    originalRepositoryPath: String?
+  ) -> RepositoryPublishPreflightResult {
+    let originalRoot = URL(
+      fileURLWithPath: originalRepositoryPath ?? profile.localRepositoryRootPath,
+      isDirectory: true
+    ).standardizedFileURL.resolvingSymlinksInPath().path
+    let configuredRoot = URL(fileURLWithPath: profile.localRepositoryRootPath, isDirectory: true)
+    if profile.siteKind == .jinfang
+      || (profile.siteKind == .zola && JinfangSiteRepository.matches(rootURL: configuredRoot))
+    {
+      var detectedProfile = profile
+      detectedProfile.siteKind = .jinfang
+      return runJinfang(
+        profile: detectedProfile, authorization: authorization, originalRoot: originalRoot)
+    }
+    guard profile.siteKind == .zola else {
+      return runAdditionalEngine(
+        profile: profile, authorization: authorization, originalRoot: originalRoot)
+    }
     let rootURL = URL(fileURLWithPath: profile.localRepositoryRootPath, isDirectory: true)
-      .standardizedFileURL
-      .resolvingSymlinksInPath()
+      .standardizedFileURL.resolvingSymlinksInPath()
     guard fileExists(rootURL.path) else {
       return .init(
-        outcome: .failed(.repositoryUnavailable),
-        message: CoreL10n.text("未找到本地站点仓库，无法执行发布前门禁。")
-      )
+        outcome: .failed(.repositoryUnavailable), message: CoreL10n.text("未找到本地站点仓库，无法执行发布前门禁。"))
     }
     guard hasZolaConfiguration(in: rootURL) else {
       return .init(
         outcome: .skipped(.zolaConfigurationNotFound),
-        message: CoreL10n.text("仓库中未找到 Zola 配置，未执行 Zola 发布前门禁。")
-      )
+        message: CoreL10n.text("仓库中未找到 Zola 配置，未执行 Zola 发布前门禁。"))
     }
     guard let executablePath = trustedZolaExecutable() else {
       return .init(
-        outcome: .failed(.zolaUnavailable),
-        message: CoreL10n.text("未找到受信任的 Zola 工具，已阻止发布。")
-      )
+        outcome: .failed(.zolaUnavailable), message: CoreL10n.text("未找到受信任的 Zola 工具，已阻止发布。"))
     }
-
-    let check = RepositoryPublishPreflightCommand(
-      stage: .check,
-      executablePath: executablePath,
-      arguments: ["check", "--skip-external-links"],
-      workingDirectoryPath: rootURL.path,
-      timeout: timeout,
-      maximumOutputBytes: maximumOutputBytes
-    )
-    let checkResult = commandRunner.run(check)
-    if let failure = failure(for: checkResult, stage: .check) {
-      return result(for: failure, commandResult: checkResult, stage: .check)
-    }
-
-    let outputRoot = temporaryDirectory()
-      .appendingPathComponent("RepoPress-Zola-Preflight-\(UUID().uuidString)", isDirectory: true)
-      .standardizedFileURL
-    guard outputRoot.path != rootURL.path,
-      !outputRoot.path.hasPrefix(rootURL.path + "/")
+    guard
+      let outputRoot = temporaryOutputRoot(
+        repositoryRoot: rootURL, prefix: "RepoPress-Zola-Preflight")
     else {
       return .init(
         outcome: .failed(.temporaryOutputUnavailable),
-        message: CoreL10n.text("无法创建仓库外的临时构建目录，已阻止发布。")
-      )
+        message: CoreL10n.text("无法创建仓库外的临时构建目录，已阻止发布。"))
     }
+    let source = outputRoot.appendingPathComponent("source", isDirectory: true)
     let publicOutput = outputRoot.appendingPathComponent("public", isDirectory: true)
-    do {
-      try createDirectory(outputRoot)
-    } catch {
+    defer { removeItem(outputRoot) }
+    do { try createDirectory(outputRoot) } catch {
       return .init(
         outcome: .failed(.temporaryOutputUnavailable),
-        message: CoreL10n.text("无法创建仓库外的临时构建目录，已阻止发布。"),
-        diagnostics: [CoreL10n.text("临时目录创建失败。")]
-      )
+        message: CoreL10n.text("无法创建仓库外的临时构建目录，已阻止发布。"))
     }
-    defer { removeItem(outputRoot) }
-
-    // The output path is created under the process temporary directory rather
-    // than in the repository, so build artifacts cannot contaminate a commit.
-    let build = RepositoryPublishPreflightCommand(
-      stage: .build,
-      executablePath: executablePath,
-      arguments: ["build", "--force", "--minify", "--output-dir", publicOutput.path],
-      workingDirectoryPath: rootURL.path,
-      timeout: timeout,
-      maximumOutputBytes: maximumOutputBytes
-    )
-    let buildResult = commandRunner.run(build)
-    if let failure = failure(for: buildResult, stage: .build) {
-      return result(for: failure, commandResult: buildResult, stage: .build)
+    do {
+      let digest = try RepositoryPublishBuildSnapshot.copy(from: rootURL, to: source)
+      let commands = [
+        RepositoryPublishPreflightCommand(
+          stage: .check, executablePath: executablePath,
+          arguments: ["check", "--skip-external-links"], workingDirectoryPath: source.path,
+          timeout: timeout, maximumOutputBytes: maximumOutputBytes),
+        RepositoryPublishPreflightCommand(
+          stage: .build, executablePath: executablePath,
+          arguments: ["build", "--force", "--minify", "--output-dir", publicOutput.path],
+          workingDirectoryPath: source.path, timeout: timeout,
+          maximumOutputBytes: maximumOutputBytes),
+      ]
+      if let blocked = try authorize(
+        profile: profile, originalRoot: originalRoot, digest: digest,
+        commands: commands, source: source, output: outputRoot, authorization: authorization)
+      {
+        return blocked
+      }
+      var diagnostics: [String] = []
+      for command in commands {
+        try Task.checkCancellation()
+        let response = commandRunner.run(command)
+        if let failure = failure(for: response, stage: command.stage) {
+          return result(for: failure, commandResult: response, stage: command.stage)
+        }
+        diagnostics += self.diagnostics(for: response)
+      }
+      return .init(
+        outcome: .passed, message: CoreL10n.text("Zola 检查和独立临时目录构建均已通过。"), diagnostics: diagnostics)
+    } catch {
+      return .init(
+        outcome: .failed(
+          (error as? RepositoryPublishBuildSnapshotError) == .unsafeInput
+            ? .unsafeRepositoryLink : .buildInputsUnavailable),
+        message: CoreL10n.text("无法安全冻结发布前构建输入，已阻止执行。"))
     }
-
-    return .init(
-      outcome: .passed,
-      message: CoreL10n.text("Zola 检查和独立临时目录构建均已通过。"),
-      diagnostics: diagnostics(for: checkResult) + diagnostics(for: buildResult)
-    )
   }
 
-  private func runAdditionalEngine(profile: SiteProfile) -> RepositoryPublishPreflightResult {
+  func authorize(
+    profile: SiteProfile, originalRoot: String, digest: String,
+    commands: [RepositoryPublishPreflightCommand], source: URL, output: URL,
+    authorization: RepositoryPublishBuildAuthorization?
+  ) throws -> RepositoryPublishPreflightResult? {
+    try Task.checkCancellation()
+    let request = try RepositoryPublishBuildSnapshot.request(
+      profile: profile,
+      originalRoot: originalRoot, snapshotDigest: digest, commands: commands,
+      stagedRoot: source, outputRoot: output)
+    try Task.checkCancellation()
+    guard (authorization ?? authorizationProvider(request))?.consume(for: request) == true else {
+      return .init(
+        outcome: .failed(.buildAuthorizationRequired),
+        message: CoreL10n.text("发布前构建需要单独确认执行仓库代码。"), authorizationRequest: request)
+    }
+    return nil
+  }
+
+  /// Resolve the existing temporary parent before appending a new directory.
+  /// Resolving a nonexistent child can leave an ancestor's symlink unresolved.
+  func temporaryOutputRoot(repositoryRoot: URL, prefix: String) -> URL? {
+    let parent = temporaryDirectory().standardizedFileURL.resolvingSymlinksInPath()
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDirectory),
+      isDirectory.boolValue
+    else { return nil }
+
+    let repositoryPath = repositoryRoot.path
+    guard repositoryPath != "/", parent.path != repositoryPath,
+      !parent.path.hasPrefix(repositoryPath + "/")
+    else { return nil }
+
+    return parent.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+  }
+
+  private func runAdditionalEngine(
+    profile: SiteProfile, authorization: RepositoryPublishBuildAuthorization?, originalRoot: String
+  ) -> RepositoryPublishPreflightResult {
     let kind = profile.siteKind
     guard [.hugo, .astro, .vitePress, .hexo, .jekyll, .quartz, .docusaurus, .mkDocs].contains(kind)
     else {
@@ -210,13 +275,10 @@ public struct RepositoryPublishPreflightService: Sendable {
       }
     }
 
-    let outputRoot = temporaryDirectory()
-      .appendingPathComponent(
-        "RepoPress-\(kind.rawValue)-Preflight-\(UUID().uuidString)", isDirectory: true
+    guard
+      let outputRoot = temporaryOutputRoot(
+        repositoryRoot: rootURL, prefix: "RepoPress-\(kind.rawValue)-Preflight"
       )
-      .standardizedFileURL.resolvingSymlinksInPath()
-    guard outputRoot.path != rootURL.path,
-      !outputRoot.path.hasPrefix(rootURL.path + "/")
     else {
       return .init(
         outcome: .failed(.temporaryOutputUnavailable),
@@ -225,16 +287,21 @@ public struct RepositoryPublishPreflightService: Sendable {
     }
     let stagedRoot = outputRoot.appendingPathComponent("source", isDirectory: true)
     let publicOutput = outputRoot.appendingPathComponent("public", isDirectory: true)
+    do { try createDirectory(outputRoot) } catch {
+      return .init(
+        outcome: .failed(.temporaryOutputUnavailable),
+        message: CoreL10n.text("无法创建仓库外的临时构建目录，已阻止发布。"))
+    }
+    let snapshotDigest: String
     do {
-      try createDirectory(outputRoot)
-      // A staged copy is required for generators that write cache, metadata or
-      // default output into their working directory even when an output flag is supplied.
-      try FileManager.default.copyItem(at: rootURL, to: stagedRoot)
+      snapshotDigest = try RepositoryPublishBuildSnapshot.copy(from: rootURL, to: stagedRoot)
     } catch {
       removeItem(outputRoot)
       return .init(
-        outcome: .failed(.temporaryOutputUnavailable),
-        message: CoreL10n.text("无法复制仓库到临时构建目录，已阻止发布。")
+        outcome: .failed(
+          (error as? RepositoryPublishBuildSnapshotError) == .unsafeInput
+            ? .unsafeRepositoryLink : .buildInputsUnavailable),
+        message: CoreL10n.text("无法安全冻结发布前构建输入，已阻止执行。")
       )
     }
     defer { removeItem(outputRoot) }
@@ -265,8 +332,22 @@ public struct RepositoryPublishPreflightService: Sendable {
         message: CoreL10n.text("无法制定站点编译命令，已阻止发布。")
       )
     }
+    do {
+      if let blocked = try authorize(
+        profile: profile, originalRoot: originalRoot, digest: snapshotDigest,
+        commands: commands, source: stagedRoot, output: outputRoot, authorization: authorization)
+      {
+        return blocked
+      }
+    } catch {
+      return .init(
+        outcome: .failed(.buildInputsUnavailable), message: CoreL10n.text("无法安全冻结发布前构建输入，已阻止执行。"))
+    }
     var diagnostics: [String] = []
     for command in commands {
+      guard !Task.isCancelled else {
+        return .init(outcome: .failed(.buildInputsUnavailable), message: CoreL10n.text("已取消发布前构建。"))
+      }
       let commandResult = commandRunner.run(command)
       diagnostics += self.diagnostics(for: commandResult)
       if let failure = failure(for: commandResult, stage: command.stage) {
@@ -421,7 +502,7 @@ public struct RepositoryPublishPreflightService: Sendable {
     }
   }
 
-  private func failure(
+  func failure(
     for result: RepositoryPublishPreflightCommandResult,
     stage: RepositoryPublishPreflightCommand.Stage
   ) -> RepositoryPublishPreflightFailure? {
@@ -440,7 +521,7 @@ public struct RepositoryPublishPreflightService: Sendable {
     }
   }
 
-  private func result(
+  func result(
     for failure: RepositoryPublishPreflightFailure,
     commandResult: RepositoryPublishPreflightCommandResult,
     stage: RepositoryPublishPreflightCommand.Stage,
@@ -468,7 +549,7 @@ public struct RepositoryPublishPreflightService: Sendable {
     )
   }
 
-  private func diagnostics(for result: RepositoryPublishPreflightCommandResult) -> [String] {
+  func diagnostics(for result: RepositoryPublishPreflightCommandResult) -> [String] {
     let combined = [result.standardOutput, result.standardError]
       .filter { !$0.isEmpty }
       .joined(separator: "\n")
@@ -504,7 +585,7 @@ public struct RepositoryPublishPreflightService: Sendable {
   }
 
   public static func resolveTrustedExecutable(named name: String) -> String? {
-    guard ["zola", "hugo", "node", "bundle", "mkdocs"].contains(name) else { return nil }
+    guard ["zola", "hugo", "node", "bundle", "mkdocs", "bash"].contains(name) else { return nil }
     for directory in LocalSitePreviewProcessService.trustedToolDirectories {
       let candidate = URL(fileURLWithPath: directory, isDirectory: true)
         .appendingPathComponent(name)
@@ -516,172 +597,4 @@ public struct RepositoryPublishPreflightService: Sendable {
     }
     return nil
   }
-}
-
-extension RepositoryPublishPreflightCommandRunner {
-  /// Production runner: direct POSIX spawn only. It does not invoke a
-  /// shell, a repository script, or a package manager.
-  public static let production = RepositoryPublishPreflightCommandRunner { command in
-    RepositoryPublishPreflightProcessRunner.run(command)
-  }
-}
-
-private enum RepositoryPublishPreflightProcessRunner {
-  private static let terminationGrace: TimeInterval = 0.2
-
-  static func run(_ command: RepositoryPublishPreflightCommand)
-    -> RepositoryPublishPreflightCommandResult
-  {
-    guard command.executablePath.hasPrefix("/") else {
-      return .init(termination: .launchFailed, standardError: "工具路径不是绝对路径。")
-    }
-    let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    defer {
-      close(outputPipe.fileHandleForReading)
-      close(outputPipe.fileHandleForWriting)
-      close(errorPipe.fileHandleForReading)
-      close(errorPipe.fileHandleForWriting)
-    }
-    let outputFD = outputPipe.fileHandleForReading.fileDescriptor
-    let errorFD = errorPipe.fileHandleForReading.fileDescriptor
-    guard makeNonblocking(outputFD), makeNonblocking(errorFD) else {
-      return .init(termination: .launchFailed, standardError: "无法读取站点编译工具输出。")
-    }
-    let processID: pid_t
-    do {
-      processID = try launch(command, outputPipe: outputPipe, errorPipe: errorPipe)
-    } catch {
-      return .init(termination: .launchFailed, standardError: "无法启动站点编译工具。")
-    }
-    close(outputPipe.fileHandleForWriting)
-    close(errorPipe.fileHandleForWriting)
-
-    var output = RepositoryPublishPreflightOutputState()
-    let deadline = ProcessInfo.processInfo.systemUptime + command.timeout
-    var timedOut = false
-    while true {
-      collect(outputFD, into: &output, maximumBytes: command.maximumOutputBytes)
-      collect(errorFD, into: &output, maximumBytes: command.maximumOutputBytes)
-      var information = siginfo_t()
-      let result = Darwin.waitid(
-        P_PID, id_t(processID), &information, WEXITED | WNOWAIT | WNOHANG)
-      if result == 0, information.si_pid == processID { break }
-      if result == -1, errno != EINTR {
-        // ECHILD means ownership has already gone; never signal a potentially
-        // reused PID or process group after losing that ownership.
-        return .init(termination: .launchFailed, standardError: "无法确认站点编译工具退出状态。")
-      }
-      if output.wasTruncated { break }
-      if ProcessInfo.processInfo.systemUptime >= deadline {
-        timedOut = true
-        break
-      }
-      Thread.sleep(forTimeInterval: 0.01)
-    }
-
-    // Keep the leader unreaped until group cleanup ends, pinning its PID so a
-    // late signal cannot target an unrelated process. Also clean children when
-    // the CLI leader exits before them, rather than waiting forever for EOF.
-    _ = Darwin.kill(-processID, SIGTERM)
-    let graceDeadline = ProcessInfo.processInfo.systemUptime + terminationGrace
-    while ProcessInfo.processInfo.systemUptime < graceDeadline {
-      collect(outputFD, into: &output, maximumBytes: command.maximumOutputBytes)
-      collect(errorFD, into: &output, maximumBytes: command.maximumOutputBytes)
-      Thread.sleep(forTimeInterval: 0.01)
-    }
-    _ = Darwin.kill(-processID, SIGKILL)
-    _ = Darwin.kill(processID, SIGKILL)
-    var status: Int32 = 0
-    var waitResult: pid_t
-    repeat {
-      waitResult = Darwin.waitpid(processID, &status, 0)
-    } while waitResult == -1 && errno == EINTR
-    collect(outputFD, into: &output, maximumBytes: command.maximumOutputBytes)
-    collect(errorFD, into: &output, maximumBytes: command.maximumOutputBytes)
-    let text = String(decoding: output.data, as: UTF8.self)
-    if timedOut { return .init(termination: .timedOut, standardOutput: text) }
-    guard waitResult == processID else {
-      return .init(termination: .launchFailed, standardOutput: text)
-    }
-    let exitStatus = status & 0x7f == 0 ? (status >> 8) & 0xff : status & 0x7f
-    return .init(
-      termination: output.wasTruncated ? .outputTruncated : .exited,
-      exitStatus: exitStatus,
-      standardOutput: text
-    )
-  }
-
-  private static func launch(
-    _ command: RepositoryPublishPreflightCommand, outputPipe: Pipe, errorPipe: Pipe
-  ) throws -> pid_t {
-    let arguments = try CodexRuntimeCStringArray([command.executablePath] + command.arguments)
-    let environment = LocalSitePreviewProcessService.launchEnvironment()
-      .merging(command.environmentOverrides) { _, override in override }
-    let environmentStrings = try CodexRuntimeCStringArray(
-      environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })
-    var actions: posix_spawn_file_actions_t?
-    guard posix_spawn_file_actions_init(&actions) == 0 else { throw LaunchError.failed }
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    guard
-      posix_spawn_file_actions_addchdir_np(&actions, command.workingDirectoryPath) == 0,
-      posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
-      posix_spawn_file_actions_adddup2(
-        &actions, outputPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO) == 0,
-      posix_spawn_file_actions_adddup2(
-        &actions, errorPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO) == 0
-    else { throw LaunchError.failed }
-    var attributes: posix_spawnattr_t?
-    guard posix_spawnattr_init(&attributes) == 0 else { throw LaunchError.failed }
-    defer { posix_spawnattr_destroy(&attributes) }
-    let flags = Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)
-    guard posix_spawnattr_setflags(&attributes, flags) == 0,
-      posix_spawnattr_setpgroup(&attributes, 0) == 0
-    else { throw LaunchError.failed }
-    var processID: pid_t = 0
-    let result = command.executablePath.withCString {
-      posix_spawn(
-        &processID, $0, &actions, &attributes, arguments.pointer, environmentStrings.pointer)
-    }
-    guard result == 0, processID > 0 else { throw LaunchError.failed }
-    return processID
-  }
-
-  private static func makeNonblocking(_ descriptor: Int32) -> Bool {
-    let flags = fcntl(descriptor, F_GETFL)
-    return flags != -1 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != -1
-  }
-
-  private static func collect(
-    _ descriptor: Int32, into output: inout RepositoryPublishPreflightOutputState,
-    maximumBytes: Int
-  ) {
-    var buffer = [UInt8](repeating: 0, count: 8_192)
-    // Bound each drain so a continuously writing CLI cannot starve its timer.
-    for _ in 0..<32 {
-      let count = buffer.withUnsafeMutableBytes {
-        Darwin.read(descriptor, $0.baseAddress, $0.count)
-      }
-      if count == -1, errno == EINTR { continue }
-      guard count > 0 else { return }
-      let remaining = max(0, maximumBytes - output.data.count)
-      output.data.append(contentsOf: buffer.prefix(min(count, remaining)))
-      if count > remaining { output.wasTruncated = true }
-    }
-  }
-
-  private static func close(_ handle: FileHandle) {
-    do {
-      try handle.close()
-    } catch {
-      // Closing an already closed pipe after launch failure is harmless.
-    }
-  }
-
-  private enum LaunchError: Error { case failed }
-}
-
-private struct RepositoryPublishPreflightOutputState {
-  var data = Data()
-  var wasTruncated = false
 }

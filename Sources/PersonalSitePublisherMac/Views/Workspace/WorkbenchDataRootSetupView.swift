@@ -30,7 +30,8 @@ struct WorkbenchDataRootSetupView: View {
         .padding(.horizontal, WorkbenchSpacing.content)
         .padding(.vertical, WorkbenchSpacing.control)
         .background(
-          .secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
+          WorkbenchTheme.neutral.opacity(0.08),
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
         )
         .frame(maxWidth: 560)
       }

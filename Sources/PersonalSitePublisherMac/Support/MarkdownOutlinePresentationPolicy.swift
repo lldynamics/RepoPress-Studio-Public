@@ -3,10 +3,42 @@ import Foundation
 import PublishingWorkbenchCore
 
 enum MarkdownOutlinePresentationPolicy {
-  static let dockMinimumWidth: CGFloat = 920
+  static let dockMinimumWidth: CGFloat = 780
+  static let minimumDockWidth: CGFloat = 220
+  static let defaultDockWidth: CGFloat = 280
+  static let maximumDockWidth: CGFloat = 400
+  static let minimumEditorWidth: CGFloat = 480
+  static let resizeHandleWidth: CGFloat = 8
 
-  static func usesDockedLayout(isPinned: Bool, availableWidth: CGFloat) -> Bool {
-    isPinned && availableWidth >= dockMinimumWidth
+  /// Keep the saved preference separate from this geometry-constrained width.
+  static func dockedWidth(
+    availableWidth: CGFloat,
+    preferredWidth: CGFloat = defaultDockWidth
+  ) -> CGFloat {
+    guard availableWidth.isFinite else { return minimumDockWidth }
+    let upperBound = min(
+      maximumDockWidth,
+      max(minimumDockWidth, availableWidth - minimumEditorWidth - resizeHandleWidth)
+    )
+    let preference = preferredWidth.isFinite ? preferredWidth : defaultDockWidth
+    return min(upperBound, max(minimumDockWidth, preference))
+  }
+
+  static func usesDockedLayout(isPresented: Bool, availableWidth: CGFloat) -> Bool {
+    isPresented && availableWidth.isFinite && availableWidth >= dockMinimumWidth
+  }
+
+  static func resizedWidth(
+    startingWidth: CGFloat,
+    translation: CGFloat,
+    side: MarkdownOutlineDockSide,
+    availableWidth: CGFloat
+  ) -> CGFloat {
+    let delta = translation.isFinite ? translation : 0
+    return dockedWidth(
+      availableWidth: availableWidth,
+      preferredWidth: startingWidth + (side == .left ? delta : -delta)
+    )
   }
 
   static func activeItemID(
@@ -32,4 +64,56 @@ enum MarkdownOutlinePresentationPolicy {
       return true
     }
   }
+
+  /// Carries presentation state across an analysis refresh without relying on
+  /// location-based IDs (which intentionally change when text is inserted).
+  /// A match is accepted only when its complete ancestor-title path is unique;
+  /// this keeps repeated headings conservative rather than collapsing the
+  /// wrong section.
+  static func remappedCollapsedItemIDs(
+    oldItems: [MarkdownOutlineItem],
+    newItems: [MarkdownOutlineItem],
+    collapsedItemIDs: Set<String>
+  ) -> Set<String> {
+    let oldPaths = ancestorTitlePaths(for: oldItems)
+    let newPaths = ancestorTitlePaths(for: newItems)
+    var result = Set<String>()
+    for oldItem in oldItems where collapsedItemIDs.contains(oldItem.id) {
+      let key = OutlineMatchKey(
+        level: oldItem.level, title: oldItem.title, path: oldPaths[oldItem.id] ?? [])
+      let oldMatches = oldItems.filter {
+        OutlineMatchKey(level: $0.level, title: $0.title, path: oldPaths[$0.id] ?? []) == key
+      }
+      let matches = newItems.filter {
+        OutlineMatchKey(level: $0.level, title: $0.title, path: newPaths[$0.id] ?? []) == key
+      }
+      if oldMatches.count == 1, matches.count == 1 { result.insert(matches[0].id) }
+    }
+    return result
+  }
+
+  private struct OutlineMatchKey: Hashable {
+    let level: Int
+    let title: String
+    let path: [String]
+  }
+
+  private static func ancestorTitlePaths(
+    for items: [MarkdownOutlineItem]
+  ) -> [String: [String]] {
+    var stack: [(level: Int, title: String)] = []
+    var result: [String: [String]] = [:]
+    for item in items {
+      while let last = stack.last, last.level >= item.level { stack.removeLast() }
+      result[item.id] = stack.map(\.title)
+      stack.append((item.level, item.title))
+    }
+    return result
+  }
+}
+
+/// Only docked positions are supported; chapter reordering remains independent.
+enum MarkdownOutlineDockSide: String {
+  case left
+  case right
 }

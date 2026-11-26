@@ -4,6 +4,8 @@ public enum MarkdownCompletionKind: Equatable, Sendable {
   case slashCommand
   case internalLink
   case codeLanguage
+  case knowledgeReference
+  case assetPath
 }
 
 public struct MarkdownCompletionArticle: Equatable, Sendable {
@@ -11,12 +13,23 @@ public struct MarkdownCompletionArticle: Equatable, Sendable {
   public var title: String
   public var slug: String
   public var destination: String
+  public var sourceReference: String?
+  public var headings: [MarkdownCompletionHeading]
 
-  public init(id: UUID, title: String, slug: String, destination: String) {
+  public init(
+    id: UUID,
+    title: String,
+    slug: String,
+    destination: String,
+    sourceReference: String? = nil,
+    headings: [MarkdownCompletionHeading] = []
+  ) {
     self.id = id
     self.title = title
     self.slug = slug
     self.destination = destination
+    self.sourceReference = sourceReference
+    self.headings = headings
   }
 }
 
@@ -41,6 +54,7 @@ public struct MarkdownCompletionCandidate: Equatable, Sendable, Identifiable {
   public var expectedText: String
   public var replacement: String
   public var selectedRangeAfterApplying: NSRange
+  public var knowledgeReference: MarkdownCompletionKnowledgeReference?
 
   public init(
     id: String,
@@ -50,7 +64,8 @@ public struct MarkdownCompletionCandidate: Equatable, Sendable, Identifiable {
     replacementRange: NSRange,
     expectedText: String,
     replacement: String,
-    selectedRangeAfterApplying: NSRange
+    selectedRangeAfterApplying: NSRange,
+    knowledgeReference: MarkdownCompletionKnowledgeReference? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -60,6 +75,7 @@ public struct MarkdownCompletionCandidate: Equatable, Sendable, Identifiable {
     self.expectedText = expectedText
     self.replacement = replacement
     self.selectedRangeAfterApplying = selectedRangeAfterApplying
+    self.knowledgeReference = knowledgeReference
   }
 
   public var edit: MarkdownSmartEdit {
@@ -76,21 +92,31 @@ public struct MarkdownCompletionContext: Equatable, Sendable {
   public var query: String
   public var triggerRange: NSRange
   public var candidates: [MarkdownCompletionCandidate]
+  /// Total matches before the display limit for this completion kind.
+  public var totalCandidateCount: Int
 
   public init(
     kind: MarkdownCompletionKind,
     query: String,
     triggerRange: NSRange,
-    candidates: [MarkdownCompletionCandidate]
+    candidates: [MarkdownCompletionCandidate],
+    totalCandidateCount: Int? = nil
   ) {
     self.kind = kind
     self.query = query
     self.triggerRange = triggerRange
     self.candidates = candidates
+    self.totalCandidateCount = totalCandidateCount ?? candidates.count
   }
 }
 
 public struct MarkdownCursorCompletionService: Sendable {
+  let completionCache = MarkdownCompletionCache()
+
+  var debugSourceValidationCount: Int { completionCache.sourceValidationCount }
+  var debugCodeRangeScanCount: Int { completionCache.codeRangeScanCount }
+  var debugArticleIndexBuildCount: Int { completionCache.articleIndexBuildCount }
+  var debugLinkCandidateBuildCount: Int { completionCache.linkCandidateBuildCount }
   public static let defaultCodeLanguages: [MarkdownCodeLanguageCompletion] = [
     MarkdownCodeLanguageCompletion(identifier: "swift", displayName: "Swift"),
     MarkdownCodeLanguageCompletion(
@@ -144,14 +170,21 @@ public struct MarkdownCursorCompletionService: Sendable {
       length: selectedRange.location - lineRange.location
     )
     let prefix = source.substring(with: prefixRange)
+    if prefix.contains("[[") || prefix.contains("](") || prefix.contains("@")
+      || prefix.contains("{{<") || prefix.contains("{{%")
+    {
+      return true
+    }
+    if let slashOffset = Self.slashTriggerOffsetInLine(prefix) {
+      let afterSlash = (prefix as NSString).substring(from: slashOffset + 1)
+      if !afterSlash.contains(where: \.isWhitespace) {
+        return true
+      }
+    }
     let indentation = prefix.prefix { $0 == " " || $0 == "\t" }
     let content = String(prefix.dropFirst(indentation.count))
-    if content.hasPrefix("/") || content.contains("[[") {
-      return !content.contains(where: \.isWhitespace)
-        || content.contains("[[")
-    }
-    guard content.count >= 3 else { return false }
-    guard let marker = content.first,
+    guard content.count >= 3,
+      let marker = content.first,
       marker == "`" || marker == "~",
       content.prefix(while: { $0 == marker }).count >= 3
     else {
@@ -160,12 +193,18 @@ public struct MarkdownCursorCompletionService: Sendable {
     return true
   }
 
+  /// Knowledge and asset suggestions default to 12. Internal links are
+  /// unlimited unless a display limit is supplied.
   public func completion(
     in markdown: String,
     selectedRange: NSRange,
     articles: [MarkdownCompletionArticle] = [],
     codeLanguages: [MarkdownCodeLanguageCompletion] = Self.defaultCodeLanguages,
-    snippets: [MarkdownSnippet] = []
+    snippets: [MarkdownSnippet] = [],
+    knowledgeItems: [MarkdownCompletionKnowledgeItem] = [],
+    assets: [MarkdownCompletionAsset] = [],
+    internalLinkCandidateLimit: Int? = nil,
+    documentVersion: MarkdownCompletionDocumentVersion? = nil
   ) -> MarkdownCompletionContext? {
     completion(
       in: markdown,
@@ -173,20 +212,30 @@ public struct MarkdownCursorCompletionService: Sendable {
       context: nil,
       articles: articles,
       codeLanguages: codeLanguages,
-      snippets: snippets
+      snippets: snippets,
+      knowledgeItems: knowledgeItems,
+      assets: assets,
+      internalLinkCandidateLimit: internalLinkCandidateLimit,
+      documentVersion: documentVersion
     )
   }
 
   /// Computes completion only when the caller's cached cursor snapshot still
   /// describes this selection. Expensive code-range scanning remains behind
   /// the caller's trigger gate rather than running for ordinary cursor moves.
+  /// A library lookup, when supplied, is used only after a valid `@` trigger.
   public func completion(
     in markdown: String,
     selectedRange: NSRange,
     context: MarkdownCursorContextSnapshot?,
     articles: [MarkdownCompletionArticle] = [],
     codeLanguages: [MarkdownCodeLanguageCompletion] = Self.defaultCodeLanguages,
-    snippets: [MarkdownSnippet] = []
+    snippets: [MarkdownSnippet] = [],
+    knowledgeItems: [MarkdownCompletionKnowledgeItem] = [],
+    knowledgeLookup: ((String, Int) -> MarkdownCompletionKnowledgeMatches)? = nil,
+    assets: [MarkdownCompletionAsset] = [],
+    internalLinkCandidateLimit: Int? = nil,
+    documentVersion: MarkdownCompletionDocumentVersion? = nil
   ) -> MarkdownCompletionContext? {
     if let context, context.selectedRange != selectedRange {
       return nil
@@ -199,7 +248,7 @@ public struct MarkdownCursorCompletionService: Sendable {
       return nil
     }
 
-    let codeRanges = MarkdownCodeRangeScanner.scan(markdown)
+    let codeRanges = completionCache.codeRanges(in: markdown, version: documentVersion)
     if let language = codeLanguageCompletion(
       in: markdown,
       cursor: selectedRange.location,
@@ -217,12 +266,51 @@ public struct MarkdownCursorCompletionService: Sendable {
     else {
       return nil
     }
+    if let asset = assetPathCompletion(
+      in: markdown,
+      cursor: selectedRange.location,
+      assets: assets,
+      limit: internalLinkCandidateLimit
+    ) {
+      return asset
+    }
     if let link = internalLinkCompletion(
       in: markdown,
       cursor: selectedRange.location,
-      articles: articles
+      articles: articles,
+      candidateLimit: internalLinkCandidateLimit
     ) {
       return link
+    }
+    if let zolaLink = zolaInternalLinkCompletion(
+      in: markdown,
+      cursor: selectedRange.location,
+      articles: articles,
+      candidateLimit: internalLinkCandidateLimit
+    ) {
+      return zolaLink
+    }
+    if let hugoLink = hugoShortcodeLinkCompletion(
+      in: markdown,
+      cursor: selectedRange.location,
+      articles: articles,
+      candidateLimit: internalLinkCandidateLimit
+    ) {
+      return hugoLink
+    }
+    if knowledgeLookup != nil || !knowledgeItems.isEmpty,
+      let knowledge = knowledgeReferenceCompletion(
+        in: markdown,
+        cursor: selectedRange.location,
+        limit: internalLinkCandidateLimit,
+        lookup: { query, limit in
+          if let knowledgeLookup { return knowledgeLookup(query, limit) }
+          return MarkdownCompletionKnowledgeMatches(
+            in: knowledgeItems, query: query, limit: limit,
+            title: { $0.title }, source: \.subtitle, makeItem: { $0 })
+        })
+    {
+      return knowledge
     }
     return slashCommandCompletion(
       in: markdown,
@@ -276,21 +364,16 @@ public struct MarkdownCursorCompletionService: Sendable {
     return context.candidates.first(where: { $0.id == "snippet-\(snippet.id)" })
   }
 
-  /// Extracts the current slash command from its line without scanning the
-  /// document for fenced or inline code. The automatic path needs a whole
-  /// document code check only after it has found an exact custom shortcut.
   private func automaticSlashCommandQuery(
     in source: NSString,
     cursor: Int
   ) -> String? {
     let lineRange = source.lineRange(for: NSRange(location: cursor, length: 0))
-    var location = lineRange.location
-    while location < cursor {
-      let character = source.character(at: location)
-      guard character == 32 || character == 9 else { break }
-      location += 1
-    }
-    guard location < cursor, source.character(at: location) == 47 else { return nil }
+    let prefix = source.substring(
+      with: NSRange(location: lineRange.location, length: cursor - lineRange.location)
+    )
+    guard let slashOffset = Self.slashTriggerOffsetInLine(prefix) else { return nil }
+    let location = lineRange.location + slashOffset
     let range = NSRange(location: location, length: cursor - location)
     let expectedText = source.substring(with: range)
     let query = String(expectedText.dropFirst())
@@ -307,16 +390,11 @@ public struct MarkdownCursorCompletionService: Sendable {
     let lineRange = source.lineRange(for: NSRange(location: cursor, length: 0))
     let prefixRange = NSRange(location: lineRange.location, length: cursor - lineRange.location)
     let prefix = source.substring(with: prefixRange)
-    let indentationLength = (prefix as NSString).range(
-      of: #"^[ \t]*"#,
-      options: .regularExpression
-    ).length
-    let commandStart = lineRange.location + indentationLength
-    guard commandStart < cursor,
-      source.substring(with: NSRange(location: commandStart, length: 1)) == "/"
-    else {
+    guard let slashOffset = Self.slashTriggerOffsetInLine(prefix) else {
       return nil
     }
+    let commandStart = lineRange.location + slashOffset
+    guard commandStart < cursor else { return nil }
 
     let commandRange = NSRange(location: commandStart, length: cursor - commandStart)
     let expected = source.substring(with: commandRange)
@@ -365,83 +443,6 @@ public struct MarkdownCursorCompletionService: Sendable {
       kind: .slashCommand,
       query: query,
       triggerRange: commandRange,
-      candidates: candidates
-    )
-  }
-
-  private func internalLinkCompletion(
-    in markdown: String,
-    cursor: Int,
-    articles: [MarkdownCompletionArticle]
-  ) -> MarkdownCompletionContext? {
-    guard !articles.isEmpty else { return nil }
-    let source = markdown as NSString
-    let lineRange = source.lineRange(for: NSRange(location: cursor, length: 0))
-    let prefixRange = NSRange(location: lineRange.location, length: cursor - lineRange.location)
-    let prefix = source.substring(with: prefixRange) as NSString
-    let localOpeningRange = prefix.range(of: "[[", options: .backwards)
-    guard localOpeningRange.location != NSNotFound else { return nil }
-
-    let afterOpeningRange = NSRange(
-      location: NSMaxRange(localOpeningRange),
-      length: prefix.length - NSMaxRange(localOpeningRange)
-    )
-    let afterOpening = prefix.substring(with: afterOpeningRange)
-    let query: String
-    var triggerEnd = cursor
-    if let closing = afterOpening.range(of: "]]") {
-      guard closing.upperBound == afterOpening.endIndex else { return nil }
-      query = String(afterOpening[..<closing.lowerBound])
-    } else {
-      query = afterOpening
-      let lineContentsEnd = contentsEnd(in: source, lineRange: lineRange)
-      if cursor + 2 <= lineContentsEnd,
-        source.substring(with: NSRange(location: cursor, length: 2)) == "]]"
-      {
-        triggerEnd += 2
-      }
-    }
-    guard !query.contains("\n"), !query.contains("\r") else { return nil }
-
-    let triggerStart = lineRange.location + localOpeningRange.location
-    let triggerRange = NSRange(location: triggerStart, length: triggerEnd - triggerStart)
-    let expected = source.substring(with: triggerRange)
-    let normalizedQuery = normalizedSearchValue(query)
-    let candidates =
-      articles
-      .filter { article in
-        guard !normalizedQuery.isEmpty else { return true }
-        return [article.title, article.slug, article.destination]
-          .map(normalizedSearchValue)
-          .contains(where: { $0.contains(normalizedQuery) })
-      }
-      .sorted { lhs, rhs in
-        let lhsPrefix = normalizedSearchValue(lhs.title).hasPrefix(normalizedQuery)
-        let rhsPrefix = normalizedSearchValue(rhs.title).hasPrefix(normalizedQuery)
-        if lhsPrefix != rhsPrefix { return lhsPrefix }
-        return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-      }
-      .map { article in
-        let replacement = "[\(article.title)](\(article.destination))"
-        return MarkdownCompletionCandidate(
-          id: "article-\(article.id.uuidString)",
-          kind: .internalLink,
-          title: article.title,
-          detail: article.destination,
-          replacementRange: triggerRange,
-          expectedText: expected,
-          replacement: replacement,
-          selectedRangeAfterApplying: NSRange(
-            location: triggerRange.location + (replacement as NSString).length,
-            length: 0
-          )
-        )
-      }
-    guard !candidates.isEmpty else { return nil }
-    return MarkdownCompletionContext(
-      kind: .internalLink,
-      query: query,
-      triggerRange: triggerRange,
       candidates: candidates
     )
   }
@@ -545,157 +546,5 @@ public struct MarkdownCursorCompletionService: Sendable {
       triggerRange: replacementRange,
       candidates: candidates
     )
-  }
-
-  private func slashCommandDefinitions(
-    in markdown: String,
-    snippets: [MarkdownSnippet]
-  ) -> [SlashCommandDefinition] {
-    let footnoteID = nextFootnoteIdentifier(in: markdown)
-    let builtInDefinitions: [SlashCommandDefinition] = [
-      SlashCommandDefinition(
-        id: "table",
-        command: "表格",
-        title: "插入表格",
-        aliases: ["table"],
-        replacement: "| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |",
-        selectionToken: "列 1"
-      ),
-      SlashCommandDefinition(
-        id: "code",
-        command: "代码",
-        title: "插入代码块",
-        aliases: ["code"],
-        replacement: "```\n\n```",
-        caretUTF16Offset: 4
-      ),
-      SlashCommandDefinition(
-        id: "image",
-        command: "图片",
-        title: "插入图片",
-        aliases: ["image"],
-        replacement: "![图片说明](images/)",
-        selectionToken: "图片说明"
-      ),
-      SlashCommandDefinition(
-        id: "footnote",
-        command: "脚注",
-        title: "插入脚注",
-        aliases: ["footnote"],
-        replacement: "[^\(footnoteID)]\n\n[^\(footnoteID)]: ",
-        caretUTF16Offset: nil
-      ),
-    ]
-
-    let snippetDefinitions = snippets.compactMap { snippet -> SlashCommandDefinition? in
-      guard let shortcut = MarkdownSnippetLibraryService.normalizedShortcut(snippet.shortcut) else {
-        return nil
-      }
-      return SlashCommandDefinition(
-        id: snippet.id,
-        command: shortcut,
-        title: snippet.title,
-        aliases: [],
-        replacement: snippet.markdown,
-        selectionToken: snippet.selectionToken,
-        sourceSnippetID: snippet.id
-      )
-    }
-
-    var seenCommands = Set<String>()
-    return (snippetDefinitions + builtInDefinitions).filter { definition in
-      seenCommands.insert(definition.command.lowercased()).inserted
-    }
-  }
-
-  private func nextFootnoteIdentifier(in markdown: String) -> Int {
-    guard let expression = try? NSRegularExpression(pattern: #"\[\^([0-9]+)\]"#) else {
-      return 1
-    }
-    let source = markdown as NSString
-    let matches = expression.matches(
-      in: markdown,
-      range: NSRange(location: 0, length: source.length)
-    )
-    let maximum =
-      matches.compactMap { match -> Int? in
-        let range = match.range(at: 1)
-        guard range.location != NSNotFound else { return nil }
-        return Int(source.substring(with: range))
-      }
-      .max() ?? 0
-    let (next, overflow) = maximum.addingReportingOverflow(1)
-    return overflow ? 1 : next
-  }
-
-  private func normalizedSearchValue(_ value: String) -> String {
-    value
-      .folding(
-        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-        locale: .current
-      )
-      .lowercased()
-  }
-
-  private func isInsideCode(in markdown: String, cursor: Int) -> Bool {
-    MarkdownCodeRangeScanner.scan(markdown).allRanges.contains { range in
-      cursor >= range.location && cursor < NSMaxRange(range)
-    }
-  }
-
-  private func contentsEnd(in source: NSString, lineRange: NSRange) -> Int {
-    var lineStart = 0
-    var lineEnd = 0
-    var contentsEnd = 0
-    source.getLineStart(
-      &lineStart,
-      end: &lineEnd,
-      contentsEnd: &contentsEnd,
-      for: lineRange
-    )
-    return contentsEnd
-  }
-
-  private struct SlashCommandDefinition {
-    var id: String
-    var command: String
-    var title: String
-    var aliases: [String]
-    var replacement: String
-    var selectionToken: String?
-    var caretUTF16Offset: Int?
-    var sourceSnippetID: String?
-
-    init(
-      id: String,
-      command: String,
-      title: String,
-      aliases: [String],
-      replacement: String,
-      selectionToken: String? = nil,
-      caretUTF16Offset: Int? = nil,
-      sourceSnippetID: String? = nil
-    ) {
-      self.id = id
-      self.command = command
-      self.title = title
-      self.aliases = aliases
-      self.replacement = replacement
-      self.selectionToken = selectionToken
-      self.caretUTF16Offset = caretUTF16Offset
-      self.sourceSnippetID = sourceSnippetID
-    }
-
-    func selectionRange(in replacement: String) -> NSRange {
-      if let selectionToken {
-        let range = (replacement as NSString).range(of: selectionToken)
-        if range.location != NSNotFound { return range }
-      }
-      let length = (replacement as NSString).length
-      return NSRange(
-        location: min(max(0, caretUTF16Offset ?? length), length),
-        length: 0
-      )
-    }
   }
 }

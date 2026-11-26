@@ -142,7 +142,7 @@ extension MacMarkdownTextView.Coordinator {
       // the first visible content glyph instead: this retains list nesting
       // while guaranteeing the checkbox ends before editable text begins.
       let taskSlotWidth: CGFloat = 16
-      let taskContentGap: CGFloat = 2
+      let taskContentGap: CGFloat = 5.5
       let taskFrame = NSRect(
         x: contentRect.minX - taskSlotWidth - taskContentGap,
         y: contentRect.midY - 8,
@@ -329,8 +329,8 @@ extension DroppableMarkdownTextView {
       check.line(to: NSPoint(x: checkboxFrame.maxX - 2.5, y: topY))
       check.stroke()
     } else {
-      markdownAccentColor.withAlphaComponent(0.78).setStroke()
-      path.lineWidth = 1.25
+      markdownAccentColor.withAlphaComponent(0.92).setStroke()
+      path.lineWidth = 1.4
       path.stroke()
     }
   }

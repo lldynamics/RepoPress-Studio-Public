@@ -76,7 +76,7 @@ struct PublishExecutionHistorySection: View {
         : "待核实 \(pendingCount) 条 · 最近 \(displayedRecords.count) 条"
     )
     .font(.workbenchMetadata.monospacedDigit())
-    .foregroundStyle(pendingCount == 0 ? .secondary : WorkbenchTheme.risk)
+    .foregroundStyle(pendingCount == 0 ? WorkbenchTheme.secondaryText : WorkbenchTheme.risk)
   }
 
   private func executionRecordCard(
@@ -102,7 +102,9 @@ struct PublishExecutionHistorySection: View {
       {
         Text(message)
           .font(.workbenchBody)
-          .foregroundStyle(record.state.needsVerification ? WorkbenchTheme.risk : .secondary)
+          .foregroundStyle(
+            record.state.needsVerification ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+          )
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
       }

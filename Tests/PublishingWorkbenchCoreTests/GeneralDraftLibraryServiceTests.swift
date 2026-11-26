@@ -7,7 +7,9 @@ import XCTest
 final class GeneralDraftLibraryServiceTests: XCTestCase {
   func testStoreCopiesArticleToAnotherPublishingSite() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     let source = try XCTUnwrap(store.selectedDraft)
     let targetProfile = store.createProfile(named: "项目网站")
 

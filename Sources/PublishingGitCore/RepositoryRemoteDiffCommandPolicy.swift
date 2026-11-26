@@ -32,9 +32,9 @@ public struct RepositoryRemoteDiffCommandPlan: Hashable, Sendable {
   public func fileDiffArguments(for changedPath: RepositoryChangedPath) -> [String]? {
     let paths: [String]
     switch changedPath {
-    case let .single(destinationPath):
+    case .single(let destinationPath):
       paths = [destinationPath]
-    case let .sourceAndDestination(sourcePath, destinationPath):
+    case .sourceAndDestination(let sourcePath, let destinationPath):
       paths = [sourcePath, destinationPath]
     }
 
@@ -66,7 +66,8 @@ public struct RepositoryRemoteDiffCommandPolicy: Sendable {
   public func plan(
     for input: RepositoryRemoteDiffCommandInput
   ) -> RepositoryRemoteDiffCommandPlan? {
-    guard let fullRef = GitRemoteTrackingReferencePolicy().fullReference(for: input.upstreamName) else {
+    guard let fullRef = GitRemoteTrackingReferencePolicy().fullReference(for: input.upstreamName)
+    else {
       return nil
     }
 

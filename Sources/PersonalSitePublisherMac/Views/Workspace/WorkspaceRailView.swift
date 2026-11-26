@@ -14,21 +14,30 @@ struct WorkspacePrimaryNavigationRail: View {
   @ObservedObject private var activityStatus: WorkbenchActivityStatusFacade
   let selectedSection: WorkspaceSection
   let siteIssueCount: Int?
+  let isTaskCenterPresented: Bool
   let onSelectSection: (WorkspaceSection) -> Void
   let openTaskCenter: () -> Void
+  @State private var hoveredSection: WorkspaceSection?
+  @State private var isTaskCenterHovered = false
 
   init(
     store: WorkbenchStore,
     selectedSection: WorkspaceSection,
     siteIssueCount: Int?,
+    isTaskCenterPresented: Bool = false,
     onSelectSection: @escaping (WorkspaceSection) -> Void,
     openTaskCenter: @escaping () -> Void
   ) {
     _activityStatus = ObservedObject(wrappedValue: store.activityStatus)
     self.selectedSection = selectedSection
     self.siteIssueCount = siteIssueCount
+    self.isTaskCenterPresented = isTaskCenterPresented
     self.onSelectSection = onSelectSection
     self.openTaskCenter = openTaskCenter
+  }
+
+  private var scaledWidth: CGFloat {
+    max(Self.width, (Self.width * WorkbenchTextScale.current).rounded())
   }
 
   var body: some View {
@@ -43,7 +52,7 @@ struct WorkspacePrimaryNavigationRail: View {
     }
     .padding(.horizontal, WorkbenchSpacing.tight)
     .padding(.vertical, WorkbenchSpacing.control)
-    .frame(width: Self.width)
+    .frame(width: scaledWidth)
     .frame(maxHeight: .infinity)
     .background(WorkbenchSurface.sidebar)
     .accessibilityElement(children: .contain)
@@ -55,6 +64,7 @@ struct WorkspacePrimaryNavigationRail: View {
     let title = WorkspaceNavigationRouteDescriptor.title(for: section)
     let isSelected =
       WorkspaceNavigationRouteDescriptor.primarySection(for: selectedSection) == section
+    let isHovered = hoveredSection == section
 
     return Button {
       onSelectSection(section)
@@ -74,7 +84,10 @@ struct WorkspacePrimaryNavigationRail: View {
           .font(.workbenchMetadata)
           .lineLimit(1)
       }
-      .foregroundStyle(isSelected ? workbenchAccentColor : Color.secondary)
+      .foregroundStyle(
+        isSelected
+          ? workbenchAccentColor : (isHovered ? Color.primary : WorkbenchTheme.secondaryText)
+      )
       .frame(maxWidth: .infinity, minHeight: 46)
       .background {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
@@ -83,7 +96,7 @@ struct WorkspacePrimaryNavigationRail: View {
               ? AnyShapeStyle(
                 workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground)
               )
-              : AnyShapeStyle(Color.clear)
+              : (isHovered ? WorkbenchBackgroundStyle.subtle : AnyShapeStyle(Color.clear))
           )
       }
       .contentShape(
@@ -91,6 +104,13 @@ struct WorkspacePrimaryNavigationRail: View {
       )
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .onHover { hovering in
+      if hovering {
+        hoveredSection = section
+      } else if hoveredSection == section {
+        hoveredSection = nil
+      }
+    }
     .help(
       [
         title + shortcutHint(for: section),
@@ -111,7 +131,7 @@ struct WorkspacePrimaryNavigationRail: View {
     Button(action: openTaskCenter) {
       VStack(spacing: 3) {
         Image(
-          systemName: activityStatus.activeTaskCount > 0
+          systemName: (activityStatus.activeTaskCount > 0 || isTaskCenterPresented)
             ? "list.bullet.rectangle.fill"
             : "list.bullet.rectangle"
         )
@@ -121,22 +141,40 @@ struct WorkspacePrimaryNavigationRail: View {
           if activityStatus.failedTaskCount > 0 {
             issueBadge(activityStatus.failedTaskCount, color: WorkbenchTheme.risk)
               .offset(x: 10, y: -6)
+          } else if activityStatus.activeTaskCount > 0 {
+            issueBadge(activityStatus.activeTaskCount, color: WorkbenchTheme.progress)
+              .offset(x: 10, y: -6)
           }
         }
 
         Text("任务")
           .font(.workbenchMetadata)
+          .lineLimit(1)
       }
-      .foregroundStyle(.workbenchSecondary)
+      .foregroundStyle(
+        isTaskCenterPresented
+          ? workbenchAccentColor
+          : (isTaskCenterHovered ? Color.primary : WorkbenchTheme.secondaryText)
+      )
       .frame(maxWidth: .infinity, minHeight: 46)
+      .background {
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
+          .fill(
+            isTaskCenterPresented
+              ? AnyShapeStyle(workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground))
+              : (isTaskCenterHovered ? WorkbenchBackgroundStyle.subtle : AnyShapeStyle(Color.clear))
+          )
+      }
       .contentShape(
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
       )
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .onHover { isTaskCenterHovered = $0 }
     .help(String(localized: "任务中心（⌥⌘L）"))
     .accessibilityLabel("任务中心")
     .accessibilityValue(taskCenterAccessibilityValue)
+    .accessibilityAddTraits(isTaskCenterPresented ? .isSelected : [])
     .accessibilityIdentifier("workspace-task-center-toggle")
   }
 

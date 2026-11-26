@@ -3,6 +3,86 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 extension MacMarkdownComposerView {
+  @MainActor
+  static func makeInitialEditorSessionState(
+    draft: ArticleDraft,
+    store: WorkbenchStore
+  ) -> MarkdownComposerEditorSessionState {
+    let buffer = store.draftBodyEditorBuffer(for: draft.id)
+    let bodyUTF16Count = (buffer.bodyMarkdown as NSString).length
+    let editorSession = store.markdownEditorSessionState(for: draft.id)
+      .normalized(bodyUTF16Count: bodyUTF16Count)
+    let editorDocument = MarkdownFrontMatterEditingService().renderDocument(
+      draft: draft,
+      profile: store.profile(for: draft),
+      bodyMarkdown: buffer.bodyMarkdown
+    )
+    let state = MarkdownComposerEditorSessionState(
+      editorBody: buffer.bodyMarkdown,
+      editorDocument: editorDocument,
+      selectedRange: editorSession.selectedRange(bodyUTF16Count: bodyUTF16Count),
+      isFindReplacePresented: editorSession.isFindReplacePresented,
+      findQuery: editorSession.findQuery,
+      replacementText: editorSession.replacementText,
+      isFindCaseSensitive: editorSession.isFindCaseSensitive,
+      isFindWholeWord: editorSession.isFindWholeWord,
+      isFindRegularExpression: editorSession.isFindRegularExpression,
+      findMatchSnapshot: .empty,
+      editorScrollRestorationUpdate: MarkdownScrollSyncUpdate(
+        source: .editor,
+        progress: editorSession.editorScrollProgress
+      ),
+      editorScrollProgress: editorSession.editorScrollProgress,
+      editorBodyRevision: buffer.revision,
+      invalidFrontMatterBaseBodyMarkdown: editorSession.invalidFrontMatterBaseBodyMarkdown,
+      invalidFrontMatterBaseBodyRevision: editorSession.invalidFrontMatterBaseBodyRevision,
+      invalidFrontMatterBaseMetadataRevision:
+        editorSession.invalidFrontMatterBaseMetadataRevision
+    )
+    state.findReplaceMessage =
+      editorSession.findQuery.isEmpty && editorSession.isFindReplacePresented
+      ? String(localized: "输入查找内容。")
+      : ""
+    return state
+  }
+
+  var markdownSelectionBubbleTaskID: MarkdownSelectionBubbleTaskID {
+    MarkdownSelectionBubbleTaskID(
+      draftID: draft.id,
+      selectedRange: editorSessionState.selectedRange
+    )
+  }
+
+  var editorComfortConfiguration: MarkdownEditorComfortConfiguration {
+    MarkdownEditorComfortConfiguration(
+      fontSize: editorFontSize,
+      lineSpacing: editorLineSpacing,
+      bodyWidth: editorBodyWidth,
+      bodyFontStyle: MarkdownEditorBodyFontStyle.resolved(rawValue: editorBodyFontStyleRawValue),
+      spellCheckEnabled: isEditorSpellCheckEnabled,
+      paragraphFocusEnabled: isParagraphFocusEnabled,
+      warmPaperBackgroundEnabled: isWarmPaperBackgroundEnabled,
+      automaticPairingEnabled: isAutomaticPairingEnabled,
+      accessibilityReduceMotionEnabled: accessibilityReduceMotion
+    )
+  }
+
+  var activeProfile: SiteProfile {
+    editorState.profile(for: draft)
+  }
+
+  var canonicalFrontMatter: String {
+    frontMatterEditingService.render(draft: draft, profile: activeProfile)
+  }
+
+  var editorDocumentParts: MarkdownFrontMatterDocumentParts? {
+    frontMatterEditingService.splitDocument(editorDocument, profile: activeProfile)
+  }
+
+  var editorDocumentBodyOffset: Int {
+    editorDocumentBodyOffsetCache
+  }
+
   func receiveEditorStatistics(
     _ statistics: MarkdownEditorStatistics,
     for draftID: UUID
@@ -32,6 +112,12 @@ extension MacMarkdownComposerView {
       replaceCurrentOrNext: replaceCurrentOrNext,
       replaceAll: replaceAll,
       applyFormatting: applyMarkdownFormatting,
+      applyAdvancedFormatting: applyMenuAdvancedMarkdownFormatting,
+      applyLineEditing: applyMarkdownLineEditing,
+      applyTableEditing: applyMarkdownTableEditing,
+      insertTable: insertTable,
+      formatChineseTypography: applyMenuChineseTypography,
+      toggleSectionFold: toggleCurrentSectionFold,
       insertImages: {
         let requestedDraftID = draft.id
         Task {
@@ -51,7 +137,10 @@ extension MacMarkdownComposerView {
         performMarkdownDocumentExport(.print)
       },
       saveDocument: saveCurrentEditorDocument,
-      exportDocument: performMarkdownDocumentExport
+      exportDocument: performMarkdownDocumentExport,
+      copyForWeChatAndZhihu: copyForWeChatAndZhihu,
+      isSplitPreviewPresented: isSplitPreviewPresented,
+      toggleSplitPreview: toggleSplitPreview
     )
   }
 
@@ -107,6 +196,16 @@ extension MacMarkdownComposerView {
   }
 
   func updateEditorScrollPosition(_ position: MarkdownScrollSyncPosition) {
+    if isSplitPreviewPresented, isSplitPreviewScrollSyncEnabled {
+      editorSessionState.splitPreviewController.applyEditorScroll(
+        MarkdownScrollSyncUpdate(
+          source: .editor,
+          progress: position.progress,
+          sourceLine: position.sourceLine
+        )
+      )
+    }
+    onPeerScrollPositionChanged?(position)
     let normalizedProgress = position.progress
     let equalityTolerance = 0.001
     guard abs(editorScrollProgress - normalizedProgress) >= equalityTolerance else { return }
@@ -115,9 +214,11 @@ extension MacMarkdownComposerView {
   }
 
   func restoreEditorSession(for draftID: UUID) {
+    editorSessionSaveCoordinator.activate(for: draftID)
     let recoveryOwnerID = frontMatterRecoveryOwnerID
     let bodyUTF16Count = (editorBody as NSString).length
-    MarkdownFrontMatterRecoveryWindowRegistry.shared.register(recoveryOwnerID)
+    MarkdownFrontMatterRecoveryWindowRegistry.shared.register(
+      recoveryOwnerID, composerID: sceneCommandOwnerID)
     let editorSession = store.claimInvalidFrontMatterRecovery(
       for: draftID,
       windowID: recoveryOwnerID,
@@ -136,6 +237,7 @@ extension MacMarkdownComposerView {
     findScopeSnapshot = nil
     pendingFindReplacePreview = nil
     collapsedOutlineItemIDs = []
+    foldedBodyHeadingLocations = []
     editorScrollProgress = editorSession.editorScrollProgress
     editorScrollRestorationUpdate = MarkdownScrollSyncUpdate(
       source: .editor,
@@ -180,6 +282,27 @@ extension MacMarkdownComposerView {
     )
   }
 
+  /// Keep a quick-inspection copy before installing the accepted buffer. The
+  /// independent workbench draft is created by the editor's staging request.
+  func preserveRejectedEditorBody(
+    _ body: String,
+    baseRevision: UInt64,
+    currentRevision: UInt64,
+    recovery: DraftBodyConflictRecovery?
+  ) {
+    editorSessionState.retainRejectedBodyEdit(
+      body, draftID: draft.id,
+      windowID: workspaceWindowSession?.windowID ?? frontMatterRecoveryOwnerID,
+      baseRevision: baseRevision, currentRevision: currentRevision,
+      recoveryDraftID: recovery?.draftID, isPersisted: recovery?.isPersisted == true
+    )
+    selectionActionMessage =
+      recovery?.isPersisted == true
+      ? String(localized: "另一窗口已更新正文。你的修改已存入“仅本地草稿”。")
+      : String(localized: "另一窗口已更新正文。请重试保存恢复副本或复制正文。")
+    EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
+  }
+
   func restoreInvalidFrontMatterDocument(
     _ recoveredDocument: String?,
     baseBodyMarkdown: String? = nil,
@@ -206,53 +329,46 @@ extension MacMarkdownComposerView {
   }
 
   func saveCurrentEditorSession() {
-    editorSessionSaveGeneration &+= 1
-    let generation = editorSessionSaveGeneration
-    guard editorSessionSaveTask == nil else { return }
     let draftID = draft.id
-    editorSessionSaveTask = Task { @MainActor in
-      var observedGeneration = generation
-      while !Task.isCancelled {
-        do {
-          try await Task.sleep(for: .milliseconds(220))
-        } catch {
-          return
-        }
-        let currentGeneration = self.editorSessionSaveGeneration
-        if currentGeneration != observedGeneration {
-          observedGeneration = currentGeneration
-          continue
-        }
-        self.persistEditorSession(for: draftID)
-        self.editorSessionSaveTask = nil
-        return
-      }
-    }
+    guard editorSessionSaveCoordinator.draftID == draftID else { return }
+    editorSessionSaveCoordinator.schedule(
+      for: draftID,
+      commit: editorSessionPersistenceAction(for: draftID)
+    )
   }
 
   func flushEditorSessionSave(for draftID: UUID) {
-    editorSessionSaveGeneration &+= 1
-    editorSessionSaveTask?.cancel()
-    editorSessionSaveTask = nil
-    persistEditorSession(for: draftID)
+    editorSessionSaveCoordinator.flush(for: draftID, visibleDraftID: draft.id) {
+      editorSessionPersistenceAction(for: draftID)
+    }
   }
 
   func persistEditorSession(for draftID: UUID) {
+    guard editorSessionSaveCoordinator.draftID == draftID, draft.id == draftID else { return }
+    editorSessionPersistenceAction(for: draftID)()
+  }
+
+  private func editorSessionPersistenceAction(for draftID: UUID) -> () -> Void {
     let recoveryOwnerID = frontMatterRecoveryOwnerID
-    MarkdownFrontMatterRecoveryWindowRegistry.shared.register(recoveryOwnerID)
+    MarkdownFrontMatterRecoveryWindowRegistry.shared.register(
+      recoveryOwnerID, composerID: sceneCommandOwnerID)
     let state = currentEditorSessionState()
+    let bodyUTF16Count = (editorBody as NSString).length
+    let store = store
     editorSessionState.invalidFrontMatterBaseBodyMarkdown =
       state.invalidFrontMatterBaseBodyMarkdown
     editorSessionState.invalidFrontMatterBaseBodyRevision =
       state.invalidFrontMatterBaseBodyRevision
     editorSessionState.invalidFrontMatterBaseMetadataRevision =
       state.invalidFrontMatterBaseMetadataRevision
-    store.updateMarkdownEditorSessionState(
-      state,
-      for: draftID,
-      bodyUTF16Count: (editorBody as NSString).length,
-      windowID: recoveryOwnerID
-    )
+    return {
+      store.updateMarkdownEditorSessionState(
+        state,
+        for: draftID,
+        bodyUTF16Count: bodyUTF16Count,
+        windowID: recoveryOwnerID
+      )
+    }
   }
 
   var findOptions: MarkdownFindOptions {
@@ -346,6 +462,7 @@ extension MacMarkdownComposerView {
 
 extension MacMarkdownComposerView {
   func saveCurrentEditorDocument() {
+    editorSessionSaveCoordinator.cancelExplicitSave()
     guard editorSessionState.commandTarget.flushPendingWrites(for: draft.id) else {
       reportExplicitSave(String(localized: "请先完成当前输入，再保存文章。"))
       return
@@ -358,17 +475,44 @@ extension MacMarkdownComposerView {
       return
     }
 
-    let succeeded = store.saveDraftImmediately(draftID: draft.id)
-    let status = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: draft.id)
-    let message = succeeded
-      ? String(localized: "当前文章已保存。")
-      : status.saveFailure?.message
-        ?? String(localized: "当前文章尚未保存完成，请检查保存状态后重试。")
-    reportExplicitSave(message)
+    let draftID = draft.id
+    guard let checkpoint = editorSessionState.commandTarget.saveCheckpoint(for: draftID) else {
+      return
+    }
+    editorSessionSaveCoordinator.saveExplicitly(for: draftID) {
+      await store.saveDraft(draftID: draftID)
+    } completion: { succeeded in
+      guard editorSessionState.commandTarget.saveCheckpoint(for: draftID) == checkpoint else {
+        return
+      }
+      let status = WorkbenchMarkdownEditorSaveStatusFeatureFacade(store: store, draftID: draftID)
+      let message =
+        succeeded
+        ? String(localized: "当前文章已保存。")
+        : status.saveFailure?.message
+          ?? String(localized: "当前文章尚未保存完成，请检查保存状态后重试。")
+      reportExplicitSave(message)
+    }
   }
 
   private func reportExplicitSave(_ message: String) {
     selectionActionMessage = message
     EditorAccessibilityAnnouncementCenter.announce(message, priority: .high)
+  }
+}
+
+extension MacMarkdownComposerView {
+  func restoreEditorAfterMount() async {
+    // Editor restoration updates shared selection and presentation state.
+    // Do it after the mounting transaction so ObservableObject publishers
+    // never fire while SwiftUI is still installing focused values.
+    await MainRunLoopUpdateDeferral.waitForNextDefaultModeCycle()
+    guard !Task.isCancelled else { return }
+    syncEditorBodyFromStore()
+    restoreEditorSession(for: draft.id)
+    syncActiveEditorSelection()
+    refreshMarkdownCursorContextSnapshot()
+    applyEditorFocusRequest()
+    scheduleMarkdownAnalysis(isAutomatic: true)
   }
 }

@@ -24,7 +24,7 @@ final class RSSSubscriptionURLPrivacyTests: XCTestCase {
           privacyAction: .redactCredentialQueryValues
         )
       ) { error in
-        guard case let RSSReaderError.invalidOPML(message) = error else {
+        guard case RSSReaderError.invalidOPML(let message) = error else {
           return XCTFail("Expected invalidOPML, got \(error)")
         }
         XCTAssertTrue(message.contains("用户名或密码"))
@@ -39,7 +39,8 @@ final class RSSSubscriptionURLPrivacyTests: XCTestCase {
   func testScannerFindsCredentialQueryNamesWithoutRetainingValues() throws {
     let feedURL = try XCTUnwrap(
       URL(
-        string: "https://example.com/feed.xml?api_key=feed-secret&topic=swift&X-Amz-Signature=signed-value"
+        string:
+          "https://example.com/feed.xml?api_key=feed-secret&topic=swift&X-Amz-Signature=signed-value"
       )
     )
     let siteURL = try XCTUnwrap(
@@ -197,7 +198,7 @@ final class RSSSubscriptionURLPrivacyTests: XCTestCase {
 
     for document in documents {
       XCTAssertThrowsError(try RSSOPMLParser.parse(data: Data(document.utf8))) { error in
-        guard case let RSSReaderError.invalidOPML(message) = error else {
+        guard case RSSReaderError.invalidOPML(let message) = error else {
           return XCTFail("Expected invalidOPML, got \(error)")
         }
         XCTAssertTrue(message.contains("用户名或密码"))
@@ -209,11 +210,11 @@ final class RSSSubscriptionURLPrivacyTests: XCTestCase {
 
   func testParserRejectsOrdinaryXMLContainingOutline() throws {
     let document = """
-    <?xml version="1.0"?>
-    <document><body>
-      <outline text="Not OPML" xmlUrl="https://example.com/feed.xml"/>
-    </body></document>
-    """
+      <?xml version="1.0"?>
+      <document><body>
+        <outline text="Not OPML" xmlUrl="https://example.com/feed.xml"/>
+      </body></document>
+      """
 
     XCTAssertThrowsError(try RSSOPMLParser.parse(data: Data(document.utf8))) { error in
       guard case RSSReaderError.invalidOPML = error else {

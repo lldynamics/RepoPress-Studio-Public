@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class ReleaseLedgerServiceTests: XCTestCase {
@@ -499,34 +500,48 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     XCTAssertTrue(markdown.contains(CoreL10n.text("## 部署态势")))
     XCTAssertTrue(markdown.contains(CoreL10n.format("- 状态：%@", CoreL10n.text("有部署失败"))))
     XCTAssertTrue(markdown.contains(CoreL10n.text("### 重点部署信号")))
-    XCTAssertTrue(markdown.contains(CoreL10n.format("- [%@] %@：%@", CoreL10n.text("失败"), "GitHub Actions", "completed / failure")))
+    XCTAssertTrue(
+      markdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@", CoreL10n.text("失败"), "GitHub Actions", "completed / failure")))
     XCTAssertTrue(markdown.contains("https://github.com/owner/site/actions/runs/99"))
     XCTAssertTrue(markdown.contains(CoreL10n.text("## 行动队列")))
-    XCTAssertTrue(markdown.contains(CoreL10n.format(
-      "- [%@] %@：%@",
-      CoreL10n.text("高"),
-      CoreL10n.text("失败处理"),
-      CoreL10n.format("处理失败发布：%@", "失败文章")
-    )))
+    XCTAssertTrue(
+      markdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@",
+          CoreL10n.text("高"),
+          CoreL10n.text("失败处理"),
+          CoreL10n.format("处理失败发布：%@", "失败文章")
+        )))
     XCTAssertTrue(markdown.contains("git revert --no-edit 'fedcba9876543210'"))
-    XCTAssertTrue(markdown.contains(CoreL10n.format(
-      "- [%@] %@：%@",
-      CoreL10n.text("中"),
-      CoreL10n.text("合并 Review"),
-      CoreL10n.format("处理 Review：%@", "Review 文章")
-    )))
+    XCTAssertTrue(
+      markdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@",
+          CoreL10n.text("中"),
+          CoreL10n.text("合并 Review"),
+          CoreL10n.format("处理 Review：%@", "Review 文章")
+        )))
     XCTAssertTrue(markdown.contains(CoreL10n.text("## 发布记录")))
     XCTAssertTrue(markdown.contains("- 失败部署"))
     XCTAssertTrue(markdown.contains(CoreL10n.format("  - 状态：%@", CoreL10n.text("失败"))))
     XCTAssertTrue(markdown.contains(CoreL10n.format("  - 路径：%@", "content/posts/fail.md")))
-    XCTAssertTrue(markdown.contains(CoreL10n.format(
-      "  - 变更文件：%@",
-      ["content/posts/fail.md", "static/images/fail.jpg"].joined(separator: CoreL10n.text("、"))
-    )))
-    XCTAssertTrue(markdown.contains(CoreL10n.format("  - 部署：%@ - %@", "GitHub Pages · 失败", "Actions 失败。")))
-    XCTAssertTrue(markdown.contains(CoreL10n.format("  - 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/fedcba98?")))
+    XCTAssertTrue(
+      markdown.contains(
+        CoreL10n.format(
+          "  - 变更文件：%@",
+          ["content/posts/fail.md", "static/images/fail.jpg"].joined(separator: CoreL10n.text("、"))
+        )))
+    XCTAssertTrue(
+      markdown.contains(CoreL10n.format("  - 部署：%@ - %@", "GitHub Pages · 失败", "Actions 失败。")))
+    XCTAssertTrue(
+      markdown.contains(
+        CoreL10n.format(
+          "  - 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/fedcba98?")))
     XCTAssertTrue(markdown.contains("- 线上 PR"))
-    XCTAssertTrue(markdown.contains(CoreL10n.format("  - PR/MR：%@", "https://github.com/owner/site/pull/12")))
+    XCTAssertTrue(
+      markdown.contains(CoreL10n.format("  - PR/MR：%@", "https://github.com/owner/site/pull/12")))
   }
 
   private func mergedReviewRecord(profileID: UUID) -> ReleaseRecord {
@@ -667,15 +682,21 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     XCTAssertEqual(ledger.summary.actionItemCount, 5)
     XCTAssertEqual(ledger.actionItems.first?.kind, .retryDeploymentCheck)
     XCTAssertEqual(ledger.actionItems.first?.priority, .high)
-    XCTAssertTrue(ledger.actionItems.contains { $0.kind == .failedRelease && $0.recordID == failedRecord.id })
-    XCTAssertTrue(ledger.actionItems.contains { $0.kind == .completeReview && $0.remoteURL == "https://github.com/owner/site/pull/2" })
-    XCTAssertTrue(ledger.actionItems.contains {
-      $0.kind == .publishLocalChanges
-        && $0.commandLines == [
-          "if git cat-file -e HEAD:'content/posts/local.md' >/dev/null 2>&1; then git restore --source=HEAD --staged --worktree -- 'content/posts/local.md'; else git restore --staged -- 'content/posts/local.md' >/dev/null 2>&1 || true; git clean -fd -- 'content/posts/local.md'; fi"
-        ]
-    })
-    XCTAssertTrue(ledger.actionItems.contains { $0.kind == .keepRollbackReady && $0.priority == .low })
+    XCTAssertTrue(
+      ledger.actionItems.contains { $0.kind == .failedRelease && $0.recordID == failedRecord.id })
+    XCTAssertTrue(
+      ledger.actionItems.contains {
+        $0.kind == .completeReview && $0.remoteURL == "https://github.com/owner/site/pull/2"
+      })
+    XCTAssertTrue(
+      ledger.actionItems.contains {
+        $0.kind == .publishLocalChanges
+          && $0.commandLines == [
+            "if git cat-file -e HEAD:'content/posts/local.md' >/dev/null 2>&1; then git restore --source=HEAD --staged --worktree -- 'content/posts/local.md'; else git restore --staged -- 'content/posts/local.md' >/dev/null 2>&1 || true; git clean -fd -- 'content/posts/local.md'; fi"
+          ]
+      })
+    XCTAssertTrue(
+      ledger.actionItems.contains { $0.kind == .keepRollbackReady && $0.priority == .low })
   }
 
   func testReleaseLedgerReturnsEveryActionItemBeyondTwelveInStablePriorityOrder() {
@@ -769,12 +790,14 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     XCTAssertEqual(ledger.actionItems.count, 15)
     XCTAssertEqual(ledger.summary.actionItemCount, 15)
     XCTAssertEqual(ledger.actionItems.map(\.recordID), expectedRecordIDs)
-    XCTAssertEqual(ledger.actionItems.map(\.priority), [
-      .high, .high, .high,
-      .medium, .medium, .medium, .medium, .medium,
-      .medium, .medium, .medium, .medium, .medium,
-      .low, .low,
-    ])
+    XCTAssertEqual(
+      ledger.actionItems.map(\.priority),
+      [
+        .high, .high, .high,
+        .medium, .medium, .medium, .medium, .medium,
+        .medium, .medium, .medium, .medium, .medium,
+        .low, .low,
+      ])
   }
 
   func testDeploymentOverviewHighlightsPendingAndActionableSignals() {
@@ -1156,30 +1179,50 @@ final class ReleaseLedgerServiceTests: XCTestCase {
 
     XCTAssertEqual(package.status, .failed)
     XCTAssertEqual(package.remoteURL, "https://github.com/owner/site/actions/runs/99")
-    XCTAssertTrue(package.rollbackReviewURL?.hasPrefix("https://github.com/owner/site/compare/main...rollback/fedcba98?") == true)
+    XCTAssertTrue(
+      package.rollbackReviewURL?.hasPrefix(
+        "https://github.com/owner/site/compare/main...rollback/fedcba98?") == true)
     XCTAssertTrue(package.commandLines.contains("git revert --no-edit 'fedcba9876543210'"))
     XCTAssertEqual(package.reviewTitle, CoreL10n.format("回滚：%@", "失败文章"))
-    XCTAssertTrue(package.nextActions.contains(CoreL10n.text("先打开远端诊断链接定位失败的 Actions、Pipeline 或状态端点。")))
+    XCTAssertTrue(
+      package.nextActions.contains(CoreL10n.text("先打开远端诊断链接定位失败的 Actions、Pipeline 或状态端点。")))
     XCTAssertTrue(package.nextActions.contains(CoreL10n.text("修复失败原因后重新执行部署检查。")))
     XCTAssertTrue(package.nextActions.contains(CoreL10n.text("如果不准备继续修复，使用回滚命令和 PR/MR 草稿撤销本次发布。")))
     XCTAssertTrue(package.clipboardMarkdown.contains("# \(CoreL10n.format("发布恢复包：%@", "失败文章"))"))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- 状态：%@", CoreL10n.text("失败"))))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- 远端诊断：%@", "https://github.com/owner/site/actions/runs/99")))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/fedcba98?")))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(CoreL10n.format("- 状态：%@", CoreL10n.text("失败"))))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format("- 远端诊断：%@", "https://github.com/owner/site/actions/runs/99")))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format(
+          "- 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/fedcba98?")))
     XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.text("### 发布后校验清单")))
-    XCTAssertTrue(package.clipboardMarkdown.contains(
-      CoreL10n.format("- [%@] %@：%@", "x", CoreL10n.text("站点入口"), CoreL10n.text("已记录发布后的站点 URL。"))
-    ))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- [%@] %@：%@", " ", "GitHub Actions", "completed / failure")))
-    XCTAssertTrue(package.clipboardMarkdown.contains(
-      CoreL10n.format("- [%@] %@：%@", " ", CoreL10n.text("文章页面校验"), CoreL10n.text("这条发布记录还没有完成文章页面内容校验；需要站点 URL 和文章路径。"))
-    ))
-    XCTAssertTrue(package.clipboardMarkdown.contains(
-      CoreL10n.format("- [%@] %@：%@", " ", CoreL10n.text("处理失败后重试"), CoreL10n.text("打开失败的 Actions、Pipeline 或状态端点，修复后重新检查部署。"))
-    ))
-    XCTAssertTrue(package.clipboardMarkdown.contains(
-      CoreL10n.format("- [%@] %@：%@", CoreL10n.text("失败"), "GitHub Actions", "completed / failure")
-    ))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format("- [%@] %@：%@", "x", CoreL10n.text("站点入口"), CoreL10n.text("已记录发布后的站点 URL。"))
+      ))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format("- [%@] %@：%@", " ", "GitHub Actions", "completed / failure")))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@", " ", CoreL10n.text("文章页面校验"),
+          CoreL10n.text("这条发布记录还没有完成文章页面内容校验；需要站点 URL 和文章路径。"))
+      ))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@", " ", CoreL10n.text("处理失败后重试"),
+          CoreL10n.text("打开失败的 Actions、Pipeline 或状态端点，修复后重新检查部署。"))
+      ))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format(
+          "- [%@] %@：%@", CoreL10n.text("失败"), "GitHub Actions", "completed / failure")
+      ))
     XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.text("## 下一步清单")))
     XCTAssertTrue(package.clipboardMarkdown.contains("- [ ] \(CoreL10n.text("修复失败原因后重新执行部署检查。"))"))
     XCTAssertTrue(package.clipboardMarkdown.contains("```bash"))
@@ -1216,16 +1259,24 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     XCTAssertEqual(entry.status, .pendingRemoteRecovery)
     XCTAssertEqual(package.status, .pendingRemoteRecovery)
     XCTAssertEqual(package.remoteURL, "https://github.com/owner/site/commit/abcdef1234567890")
-    XCTAssertTrue(package.rollbackReviewURL?.hasPrefix("https://github.com/owner/site/compare/main...rollback/abcdef12?") == true)
+    XCTAssertTrue(
+      package.rollbackReviewURL?.hasPrefix(
+        "https://github.com/owner/site/compare/main...rollback/abcdef12?") == true)
     let confirmCommitAction = CoreL10n.format("先确认远端 commit %@ 是否已经写入目标分支。", "abcdef12")
     XCTAssertTrue(package.nextActions.contains(confirmCommitAction))
     XCTAssertTrue(package.nextActions.contains(CoreL10n.text("逐项核对恢复包中的变更文件，确认是否需要保留、重试或回滚。")))
-    XCTAssertTrue(package.nextActions.contains(CoreL10n.text("打开远端诊断链接确认最新 Actions、Pipeline、commit 或分支状态。")))
+    XCTAssertTrue(
+      package.nextActions.contains(CoreL10n.text("打开远端诊断链接确认最新 Actions、Pipeline、commit 或分支状态。")))
     XCTAssertTrue(package.nextActions.contains(CoreL10n.text("如远端状态不可接受，使用回滚命令创建回滚分支并发起 PR/MR。")))
     XCTAssertTrue(package.nextActions.contains(CoreL10n.text("完成确认后重新执行部署检查，直到发布记录转为已上线或失败。")))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- 状态：%@", CoreL10n.text("远端待确认"))))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- Commit：%@", "abcdef1234567890")))
-    XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.format("- 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/abcdef12?")))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(CoreL10n.format("- 状态：%@", CoreL10n.text("远端待确认"))))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(CoreL10n.format("- Commit：%@", "abcdef1234567890")))
+    XCTAssertTrue(
+      package.clipboardMarkdown.contains(
+        CoreL10n.format(
+          "- 回滚 PR/MR：%@", "https://github.com/owner/site/compare/main...rollback/abcdef12?")))
     XCTAssertTrue(package.clipboardMarkdown.contains(CoreL10n.text("## 下一步清单")))
     XCTAssertTrue(package.clipboardMarkdown.contains("- [ ] \(confirmCommitAction)"))
     XCTAssertTrue(package.clipboardMarkdown.contains("- content/posts/partial.md"))
@@ -1234,16 +1285,16 @@ final class ReleaseLedgerServiceTests: XCTestCase {
 
   func testRecoveryPackageDecodesLegacyPayloadWithoutNextActions() throws {
     let data = """
-    {
-      "title": "发布恢复包：旧记录",
-      "status": "pendingRetry",
-      "summary": "部署检查暂时无法确认。",
-      "remoteURL": "https://github.com/owner/site/actions",
-      "commandLines": [],
-      "changedPaths": ["content/posts/legacy.md"],
-      "clipboardMarkdown": "# 发布恢复包"
-    }
-    """.data(using: .utf8)!
+      {
+        "title": "发布恢复包：旧记录",
+        "status": "pendingRetry",
+        "summary": "部署检查暂时无法确认。",
+        "remoteURL": "https://github.com/owner/site/actions",
+        "commandLines": [],
+        "changedPaths": ["content/posts/legacy.md"],
+        "clipboardMarkdown": "# 发布恢复包"
+      }
+      """.data(using: .utf8)!
 
     let package = try JSONDecoder.workbench.decode(ReleaseRecoveryPackage.self, from: data)
 
@@ -1290,32 +1341,42 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     XCTAssertTrue(commitRollback.commandLines.contains("git checkout -b 'rollback/abcdef12'"))
     XCTAssertTrue(commitRollback.commandLines.contains("git push origin 'rollback/abcdef12'"))
     XCTAssertFalse(commitRollback.commandLines.contains("git push origin 'main'"))
-    XCTAssertEqual(commitRollback.remoteURL, "https://github.com/owner/site/commit/abcdef1234567890")
+    XCTAssertEqual(
+      commitRollback.remoteURL, "https://github.com/owner/site/commit/abcdef1234567890")
     XCTAssertEqual(commitRollback.reviewBranchName, "rollback/abcdef12")
     XCTAssertEqual(commitRollback.reviewTitle, CoreL10n.format("回滚：%@", "可回滚文章"))
-    XCTAssertTrue(commitRollback.reviewURL?.hasPrefix("https://github.com/owner/site/compare/main...rollback/abcdef12?") == true)
+    XCTAssertTrue(
+      commitRollback.reviewURL?.hasPrefix(
+        "https://github.com/owner/site/compare/main...rollback/abcdef12?") == true)
     XCTAssertTrue(commitRollback.reviewURL?.contains("quick_pull=1") == true)
     XCTAssertEqual(
-      URLComponents(string: try XCTUnwrap(commitRollback.reviewURL))?.queryItems?.first { $0.name == "title" }?.value,
+      URLComponents(string: try XCTUnwrap(commitRollback.reviewURL))?.queryItems?.first {
+        $0.name == "title"
+      }?.value,
       commitRollback.reviewTitle
     )
-    XCTAssertTrue(commitRollback.reviewBody?.contains(CoreL10n.format("撤销 %@ 在 %@ 上的提交。", "abcdef1234567890", "main")) == true)
+    XCTAssertTrue(
+      commitRollback.reviewBody?.contains(
+        CoreL10n.format("撤销 %@ 在 %@ 上的提交。", "abcdef1234567890", "main")) == true)
     XCTAssertTrue(commitRollback.reviewBody?.contains("- content/posts/post.md") == true)
 
     let reviewRollback = try XCTUnwrap(service.rollbackDraft(for: reviewRecord))
     XCTAssertEqual(reviewRollback.reviewURL, "https://github.com/owner/site/pull/8")
     XCTAssertEqual(reviewRollback.remoteURL, "https://github.com/owner/site/pull/8")
     XCTAssertEqual(reviewRollback.reviewTitle, CoreL10n.format("关闭发布 Review：%@", "Review 文章"))
-    XCTAssertTrue(reviewRollback.reviewBody?.contains(CoreL10n.text("- [ ] 确认 Review 分支尚未合并。")) == true)
+    XCTAssertTrue(
+      reviewRollback.reviewBody?.contains(CoreL10n.text("- [ ] 确认 Review 分支尚未合并。")) == true)
     XCTAssertEqual(
       reviewRollback.commandLines.first,
       CoreL10n.format("打开 Review 并关闭：%@", "https://github.com/owner/site/pull/8")
     )
 
     let localRollback = try XCTUnwrap(service.rollbackDraft(for: localRecord))
-    XCTAssertEqual(localRollback.commandLines, [
-      "if git cat-file -e HEAD:'content/posts/local.md' >/dev/null 2>&1; then git restore --source=HEAD --staged --worktree -- 'content/posts/local.md'; else git restore --staged -- 'content/posts/local.md' >/dev/null 2>&1 || true; git clean -fd -- 'content/posts/local.md'; fi"
-    ])
+    XCTAssertEqual(
+      localRollback.commandLines,
+      [
+        "if git cat-file -e HEAD:'content/posts/local.md' >/dev/null 2>&1; then git restore --source=HEAD --staged --worktree -- 'content/posts/local.md'; else git restore --staged -- 'content/posts/local.md' >/dev/null 2>&1 || true; git clean -fd -- 'content/posts/local.md'; fi"
+      ])
   }
 
   func testGitLabCommitRollbackDraftBuildsMergeRequestURL() throws {
@@ -1335,12 +1396,18 @@ final class ReleaseLedgerServiceTests: XCTestCase {
 
     let rollback = try XCTUnwrap(ReleaseLedgerService().rollbackDraft(for: record))
 
-    XCTAssertEqual(rollback.remoteURL, "https://gitlab.com/group/subgroup/site/-/commit/1234567890abcdef")
-    XCTAssertTrue(rollback.reviewURL?.hasPrefix("https://gitlab.com/group/subgroup/site/-/merge_requests/new?") == true)
-    XCTAssertTrue(rollback.reviewURL?.contains("merge_request%5Bsource_branch%5D=rollback/12345678") == true)
+    XCTAssertEqual(
+      rollback.remoteURL, "https://gitlab.com/group/subgroup/site/-/commit/1234567890abcdef")
+    XCTAssertTrue(
+      rollback.reviewURL?.hasPrefix("https://gitlab.com/group/subgroup/site/-/merge_requests/new?")
+        == true)
+    XCTAssertTrue(
+      rollback.reviewURL?.contains("merge_request%5Bsource_branch%5D=rollback/12345678") == true)
     XCTAssertTrue(rollback.reviewURL?.contains("merge_request%5Btarget_branch%5D=main") == true)
     XCTAssertEqual(
-      URLComponents(string: try XCTUnwrap(rollback.reviewURL))?.queryItems?.first { $0.name == "merge_request[title]" }?.value,
+      URLComponents(string: try XCTUnwrap(rollback.reviewURL))?.queryItems?.first {
+        $0.name == "merge_request[title]"
+      }?.value,
       rollback.reviewTitle
     )
   }
@@ -1390,7 +1457,8 @@ final class ReleaseLedgerServiceTests: XCTestCase {
     let rollback = try XCTUnwrap(ReleaseLedgerService().rollbackDraft(for: record))
 
     XCTAssertEqual(rollback.title, CoreL10n.format("撤回发布分支：%@", "Review 部分成功文章"))
-    XCTAssertEqual(rollback.commandLines, ["git push origin --delete 'publish/review-partial-20260829'"])
+    XCTAssertEqual(
+      rollback.commandLines, ["git push origin --delete 'publish/review-partial-20260829'"])
     XCTAssertEqual(rollback.reviewBranchName, "publish/review-partial-20260829")
     XCTAssertEqual(rollback.changedPaths, ["content/posts/review-partial.md"])
     XCTAssertEqual(
@@ -1402,17 +1470,17 @@ final class ReleaseLedgerServiceTests: XCTestCase {
 
   func testReleaseRecordDecodesLegacyRecordsWithoutRepositoryContext() throws {
     let data = """
-    {
-      "id": "00000000-0000-0000-0000-000000000001",
-      "kind": "remoteDirectCommit",
-      "title": "线上提交",
-      "summary": "GitHub · main · 1 个文件",
-      "changedPaths": ["content/posts/post.md"],
-      "branchName": "main",
-      "commitSHA": "abcdef1234567890",
-      "createdAt": "2026-07-06T00:00:00Z"
-    }
-    """.data(using: .utf8)!
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "kind": "remoteDirectCommit",
+        "title": "线上提交",
+        "summary": "GitHub · main · 1 个文件",
+        "changedPaths": ["content/posts/post.md"],
+        "branchName": "main",
+        "commitSHA": "abcdef1234567890",
+        "createdAt": "2026-07-06T00:00:00Z"
+      }
+      """.data(using: .utf8)!
 
     let record = try JSONDecoder.workbench.decode(ReleaseRecord.self, from: data)
 

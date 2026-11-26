@@ -95,31 +95,112 @@ final class MarkdownInlineAttachmentPlanServiceTests: XCTestCase {
     XCTAssertEqual(updatedPlan, MarkdownInlineAttachmentPlanService.plan(in: current))
   }
 
-  func testIncrementalUpdateFallsBackForStructuralAndAttachmentLineEdits() {
-    let previous = "正文\n\n公式 $E = mc^2$。"
-    let previousPlan = MarkdownInlineAttachmentPlanService.plan(in: previous)
-    let bodyLocation = (previous as NSString).range(of: "正文").location + 1
-    let formulaLineLocation = (previous as NSString).range(of: "公式").location + 1
+  func testIncrementalStructuralLineEditsMatchFullPlannerInUTF16Coordinates() throws {
+    let fixtures: [(String, String, String)] = [
+      ("😀 Intro\n\nplain\n\n![tail](tail.png)", "plain", "![封面](cover.png)"),
+      ("😀 Intro\r\n\r\n![旧](cover.png)\r\n\r\n$tail$", "旧", "新的 🧪 alt"),
+      ("Intro\n\n公式 $a+b$。\n\n![tail](tail.png)", "a+b", "x^2 + y_1"),
+      ("Intro\n\n公式 $a+b$。\n\n![tail](tail.png)", "$a+b$", "ordinary"),
+      ("Intro\n\n![cover](cover.png)\n\n$tail$", "![cover](cover.png)", ""),
+      ("Intro\n\n    ![cover](cover.png)\n\n$tail$", "    !", "!"),
+      (
+        "Intro\n\n<p align=\"center\"><img src=\"a.png\" alt=\"😀\" width=\"50%\"></p>\n\n$tail$",
+        "50%", "75%"
+      ),
+    ]
+    for (previous, needle, replacement) in fixtures {
+      let range = (previous as NSString).range(of: needle)
+      let current = (previous as NSString).replacingCharacters(in: range, with: replacement)
+      let result = try XCTUnwrap(
+        MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
+          MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
+          currentMarkdown: current, replacedRange: range), needle)
+      XCTAssertEqual(result, MarkdownInlineAttachmentPlanService.plan(in: current), needle)
+    }
+  }
 
+  func testIncrementalStructuralEditsKeepCrossLineSyntaxOnFullFallback() {
+    let fixtures = [
+      "Intro\n\n```swift\n![code](a.png)\n```\n\ntext",
+      "Intro\n\n`code across\nlines`\n\ntext",
+      "Intro\n\n$$\nx+y\n$$\n\ntext",
+      "Intro\n\n\\[x+y\\]\n\ntext",
+      "Intro\n\n[ref]: a.png\n\ntext",
+    ]
+    for previous in fixtures {
+      let range = (previous as NSString).range(of: "text")
+      let current = (previous as NSString).replacingCharacters(in: range, with: "![new](new.png)")
+      XCTAssertNil(
+        MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
+          MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
+          currentMarkdown: current, replacedRange: range))
+    }
+    for replacement in ["\n![new](a.png)", "$$x$$", "```", "[ref]: a.png"] {
+      let previous = "Intro\n\ntext"
+      let range = (previous as NSString).range(of: "text")
+      XCTAssertNil(
+        MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
+          MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
+          currentMarkdown: (previous as NSString).replacingCharacters(in: range, with: replacement),
+          replacedRange: range))
+    }
+  }
+
+  func testMultilineAndIncompleteImageSyntaxAlwaysKeepsStructuralFallback() {
+    let fixtures = [
+      "Intro\n\n![a\nb](x.png)\n\nTail",
+      "Intro\n\n![a\nb\n\nTail",
+      "Intro\n\n![a](<images/one\ntwo.png>)\n\nTail",
+      "Intro\n\n![a](x.png \"title\ncontinued\")\n\nTail",
+      "Intro\n\n<p align=\"center\">\n<img src=\"x.png\" alt=\"a\" width=\"50%\"></p>\n\nTail",
+      "Intro\n\n<p align=\"center\"><img src=\"x.png\"\n\nTail",
+    ]
+    for previous in fixtures {
+      let range = (previous as NSString).range(of: "Tail")
+      let current = (previous as NSString).replacingCharacters(in: range, with: "![new](a.png)")
+      XCTAssertNil(
+        MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
+          MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
+          currentMarkdown: current, replacedRange: range), previous)
+    }
+  }
+
+  func testRepeatedUTF16EditsRemainEquivalentAfterMalformedSyntaxAndRecovery() throws {
+    var previous = "😀 Intro\n\n![a](x.png)\n\nTail"
+    var previousPlan = MarkdownInlineAttachmentPlanService.plan(in: previous)
+    let edits = [
+      ("![a](x.png)", "![封面 🧪](one.png)"),
+      ("![封面 🧪](one.png)", "$x+y$"),
+      ("$x+y$", "![unfinished"),
+      ("Tail", "completed](two.png)"),
+      ("![unfinished\n\ncompleted](two.png)", "![recovered](three.png)"),
+      ("recovered", "最后 😀"),
+    ]
+    var localCount = 0
+    for (needle, replacement) in edits {
+      let range = (previous as NSString).range(of: needle)
+      XCTAssertNotEqual(range.location, NSNotFound)
+      let current = (previous as NSString).replacingCharacters(in: range, with: replacement)
+      let incremental = MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
+        previousPlan, previousMarkdown: previous, currentMarkdown: current, replacedRange: range)
+      let full = MarkdownInlineAttachmentPlanService.plan(in: current)
+      if let incremental {
+        XCTAssertEqual(incremental, full)
+        localCount += 1
+      }
+      previous = current
+      previousPlan = incremental ?? full
+    }
+    XCTAssertEqual(localCount, 3)
+  }
+
+  func testLiveBlockModeCanRequireFullStructuralFallback() {
+    let previous = "| A | B |\n| --- | x |"
+    let range = (previous as NSString).range(of: "x")
+    let current = (previous as NSString).replacingCharacters(in: range, with: "---")
     XCTAssertNil(
       MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
-        previousPlan,
-        previousMarkdown: previous,
-        currentMarkdown: (previous as NSString).replacingCharacters(
-          in: NSRange(location: bodyLocation, length: 0), with: "$"
-        ),
-        replacedRange: NSRange(location: bodyLocation, length: 0)
-      )
-    )
-    XCTAssertNil(
-      MarkdownInlineAttachmentPlanService.incrementallyUpdatedPlan(
-        previousPlan,
-        previousMarkdown: previous,
-        currentMarkdown: (previous as NSString).replacingCharacters(
-          in: NSRange(location: formulaLineLocation, length: 0), with: "新"
-        ),
-        replacedRange: NSRange(location: formulaLineLocation, length: 0)
-      )
-    )
+        MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
+        currentMarkdown: current, replacedRange: range, allowStructuralLineUpdates: false))
   }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsNavigationList: View {
@@ -10,18 +11,24 @@ struct SettingsNavigationList: View {
   let tabsNeedingAttention: Set<SettingsTab>
   let rowVerticalPadding: CGFloat
   let subsectionVerticalPadding: CGFloat
+  var selectedSearchResultID: String? = nil
+  var moveSearchSelection: (SettingsSearchSession.ResultDirection) -> Void = { _ in }
+  var openSearchSelection: () -> Void = {}
   let selectSearchItem: (SettingsSearchItem) -> Void
+  @FocusState private var isSearchResultsFocused: Bool
 
   var body: some View {
-    List(selection: $selection) {
+    Group {
       if isSearching {
         searchResults
       } else {
-        taskGroupSections
+        List(selection: $selection) {
+          taskGroupSections
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
       }
     }
-    .listStyle(.sidebar)
-    .scrollContentBackground(.hidden)
     .accessibilityIdentifier("settings-sidebar")
   }
 
@@ -43,45 +50,97 @@ struct SettingsNavigationList: View {
       .padding(.vertical, WorkbenchSpacing.control)
       .accessibilityElement(children: .combine)
       .accessibilityIdentifier("settings-search-empty")
+      .padding(WorkbenchSpacing.content)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     } else {
-      Section {
-        ForEach(searchItems) { item in
-          Button {
-            selectSearchItem(item)
-          } label: {
-            VStack(alignment: .leading, spacing: 2) {
-              Label(item.sectionTitle, systemImage: item.systemImage)
-                .font(.workbenchBody.weight(.medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+            sidebarSectionHeader(String(localized: "搜索结果"))
+              .accessibilityAddTraits(.isHeader)
+              .accessibilityIdentifier("settings-search-results")
 
-              Text(item.tab.title)
-                .font(.workbenchMetadata)
-                .foregroundStyle(.workbenchSecondary)
-                .lineLimit(1)
+            Text(SettingsSearchField.keyboardHelp)
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .fixedSize(horizontal: false, vertical: true)
 
-              Text(item.detail)
-                .font(.workbenchMetadata)
-                .foregroundStyle(.workbenchSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            ForEach(searchItems) { item in
+              searchResultButton(item)
+                .id(item.id)
             }
-            .padding(.vertical, WorkbenchSpacing.tight)
-            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .combine)
-          .help("\(item.tab.title) · \(item.detail)")
-          .accessibilityLabel(Self.searchResultAccessibilityLabel(for: item))
-          .accessibilityValue(item.detail)
-          .accessibilityHint("打开此设置项")
-          .accessibilityIdentifier("settings-search-result-\(item.id)")
+          .padding(WorkbenchSpacing.content)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
-      } header: {
-        sidebarSectionHeader(String(localized: "搜索结果"))
-          .accessibilityIdentifier("settings-search-results")
+        .focusable()
+        .focused($isSearchResultsFocused)
+        .onMoveCommand { direction in
+          switch direction {
+          case .up: moveSearchSelection(.previous)
+          case .down: moveSearchSelection(.next)
+          default: break
+          }
+        }
+        .onKeyPress(.return) {
+          guard isSearchResultsFocused else { return .ignored }
+          openSearchSelection()
+          return .handled
+        }
+        .onChange(of: selectedSearchResultID) { _, resultID in
+          if let resultID { proxy.scrollTo(resultID, anchor: .center) }
+        }
+        .onAppear {
+          if let selectedSearchResultID {
+            proxy.scrollTo(selectedSearchResultID, anchor: .center)
+          }
+        }
       }
     }
+  }
+
+  private func searchResultButton(_ item: SettingsSearchItem) -> some View {
+    let isSelected = selectedSearchResultID == item.id
+    return Button {
+      selectSearchItem(item)
+    } label: {
+      VStack(alignment: .leading, spacing: 2) {
+        Label(item.sectionTitle, systemImage: item.systemImage)
+          .font(.workbenchBody.weight(.medium))
+          .foregroundStyle(Color.primary)
+          .fixedSize(horizontal: false, vertical: true)
+
+        Text(item.tab.title)
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(1)
+
+        Text(item.detail)
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        isSelected ? workbenchAccentColor.opacity(0.14) : Color.clear,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+      .overlay {
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+          .stroke(isSelected ? workbenchAccentColor : Color.clear, lineWidth: 1)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .help("\(item.tab.title) · \(item.detail)")
+    .accessibilityLabel(Self.searchResultAccessibilityLabel(for: item))
+    .accessibilityValue(item.detail)
+    .accessibilityHint("打开此设置项")
+    .accessibilityIdentifier("settings-search-result-\(item.id)")
   }
 
   @ViewBuilder
@@ -109,7 +168,7 @@ struct SettingsNavigationList: View {
     let needsAttention = tabsNeedingAttention.contains(tab)
     return HStack(spacing: WorkbenchSpacing.control) {
       Image(systemName: tab.systemImage)
-        .foregroundStyle(selection.tab == tab ? workbenchAccentColor : Color.secondary)
+        .foregroundStyle(selection.tab == tab ? workbenchAccentColor : WorkbenchTheme.secondaryText)
         .frame(width: 18)
         .accessibilityHidden(true)
 
@@ -180,32 +239,145 @@ struct SettingsNavigationList: View {
   }
 }
 
-struct SettingsDetailHeader: View {
+/// The native field editor consumes arrow keys before SwiftUI move commands.
+/// Its delegate only intercepts result navigation; composition and ordinary
+/// text editing stay with AppKit, and SwiftUI owns the query and result state.
+struct SettingsSearchField: NSViewRepresentable {
+  @Binding var text: String
+  @Binding var isFocused: Bool
+  let moveSelection: (SettingsSearchSession.ResultDirection) -> Bool
+  let openSelection: () -> Void
+
+  static var keyboardHelp: String {
+    String(localized: "使用 ↑ ↓ 选择，按 Return 打开")
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(parent: self)
+  }
+
+  func makeNSView(context: Context) -> NSTextField {
+    let field = NSTextField()
+    field.isBezeled = false
+    field.drawsBackground = false
+    field.focusRingType = .none
+    field.lineBreakMode = .byClipping
+    field.usesSingleLineMode = true
+    field.isEditable = true
+    field.isSelectable = true
+    field.delegate = context.coordinator
+    field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.setAccessibilityIdentifier("settings-search-field")
+    return field
+  }
+
+  func updateNSView(_ field: NSTextField, context: Context) {
+    context.coordinator.parent = self
+    let editor = field.currentEditor() as? NSTextView
+    if editor?.hasMarkedText() != true, field.stringValue != text {
+      field.stringValue = text
+    }
+    field.font = .systemFont(ofSize: (13 * WorkbenchTextScale.current).rounded())
+    field.placeholderString = String(localized: "搜索所有设置")
+    field.setAccessibilityLabel(String(localized: "搜索所有设置"))
+    field.setAccessibilityHelp(Self.keyboardHelp)
+    context.coordinator.synchronizeFocus(field)
+  }
+
+  static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
+    coordinator.isDismantled = true
+    field.delegate = nil
+  }
+
+  @MainActor
+  final class Coordinator: NSObject, NSTextFieldDelegate {
+    var parent: SettingsSearchField
+    var isDismantled = false
+
+    init(parent: SettingsSearchField) {
+      self.parent = parent
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+      guard let field = notification.object as? NSTextField else { return }
+      parent.text = field.stringValue
+    }
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+      parent.isFocused = true
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+      parent.isFocused = false
+    }
+
+    func control(
+      _ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector
+    ) -> Bool {
+      guard !textView.hasMarkedText() else { return false }
+      switch commandSelector {
+      case #selector(NSResponder.moveUp(_:)):
+        return parent.moveSelection(.previous)
+      case #selector(NSResponder.moveDown(_:)):
+        return parent.moveSelection(.next)
+      case #selector(NSResponder.insertNewline(_:)):
+        parent.openSelection()
+        return true
+      default:
+        return false
+      }
+    }
+
+    func synchronizeFocus(_ field: NSTextField) {
+      // Defer responder changes out of SwiftUI's update, then inspect the
+      // current binding so an older request cannot steal newly moved focus.
+      DispatchQueue.main.async { [weak self, weak field] in
+        guard let self, !self.isDismantled, let field, let window = field.window else { return }
+        if self.parent.isFocused {
+          if field.currentEditor() == nil { window.makeFirstResponder(field) }
+        } else if field.currentEditor() != nil {
+          window.makeFirstResponder(nil)
+        }
+      }
+    }
+  }
+}
+
+struct SettingsDetailHeader<TrailingContent: View>: View {
   let tab: SettingsTab
   let subsection: SettingsSubsection
   let minimumHeight: CGFloat
+  let trailingContent: () -> TrailingContent
+
+  init(
+    tab: SettingsTab,
+    subsection: SettingsSubsection,
+    minimumHeight: CGFloat,
+    @ViewBuilder trailingContent: @escaping () -> TrailingContent = { EmptyView() }
+  ) {
+    self.tab = tab
+    self.subsection = subsection
+    self.minimumHeight = minimumHeight
+    self.trailingContent = trailingContent
+  }
 
   var body: some View {
-    HStack(alignment: .top, spacing: WorkbenchSpacing.content) {
-      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-        HStack(spacing: WorkbenchSpacing.card) {
-          Text(tab.title)
-            .font(.workbenchTitle2.weight(.semibold))
-            .layoutPriority(1)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("settings-detail-title")
-
-          scopeBadge
-        }
-
-        Text(tab.subtitle)
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-          .fixedSize(horizontal: false, vertical: true)
+    HStack(alignment: .center, spacing: WorkbenchSpacing.content) {
+      HStack(spacing: WorkbenchSpacing.card) {
+        Text(tab.title)
+          .font(.workbenchTitle2.weight(.semibold))
           .layoutPriority(1)
+          .accessibilityAddTraits(.isHeader)
+          .accessibilityIdentifier("settings-detail-title")
+          .accessibilityHint(tab.subtitle)
+
+        scopeBadge
       }
 
       Spacer(minLength: WorkbenchSpacing.content)
+
+      trailingContent()
     }
     .padding(.horizontal, WorkbenchSpacing.spacious)
     .padding(.vertical, WorkbenchSpacing.card)

@@ -39,8 +39,9 @@ public struct MarkdownSmartEditingService: Sendable {
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
     guard selectedRange.length == 0,
-          selectedRange.location >= 0,
-          selectedRange.location <= source.length else {
+      selectedRange.location >= 0,
+      selectedRange.location <= source.length
+    else {
       return nil
     }
 
@@ -92,15 +93,21 @@ public struct MarkdownSmartEditingService: Sendable {
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
     guard let clampedSelection = clamped(selectedRange, length: source.length),
-          let affectedRange = affectedLineRange(in: source, selection: clampedSelection) else {
+      let affectedRange = affectedLineRange(in: source, selection: clampedSelection)
+    else {
       return nil
     }
 
     let block = source.substring(with: affectedRange) as NSString
     let lines = lineSegments(in: block)
     let nonEmptyLines = lines.filter { !$0.content.trimmedForPublishing.isEmpty }
+    let isInsideCodeInterior =
+      MarkdownCodeBlockEditingService.enclosingInterior(in: source, for: affectedRange) != nil
+    let allowsCodeBlockIndentation =
+      isInsideCodeInterior && (direction == .outdent || clampedSelection.length > 0)
     guard !nonEmptyLines.isEmpty,
-          nonEmptyLines.allSatisfy({ marker(in: $0.content) != nil }) else {
+      allowsCodeBlockIndentation || nonEmptyLines.allSatisfy({ marker(in: $0.content) != nil })
+    else {
       return nil
     }
 
@@ -222,11 +229,12 @@ public struct MarkdownSmartEditingService: Sendable {
     let source = text as NSString
     let range = NSRange(location: 0, length: source.length)
     guard let match = regex.firstMatch(in: text, range: range),
-          match.range == range else {
+      match.range == range
+    else {
       return nil
     }
 
-    return (1 ..< match.numberOfRanges).map { index in
+    return (1..<match.numberOfRanges).map { index in
       let captureRange = match.range(at: index)
       return captureRange.location == NSNotFound ? "" : source.substring(with: captureRange)
     }
@@ -296,8 +304,10 @@ public struct MarkdownSmartEditingService: Sendable {
       )
       segments.append(
         MarkdownLineSegment(
-          content: block.substring(with: NSRange(location: location, length: contentsEnd - location)),
-          ending: block.substring(with: NSRange(location: contentsEnd, length: lineEnd - contentsEnd))
+          content: block.substring(
+            with: NSRange(location: location, length: contentsEnd - location)),
+          ending: block.substring(
+            with: NSRange(location: contentsEnd, length: lineEnd - contentsEnd))
         )
       )
       location = lineEnd

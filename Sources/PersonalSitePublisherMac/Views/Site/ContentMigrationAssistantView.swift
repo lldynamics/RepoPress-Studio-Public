@@ -757,7 +757,7 @@ struct ContentMigrationAssistantView: View {
     switch disposition {
     case .insert: WorkbenchTheme.success
     case .update: WorkbenchTheme.info
-    case .unchanged: .secondary
+    case .unchanged: WorkbenchTheme.neutral
     case .conflict: WorkbenchTheme.risk
     }
   }
@@ -779,7 +779,7 @@ struct ContentMigrationAssistantView: View {
     switch kind {
     case .added: WorkbenchTheme.success
     case .removed: WorkbenchTheme.risk
-    case .unchanged, .skipped: .secondary
+    case .unchanged, .skipped: WorkbenchTheme.neutral
     }
   }
 }

@@ -16,6 +16,86 @@ final class RepositoryWorktreePublishServiceTests: XCTestCase {
     let initialSHA: String
   }
 
+  func testFullAndScopedPreparationAndFinalBuildEachNeedTheirOwnConsent() throws {
+    let scopes: [[String]?] = [nil, ["tracked.md"]]
+    for scope in scopes {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.base) }
+      try Data("base_url = \"https://example.com\"\n".utf8).write(
+        to: fixture.worktree.appendingPathComponent("config.toml"))
+      _ = try git(["add", "config.toml"], at: fixture.worktree)
+      _ = try git(["commit", "-m", "build config"], at: fixture.worktree)
+      _ = try git(["push", "origin", "main"], at: fixture.worktree)
+      let baseline = try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing
+      try Data("reviewed change\n".utf8).write(
+        to: fixture.worktree.appendingPathComponent("tracked.md"))
+      let sequence = PreflightSequence(
+        results: Array(repeating: .init(termination: .exited, exitStatus: 0), count: 4))
+      let preflight = RepositoryPublishPreflightService(
+        commandRunner: sequence.runner,
+        trustedZolaExecutable: { "/usr/bin/true" })
+      let service = RepositoryWorktreePublishService(sitePreflightService: preflight)
+      var preparationRequest: RepositoryPublishBuildAuthorizationRequest?
+      XCTAssertThrowsError(
+        try service.prepare(profile: fixture.profile, commitMessage: "Publish", pathScope: scope)
+      ) {
+        guard case RepositoryPublishBuildAuthorizationError.required(let request) = $0 else {
+          return XCTFail("Expected build consent: \($0)")
+        }
+        preparationRequest = request
+      }
+      XCTAssertEqual(sequence.commandCount, 0)
+      let firstGrant = try XCTUnwrap(preparationRequest).authorize()
+      let review = try service.prepare(
+        profile: fixture.profile, commitMessage: "Publish", pathScope: scope,
+        buildAuthorization: firstGrant)
+      XCTAssertEqual(sequence.commandCount, 2)
+      var publicationRequest: RepositoryPublishBuildAuthorizationRequest?
+      XCTAssertThrowsError(try service.publish(profile: fixture.profile, confirmation: review)) {
+        guard case RepositoryPublishBuildAuthorizationError.required(let request) = $0 else {
+          return XCTFail("Expected second build consent: \($0)")
+        }
+        publicationRequest = request
+      }
+      XCTAssertThrowsError(
+        try service.publish(
+          profile: fixture.profile, confirmation: review, buildAuthorization: firstGrant))
+      XCTAssertEqual(sequence.commandCount, 2)
+      XCTAssertEqual(
+        try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing, baseline)
+      let result = try service.publish(
+        profile: fixture.profile, confirmation: review,
+        buildAuthorization: try XCTUnwrap(publicationRequest).authorize())
+      XCTAssertTrue(result.pushed)
+      XCTAssertEqual(sequence.commandCount, 4)
+    }
+  }
+
+  func testMissingOriginStopsPreparationWithoutChangingLocalOrRemoteData() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try git(["remote", "remove", "origin"], at: fixture.worktree)
+    let localFile = fixture.worktree.appendingPathComponent("tracked.md")
+    try Data("local changes must survive\n".utf8).write(to: localFile)
+
+    XCTAssertThrowsError(
+      try RepositoryWorktreePublishService().prepare(
+        profile: fixture.profile, commitMessage: "Must not be committed")
+    ) { error in
+      XCTAssertEqual(error as? RepositoryWorktreePublishError, .missingOrigin)
+      XCTAssertTrue(error.localizedDescription.contains("origin"))
+    }
+    XCTAssertEqual(
+      try String(contentsOf: localFile, encoding: .utf8), "local changes must survive\n")
+    XCTAssertEqual(
+      try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing,
+      fixture.initialSHA)
+    XCTAssertEqual(
+      try git(["rev-parse", "main"], at: fixture.remote).trimmedForPublishing,
+      fixture.initialSHA)
+    XCTAssertTrue(try git(["diff", "--cached", "--name-only"], at: fixture.worktree).isEmpty)
+  }
+
   func testRecordedPushCanBeReconciledAfterRestartWithoutTouchingNewLocalEdits() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }
@@ -613,7 +693,8 @@ final class RepositoryWorktreePublishServiceTests: XCTestCase {
     ])
     let preflight = RepositoryPublishPreflightService(
       commandRunner: sequence.runner,
-      trustedZolaExecutable: { "/usr/local/bin/zola" }
+      authorizationProvider: { $0.authorize() },
+      trustedZolaExecutable: { "/usr/bin/true" }
     )
     let service = RepositoryWorktreePublishService(sitePreflightService: preflight)
     let confirmation = try service.prepare(profile: fixture.profile, commitMessage: "Publish")
@@ -964,5 +1045,243 @@ private final class PreflightSequence: Sendable {
         return state.results.removeFirst()
       }
     }
+  }
+}
+
+final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
+  private let service = RepositoryWorktreePublishService()
+  private let root = URL(fileURLWithPath: "/private/tmp/remote-validation/worktree")
+
+  func testGitHubOriginNormalizesProfileAndRemovesCredentials() throws {
+    var profile = makeProfile()
+    profile.repositoryBaseURL = "  HTTPS://API.GITHUB.COM///  "
+    profile.repoOwner = " OWNER "
+    profile.repoName = " SITE "
+
+    XCTAssertEqual(
+      try service.validatedOrigin(
+        "https://reader:secret-password@github.com/owner/site.git?token=secret-query#secret-fragment",
+        profile: profile, root: root),
+      "https://github.com/owner/site.git")
+  }
+
+  func testGitHubSCPOriginRemovesUserInfo() throws {
+    XCTAssertEqual(
+      try service.validatedOrigin(
+        "git@github.com:owner/site.git", profile: makeProfile(), root: root),
+      "github.com:owner/site.git")
+  }
+
+  func testGitLabOriginMatchesNestedNamespaceAndEnterpriseBaseURL() throws {
+    let profile = SiteProfile(
+      name: "GitLab", repositoryProvider: .gitlab,
+      repositoryBaseURL: " https://gitlab.example.invalid/ ",
+      repoOwner: "Group/Subgroup", repoName: "Site")
+
+    XCTAssertEqual(
+      try service.validatedOrigin(
+        "ssh://git@gitlab.example.invalid/group/subgroup/site.git",
+        profile: profile, root: root),
+      "ssh://gitlab.example.invalid/group/subgroup/site.git")
+  }
+
+  func testRemoteProviderBaseURLAndRepositoryIdentityMustAllMatch() {
+    var wrongProvider = makeProfile()
+    wrongProvider.repositoryProvider = .gitlab
+    XCTAssertThrowsError(
+      try service.validatedOrigin(
+        "https://github.com/owner/site.git", profile: wrongProvider, root: root)
+    ) {
+      XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch("GitHub owner/site"))
+    }
+
+    let origins = [
+      ("https://gitlab.com/owner/site.git", "GitLab owner/site"),
+      ("https://github.example.invalid/owner/site.git", "GitHub owner/site"),
+      ("https://github.com/other/site.git", "GitHub other/site"),
+      ("https://github.com/owner/other.git", "GitHub owner/other"),
+    ]
+
+    for (origin, displayName) in origins {
+      XCTAssertThrowsError(
+        try service.validatedOrigin(origin, profile: makeProfile(), root: root), origin
+      ) {
+        XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch(displayName))
+      }
+    }
+  }
+
+  func testRecognizedOriginMismatchDiagnosticContainsOnlyRepositoryIdentity() {
+    XCTAssertThrowsError(
+      try service.validatedOrigin(
+        "https://secret-user:secret-password@github.com/other/site.git?token=secret-query#secret-fragment",
+        profile: makeProfile(), root: root)
+    ) {
+      XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch("GitHub other/site"))
+      XCTAssertFalse($0.localizedDescription.contains("secret-"))
+    }
+  }
+
+  func testUnsupportedOriginDiagnosticRedactsCredentialsQueryAndFragment() {
+    XCTAssertThrowsError(
+      try service.validatedOrigin(
+        "https://secret-user:secret-password@example.invalid/owner/site.git?token=secret-query#secret-fragment",
+        profile: makeProfile(), root: root)
+    ) {
+      XCTAssertEqual(
+        $0 as? RepositoryWorktreePublishError,
+        .originMismatch("https://example.invalid/owner/site.git"))
+      XCTAssertFalse($0.localizedDescription.contains("secret-"))
+    }
+  }
+
+  func testLocalOriginsAcceptAbsoluteFileAndRelativePaths() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    var profile = makeProfile()
+    profile.repoOwner = "group/OWNER"
+    profile.repoName = " SITE "
+
+    for origin in [fixture.remote.path, fixture.remote.absoluteString, "../owner/site.git"] {
+      XCTAssertEqual(
+        try service.validatedOrigin(origin, profile: profile, root: fixture.worktree),
+        fixture.remote.path, origin)
+    }
+    profile.repoOwner = ""
+    XCTAssertEqual(
+      try service.validatedOrigin(fixture.remote.path, profile: profile, root: fixture.worktree),
+      fixture.remote.path)
+  }
+
+  func testLocalOriginRejectsWrongOwnerWrongRepositoryAndEmptyRepositoryName() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+
+    for (owner, name) in [("other", "site"), ("owner", "other"), ("owner", " ")] {
+      var profile = makeProfile()
+      profile.repoOwner = owner
+      profile.repoName = name
+      XCTAssertThrowsError(
+        try service.validatedOrigin(fixture.remote.path, profile: profile, root: fixture.worktree)
+      ) {
+        XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch(fixture.remote.path))
+      }
+    }
+  }
+
+  func testPushOriginUsesFetchURLWhenNoExplicitPushURLExists() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+
+    XCTAssertEqual(
+      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      fixture.remote.path)
+  }
+
+  func testPushOriginValidatesTheExplicitPushURLInsteadOfFetchURL() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let unreviewed = fixture.base.appendingPathComponent("other/site.git").path
+    try git(["remote", "set-url", "origin", unreviewed], at: fixture.worktree)
+    try git(["config", "remote.origin.pushurl", fixture.remote.path], at: fixture.worktree)
+    XCTAssertEqual(
+      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      fixture.remote.path)
+
+    try git(["config", "remote.origin.pushurl", unreviewed], at: fixture.worktree)
+    XCTAssertThrowsError(
+      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree)
+    ) {
+      XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch(unreviewed))
+    }
+  }
+
+  func testPushOriginRejectsMultipleURLsEvenWhenBothMatch() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    for _ in 0..<2 {
+      try git(
+        ["config", "--add", "remote.origin.pushurl", fixture.remote.path], at: fixture.worktree)
+    }
+
+    XCTAssertThrowsError(
+      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree)
+    ) {
+      XCTAssertEqual(
+        $0 as? RepositoryWorktreePublishError,
+        .originMismatch("origin 必须只有一个经过审阅的推送地址。"))
+    }
+  }
+
+  func testEmptyPushURLConfigurationFallsBackToFetchURL() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try git(["config", "remote.origin.pushurl", ""], at: fixture.worktree)
+
+    XCTAssertEqual(
+      try git(["remote", "get-url", "--push", "--all", "origin"], at: fixture.worktree)
+        .trimmedForPublishing,
+      fixture.remote.path)
+    XCTAssertEqual(
+      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      fixture.remote.path)
+  }
+
+  func testRequiredRemoteSHAReturnsExactExistingHeadAndRejectsMissingBranch() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try git(
+      [
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit",
+        "--allow-empty", "--no-gpg-sign", "-m", "Synthetic fixture",
+      ], at: fixture.worktree)
+    try git(["push", "origin", "HEAD:refs/heads/main"], at: fixture.worktree)
+    let expectedSHA = try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing
+
+    XCTAssertEqual(
+      try service.requiredRemoteSHA(branch: "main", root: fixture.worktree), expectedSHA)
+    XCTAssertThrowsError(try service.requiredRemoteSHA(branch: "missing", root: fixture.worktree)) {
+      XCTAssertEqual($0 as? RepositoryWorktreePublishError, .remoteBranchMissing("missing"))
+    }
+    XCTAssertEqual(
+      try git(["rev-parse", "refs/heads/main"], at: fixture.remote).trimmedForPublishing,
+      expectedSHA)
+    XCTAssertTrue(try git(["status", "--porcelain"], at: fixture.worktree).isEmpty)
+  }
+
+  private func makeProfile() -> SiteProfile {
+    SiteProfile(name: "Remote validation", repoOwner: "owner", repoName: "site")
+  }
+
+  private struct Fixture {
+    let base: URL
+    let worktree: URL
+    let remote: URL
+  }
+
+  private func makeFixture() throws -> Fixture {
+    let base = FileManager.default.temporaryDirectory
+      .appendingPathComponent("repopress-remote-validation-\(UUID().uuidString)", isDirectory: true)
+    let worktree = base.appendingPathComponent("worktree", isDirectory: true)
+    let remote = base.appendingPathComponent("owner/site.git", isDirectory: true)
+    try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: remote.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try git(["init", "--bare", "-b", "main", remote.path], at: base)
+    try git(["init", "-b", "main"], at: worktree)
+    try git(["remote", "add", "origin", remote.path], at: worktree)
+    return Fixture(base: base, worktree: worktree, remote: remote)
+  }
+
+  @discardableResult
+  private func git(_ arguments: [String], at root: URL) throws -> String {
+    let result = GitCommandRunner().run(arguments, rootURL: root)
+    guard result.terminationStatus == 0, !result.didTimeOut, !result.wasOutputTruncated else {
+      throw NSError(
+        domain: "RepositoryWorktreeRemoteValidationTests.Git",
+        code: Int(result.terminationStatus),
+        userInfo: [NSLocalizedDescriptionKey: result.output])
+    }
+    return result.standardOutput
   }
 }

@@ -4,6 +4,141 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatRequestTokenBudgetTests: XCTestCase {
+  func testDiscoveredInputOutputAndContextAreIndependentLimits() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown",
+      modelLimits: AIModelTokenLimits(
+        contextWindow: 4096, maxInputTokens: 200, maxOutputTokens: 300),
+      safetyMargin: 16
+    )
+    let result = budget.fit(
+      messages: [AIChatMessage(role: "user", content: String(repeating: "hello ", count: 2000))],
+      requestedOutputTokens: 1000, additionalPromptTokens: 50
+    )
+    XCTAssertEqual(budget.contextWindow, 4096)
+    XCTAssertEqual(budget.promptTokenLimit, 200)
+    XCTAssertLessThanOrEqual(result.promptTokenCount, 200)
+    XCTAssertEqual(result.outputTokenBudget, 300)
+    XCTAssertTrue(result.fitsContextWindow)
+  }
+
+  func testInputOnlyMetadataDoesNotBecomeTotalContextWindow() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxInputTokens: 100)
+    )
+    let result = budget.fit(
+      messages: [AIChatMessage(role: "user", content: "hello")], requestedOutputTokens: 1000)
+    XCTAssertEqual(budget.contextWindow, 8192)
+    XCTAssertEqual(result.outputTokenBudget, 1000)
+    XCTAssertTrue(result.fitsContextWindow)
+  }
+
+  func testOutputCeilingAlsoBoundsDefaultAndKeepsLowerExplicitValue() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxOutputTokens: 64)
+    )
+    XCTAssertEqual(budget.fit(messages: []).outputTokenBudget, 64)
+    XCTAssertEqual(budget.fit(messages: [], requestedOutputTokens: 8).outputTokenBudget, 8)
+  }
+
+  func testMandatoryInputAndSchemaCannotSilentlyExceedInputCeiling() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxInputTokens: 4)
+    )
+    XCTAssertFalse(budget.fit(messages: [], additionalPromptTokens: 5).fitsContextWindow)
+    let image = AIChatMessageContentPart.imageURL("https://example.com/image.png")
+    XCTAssertFalse(
+      budget.fit(messages: [AIChatMessage(role: "user", content: .parts([image]))])
+        .fitsContextWindow)
+  }
+
+  func testInvalidProviderLimitsDoNotReplaceFallbackAndHugeLimitsDoNotOverflow() {
+    let invalid = AIModelTokenLimits(contextWindow: 0, maxInputTokens: -1, maxOutputTokens: 0)
+    XCTAssertNil(invalid.contextWindow)
+    XCTAssertNil(invalid.maxInputTokens)
+    XCTAssertNil(invalid.maxOutputTokens)
+    XCTAssertEqual(
+      AIChatRequestTokenBudget(model: "unknown", modelLimits: invalid).contextWindow, 8192)
+    let huge = AIChatRequestTokenBudget(
+      model: "unknown",
+      modelLimits: AIModelTokenLimits(contextWindow: Int.max, maxOutputTokens: Int.max)
+    )
+    XCTAssertTrue(huge.fit(messages: [], requestedOutputTokens: Int.max).fitsContextWindow)
+  }
+
+  func testTinyProviderContextFailsClosedForMandatoryMessage() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(contextWindow: 1)
+    )
+    XCTAssertFalse(
+      budget.fit(messages: [AIChatMessage(role: "user", content: "hello")])
+        .fitsContextWindow)
+  }
+
+  func testExtremeOverheadFailsWithoutOverflowAndKeepsMandatoryInput() {
+    let message = AIChatMessage(role: "user", content: "hello")
+    let budget = AIChatRequestTokenBudget(model: "unknown")
+    let result = budget.fit(messages: [message], additionalPromptTokens: Int.max)
+    XCTAssertFalse(result.fitsContextWindow)
+    XCTAssertEqual(result.messages.last?.role, "user")
+    let huge = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(contextWindow: Int.max))
+    XCTAssertTrue(huge.fit(messages: [message], requestedOutputTokens: Int.max).fitsContextWindow)
+  }
+
+  func testLongToolArgumentsCannotBypassDiscoveredInputLimit() {
+    let call = AIToolCall(
+      id: "large",
+      function: AIToolFunctionCall(
+        name: "search", arguments: String(repeating: "large arguments ", count: 2000)))
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxInputTokens: 512))
+    let result = budget.fit(messages: [
+      AIChatMessage(role: "assistant", content: nil, toolCalls: [call]),
+      AIChatMessage(role: "tool", content: "ok", toolCallID: "large"),
+      AIChatMessage(role: "user", content: "continue"),
+    ])
+    XCTAssertTrue(result.fitsContextWindow)
+    XCTAssertFalse(result.messages.contains { $0.toolCalls != nil || $0.toolCallID != nil })
+    XCTAssertEqual(result.messages.last?.role, "user")
+  }
+
+  func testSystemClippingReservesAtomicImageInput() {
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxInputTokens: 2000))
+    let image = AIChatMessageContentPart.imageURL("https://example.com/image.png")
+    let result = budget.fit(messages: [
+      AIChatMessage(
+        role: "system", content: String(repeating: "system instructions ", count: 2000)),
+      AIChatMessage(role: "user", content: .parts([image])),
+    ])
+    XCTAssertTrue(result.fitsContextWindow)
+    XCTAssertEqual(result.messages.map(\.role), ["system", "user"])
+    XCTAssertLessThanOrEqual(result.promptTokenCount, 2000)
+  }
+
+  func testMultipleToolResultsAreEvictedTogetherWhenOneCannotFit() {
+    let calls = ["a", "b"].map {
+      AIToolCall(id: $0, function: AIToolFunctionCall(name: "search", arguments: "{}"))
+    }
+    let budget = AIChatRequestTokenBudget(
+      model: "unknown", modelLimits: AIModelTokenLimits(maxInputTokens: 512))
+    for largeResultID in ["a", "b"] {
+      let results = ["a", "b"].map { id in
+        AIChatMessage(
+          role: "tool",
+          content: id == largeResultID ? String(repeating: "large result ", count: 2000) : "ok",
+          toolCallID: id)
+      }
+      let result = budget.fit(
+        messages: [
+          AIChatMessage(role: "assistant", content: nil, toolCalls: calls)
+        ] + results + [AIChatMessage(role: "user", content: "continue")])
+      XCTAssertTrue(result.fitsContextWindow)
+      XCTAssertEqual(result.messages.map(\.role), ["user"])
+    }
+  }
+
   func testSlidingWindowKeepsFirstSystemAndLatestUser() {
     let budget = AIChatRequestTokenBudget(
       model: "gpt-4o-mini",

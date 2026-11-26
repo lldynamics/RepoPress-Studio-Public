@@ -39,49 +39,6 @@ public enum AIChatModelGrade: String, CaseIterable, Codable, Identifiable, Senda
   }
 }
 
-public enum AIChatReasoningLevel: String, CaseIterable, Codable, Identifiable, Sendable {
-  case quick
-  case standard
-  case deep
-
-  public var id: String { rawValue }
-
-  public var title: String {
-    switch self {
-    case .quick:
-      return CoreL10n.text("快速")
-    case .standard:
-      return CoreL10n.text("标准")
-    case .deep:
-      return CoreL10n.text("深度")
-    }
-  }
-
-  public func requestOptions(for config: AIProviderConfig) -> AIProviderChatRequestOptions? {
-    guard config.usesDeepSeekAPI else { return nil }
-    switch self {
-    case .quick:
-      return AIProviderChatRequestOptions(
-        temperature: nil,
-        thinking: AIProviderThinkingOption(type: "disabled"),
-        reasoningEffort: nil
-      )
-    case .standard:
-      return AIProviderChatRequestOptions(
-        temperature: nil,
-        thinking: AIProviderThinkingOption(type: "enabled"),
-        reasoningEffort: nil
-      )
-    case .deep:
-      return AIProviderChatRequestOptions(
-        temperature: nil,
-        thinking: AIProviderThinkingOption(type: "enabled"),
-        reasoningEffort: "high"
-      )
-    }
-  }
-}
-
 public enum AIModelTaskKind: String, CaseIterable, Codable, Identifiable, Sendable {
   case chat
   case articleContextChat
@@ -366,7 +323,8 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
   /// future fallback destination into a connection presented as local.
   public func applyingDetectedLocalEngine(baseURL: String, model: String) -> Self? {
     let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let url = URL(string: baseURL),
+    guard !isRetiredAccountConnection,
+      let url = URL(string: baseURL),
       LocalAIEngineDiscoveryService.isStrictLoopbackURL(url),
       !trimmedModel.isEmpty
     else { return nil }
@@ -432,19 +390,16 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     requestModel(resolving: normalizedModel)
   }
 
-  public var usesCodexAppServer: Bool {
-    preset == .codexAppServer
+  /// Read-only marker for persisted profiles whose account connection is retired.
+  public var isRetiredAccountConnection: Bool {
+    if preset == .codexAppServer { return true }
+    let endpoint = normalizedBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    return URL(string: endpoint)?.scheme?.lowercased() == "codex-app-server"
+      || endpoint.lowercased() == AIProviderPreset.codexAppServer.defaultBaseURL.lowercased()
   }
 
-  /// Dual-track classification: indicates whether this config uses ChatGPT official account login
-  /// or a standard OpenAI-compatible API credential.
-  public var isChatGPTAccountTrack: Bool {
-    usesCodexAppServer
-  }
-
-  public var isOpenAICompatibleAPITrack: Bool {
-    !usesCodexAppServer
-  }
+  /// Legacy source compatibility marker; this does not enable a transport.
+  public var usesCodexAppServer: Bool { preset == .codexAppServer }
 
   public var dataSharingDestination: String {
     if usesCodexAppServer {
@@ -466,9 +421,8 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
   }
 
   public var isLocalEndpoint: Bool {
-    // App Server runs locally but sends the approved prompt to the user's
-    // managed ChatGPT/Codex account, so it must retain the remote-data gate.
-    guard !usesCodexAppServer else { return false }
+    // A retired account profile must never become eligible for local HTTP.
+    guard !isRetiredAccountConnection else { return false }
     guard let host = URL(string: normalizedBaseURL)?.host?.lowercased() else {
       return false
     }
@@ -532,6 +486,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
   }
 
   public var chatCompletionsURL: URL? {
+    guard !isRetiredAccountConnection else { return nil }
     let trimmed = normalizedBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: trimmed), baseURL.scheme != nil, baseURL.host != nil else {
       return nil
@@ -602,6 +557,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     for capability: AIProviderCapability,
     at date: Date = Date()
   ) -> AIProviderCapabilitySupport {
+    guard !isRetiredAccountConnection else { return .unsupported }
     guard let kind = AIProviderCapabilityProbeKind(capability: capability) else {
       return staticCapabilitySupport(for: capability)
     }
@@ -616,6 +572,7 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     for capability: AIProviderProtocolCapability,
     at date: Date = Date()
   ) -> AIProviderCapabilitySupport {
+    guard !isRetiredAccountConnection else { return .unsupported }
     let kind: AIProviderCapabilityProbeKind =
       capability == .toolCalling
       ? .toolCalling

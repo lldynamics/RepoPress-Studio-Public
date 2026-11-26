@@ -300,7 +300,9 @@ final class DraftBodyEditorBufferTests: XCTestCase {
 
   func testImmediateSaveFlushesStagedBody() async throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "DraftBodyBufferSave")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     let stagedBody = "正文在输入后立刻保存，不应丢失。"
 
@@ -313,7 +315,9 @@ final class DraftBodyEditorBufferTests: XCTestCase {
     store.save()
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.drafts.first(where: { $0.id == draft.id })?.bodyMarkdown, stagedBody)
   }
 
@@ -463,7 +467,9 @@ final class DraftBodyEditorBufferTests: XCTestCase {
 
   func testFlushPendingChangesIncludesStagedBodyForExitSnapshot() throws {
     let persistenceURL = try temporaryPersistenceURL(prefix: "DraftBodyBufferExit")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let draft = try XCTUnwrap(store.selectedDraft)
     let stagedBody = "退出前的最后一段正文。"
 
@@ -471,7 +477,9 @@ final class DraftBodyEditorBufferTests: XCTestCase {
 
     XCTAssertTrue(store.flushPendingChanges())
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.drafts.first(where: { $0.id == draft.id })?.bodyMarkdown, stagedBody)
   }
 }

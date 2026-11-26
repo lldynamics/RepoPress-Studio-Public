@@ -24,16 +24,16 @@ public enum RepositoryChangedPath: Hashable, Sendable {
     switch self {
     case .single:
       return nil
-    case let .sourceAndDestination(source, _):
+    case .sourceAndDestination(let source, _):
       return source
     }
   }
 
   public var destinationPath: String {
     switch self {
-    case let .single(path):
+    case .single(let path):
       return path
-    case let .sourceAndDestination(_, destination):
+    case .sourceAndDestination(_, let destination):
       return destination
     }
   }
@@ -51,9 +51,9 @@ public struct RepositoryChangedFile: Identifiable, Codable, Hashable, Sendable {
   public var path: String {
     get {
       switch changedPath {
-      case let .single(path):
+      case .single(let path):
         return path
-      case let .sourceAndDestination(source, destination):
+      case .sourceAndDestination(let source, let destination):
         return source + " -> " + destination
       }
     }
@@ -76,8 +76,9 @@ public struct RepositoryChangedFile: Identifiable, Codable, Hashable, Sendable {
   /// structured pairs whose endpoints contain the legacy display separator.
   public var id: String {
     let legacyIdentity = status + path
-    guard case let .sourceAndDestination(source, destination) = changedPath,
-          source.contains(" -> ") || destination.contains(" -> ") else {
+    guard case .sourceAndDestination(let source, let destination) = changedPath,
+      source.contains(" -> ") || destination.contains(" -> ")
+    else {
       return legacyIdentity
     }
 
@@ -229,7 +230,8 @@ public struct RepositoryChangedFile: Identifiable, Codable, Hashable, Sendable {
 
   private static func legacyChangedPath(status: String, path: String) -> RepositoryChangedPath {
     guard isRenameOrCopyStatus(status),
-          let separator = path.range(of: " -> ", options: .backwards) else {
+      let separator = path.range(of: " -> ", options: .backwards)
+    else {
       return .single(path)
     }
 

@@ -53,10 +53,10 @@ public enum AIProviderCapabilityProbeError: LocalizedError, Equatable, Sendable 
 /// not read Keychain, and callers must provide the already-authorized token.
 public struct AIProviderCapabilityProbeService: Sendable {
   public static let defaultTTL: TimeInterval = 15 * 60
-  /// A fixed, synthetic 1x1 PNG. It is deliberately embedded in the probe
+  /// A fixed, synthetic 192x64 PNG. It is deliberately embedded in the probe
   /// code so a vision probe can never accidentally read a user/site image.
   static let syntheticVisionFixtureDataURL =
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAABACAIAAADDDu+IAAABlklEQVR4nOXQsQ0AQQzDsOy/9P0QLoiHAPVMfO/u1/kL4g9ov76/5ue0X99f83Par++v+Tnt1/fX/Jz26/trfk779f01P6f9+v6an9N+fX/Nz2m/vr/m57Rf31/zc9qv76/5Oe3X99f8nPbr+2t+Tvv1/TU/p/36/pqf0359f83Pab++v+bntF/fX/Nz2q/vr/k57df31/yc9uv7a35O+/X9NT+n/fr+mp/Tfn1/zc9pv76/5ue0X99f83Par++v+Tnt1/fX/Jz26/trfk779f01P6f9+v6an9N+fX/Nz2m/vr/m57Rf31/zc9qv76/5Oe3X99f8nPbr+2t+Tvv1/TU/p/36/pqf0359f83Pab++v+bntF/fX/Nz2q/vr/k57df31/yc9uv7a35O+/X9NT+n/fr+mp/Tfn1/zc9pv76/5ue0X99f83Par++v+Tnt1/fX/Jz26/trfk779f01P6f9+v6an9N+fX/Nz2m/vr/m57Rf31/zc9qv76/5Oe3X99f8nPbr+2t+Tvv1/TU/p/36/ppf+wCrPNLCWCqlFgAAAABJRU5ErkJggg=="
 
   private let client: AIChatCompletionClient
   private let cache: AIProviderCapabilityProbeCache
@@ -100,6 +100,9 @@ public struct AIProviderCapabilityProbeService: Sendable {
     forceRefresh: Bool = false,
     existingChatProof: AIProviderCapabilityChatProbeProof?
   ) async throws -> AIProviderCapabilityProbeReport {
+    guard !config.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
     try validate(config: config, apiKey: apiKey)
 
     let key = AIProviderCapabilityCacheKey(
@@ -252,6 +255,9 @@ public struct AIProviderCapabilityProbeService: Sendable {
           apiKey: apiKey?.nilIfEmpty,
           purpose: .capabilityProbe
         )
+        guard response.content.trimmedForPublishing.nilIfEmpty != nil else {
+          throw AIChatCompletionClientError.emptyContent
+        }
         probeResult = result(
           capability: capability,
           outcome: .supported,
@@ -434,21 +440,26 @@ public struct AIProviderCapabilityProbeService: Sendable {
           role: "user",
           content: .parts([
             .text(
-              "Inspect the attached image. Reply exactly with its width and height as WIDTHxHEIGHT, with no other text."
+              "Name the three large color regions from left to right. Reply only with the three lowercase English color names separated by commas, with no other text."
             ),
             .imageURL(Self.syntheticVisionFixtureDataURL),
           ])
         )
       ],
-      maximumOutputTokens: 8
+      maximumOutputTokens: 32
     )
   }
 
   private func isValidVisionProbeResponse(_ content: String) -> Bool {
-    content
+    let normalized =
+      content
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
-      .replacingOccurrences(of: "×", with: "x") == "1x1"
+    let colors =
+      normalized
+      .split(separator: ",", omittingEmptySubsequences: false)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    return colors == ["red", "green", "blue"]
   }
 
   private func isValidStructuredProbeResponse(_ content: String) -> Bool {

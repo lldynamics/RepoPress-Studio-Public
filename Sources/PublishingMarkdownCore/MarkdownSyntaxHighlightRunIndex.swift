@@ -82,7 +82,8 @@ public struct MarkdownSyntaxHighlightRunIndex: Sendable {
       .compactMap { entry -> (Int, MarkdownSyntaxHighlightRun)? in
         let intersection = NSIntersectionRange(entry.run.range, range)
         guard intersection.length > 0 else { return nil }
-        let run = clippingToIntersection
+        let run =
+          clippingToIntersection
           ? MarkdownSyntaxHighlightRun(style: entry.run.style, range: intersection)
           : entry.run
         return (entry.originalIndex, run)

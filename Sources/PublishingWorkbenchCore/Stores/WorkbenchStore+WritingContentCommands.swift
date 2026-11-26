@@ -2,6 +2,12 @@ import Foundation
 import PublishingDomainContracts
 import PublishingPreviewCore
 
+private enum PreflightCacheRefresh {
+  case none
+  case all
+  case draftListOnly
+}
+
 extension WorkbenchStore {
   public func makeVideoAttachment(
     from url: URL,
@@ -39,7 +45,7 @@ extension WorkbenchStore {
     schedulePreflightCalculation(
       for: requestedDraftID,
       flushEditorBuffer: true,
-      invalidateDerivedCaches: true,
+      cacheRefresh: .all,
       notifyingDraftList: true
     )
   }
@@ -54,7 +60,7 @@ extension WorkbenchStore {
     schedulePreflightCalculation(
       for: requestedDraftID,
       flushEditorBuffer: false,
-      invalidateDerivedCaches: false,
+      cacheRefresh: .none,
       notifyingDraftList: false
     )
   }
@@ -62,7 +68,7 @@ extension WorkbenchStore {
   private func schedulePreflightCalculation(
     for draftID: UUID?,
     flushEditorBuffer: Bool,
-    invalidateDerivedCaches: Bool,
+    cacheRefresh: PreflightCacheRefresh,
     notifyingDraftList: Bool,
     suppressDuplicateDraftListPresentation: Bool = false
   ) {
@@ -76,18 +82,22 @@ extension WorkbenchStore {
     if let draftID {
       // A metadata-triggered delayed refresh may have been replaced by a
       // body-only refresh before it starts. Preserve the stronger request.
-      mergedDraftListNotification =
-        notifyingDraftList
-        || pendingPreflightDraftListNotifications.remove(draftID) != nil
+      let pendingNotification = pendingPreflightDraftListNotifications.remove(draftID) != nil
+      mergedDraftListNotification = notifyingDraftList || pendingNotification
     } else {
       pendingPreflightDraftListNotifications.removeAll()
       mergedDraftListNotification = notifyingDraftList
     }
-    if invalidateDerivedCaches {
+    switch cacheRefresh {
+    case .all:
       invalidateDraftDerivedCaches(
         notifyingDraftList: mergedDraftListNotification,
         suppressDuplicateDraftListPresentation: suppressDuplicateDraftListPresentation
       )
+    case .draftListOnly where mergedDraftListNotification:
+      invalidateDraftTaskQueueStateCache()
+    case .draftListOnly, .none:
+      break
     }
 
     guard let draftID else {
@@ -137,7 +147,7 @@ extension WorkbenchStore {
       schedulePreflightCalculation(
         for: nil,
         flushEditorBuffer: false,
-        invalidateDerivedCaches: true,
+        cacheRefresh: .all,
         notifyingDraftList: true
       )
       return
@@ -147,14 +157,14 @@ extension WorkbenchStore {
 
   func schedulePreflightRefresh(
     for draftID: UUID,
-    notifyingDraftList: Bool = true
+    notifyingDraftList: Bool = true,
+    invalidateDerivedCaches: Bool = true
   ) {
     guard selectedDraftID == draftID else { return }
     if notifyingDraftList {
       pendingPreflightDraftListNotifications.insert(draftID)
     }
     preflightRefreshTask?.cancel()
-    let requestedDraftListNotification = notifyingDraftList
     preflightRefreshTask = Task { [weak self] in
       do {
         try await Task.sleep(for: DebounceIntervals.preflightRefresh)
@@ -168,11 +178,14 @@ extension WorkbenchStore {
         self.preflightRefreshTask = nil
         return
       }
+      // This debounce may commit body input staged after the metadata write.
+      let needsFullRefresh =
+        invalidateDerivedCaches || self.draftBodyEditorBuffer(for: draftID).isDirty
       self.schedulePreflightCalculation(
         for: draftID,
         flushEditorBuffer: true,
-        invalidateDerivedCaches: true,
-        notifyingDraftList: requestedDraftListNotification,
+        cacheRefresh: needsFullRefresh ? .all : .draftListOnly,
+        notifyingDraftList: false,
         suppressDuplicateDraftListPresentation: true
       )
     }
@@ -520,36 +533,6 @@ extension WorkbenchStore {
     invalidateDraftDerivedCaches()
   }
 
-  public func updateDraft(_ draft: ArticleDraft) {
-    let buffer = draftBodyEditorBuffer(for: draft.id)
-    var bufferedDraft = draft
-    if buffer.isDirty {
-      bufferedDraft.bodyMarkdown = buffer.bodyMarkdown
-    }
-
-    let previousDraft = drafts.first { $0.id == bufferedDraft.id }
-    let impact = DraftChangeImpact(previous: previousDraft, updated: bufferedDraft)
-    publishingStore.updateDraft(bufferedDraft, store: self)
-    if bufferedDraft.wordCountNeedsRefresh {
-      scheduleDraftWordCountRefresh(
-        for: bufferedDraft.id,
-        bodyMarkdown: bufferedDraft.bodyMarkdown
-      )
-    }
-    if !buffer.isDirty, previousDraft?.bodyMarkdown != bufferedDraft.bodyMarkdown {
-      synchronizeDraftBodyEditorBuffer(with: bufferedDraft)
-    }
-    switch impact {
-    case .listMetadata:
-      invalidateDraftDerivedCaches()
-    case .editorMetadata:
-      invalidateDraftDerivedCaches(notifyingDraftList: false)
-    case .body(let imageReferencesChanged):
-      invalidateBodyEditingDerivedCaches(
-        for: bufferedDraft.id, imageInputsDidChange: imageReferencesChanged)
-    }
-  }
-
   @discardableResult
   public func moveGeneralDrafts(_ draftIDs: [UUID], toFolder name: String?) -> Int {
     flushDraftBodyEditorBuffers()
@@ -612,29 +595,6 @@ extension WorkbenchStore {
     return result
   }
 
-  public func versions(for draftID: UUID) -> [DraftVersionSnapshot] {
-    publishingStore.versions(for: draftID)
-  }
-
-  @discardableResult
-  public func createManualVersion(for draftID: UUID) -> Bool {
-    flushDraftBodyEditorBuffer(for: draftID)
-    return publishingStore.createManualVersion(for: draftID, store: self)
-  }
-
-  @discardableResult
-  func recordVersionsBeforeBatchProcessing(
-    draftIDs: Set<UUID>,
-    persisting: Bool = true
-  ) -> Int {
-    flushDraftBodyEditorBuffers()
-    return publishingStore.recordVersionsBeforeBatchProcessing(
-      draftIDs: draftIDs,
-      store: self,
-      persisting: persisting
-    )
-  }
-
   /// Applies image-worker output as one store transaction. The worker has
   /// already checked immutable operation baselines; this boundary performs one
   /// publication, one derived-cache invalidation, one preflight refresh, and
@@ -665,21 +625,11 @@ extension WorkbenchStore {
     schedulePreflightCalculation(
       for: selectedDraftID,
       flushEditorBuffer: false,
-      invalidateDerivedCaches: false,
+      cacheRefresh: .none,
       notifyingDraftList: false
     )
     save()
     return true
-  }
-
-  @discardableResult
-  public func restoreDraftVersion(_ versionID: UUID) -> Bool {
-    flushDraftBodyEditorBuffers()
-    let restored = publishingStore.restoreDraftVersion(versionID, store: self)
-    if restored {
-      invalidateDraftDerivedCaches()
-    }
-    return restored
   }
 
   @discardableResult

@@ -1,6 +1,7 @@
 import Foundation
-@testable import PublishingMarkdownCore
 import XCTest
+
+@testable import PublishingMarkdownCore
 
 final class MarkdownSyntaxViewportRenderPlanTests: XCTestCase {
   func testInitialViewportAppliesTheWholeCurrentSnapshot() {

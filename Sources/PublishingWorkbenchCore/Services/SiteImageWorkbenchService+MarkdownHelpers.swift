@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
+import PublishingMarkdownCore
 import UniformTypeIdentifiers
 
 #if canImport(Darwin)
@@ -67,16 +68,6 @@ extension SiteImageWorkbenchService {
     isResizableRasterFilename(filename)
   }
 
-  func pathByReplacingExtension(_ path: String, with newExtension: String) -> String {
-    let trimmed = path.trimmedForPublishing
-    let namespace = trimmed as NSString
-    let basePath = namespace.deletingPathExtension
-    guard !basePath.isEmpty else {
-      return trimmed
-    }
-    return basePath + ".\(newExtension)"
-  }
-
   func optimizedSVGText(_ text: String) -> String {
     guard !containsWhitespaceSensitiveSVGContent(text) else {
       return text
@@ -119,13 +110,20 @@ extension SiteImageWorkbenchService {
     }
 
     let range = NSRange(markdown.startIndex..<markdown.endIndex, in: markdown)
-    let paths = regex.matches(in: markdown, range: range).compactMap { match -> String? in
+    var paths = regex.matches(in: markdown, range: range).compactMap { match -> String? in
       guard let matchRange = Range(match.range(at: 1), in: markdown) else { return nil }
       let path = String(markdown[matchRange])
       guard !path.hasPrefix("http://"), !path.hasPrefix("https://"), !path.hasPrefix("data:") else {
         return nil
       }
       return path
+    }
+    paths += MarkdownImageSource.occurrences(in: markdown).compactMap { occurrence in
+      guard occurrence.image.widthPercent != nil,
+        !occurrence.image.reference.hasPrefix("https://"),
+        !occurrence.image.reference.hasPrefix("http://")
+      else { return nil }
+      return occurrence.image.reference
     }
     return paths.reduce(into: [:]) { counts, path in
       counts[path, default: 0] += 1
@@ -180,10 +178,16 @@ extension SiteImageWorkbenchService {
     }
 
     let range = NSRange(markdown.startIndex..<markdown.endIndex, in: markdown)
-    return regex.stringByReplacingMatches(
+    let replaced = regex.stringByReplacingMatches(
       in: markdown,
       range: range,
       withTemplate: "$1\(newPath)$2"
     )
+    return MarkdownImageSource.replacingHTMLImages(in: replaced) { image in
+      guard image.reference == oldPath else { return image }
+      return MarkdownImageSource(
+        reference: newPath, altText: image.altText, title: image.title,
+        widthPercent: image.widthPercent, alignment: image.alignment)
+    }
   }
 }

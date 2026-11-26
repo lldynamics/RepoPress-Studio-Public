@@ -166,8 +166,34 @@ struct WorkbenchRecordPayload: Sendable {
     return snapshot
   }
 
+  private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
   static func digest(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let hash = SHA256.hash(data: data)
+    var bytes = [UInt8]()
+    bytes.reserveCapacity(64)
+    for byte in hash {
+      bytes.append(hexDigits[Int(byte >> 4)])
+      bytes.append(hexDigits[Int(byte & 0x0F)])
+    }
+    return String(decoding: bytes, as: UTF8.self)
+  }
+
+  static func validateRecordStructure(_ records: [WorkbenchStorageRecord]) throws {
+    let envelopes = records.filter { $0.collection == "workspace" && $0.id == "singleton" }
+    guard envelopes.count == 1,
+      let object = try JSONSerialization.jsonObject(with: envelopes[0].data) as? [String: Any]
+    else { throw WorkbenchRecordStorageError.invalidData("工作台记录不完整。") }
+    if let version = object["formatVersion"] as? Int,
+      version > WorkbenchSnapshot.currentFormatVersion
+    {
+      throw WorkbenchRecordStorageError.unsupportedVersion("工作台版本较新，请使用更新版本的应用打开。")
+    }
+    guard
+      records.allSatisfy({ $0.collection == "workspace" || collections.contains($0.collection) })
+    else {
+      throw WorkbenchRecordStorageError.invalidData("工作台包含未知记录集合。")
+    }
   }
 
   static func isValidDigest(_ value: String) -> Bool {

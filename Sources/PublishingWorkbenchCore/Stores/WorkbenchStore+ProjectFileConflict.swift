@@ -1,7 +1,9 @@
 import Foundation
 
 extension WorkbenchStore {
-  public func prepareProjectFileConflictReview(draftID: UUID) async throws -> ProjectFileConflictReview {
+  public func prepareProjectFileConflictReview(draftID: UUID) async throws
+    -> ProjectFileConflictReview
+  {
     flushDraftBodyEditorBuffers()
     await waitForPendingSiteDraftFileWrites()
     guard let draft = drafts.first(where: { $0.id == draftID }) else {
@@ -31,7 +33,8 @@ extension WorkbenchStore {
     }.value
     try validateCurrentProjectFileReview(review)
     guard currentReview.rootIdentity == review.rootIdentity,
-      currentReview.diskContentDigest == review.diskContentDigest else {
+      currentReview.diskContentDigest == review.diskContentDigest
+    else {
       throw SiteDraftFileStoreError.projectFileChangedExternally(review.repositoryPath)
     }
     // Even an explicit choice must be reversible before replacing the model.
@@ -49,13 +52,17 @@ extension WorkbenchStore {
         document, repositoryPath: review.repositoryPath, rootURL: root, profile: review.profile,
         preserveZolaLeafBundlePath:
           review.profile.preservedZolaLeafBundlePath(for: review.draft) == review.repositoryPath)
-      let preview = try ProjectFileConflictService().mergePreview(document: document, review: review)
-      _ = try await LocalPublishPreviewService().writeAsync(preview: preview, profile: review.profile)
+      let preview = try ProjectFileConflictService().mergePreview(
+        document: document, review: review)
+      _ = try await LocalPublishPreviewService().writeAsync(
+        preview: preview, profile: review.profile)
       try validateCurrentProjectFileReview(review)
     }
 
     var retained = review.draft
     retained.id = UUID()
+    // A recovery copy must not double-count the original article's activity.
+    retained.writingActivity = nil
     retained.assignToGeneralDraft(editingProfileID: review.profile.id)
     retained.title += CoreL10n.text("（冲突恢复副本）")
     retained.translationLink = nil
@@ -63,6 +70,7 @@ extension WorkbenchStore {
     retained.softwareGuideTemplateVersion = nil
     replacement.id = review.draft.id
     replacement.createdAt = review.draft.createdAt
+    replacement.writingActivity = review.draft.writingActivity
     replacement.translationLink = review.draft.translationLink
     guard let index = publishingStore.drafts.firstIndex(where: { $0.id == review.draft.id }) else {
       throw ProjectSaveRecoveryError.message(CoreL10n.text("草稿已不存在，请重新检查。"))
@@ -80,7 +88,8 @@ extension WorkbenchStore {
       refreshPendingDraftRecoveries()
     }
     siteDraftFileSaveFailures[replacement.id] = nil
-    siteDraftFileSaveStates[replacement.id] = .saved(repositoryPath: review.repositoryPath, savedAt: Date())
+    siteDraftFileSaveStates[replacement.id] = .saved(
+      repositoryPath: review.repositoryPath, savedAt: Date())
     siteDraftFileFlushFailureIDs.remove(replacement.id)
     invalidateDraftDerivedCaches()
     do {

@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 extension PublishActionMessageStatus {

@@ -1,0 +1,10 @@
+{
+  "旧版 ChatGPT 套餐连接": {
+    "en": "Legacy ChatGPT subscription connection",
+    "zh-Hans": "旧版 ChatGPT 套餐连接"
+  },
+  "此版本不再提供该登录方式。配置与凭据保留，请新建 API Key 或本地连接后手动选择。": {
+    "en": "This version no longer offers this sign-in method. Your configuration and credentials are retained. Create an API Key or local connection, then select it manually.",
+    "zh-Hans": "此版本不再提供该登录方式。配置与凭据保留，请新建 API Key 或本地连接后手动选择。"
+  }
+}

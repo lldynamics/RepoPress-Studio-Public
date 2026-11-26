@@ -29,6 +29,7 @@ extension ArticleDraft {
       tags: tags,
       categories: categories,
       importedFrontMatter: importedFrontMatter,
+      customFrontMatterPresetFields: customFrontMatterPresetFields,
       authors: authors,
       aliases: aliases,
       permalink: permalink,

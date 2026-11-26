@@ -9,11 +9,19 @@ package enum KnowledgeNoteCloudRestoreBoundary {
   static let fileName = ".note-cloud-restore-id"
 
   package static func markRestoredLibrary(at rootURL: URL) throws {
+    try markRestoredLibrary(at: rootURL) { data, url in
+      try data.write(to: url, options: .atomic)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.synchronize()
+      try handle.close()
+    }
+  }
+
+  package static func markRestoredLibrary(
+    at rootURL: URL, write: (Data, URL) throws -> Void
+  ) throws {
     let url = rootURL.appendingPathComponent(fileName)
-    try Data(UUID().uuidString.lowercased().utf8).write(to: url, options: .atomic)
-    let handle = try FileHandle(forWritingTo: url)
-    try handle.synchronize()
-    try handle.close()
+    try write(Data(UUID().uuidString.lowercased().utf8), url)
   }
 
   static func restoreID(at rootURL: URL) throws -> UUID? {

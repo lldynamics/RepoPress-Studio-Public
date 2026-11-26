@@ -270,7 +270,8 @@ final class SEOAuditServiceTests: XCTestCase {
     let persistenceURL = root.appendingPathComponent("workbench.json")
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.siteKind = .hugo

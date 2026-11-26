@@ -39,7 +39,9 @@ env -u XDG_CACHE_HOME -u CLANG_MODULE_CACHE_PATH -u SWIFT_MODULE_CACHE_PATH \
   bash "$ROOT_DIR/script/check_swift_strict_build.sh" >/dev/null
 
 grep -Fxq "build" "$ARGS_FILE" || fail "gate did not run swift build"
-grep -Fxq -- "--disable-sandbox" "$ARGS_FILE" || fail "gate omitted --disable-sandbox"
+if grep -Fxq -- "--disable-sandbox" "$ARGS_FILE"; then
+  fail "gate must preserve the SwiftPM sandbox"
+fi
 grep -Fxq -- "--scratch-path" "$ARGS_FILE" || fail "gate omitted isolated strict-build scratch path"
 grep -Fxq "$TMP_DIR/strict-concurrency" "$ARGS_FILE" || fail "gate used an unexpected strict-build scratch path"
 grep -Fxq "$TMP_DIR/swift-cache" "$ARGS_FILE" || fail "gate omitted isolated SwiftPM cache path"

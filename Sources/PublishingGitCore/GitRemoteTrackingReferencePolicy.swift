@@ -13,14 +13,15 @@ struct GitRemoteTrackingReferencePolicy: Sendable {
 
   func fullReference(for upstreamName: String) -> String? {
     guard !upstreamName.isEmpty,
-          !upstreamName.hasPrefix("-"),
-          !containsRefControlOrASCIIWhitespace(upstreamName),
-          !upstreamName.contains(".."),
-          !upstreamName.contains("@{"),
-          !upstreamName.contains(where: { character in
-            "~^:?*[\\".contains(character)
-          }),
-          upstreamName != "@" else {
+      !upstreamName.hasPrefix("-"),
+      !containsRefControlOrASCIIWhitespace(upstreamName),
+      !upstreamName.contains(".."),
+      !upstreamName.contains("@{"),
+      !upstreamName.contains(where: { character in
+        "~^:?*[\\".contains(character)
+      }),
+      upstreamName != "@"
+    else {
       return nil
     }
 
@@ -37,24 +38,24 @@ struct GitRemoteTrackingReferencePolicy: Sendable {
 
     let prefix = "refs/remotes/"
     guard fullRef.hasPrefix(prefix),
-          !containsRefControlOrASCIIWhitespace(fullRef),
-          !fullRef.contains(".."),
-          !fullRef.contains("@{"),
-          !fullRef.contains(where: { character in
-            "~^:?*[\\".contains(character)
-          }) else {
+      !containsRefControlOrASCIIWhitespace(fullRef),
+      !fullRef.contains(".."),
+      !fullRef.contains("@{"),
+      !fullRef.contains(where: { character in
+        "~^:?*[\\".contains(character)
+      })
+    else {
       return nil
     }
 
     let suffix = String(fullRef.dropFirst(prefix.count))
     let components = suffix.split(separator: "/", omittingEmptySubsequences: false)
     guard components.count >= 2,
-          !components.contains(where: { component in
-            component.isEmpty ||
-              component.hasPrefix(".") ||
-              component.hasSuffix(".") ||
-              component.hasSuffix(".lock")
-          }) else {
+      !components.contains(where: { component in
+        component.isEmpty || component.hasPrefix(".") || component.hasSuffix(".")
+          || component.hasSuffix(".lock")
+      })
+    else {
       return nil
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import PublishingBackupCore
 import PublishingDomainContracts
 import RepoPressCore
 
@@ -15,13 +16,20 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   private var generalDraftFolderNameStorage: String?
   public var title: String
   public var date: Date
+  /// Explicit structured/source date evidence. nil in legacy snapshots, whose
+  /// imports must be checked without trusting a filesystem-mtime fallback.
+  public internal(set) var articleDateIsTrusted: Bool?
   public var slug: String
   public var tags: [String]
   public var categories: [String]
-  /// Imported source and the structured editing baseline. Unknown fields and
-  /// comments remain owned by the original document instead of being regenerated.
-  /// Optional storage keeps snapshots from before source preservation readable.
+  /// Optional imported source/editing baseline preserves unknown fields/comments and old snapshots.
   public var importedFrontMatter: ImportedFrontMatter?
+  /// Validated portable literals copied when the user creates an article.
+  /// Kept separate from imported source so site changes can regenerate their
+  /// current syntax and managed fields. Absent in older snapshots.
+  public var customFrontMatterPresetFields: [String: String]?
+  /// Stable exchange provenance; absent in snapshots created before v2.
+  public var workspaceExchangeMetadata: WorkspaceExchangeMetadata?
   public var authors: [String]
   /// Optional storage keeps workbench snapshots written before digital-garden
   /// aliases backward compatible.
@@ -51,6 +59,9 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   private var wordCountStorage: Int?
   /// Missing legacy values are dirty so the next body commit refreshes the count.
   private var wordCountNeedsRefreshStorage: Bool?
+  /// Observed local body saves only. Missing legacy data means unknown activity,
+  /// never zero writing. Excluded from repository and editor metadata projections.
+  public internal(set) var writingActivity: [DraftWritingActivityDay]?
   /// A writing goal belongs to this article, not to an application preference.
   /// Optional storage keeps snapshots created before article goals compatible.
   private var targetWordCountStorage: Int?
@@ -58,13 +69,10 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   public var status: DraftStatus
   public var createdAt: Date
   public var updatedAt: Date
-  /// Metadata-only timestamp used by list ordering and row presentation. The
-  /// optional backing storage keeps old snapshots compatible and falls back
-  /// to the historical `updatedAt` value until the first edit.
+  /// List ordering/presentation's metadata-only timestamp. Legacy snapshots
+  /// fall back to historical `updatedAt` until the first edit.
   private var metadataUpdatedAtStorage: Date?
-  /// Monotonic optimistic-lock token for editor metadata. The optional
-  /// backing storage keeps older snapshots compatible; legacy drafts resolve
-  /// to revision zero until their first metadata edit.
+  /// Monotonic editor lock: old snapshots resolve to revision zero until their first metadata edit.
   private var editorMetadataRevisionStorage: UInt64?
   /// Explicit recovery of a Zola leaf bundle keeps its source path across edits.
   /// Absent in legacy records and never enabled by automatic discovery.
@@ -79,6 +87,9 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
   /// encoded during migration, while repository-aware flows update this value as a unit.
   public private(set) var repositoryBinding: DraftRepositoryBinding?
   public var reusedFromSourceSnapshot: GeneralDraftReuseSourceSnapshot?
+  /// Local recovery provenance only. Missing in older snapshots and never a
+  /// repository binding or a request to replace the source draft.
+  public internal(set) var rejectedBodyRecoverySourceDraftID: UUID?
   /// Present only on a translated article. Optional for older snapshots and
   /// independent of repository content fingerprints.
   public var translationLink: AITranslationDraftLink?
@@ -100,6 +111,7 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
     generalDraftFolderName: String? = nil,
     title: String,
     date: Date = Date(),
+    articleDateIsTrusted: Bool? = nil,
     slug: String = "",
     tags: [String] = [],
     categories: [String] = [],
@@ -138,10 +150,13 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
       resolvedScope.isGeneral ? Self.validGeneralDraftFolderName(generalDraftFolderName) : nil
     self.title = title
     self.date = date
+    self.articleDateIsTrusted = articleDateIsTrusted
     self.slug = slug
     self.tags = tags
     self.categories = categories
     self.importedFrontMatter = nil
+    self.customFrontMatterPresetFields = nil
+    self.workspaceExchangeMetadata = nil
     self.authors = authors
     self.aliasesStorage = aliases.isEmpty ? nil : aliases
     self.pendingSlugRedirectPathsStorage =
@@ -205,41 +220,6 @@ public struct ArticleDraft: Identifiable, Codable, Hashable, Sendable {
 
   public var editorMetadataRevision: UInt64 {
     editorMetadataRevisionStorage ?? 0
-  }
-
-  public var metadataProjection: ArticleDraftMetadataProjection {
-    ArticleDraftMetadataProjection(draft: self)
-  }
-
-  public var editorObservationProjection: ArticleDraftEditorObservationProjection {
-    ArticleDraftEditorObservationProjection(draft: self)
-  }
-
-  public var listMetadataProjection: ArticleDraftListMetadataProjection {
-    ArticleDraftListMetadataProjection(draft: self)
-  }
-
-  public func hasSameListMetadata(as other: ArticleDraft) -> Bool {
-    id == other.id
-      && siteProfileID == other.siteProfileID
-      && scope == other.scope
-      && generalDraftFolderName == other.generalDraftFolderName
-      && title == other.title
-      && date == other.date
-      && slug == other.slug
-      && tags == other.tags
-      && categories == other.categories
-      && summary == other.summary
-      && draft == other.draft
-      && visibility == other.visibility
-      && status == other.status
-  }
-
-  /// Whether editor-owned metadata (including attachments) is unchanged.
-  /// Repository CAS state remains outside this projection and therefore does
-  /// not invalidate an editor's optimistic metadata revision.
-  public func hasSameEditorMetadata(as other: ArticleDraft) -> Bool {
-    metadataProjection == other.metadataProjection
   }
 
   /// Records a metadata mutation.  `updatedAt` remains the content-write

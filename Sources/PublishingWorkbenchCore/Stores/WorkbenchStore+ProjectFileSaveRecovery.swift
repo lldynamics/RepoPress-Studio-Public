@@ -28,7 +28,9 @@ extension WorkbenchStore {
   /// termination must still use its separate operation-ledger barrier.
   @discardableResult
   public func retryPendingProjectFileWrites(profileID: UUID? = nil) async -> Bool {
-    guard !isRetryingProjectFileWrites, !isPreparingSafeTermination, !persistenceStore.isRecoveryWriteProtected else {
+    guard !isRetryingProjectFileWrites, !isPreparingSafeTermination,
+      !persistenceStore.isRecoveryWriteProtected
+    else {
       return false
     }
     isRetryingProjectFileWrites = true

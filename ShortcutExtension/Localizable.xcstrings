@@ -1,6 +1,54 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "RSS 未读摘要": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unread RSS Digest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS 未读摘要"
+          }
+        }
+      }
+    },
+    "RSS 未读摘要文件体积过大，无法读取。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The unread RSS digest file is too large to read."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS 未读摘要文件体积过大，无法读取。"
+          }
+        }
+      }
+    },
+    "仅支持 PDF、Markdown、文本、HTML 和常见图片文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only PDF, Markdown, plain text, HTML, and common image files are supported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持 PDF、Markdown、文本、HTML 和常见图片文件。"
+          }
+        }
+      }
+    },
     "保存文件": {
       "localizations": {
         "en": {
@@ -97,6 +145,22 @@
         }
       }
     },
+    "共 %lld 篇未读 RSS 文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unread RSS count: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %lld 篇未读 RSS 文章"
+          }
+        }
+      }
+    },
     "内容": {
       "localizations": {
         "en": {
@@ -141,6 +205,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "发布当前文章"
+          }
+        }
+      }
+    },
+    "只支持无账号信息且不超过 16 KB 的 HTTPS 网页地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only HTTPS webpage URLs without credentials and up to 16 KB are supported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只支持无账号信息且不超过 16 KB 的 HTTPS 网页地址。"
+          }
+        }
+      }
+    },
+    "只支持无账号信息且不超过 16 KB 的 HTTP、HTTPS 或 feed:// 订阅地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only HTTP, HTTPS, or feed:// URLs without credentials and up to 16 KB are supported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只支持无账号信息且不超过 16 KB 的 HTTP、HTTPS 或 feed:// 订阅地址。"
+          }
+        }
+      }
+    },
+    "向 RepoPress Studio 的 RSS 阅读器添加订阅源并打开。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a subscription feed to the RepoPress Studio RSS reader and open it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向 RepoPress Studio 的 RSS 阅读器添加订阅源并打开。"
+          }
+        }
+      }
+    },
+    "在 RepoPress 中订阅 ${url}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscribe to ${url} in RepoPress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 RepoPress 中订阅 ${url}"
+          }
+        }
+      }
+    },
+    "备忘不能为空，且正文不能超过 1 MB。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note cannot be empty and must not exceed 1 MB."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备忘不能为空，且正文不能超过 1 MB。"
           }
         }
       }
@@ -241,6 +385,22 @@
         }
       }
     },
+    "已在 RepoPress 中发起 RSS 订阅。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started RSS subscription in RepoPress."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 RepoPress 中发起 RSS 订阅。"
+          }
+        }
+      }
+    },
     "已放入 RepoPress 待导入收件箱。": {
       "localizations": {
         "en": {
@@ -253,6 +413,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已放入 RepoPress 待导入收件箱。"
+          }
+        }
+      }
+    },
+    "已获取 RSS 未读摘要。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetched unread RSS digest."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已获取 RSS 未读摘要。"
+          }
+        }
+      }
+    },
+    "当前没有未读 RSS 文章。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are currently no unread RSS articles."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前没有未读 RSS 文章。"
           }
         }
       }
@@ -321,6 +513,22 @@
         }
       }
     },
+    "文件为空或超过 50 MB；图片不得超过 25 MB，未加入收件箱。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is empty or exceeds 50 MB (images must not exceed 25 MB) and was not added to the inbox."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件为空或超过 50 MB；图片不得超过 25 MB，未加入收件箱。"
+          }
+        }
+      }
+    },
     "新建 RepoPress 文章": {
       "localizations": {
         "en": {
@@ -369,6 +577,38 @@
         }
       }
     },
+    "无法访问 RepoPress 共享收件箱。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to access the shared RepoPress inbox."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法访问 RepoPress 共享收件箱。"
+          }
+        }
+      }
+    },
+    "暂无可用的 RSS 未读摘要，请先打开一次 RepoPress。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No unread RSS digest is available yet. Open RepoPress once first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用的 RSS 未读摘要，请先打开一次 RepoPress。"
+          }
+        }
+      }
+    },
     "标题": {
       "localizations": {
         "en": {
@@ -413,6 +653,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "网页地址"
+          }
+        }
+      }
+    },
+    "获取 RSS 未读摘要": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Unread RSS Digest"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 RSS 未读摘要"
+          }
+        }
+      }
+    },
+    "订阅 RSS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscribe RSS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅 RSS"
+          }
+        }
+      }
+    },
+    "订阅 RSS 源": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscribe to RSS Feed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅 RSS 源"
+          }
+        }
+      }
+    },
+    "订阅地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feed URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅地址"
+          }
+        }
+      }
+    },
+    "读取 RepoPress 共享容器中的未读 RSS 摘要并返回近期未读列表。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the unread RSS digest from RepoPress's shared container and return recent unread items."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取 RepoPress 共享容器中的未读 RSS 摘要并返回近期未读列表。"
           }
         }
       }

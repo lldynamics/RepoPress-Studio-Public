@@ -47,7 +47,8 @@ public final class WorkbenchSessionRecovery {
   ) -> WorkbenchSessionLaunchState {
     let hadMarker = defaults.bool(forKey: markerKey)
     let hadUncleanPreviousSession = hadMarker && !defaults.bool(forKey: cleanKey)
-    let safeModeWasRequested = safeModeRequestedByEnvironment
+    let safeModeWasRequested =
+      safeModeRequestedByEnvironment
       || defaults.bool(forKey: safeModeKey)
     let startedAt = Date()
 

@@ -53,13 +53,14 @@ extension WorkbenchStore {
     guard canRestoreBackupArticles, profiles.contains(where: { $0.id == editingProfileID }) else {
       throw WorkspaceBackupArticleRestoreError.unavailable
     }
+    flushDraftBodyEditorBuffers()
+    try publishingStore.validateEditingActivityForAppending(prepared.drafts)
     try fileManager.createDirectory(at: attachmentRootURL, withIntermediateDirectories: true)
     try fileManager.moveItem(at: prepared.stagingURL, to: prepared.destinationURL)
     ownsDestination = true
 
     // No suspension between append, durable save and rollback: editor changes
     // made during preparation are retained. This does not write site files.
-    flushDraftBodyEditorBuffers()
     let previousDrafts = drafts
     publishingStore.drafts.append(contentsOf: prepared.drafts)
     invalidateDraftDerivedCaches()
@@ -116,7 +117,8 @@ extension WorkbenchStore {
     }
 
     let shouldIncludeHistory = selectedCategories?.contains(.operationHistory) ?? true
-    let operationHistoryDocument = shouldIncludeHistory
+    let operationHistoryDocument =
+      shouldIncludeHistory
       ? await flushOperationLogPersistence()
       : nil
     if shouldIncludeHistory && operationHistoryDocument == nil {
@@ -139,7 +141,8 @@ extension WorkbenchStore {
     let rssMediaDirectoryURL = rssDatabaseURL.map {
       RSSReaderStore.mediaCacheDirectoryURL(for: $0)
     }
-    let resolvedApplicationVersion = applicationVersion
+    let resolvedApplicationVersion =
+      applicationVersion
       ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "development"
 
@@ -205,23 +208,24 @@ extension WorkbenchStore {
   }
 
   public func stageSelectiveWorkspaceBackupRestore(
-    from backupURL: URL,
+    preview: WorkspaceBackupSelectiveRestorePreview,
     categories: Set<WorkspaceBackupCategory>,
     to stagingURL: URL
   ) async throws -> WorkspaceBackupSelectiveRestoreStaging {
     let appVersion = Self.workspaceBackupApplicationVersion
     return try await runWorkspaceBackupIO {
       try WorkspaceBackupService().stageSelectiveRestore(
-        from: backupURL,
+        from: preview.backupPreview.backupURL,
         categories: categories,
         to: stagingURL,
-        currentApplicationVersion: appVersion
+        currentApplicationVersion: appVersion,
+        expectedManifest: preview.manifest
       )
     }
   }
 
   public func prepareSelectiveWorkspaceBackupRestore(
-    from backupURL: URL,
+    preview: WorkspaceBackupSelectiveRestorePreview,
     categories: Set<WorkspaceBackupCategory>
   ) async throws -> WorkspaceBackupSelectiveRestorePreview {
     let appVersion = Self.workspaceBackupApplicationVersion
@@ -233,11 +237,12 @@ extension WorkbenchStore {
         throw WorkspaceBackupError.stagingFailed(CoreL10n.text("已有待处理恢复包，请先完成或取消它"))
       }
       let stagingURL = persistenceFileURL.deletingLastPathComponent()
-        .appendingPathComponent(".WorkspaceBackupCategoryStage-\(UUID().uuidString).psworkspacebackup",
+        .appendingPathComponent(
+          ".WorkspaceBackupCategoryStage-\(UUID().uuidString).psworkspacebackup",
           isDirectory: true)
       let staged = try service.stageSelectiveRestore(
-        from: backupURL, categories: categories, to: stagingURL,
-        currentApplicationVersion: appVersion
+        from: preview.backupPreview.backupURL, categories: categories, to: stagingURL,
+        currentApplicationVersion: appVersion, expectedManifest: preview.manifest
       )
       defer { try? FileManager.default.removeItem(at: staged.stagedPackageURL) }
       _ = try service.stageRestore(

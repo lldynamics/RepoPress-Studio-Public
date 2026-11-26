@@ -18,7 +18,8 @@ final class PublishingAutomationSettingsTests: XCTestCase {
       intervalMinutes: 999
     )
 
-    XCTAssertEqual(updated.normalizedIntervalMinutes, RepositoryAutoSyncSettings.maximumIntervalMinutes)
+    XCTAssertEqual(
+      updated.normalizedIntervalMinutes, RepositoryAutoSyncSettings.maximumIntervalMinutes)
     XCTAssertTrue(updated.isEnabled)
     XCTAssertFalse(updated.fetchBeforeScan)
     XCTAssertTrue(updated.autoImportRemoteArticles)
@@ -49,7 +50,8 @@ final class PublishingAutomationSettingsTests: XCTestCase {
     )
 
     XCTAssertTrue(updated.isEnabled)
-    XCTAssertEqual(updated.normalizedIntervalMinutes, DeploymentPollingSettings.maximumIntervalMinutes)
+    XCTAssertEqual(
+      updated.normalizedIntervalMinutes, DeploymentPollingSettings.maximumIntervalMinutes)
   }
 
   func testDeploymentDisablingKeepsSavedInterval() {

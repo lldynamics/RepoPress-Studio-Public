@@ -9,15 +9,18 @@ final class RepositoryReleaseHistoryParserTests: XCTestCase {
   private let sha256 = String(repeating: "2", count: 64)
 
   func testParsesNULRecordsChineseMultilineCommitAndBothTagKinds() throws {
-    let commitOutput = [
-      [sha1, "张三", "2026-08-26T08:00:00Z", "发布首页\n补充说明"].joined(separator: "\0"),
-      [sha256, "Alice", "2026-08-25T08:00:00Z", "SHA-256 commit"].joined(separator: "\0"),
-    ].joined(separator: "\0\0") + "\0\0"
+    let commitOutput =
+      [
+        [sha1, "张三", "2026-08-26T08:00:00Z", "发布首页\n补充说明"].joined(separator: "\0"),
+        [sha256, "Alice", "2026-08-25T08:00:00Z", "SHA-256 commit"].joined(separator: "\0"),
+      ].joined(separator: "\0\0") + "\0\0"
     let annotatedTarget = String(repeating: "3", count: 40)
-    let tagOutput = [
-      ["v1.0", sha1, "commit", "轻量标签", "", ""].joined(separator: "\0"),
-      ["v2.0", String(repeating: "4", count: 40), "tag", "带说明的标签", annotatedTarget, "commit"].joined(separator: "\0"),
-    ].joined(separator: "\0\0") + "\0\0"
+    let tagOutput =
+      [
+        ["v1.0", sha1, "commit", "轻量标签", "", ""].joined(separator: "\0"),
+        ["v2.0", String(repeating: "4", count: 40), "tag", "带说明的标签", annotatedTarget, "commit"]
+          .joined(separator: "\0"),
+      ].joined(separator: "\0\0") + "\0\0"
     let noteJSON = "{\"schema\":1,\"title\":\"中文发布\",\"body\":\"第一行\\n第二行\"}"
     let noteOutput = [sha1, noteJSON].joined(separator: "\0") + "\0\0"
 
@@ -70,7 +73,10 @@ final class RepositoryReleaseHistoryParserTests: XCTestCase {
   func testCorruptAndOversizedNotesOnlyProduceDiagnostics() {
     let valid = [sha1, "{\"schema\":1,\"kind\":\"publish\"}"].joined(separator: "\0")
     let corrupt = [sha256, "{\"schema\":2}"].joined(separator: "\0")
-    let oversized = [String(repeating: "5", count: 40), "{\"schema\":1,\"body\":\"" + String(repeating: "x", count: 16 * 1024) + "\"}"].joined(separator: "\0")
+    let oversized = [
+      String(repeating: "5", count: 40),
+      "{\"schema\":1,\"body\":\"" + String(repeating: "x", count: 16 * 1024) + "\"}",
+    ].joined(separator: "\0")
     let output = [valid, corrupt, oversized].joined(separator: "\0\0")
 
     let result = parser.parseNoteOutput(output)

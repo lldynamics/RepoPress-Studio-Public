@@ -131,10 +131,10 @@ struct ArticlePublicationStatusView: View {
     for stage: ArticlePublicationStatusPresentation.Stage
   ) -> Color {
     switch stage {
-    case .draft: return .secondary
+    case .draft: return WorkbenchTheme.secondaryText
     case .ready: return WorkbenchTheme.success
     case .pendingChanges: return WorkbenchTheme.info
-    case .waitingForDeployment, .verifyingArticle: return .secondary
+    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.secondaryText
     case .verifiedOnline: return WorkbenchTheme.success
     case .needsAttention: return WorkbenchTheme.warning
     }

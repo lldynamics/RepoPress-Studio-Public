@@ -1,8 +1,11 @@
+import AppKit
+import PublishingDomainContracts
 import PublishingWorkbenchCore
 import SwiftUI
 
 struct WritingDraftColumn: View {
   @Environment(\.workbenchAccentColor) var workbenchAccentColor
+  @Environment(\.locale) var locale
   let store: WorkbenchStore
   let isCompact: Bool
   /// The draft selected by this window. This is deliberately not derived from
@@ -15,9 +18,8 @@ struct WritingDraftColumn: View {
   let draftListState: DraftListStore
   @Environment(\.openSettings) var openSettings
   @Environment(\.openWindow) var openWindow
+  @Environment(\.workspaceWindowSession) var workspaceWindowSession
   @Environment(\.settingsWorkspaceCommandAction) var settingsWorkspaceCommandAction
-  @AppStorage("dataManagementRequestedSection") var dataManagementRequestedSection =
-    DataManagementSection.drafts.rawValue
   @State var displayModeRawValue = WritingDraftListDisplayMode.flat.rawValue
   @State var searchText = ""
   @State var filter: DraftListFilter = .all
@@ -35,6 +37,8 @@ struct WritingDraftColumn: View {
   @State var debouncedFilter: DraftListFilter = .all
   @State var draftListCache = WritingDraftListCache()
   @State var folderExpansionState = WritingDraftFolderExpansionState()
+  @State var publicationDateExpansionState = WritingDraftFolderExpansionState()
+  @State var hasInitializedPublicationDateExpansion = false
   @State var folderExpansionSiteID: UUID?
   @State var folderExpansionContentScope: DraftListContentScope?
   let draftLoadMorePrefetchThreshold = 15
@@ -46,10 +50,16 @@ struct WritingDraftColumn: View {
   @State var isMetadataBatchMaintenancePresented = false
   @State var isAIBatchMaintenancePresented = false
   @State var isTemplatePickerPresented = false
+  @State var isWritingCalendarPresented = false
+  @State var pagesRoot: URL?
+  @State var pagesProfile: SiteProfile?
   @State var isGeneralFolderNamePresented = false
   @State var generalFolderNameInput = ""
   @State var generalFolderDraftIDs: [UUID] = []
   @State var generalFolderRenameSource: String?
+  @State private var pendingHeadlessInboxEntries: [WorkbenchHeadlessInboxEntry] = []
+  @State private var isImportingHeadlessInbox = false
+  @State private var headlessInboxStatusMessage: String?
   @Environment(\.undoManager) var undoManager
   @EnvironmentObject var sceneCommandRouter: WorkspaceSceneCommandRouter
   @State private var sceneCommandOwnerID = UUID()
@@ -90,6 +100,19 @@ struct WritingDraftColumn: View {
     )
   }
 
+  var contentScopePicker: some View {
+    Picker("内容范围", selection: contentScopeSelection) {
+      Text("当前站点").tag(DraftListContentScope.currentSite)
+      Text(String(localized: "仅本地草稿", comment: "草稿范围：仅本地草稿")).tag(DraftListContentScope.general)
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .controlSize(.regular)
+    .font(.workbenchButtonLabel)
+    .frame(maxWidth: .infinity)
+    .accessibilityLabel("内容范围")
+  }
+
   var displayMode: WritingDraftListDisplayMode {
     WritingDraftListDisplayMode(rawValue: displayModeRawValue) ?? .flat
   }
@@ -99,7 +122,7 @@ struct WritingDraftColumn: View {
   }
 
   var effectiveDisplayMode: WritingDraftListDisplayMode {
-    isFolderDisplayMode ? .folders : .flat
+    displayMode
   }
 
   var body: some View {
@@ -109,6 +132,10 @@ struct WritingDraftColumn: View {
         .padding(.vertical, WorkspaceSidebarMetrics.headerVerticalPadding)
 
       Divider()
+
+      sitePagesEntry
+
+      headlessInboxBanner
 
       draftListToolbar
         .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
@@ -120,16 +147,23 @@ struct WritingDraftColumn: View {
     }
     .onAppear {
       applyWindowListState()
+      refreshHeadlessInboxEntries()
       sceneCommandRouter.registerWritingDrafts(
         writingDraftCommandActions,
         owner: sceneCommandOwnerID
       )
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    {
+      _ in
+      refreshHeadlessInboxEntries()
     }
     .onDisappear {
       sceneCommandRouter.unregisterWritingDrafts(owner: sceneCommandOwnerID)
     }
     .onChange(of: store.activeProfileID) { _, _ in
       synchronizeFolderExpansionState()
+      synchronizePublicationDateExpansionState(reset: true, revealSelection: true)
     }
     .onChange(of: writingListState.restorationRevision) { _, _ in
       applyWindowListState()
@@ -148,6 +182,37 @@ struct WritingDraftColumn: View {
     }
     .onChange(of: folderExpansionState.userExpandedFolderIDs) { _, value in
       writingListState.setUserExpandedFolderIDs(value)
+    }
+    .task(id: store.activeProfile.localRepositoryRootURL) {
+      let profile = store.activeProfile
+      let root = profile.localRepositoryRootURL
+      pagesRoot = nil
+      guard let root, profile.purpose != .generalDraftBackup else { return }
+      let config = SitePageServiceConfiguration(profile: profile)
+      let hasContentRoot = await Task.detached(priority: .utility) {
+        if JinfangSiteRepository.matches(rootURL: root) { return true }
+        var isDirectory: ObjCBool = false
+        let contentURL = root.appendingPathComponent(config.contentRoot, isDirectory: true)
+        return FileManager.default.fileExists(atPath: contentURL.path, isDirectory: &isDirectory)
+          && isDirectory.boolValue
+      }.value
+      guard !Task.isCancelled, root == store.activeProfile.localRepositoryRootURL else { return }
+      pagesRoot = hasContentRoot ? root : nil
+    }
+    .sheet(item: $pagesProfile) { profile in
+      if let root = profile.localRepositoryRootURL {
+        WritingSitePagesSheet(store: store, profile: profile, root: root)
+      }
+    }
+    .sheet(isPresented: $isWritingCalendarPresented) {
+      let profile = store.activeProfile
+      let scope: ArticleDraftScope =
+        store.draftListContentScope == .general ? .general : .site(profile.id)
+      WritingCalendarHost(store: store, profile: profile, scope: scope) { draftID in
+        guard store.draft(for: draftID) != nil else { return }
+        isWritingCalendarPresented = false
+        onFocusDraft(draftID, .writing)
+      }
     }
     .sheet(item: $draftPendingUnpublish) { draft in
       let profile = store.profile(for: draft)
@@ -272,6 +337,181 @@ struct WritingDraftColumn: View {
         ? DraftFolderProjection.generalLibraryID : store.activeProfile.id
       folderExpansionContentScope = store.draftListContentScope
       synchronizeFolderExpansionState()
+    }
+  }
+
+}
+
+/// Only the presented calendar observes the broad store. Privacy changes or
+/// newly protected article IDs replace the snapshot immediately.
+struct WritingCalendarHost: View {
+  @ObservedObject var store: WorkbenchStore
+  let profile: SiteProfile
+  let scope: ArticleDraftScope
+  let onOpenDraft: (UUID) -> Void
+
+  private var maskedIDs: Set<UUID> {
+    Set(store.drafts.filter { store.privateContentDisplay(for: $0).isMasked }.map(\.id))
+  }
+
+  var body: some View {
+    calendarView.id(maskedIDs)
+  }
+
+  /// Keep the snapshot and open actions accessible to window-free behavior tests.
+  var calendarView: WritingCalendarView {
+    WritingCalendarView(
+      scopeTitle: scope.isGeneral ? String(localized: "仅本地草稿") : profile.name,
+      loadMonth: { month, start, end, timeZone in
+        await loadMonth(month, start: start, end: end, timeZone: timeZone)
+      },
+      onOpenDraft: { id in
+        guard let draft = store.draft(for: id), !store.privateContentDisplay(for: draft).isMasked
+        else { return }
+        onOpenDraft(id)
+      }
+    )
+  }
+
+  private func loadMonth(
+    _ month: Date, start: Date, end: Date, timeZone: TimeZone
+  ) async -> WritingCalendarMonth {
+    let drafts = store.drafts
+    let maskedIDs = maskedIDs
+    let profile = profile
+    let scope = scope
+    let task = Task.detached(priority: .userInitiated) {
+      WritingCalendarService().report(
+        month: month, drafts: drafts, profile: profile, scope: scope, rangeStart: start,
+        rangeEnd: end,
+        maskedDraftIDs: maskedIDs, timeZone: timeZone)
+    }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+}
+
+private struct WritingSitePagesSheet: View {
+  let profile: SiteProfile
+  let root: URL
+  @StateObject private var preview: ExternalBrowserPreviewCoordinator
+
+  init(store: WorkbenchStore, profile: SiteProfile, root: URL) {
+    self.profile = profile
+    self.root = root
+    _preview = StateObject(wrappedValue: ExternalBrowserPreviewCoordinator(store: store))
+  }
+
+  var body: some View {
+    let configuration =
+      JinfangSiteRepository.matches(rootURL: root)
+      ? SitePageServiceConfiguration.jinfangDefault
+      : SitePageServiceConfiguration(profile: profile)
+    JinfangSitePagesView(repositoryRoot: root, configuration: configuration) { page in
+      preview.openSitePage(page, profileID: profile.id, root: root)
+    }
+    .overlay(alignment: .bottomLeading) {
+      if preview.isBusy {
+        ProgressView("正在等待预览页面就绪…")
+          .controlSize(.small)
+          .padding()
+          .allowsHitTesting(false)
+      }
+    }
+    .externalBrowserPreviewPresentation(coordinator: preview)
+    .onDisappear { preview.cancelPendingOpen() }
+  }
+}
+
+extension WritingDraftColumn {
+  @ViewBuilder
+  var headlessInboxBanner: some View {
+    if !pendingHeadlessInboxEntries.isEmpty || headlessInboxStatusMessage != nil {
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        if !pendingHeadlessInboxEntries.isEmpty {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            Image(systemName: "tray.and.arrow.down")
+              .font(.system(size: WorkbenchIconSize.inline))
+              .foregroundStyle(.workbenchSecondary)
+            Text(
+              String(
+                format: String(localized: "外部代理暂存了 %lld 项内容"),
+                Int64(pendingHeadlessInboxEntries.count)
+              )
+            )
+            .font(.workbenchMetadata.weight(.medium))
+            Spacer(minLength: 4)
+            Button {
+              importPendingHeadlessInbox()
+            } label: {
+              Text(isImportingHeadlessInbox ? String(localized: "导入中…") : String(localized: "一键导入"))
+                .font(.workbenchMetadata)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isImportingHeadlessInbox)
+            .accessibilityIdentifier("writing-headless-inbox-import")
+          }
+        }
+        if let headlessInboxStatusMessage {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            Text(headlessInboxStatusMessage)
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+            Spacer(minLength: 4)
+            Button(String(localized: "关闭")) {
+              self.headlessInboxStatusMessage = nil
+            }
+            .buttonStyle(.borderless)
+            .font(.workbenchMetadata)
+          }
+        }
+      }
+      .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .background(WorkbenchBackgroundStyle.control)
+      .accessibilityIdentifier("writing-headless-inbox-banner")
+      Divider()
+    }
+  }
+
+  func refreshHeadlessInboxEntries() {
+    pendingHeadlessInboxEntries = store.pendingHeadlessInboxEntries()
+  }
+
+  private func importPendingHeadlessInbox() {
+    guard !isImportingHeadlessInbox else { return }
+    isImportingHeadlessInbox = true
+    headlessInboxStatusMessage = nil
+    Task { @MainActor in
+      let summary = await store.importAllPendingHeadlessInboxEntries { url, title, tags in
+        let metadata = SharedInboxMetadata(title: title, tags: tags)
+        _ = try await ExternalKnowledgeImportCoordinator.shared.importWebURL(
+          url,
+          preferredTitle: title,
+          metadata: metadata
+        )
+      }
+      isImportingHeadlessInbox = false
+      refreshHeadlessInboxEntries()
+      if let firstDraftID = summary.importedDraftIDs.first {
+        onFocusDraft(firstDraftID, .writing)
+      }
+      if summary.failedCount > 0 {
+        headlessInboxStatusMessage = String(
+          format: String(localized: "已导入 %@ 项，%@ 项导入失败并保留在暂存区。"),
+          summary.totalImported.formatted(),
+          summary.failedCount.formatted()
+        )
+      } else if summary.totalImported > 0 {
+        headlessInboxStatusMessage = String(
+          format: String(localized: "已导入 %lld 项外部暂存内容。"),
+          Int64(summary.totalImported)
+        )
+      }
     }
   }
 }

@@ -55,9 +55,10 @@ public enum MarkdownEditorOverlayService {
     length: Int
   ) -> NSRange? {
     guard length > 0,
-          range.location != NSNotFound,
-          range.location >= 0,
-          range.length > 0 else {
+      range.location != NSNotFound,
+      range.location >= 0,
+      range.length > 0
+    else {
       return nil
     }
     let location = min(range.location, length)

@@ -7,45 +7,41 @@ import SwiftUI
 @MainActor
 struct StorageManagementView: View {
   @ObservedObject private var dataManagement: WorkbenchDataManagementFeatureFacade
-  @ObservedObject var rssStore: RSSReaderStore
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
   @ObservedObject var backupScheduler: WorkspaceBackupScheduler
   let presentation: StorageManagementPresentation
   let scope: StorageManagementScope
+  private let onRestorePreviewDismissed: @MainActor () -> Void
 
-  @AppStorage(RSSReaderStore.retentionDaysDefaultsKey)
-  private var retentionDays = RSSReaderStore.defaultRetentionDays
   @State private var usageSnapshot: WorkbenchStorageUsageSnapshot?
   @State private var usageError: String?
   @State private var isLoadingUsage = false
   @State private var isCleaningKnowledge = false
   @State private var isKnowledgeCleanupConfirmationPresented = false
-  @State private var isRSSCleanupConfirmationPresented = false
   @State private var pendingRelocationParentURL: URL?
   @State private var isRelocationConfirmationPresented = false
   @State private var isRelocating = false
-  @State private var knowledgeBackupPreview: KnowledgeLibraryBackupPreview?
-  @State private var operationMessage: String?
-  @State private var operationError: String?
+  @State private var scopedFeedback = StorageManagementFeedbackState()
   @State private var isPerformingBackupOperation = false
-  @State private var selectiveRestorePreview: WorkspaceBackupSelectiveRestorePreview?
-  @State private var isSelectiveRestorePreviewPresented = false
+  @State private var restorePreview: StorageRestorePreview?
   @State private var selectiveRestoreStagingDirectory: URL?
+  @State private var restoreExit = RestoreExitAfterSheetDismissal()
 
   init(
     store: WorkbenchStore,
-    rssStore: RSSReaderStore,
     coordinator: WorkbenchLaunchCoordinator,
     backupScheduler: WorkspaceBackupScheduler,
     presentation: StorageManagementPresentation = .standalone,
-    scope: StorageManagementScope = .all
+    scope: StorageManagementScope = .storageAndCleanup,
+    onRestorePreviewDismissed: @escaping @MainActor () -> Void =
+      RestoreExitAfterSheetDismissal.terminateApplication
   ) {
     _dataManagement = ObservedObject(wrappedValue: store.dataManagement)
-    self.rssStore = rssStore
     self.coordinator = coordinator
     self.backupScheduler = backupScheduler
     self.presentation = presentation
     self.scope = scope
+    self.onRestorePreviewDismissed = onRestorePreviewDismissed
   }
 
   var body: some View {
@@ -64,23 +60,12 @@ struct StorageManagementView: View {
       await refreshUsage()
       await backupScheduler.refreshRecentBackups()
     }
-    .sheet(item: $knowledgeBackupPreview) { preview in
-      KnowledgeLibraryRestorePreviewView(knowledge: dataManagement.knowledge, preview: preview)
-    }
-    .sheet(isPresented: $isSelectiveRestorePreviewPresented) {
-      if let selectiveRestorePreview {
-        SelectiveWorkspaceBackupPreviewSheet(
-          preview: selectiveRestorePreview,
-          dataManagement: dataManagement
-        ) { categories in
-          try await prepareSelectiveRestore(
-            categories: categories, from: selectiveRestorePreview.backupPreview.backupURL)
-        }
+    .sheet(item: $restorePreview, onDismiss: restorePreviewDidDismiss) { preview in
+      StorageRestorePresentation(preview: preview, dataManagement: dataManagement) {
+        guard restorePreview?.id == preview.id else { return }
+        restoreExit.request(after: .restorePreview)
+        restorePreview = nil
       }
-    }
-    .onChange(of: isSelectiveRestorePreviewPresented) { _, presented in
-      guard !presented else { return }
-      cleanupRestoreStaging()
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
@@ -96,22 +81,6 @@ struct StorageManagementView: View {
       Button(String(localized: "取消"), role: .cancel) {}
     } message: {
       Text("回收站中的资料、检索索引和应用内保存的本地副本将被永久删除。此操作无法撤销。")
-    }
-    .alert(
-      String(localized: "清理 RSS 历史文章？"),
-      isPresented: $isRSSCleanupConfirmationPresented
-    ) {
-      Button(String(localized: "立即清理"), role: .destructive) {
-        cleanRSSHistory()
-      }
-      Button(String(localized: "取消"), role: .cancel) {}
-    } message: {
-      Text(
-        String(
-          format: String(localized: "将清理 %@ 天前的已读文章；未读、稍后阅读和带高亮的文章会保留。"),
-          retentionDays.formatted()
-        )
-      )
     }
     .alert(
       String(localized: "复制并切换存储位置？"),
@@ -132,12 +101,6 @@ struct StorageManagementView: View {
   @ViewBuilder
   private var storageSections: some View {
     switch scope {
-    case .all:
-      currentLocationSection
-      knowledgeSection
-      rssSection
-      backupSection
-      relocationSection
     case .storageAndCleanup:
       currentLocationSection
       knowledgeSection
@@ -189,18 +152,6 @@ struct StorageManagementView: View {
         AccessibleStatusMessage(message: usageError, severity: .error)
           .textSelection(.enabled)
       }
-      if let operationMessage {
-        AccessibleStatusMessage(
-          message: operationMessage,
-          severity: .success,
-          announcesNonUrgentStatus: true
-        )
-        .textSelection(.enabled)
-      }
-      if let operationError {
-        AccessibleStatusMessage(message: operationError, severity: .error)
-          .textSelection(.enabled)
-      }
       if let dataRootMessage = coordinator.dataRootMessage {
         Text(dataRootMessage)
           .font(.workbenchMetadata)
@@ -212,10 +163,14 @@ struct StorageManagementView: View {
 
   @ViewBuilder
   private func storageBreakdown(snapshot: WorkbenchStorageUsageSnapshot) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      storageVisualCapacityBar(snapshot: snapshot)
-      storageLegend(snapshot: snapshot)
-    }
+    StorageCapacityVisualization(
+      totalByteCount: snapshot.totalByteCount,
+      knowledgeLibraryByteCount: snapshot.knowledgeLibraryByteCount,
+      rssReaderByteCount: snapshot.rssReaderByteCount,
+      managedAttachmentsByteCount: snapshot.managedAttachmentsByteCount,
+      automaticBackupsByteCount: snapshot.automaticBackupsByteCount,
+      otherByteCount: snapshot.otherByteCount
+    )
     .padding(.vertical, WorkbenchSpacing.tight)
 
     LabeledContent(
@@ -238,72 +193,6 @@ struct StorageManagementView: View {
       String(localized: "其他工作台数据"),
       value: formattedByteCount(snapshot.otherByteCount)
     )
-  }
-
-  private func storageVisualCapacityBar(snapshot: WorkbenchStorageUsageSnapshot) -> some View {
-    let total = max(1, Double(snapshot.totalByteCount))
-    let knowledgeFrac = Double(snapshot.knowledgeLibraryByteCount) / total
-    let rssFrac = Double(snapshot.rssReaderByteCount) / total
-    let attachFrac = Double(snapshot.managedAttachmentsByteCount) / total
-    let backupFrac = Double(snapshot.automaticBackupsByteCount) / total
-    let otherFrac = Double(snapshot.otherByteCount) / total
-
-    return GeometryReader { geo in
-      HStack(spacing: 2) {
-        if knowledgeFrac > 0.005 {
-          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(Color.blue)
-            .frame(width: max(4, geo.size.width * CGFloat(knowledgeFrac)))
-        }
-        if rssFrac > 0.005 {
-          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(Color.orange)
-            .frame(width: max(4, geo.size.width * CGFloat(rssFrac)))
-        }
-        if attachFrac > 0.005 {
-          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(Color.purple)
-            .frame(width: max(4, geo.size.width * CGFloat(attachFrac)))
-        }
-        if backupFrac > 0.005 {
-          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(Color.green)
-            .frame(width: max(4, geo.size.width * CGFloat(backupFrac)))
-        }
-        if otherFrac > 0.005 {
-          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-            .fill(Color.secondary.opacity(0.5))
-            .frame(width: max(4, geo.size.width * CGFloat(otherFrac)))
-        }
-      }
-    }
-    .frame(height: 10)
-    .background(
-      Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-    )
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(String(localized: "存储空间占用比例图"))
-  }
-
-  private func storageLegend(snapshot: WorkbenchStorageUsageSnapshot) -> some View {
-    HStack(spacing: 12) {
-      legendItem(title: String(localized: "资料库"), color: .blue)
-      legendItem(title: String(localized: "RSS"), color: .orange)
-      legendItem(title: String(localized: "附件"), color: .purple)
-      legendItem(title: String(localized: "备份"), color: .green)
-      legendItem(title: String(localized: "其他"), color: .secondary)
-    }
-    .font(.workbenchMetadata)
-    .foregroundStyle(.workbenchSecondary)
-  }
-
-  private func legendItem(title: String, color: Color) -> some View {
-    HStack(spacing: 4) {
-      Circle()
-        .fill(color)
-        .frame(width: 6, height: 6)
-      Text(title)
-    }
   }
 
   private var knowledgeSection: some View {
@@ -329,32 +218,7 @@ struct StorageManagementView: View {
           || isCleaningKnowledge
           || isRelocating
       )
-    }
-  }
-
-  private var rssSection: some View {
-    Section(String(localized: "RSS 清理")) {
-      LabeledContent(
-        String(localized: "订阅"),
-        value: rssStore.feeds.count.formatted()
-      )
-      LabeledContent(
-        String(localized: "文章"),
-        value: rssStore.articleHeaders.count.formatted()
-      )
-      Picker(String(localized: "清理范围"), selection: $retentionDays) {
-        ForEach([30, 60, 90, 180, 365, 730], id: \.self) { days in
-          Text("\(days) 天前").tag(days)
-        }
-      }
-      Text("只清理超过期限、已读、未加入稍后阅读且没有高亮的文章。")
-        .font(.workbenchBody)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-      Button(String(localized: "清理 RSS 历史文章"), systemImage: "trash", role: .destructive) {
-        isRSSCleanupConfirmationPresented = true
-      }
-      .disabled(rssStore.isRefreshing || isRelocating)
+      StorageScopedFeedbackBanner(feedback: scopedFeedback[.knowledge])
     }
   }
 
@@ -385,14 +249,7 @@ struct StorageManagementView: View {
         ProgressView(String(localized: "正在处理并校验备份…"))
           .controlSize(.small)
       }
-      if let operationMessage {
-        AccessibleStatusMessage(message: operationMessage, severity: .success)
-          .textSelection(.enabled)
-      }
-      if let operationError {
-        AccessibleStatusMessage(message: operationError, severity: .error)
-          .textSelection(.enabled)
-      }
+      StorageScopedFeedbackBanner(feedback: scopedFeedback[.backup])
 
       automaticBackupSection
     }
@@ -416,7 +273,7 @@ struct StorageManagementView: View {
       .accessibilityIdentifier("workspace-automatic-backup")
       .disabled(backupControlsDisabled)
 
-      Text("开启后每天检查一次并备份完整工作区，内容未变化时跳过。应用需要处于运行状态。")
+      Text("开启后每天自动备份完整工作区，内容未变化时跳过。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -454,7 +311,7 @@ struct StorageManagementView: View {
       .font(.workbenchMetadata)
       .foregroundStyle(.workbenchSecondary)
       .fixedSize(horizontal: false, vertical: true)
-      Text("可选择本机、外置磁盘或云盘文件夹。云盘是否完成上传，以文件提供器的状态为准。")
+      Text("可选择本机、外置磁盘或云盘文件夹。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -525,13 +382,10 @@ struct StorageManagementView: View {
     selectiveRestoreStagingDirectory = nil
   }
 
-  private func prepareSelectiveRestore(
-    categories: Set<WorkspaceBackupCategory>, from backupURL: URL
-  ) async throws {
-    _ = try await dataManagement.prepareSelectiveWorkspaceBackupRestore(
-      from: backupURL, categories: categories
-    )
+  private func restorePreviewDidDismiss() {
     cleanupRestoreStaging()
+    guard restoreExit.consumeDismissal(of: .restorePreview) else { return }
+    onRestorePreviewDismissed()
   }
 
   private func cloudUploadStatusText(_ status: WorkspaceBackupCloudUploadStatus) -> String {
@@ -549,7 +403,7 @@ struct StorageManagementView: View {
 
   private func cloudUploadStatusColor(_ status: WorkspaceBackupCloudUploadStatus) -> Color {
     switch status {
-    case .noBackup: return .secondary
+    case .noBackup: return WorkbenchTheme.neutral
     case .backupUnavailable: return WorkbenchTheme.warning
     case .localCopyComplete, .uploadConfirmed: return WorkbenchTheme.success
     case .uploadFailed, .manifestCorrupt: return WorkbenchTheme.risk
@@ -573,6 +427,7 @@ struct StorageManagementView: View {
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
       }
+      StorageScopedFeedbackBanner(feedback: scopedFeedback[.relocation])
     }
   }
 
@@ -612,44 +467,31 @@ struct StorageManagementView: View {
 
   private func cleanKnowledgeRecycleBin() {
     isCleaningKnowledge = true
-    operationMessage = nil
-    operationError = nil
+    scopedFeedback.clear(.knowledge)
     Task {
       let summary = await dataManagement.knowledge.emptyRecycleBin()
       if summary.failedDocumentCount > 0 || summary.failedStoredFileCount > 0 {
-        operationError = String(
-          format: String(localized: "资料库仅完成部分清理：删除 %@ 条资料，%@ 条资料和 %@ 个本地文件未能移除。"),
-          summary.removedDocumentCount.formatted(),
-          summary.failedDocumentCount.formatted(),
-          summary.failedStoredFileCount.formatted()
+        scopedFeedback.setError(
+          String(
+            format: String(localized: "资料库仅完成部分清理：删除 %@ 条资料，%@ 条资料和 %@ 个本地文件未能移除。"),
+            summary.removedDocumentCount.formatted(),
+            summary.failedDocumentCount.formatted(),
+            summary.failedStoredFileCount.formatted()
+          ),
+          for: .knowledge
         )
       } else {
-        operationMessage = String(
-          format: String(localized: "资料库清理完成：永久删除 %@ 条资料。"),
-          summary.removedDocumentCount.formatted()
+        scopedFeedback.setSuccess(
+          String(
+            format: String(localized: "资料库清理完成：永久删除 %@ 条资料。"),
+            summary.removedDocumentCount.formatted()
+          ),
+          for: .knowledge
         )
       }
       isCleaningKnowledge = false
       await refreshUsage()
     }
-  }
-
-  private func cleanRSSHistory() {
-    operationMessage = nil
-    operationError = nil
-    let summary = rssStore.pruneReadArticles(olderThanDays: retentionDays)
-    if let lastError = rssStore.lastError, !lastError.isEmpty {
-      operationError = lastError
-    } else {
-      operationMessage =
-        summary.removedArticleCount == 0
-        ? String(localized: "没有符合条件的 RSS 历史文章。")
-        : String(
-          format: String(localized: "RSS 清理完成：删除 %@ 篇文章。"),
-          summary.removedArticleCount.formatted()
-        )
-    }
-    Task { await refreshUsage() }
   }
 
   private func createWorkspaceBackup() {
@@ -662,17 +504,19 @@ struct StorageManagementView: View {
           directoryURL: backupScheduler.destinationFolderURL
         )
       else { return }
-      operationMessage = nil
-      operationError = nil
+      scopedFeedback.clear(.backup)
       let preview = await dataManagement.createWorkspaceBackup(at: destinationURL)
       if let preview {
-        operationMessage = String(
-          format: String(localized: "完整备份已创建：%@（%@）。"),
-          preview.backupURL.lastPathComponent,
-          formattedByteCount(preview.totalByteCount)
+        scopedFeedback.setSuccess(
+          String(
+            format: String(localized: "完整备份已创建：%@（%@）。"),
+            preview.backupURL.lastPathComponent,
+            formattedByteCount(preview.totalByteCount)
+          ),
+          for: .backup
         )
       } else {
-        operationError = dataManagement.lastSaveStatus
+        scopedFeedback.setError(dataManagement.lastSaveStatus, for: .backup)
       }
     }
   }
@@ -687,12 +531,12 @@ struct StorageManagementView: View {
           directoryURL: backupScheduler.destinationFolderURL, includesLibraryBackups: true
         )
       else { return }
-      operationMessage = nil
-      operationError = nil
+      scopedFeedback.clear(.backup)
       if backupURL.pathExtension.lowercased() == "pslibrarybackup" {
-        knowledgeBackupPreview = await dataManagement.knowledge.backupPreview(from: backupURL)
-        if knowledgeBackupPreview == nil {
-          operationError = dataManagement.knowledge.statusMessage
+        if let preview = await dataManagement.knowledge.backupPreview(from: backupURL) {
+          restorePreview = StorageRestorePreview(content: .library(preview))
+        } else {
+          scopedFeedback.setError(dataManagement.knowledge.statusMessage, for: .backup)
         }
         return
       }
@@ -705,12 +549,15 @@ struct StorageManagementView: View {
         } else {
           inspectionURL = backupURL
         }
-        selectiveRestorePreview = try await dataManagement.workspaceBackupSelectiveRestorePreview(
+        let preview = try await dataManagement.workspaceBackupSelectiveRestorePreview(
           from: inspectionURL)
-        isSelectiveRestorePreviewPresented = true
+        restorePreview = StorageRestorePreview(content: .workspace(preview))
       } catch {
         cleanupRestoreStaging()
-        operationError = String(localized: "备份校验失败：\(error.localizedDescription)")
+        scopedFeedback.setError(
+          String(localized: "备份校验失败：\(error.localizedDescription)"),
+          for: .backup
+        )
       }
     }
   }
@@ -725,12 +572,14 @@ struct StorageManagementView: View {
       }
       do {
         try backupScheduler.setDestinationFolder(folderURL)
-        operationMessage = String(localized: "自动备份目录已更新。")
-        operationError = nil
+        scopedFeedback.setSuccess(String(localized: "自动备份目录已更新。"), for: .backup)
       } catch {
-        operationError = String(
-          format: String(localized: "自动备份目录不可用：%@"),
-          error.localizedDescription
+        scopedFeedback.setError(
+          String(
+            format: String(localized: "自动备份目录不可用：%@"),
+            error.localizedDescription
+          ),
+          for: .backup
         )
       }
     }
@@ -765,16 +614,19 @@ struct StorageManagementView: View {
     guard let parentURL = pendingRelocationParentURL else { return }
     pendingRelocationParentURL = nil
     isRelocating = true
-    operationMessage = nil
+    scopedFeedback.clear(.relocation)
     Task {
       let result = await coordinator.relocateCurrentDataRoot(in: parentURL)
       guard let result else {
         isRelocating = false
         return
       }
-      operationMessage = String(
-        format: String(localized: "数据已复制到 %@，即将退出应用。"),
-        result.destinationRootURL.path
+      scopedFeedback.setSuccess(
+        String(
+          format: String(localized: "数据已复制到 %@，即将退出应用。"),
+          result.destinationRootURL.path
+        ),
+        for: .relocation
       )
       NSApp.terminate(nil)
     }

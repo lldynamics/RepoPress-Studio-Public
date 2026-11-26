@@ -1,4 +1,5 @@
-import PublishingWorkbenchCore
+import PublishingCoreSupport
+import PublishingKnowledgeCore
 import SwiftUI
 
 extension KnowledgeSourceListColumn {
@@ -193,7 +194,6 @@ extension KnowledgeSourceListColumn {
   }
 
   func openDataManagement() {
-    dataManagementRequestedSection = DataManagementSection.backup.rawValue
     SettingsNavigation.present(
       destination: .data(.backup),
       workspaceAction: settingsWorkspaceCommandAction

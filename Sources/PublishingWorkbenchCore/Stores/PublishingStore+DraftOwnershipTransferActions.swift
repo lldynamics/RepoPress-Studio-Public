@@ -37,8 +37,10 @@ extension PublishingStore {
       return nil
     }
 
-    let expectedUpdates = Dictionary(uniqueKeysWithValues: plan.items.map { ($0.draftID, $0.sourceUpdatedAt) })
-    guard refreshedPlan.items.allSatisfy({ expectedUpdates[$0.draftID] == $0.sourceUpdatedAt }) else {
+    let expectedUpdates = Dictionary(
+      uniqueKeysWithValues: plan.items.map { ($0.draftID, $0.sourceUpdatedAt) })
+    guard refreshedPlan.items.allSatisfy({ expectedUpdates[$0.draftID] == $0.sourceUpdatedAt })
+    else {
       setPublishActionMessage(
         CoreL10n.text("文章在确认期间发生了变化，请重新打开归属变更面板。"),
         status: .warning
@@ -71,7 +73,8 @@ extension PublishingStore {
         return nil
       }
       let source = drafts[sourceIndex]
-      let sourceProfileName = source.isGeneralDraft
+      let sourceProfileName =
+        source.isGeneralDraft
         ? CoreL10n.text("仅本地草稿")
         : profiles.first(where: { $0.id == source.siteProfileID })?.name
           ?? CoreL10n.text("原站点")
@@ -85,6 +88,7 @@ extension PublishingStore {
           now: now
         )
         copied.id = UUID()
+        copied.writingActivity = nil
         copied.translationLink = nil
         copied.createdAt = now
         copied.markMetadataUpdated(at: now)
@@ -137,9 +141,10 @@ extension PublishingStore {
       draftNavigationHistory.recordVisit(selectedDraftID)
     }
 
-    let expectedDrafts = Dictionary(uniqueKeysWithValues: affectedDraftIDs.compactMap { id in
-      drafts.first(where: { $0.id == id }).map { (id, $0) }
-    })
+    let expectedDrafts = Dictionary(
+      uniqueKeysWithValues: affectedDraftIDs.compactMap { id in
+        drafts.first(where: { $0.id == id }).map { (id, $0) }
+      })
     let undoState = DraftOwnershipTransferUndoState(
       id: UUID(),
       operation: refreshedPlan.operation,
@@ -152,11 +157,12 @@ extension PublishingStore {
     )
     latestDraftOwnershipTransferUndoState = undoState
     if refreshedPlan.operation == .copyToSite,
-       let sourceID = refreshedPlan.items.first?.draftID,
-       let source = drafts.first(where: { $0.id == sourceID }),
-       let copiedID = affectedDraftIDs.first,
-       let copied = drafts.first(where: { $0.id == copiedID }),
-       let targetProfile {
+      let sourceID = refreshedPlan.items.first?.draftID,
+      let source = drafts.first(where: { $0.id == sourceID }),
+      let copiedID = affectedDraftIDs.first,
+      let copied = drafts.first(where: { $0.id == copiedID }),
+      let targetProfile
+    {
       latestGeneralDraftReusePlan = generalDraftLibraryService.reusePlan(
         sourceDraft: source,
         copiedDraft: copied,
@@ -196,7 +202,8 @@ extension PublishingStore {
     store: WorkbenchStore
   ) -> Bool {
     guard let undoState = latestDraftOwnershipTransferUndoState,
-          expectedUndoID == nil || expectedUndoID == undoState.id else {
+      expectedUndoID == nil || expectedUndoID == undoState.id
+    else {
       setPublishActionMessage(
         CoreL10n.text("没有可撤销的草稿归属变更。"),
         status: .warning
@@ -205,9 +212,11 @@ extension PublishingStore {
     }
 
     let currentDraftsByID = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
-    guard undoState.expectedDraftsAfterTransfer.allSatisfy({ id, expected in
-      currentDraftsByID[id] == expected
-    }) else {
+    guard
+      undoState.expectedDraftsAfterTransfer.allSatisfy({ id, expected in
+        currentDraftsByID[id] == expected
+      })
+    else {
       latestDraftOwnershipTransferUndoState = nil
       setPublishActionMessage(
         CoreL10n.text("无法撤销：归属变更后有文章继续被编辑。"),
@@ -237,9 +246,10 @@ extension PublishingStore {
       activeProfileID = undoState.previousActiveProfileID
     }
     draftListContentScope = undoState.previousDraftListContentScope
-    selectedDraftID = undoState.previousSelectedDraftID.flatMap { id in
-      drafts.contains(where: { $0.id == id }) ? id : nil
-    } ?? writingDrafts.first?.id
+    selectedDraftID =
+      undoState.previousSelectedDraftID.flatMap { id in
+        drafts.contains(where: { $0.id == id }) ? id : nil
+      } ?? writingDrafts.first?.id
     latestDraftOwnershipTransferUndoState = nil
     store.invalidateDraftDerivedCaches()
     store.restoreSEOSocialPreviewSnapshotForCurrentSelection()

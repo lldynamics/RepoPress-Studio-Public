@@ -359,6 +359,8 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
       return XCTFail("The injected testing decision should cancel the request")
     }
 
+    broker.cancelPendingRequest()
+    broker.cancelPendingRequests(for: scopeID)
     XCTAssertNil(broker.pendingRequest(for: scopeID))
     XCTAssertEqual(broker.pendingRequestCountForTesting, 0)
     XCTAssertEqual(broker.continuationCountForTesting, 0)

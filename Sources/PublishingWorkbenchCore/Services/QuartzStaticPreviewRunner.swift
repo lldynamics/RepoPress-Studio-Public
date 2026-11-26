@@ -1,264 +1,473 @@
+import Darwin
 import Foundation
+import PublishingCoreSupport
 import PublishingPreviewCore
+import os
+
+enum QuartzStaticPreviewError: LocalizedError, Sendable {
+  case invalidInputs(String)
+  case copyLimitExceeded(String)
+  case escapingSymbolicLink(String)
+  case buildFailed(String)
+  case serverStartFailed(String)
+  case cancelled
+
+  var errorDescription: String? {
+    switch self {
+    case .invalidInputs(let message),
+      .copyLimitExceeded(let message),
+      .escapingSymbolicLink(let message),
+      .buildFailed(let message),
+      .serverStartFailed(let message):
+      return message
+    case .cancelled:
+      return "Quartz preview stopped"
+    }
+  }
+}
 
 /// Runs a Quartz 4 build in a disposable copy, then serves only its generated
-/// files on loopback. Quartz's own `--serve` opens a second WebSocket listener
-/// without a host-binding option, so the preview never invokes it.
+/// files on loopback via a native Swift HTTP server. Quartz's own `--serve`
+/// opens a second WebSocket listener without a host-binding option, so the
+/// preview never invokes it.
 enum QuartzStaticPreviewRunner {
   static let readyLogLine = "Quartz static preview ready on 127.0.0.1"
-
-  static func arguments(
-    rootPath: String,
-    nodePath: String,
-    port: Int,
-    parentProcessIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
-  ) -> [String] {
-    ["-I", "-c", pythonSource, rootPath, nodePath, String(port), String(parentProcessIdentifier)]
-  }
+  static let buildArguments = ["quartz/bootstrap-cli.mjs", "build", "--output", "<temporary>"]
+  static let maximumDirectoryCount = 20_000
+  static let maximumEntryCount = 200_000
+  static let maximumFileCount = 200_000
+  static let maximumCopiedBytes: Int64 = 2 * 1_024 * 1_024 * 1_024
+  static let minimumFreeDiskBytes: Int64 = 512 * 1_024 * 1_024
+  static let maximumBuildLogBytes = 65_536
 
   static func isValid(plan: LocalSitePreviewPlan) -> Bool {
     guard let port = plan.port,
+      port > 0, port < 65_536,
       plan.siteKind == .quartz,
-      plan.arguments.count == 7,
-      plan.arguments[0] == "-I",
-      plan.arguments[1] == "-c",
-      plan.arguments[2] == pythonSource,
-      plan.arguments[3] == plan.rootPath,
-      plan.arguments[5] == String(port),
-      plan.arguments[6] == String(ProcessInfo.processInfo.processIdentifier),
-      LocalSitePreviewProcessService.isTrustedExecutable(atPath: plan.arguments[4])
+      plan.arguments == buildArguments,
+      LocalSitePreviewProcessService.isTrustedExecutable(atPath: plan.executablePath)
     else { return false }
     return true
   }
 
-  static func removeTemporaryDirectories(processIdentifier: Int32) {
+  static func removeTemporaryDirectories(
+    processIdentifier: Int32,
+    temporaryRoot: URL = FileManager.default.temporaryDirectory
+  ) {
     let manager = FileManager.default
-    let temporaryRoot = manager.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+    let root = temporaryRoot.standardizedFileURL.resolvingSymlinksInPath()
     let prefix = "RepoPress-Quartz-Preview-\(processIdentifier)-"
-    guard
-      let entries = try? manager.contentsOfDirectory(
-        at: temporaryRoot,
+    let entries: [URL]
+    do {
+      entries = try manager.contentsOfDirectory(
+        at: root,
         includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
       )
-    else { return }
+    } catch { return }
     for entry in entries where entry.lastPathComponent.hasPrefix(prefix) {
-      guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+      guard
+        let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
         values.isDirectory == true,
         values.isSymbolicLink != true,
-        entry.deletingLastPathComponent().standardizedFileURL == temporaryRoot
+        entry.deletingLastPathComponent().standardizedFileURL == root
       else { continue }
       do {
         try manager.removeItem(at: entry)
       } catch {
-        // Stopping the preview must still complete. Record a local diagnostic
-        // so a retained temporary snapshot is never silently ignored.
         NSLog(
           "RepoPress could not remove a Quartz preview temporary directory: %@",
-          error.localizedDescription)
+          error.localizedDescription
+        )
       }
     }
   }
+}
 
-  static let pythonSource = #"""
-    import http.server
-    import os
-    from pathlib import Path
-    import select
-    import shutil
-    import signal
-    import stat
-    import subprocess
-    import sys
-    import tempfile
-    import time
+/// Manages one bounded Quartz 4 copy-build-serve lifecycle without external Python.
+final class QuartzStaticPreviewSession: Sendable {
+  private struct State: Sendable {
+    var isRunning = false
+    var isReady = false
+    var isStopped = false
+    var workspaceURL: URL?
+    var buildProcessID: pid_t?
+    var server: QuartzLoopbackStaticHTTPServer?
+  }
 
-    def contained(path, root):
-        try:
-            return os.path.commonpath((str(path), str(root))) == str(root)
-        except ValueError:
-            return False
+  private let sourceRootPath: String
+  private let nodeExecutablePath: String
+  private let port: Int
+  private let probeToken: String
+  private let baseEnvironment: [String: String]
+  private let temporaryRoot: URL
+  private let copyTimeoutSeconds: TimeInterval
+  private let buildTimeoutSeconds: TimeInterval
+  private let logHandler: @Sendable (String) -> Void
+  private let workerQueue = DispatchQueue(
+    label: "PersonalSitePublisherMac.QuartzStaticPreviewSession",
+    qos: .userInitiated
+  )
+  private let lifecycleGroup = DispatchGroup()
+  private let state = OSAllocatedUnfairLock(initialState: State())
 
-    def reject_escaping_links(root):
-        for directory, folders, files in os.walk(root, followlinks=False):
-            if os.getppid() != parent_pid:
-                raise RuntimeError("Quartz preview parent exited")
-            for name in folders + files:
-                path = Path(directory) / name
-                if path.is_symlink() and not contained(path.resolve(strict=False), root):
-                    raise RuntimeError("Quartz preview copy contains an escaping symbolic link")
+  init(
+    sourceRootPath: String,
+    nodeExecutablePath: String,
+    port: Int,
+    probeToken: String,
+    baseEnvironment: [String: String] = LocalSitePreviewProcessService.launchEnvironment(),
+    temporaryRoot: URL? = nil,
+    copyTimeoutSeconds: TimeInterval = TimeInterval(
+      LocalSitePreviewStartupBudget.quartzCopyTimeoutSeconds),
+    buildTimeoutSeconds: TimeInterval = TimeInterval(
+      LocalSitePreviewStartupBudget.quartzBuildTimeoutSeconds),
+    logHandler: @escaping @Sendable (String) -> Void
+  ) {
+    self.sourceRootPath = sourceRootPath
+    self.nodeExecutablePath = nodeExecutablePath
+    self.port = port
+    self.probeToken = probeToken
+    self.baseEnvironment = baseEnvironment
+    self.temporaryRoot =
+      temporaryRoot
+      ?? baseEnvironment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? FileManager.default.temporaryDirectory
+    self.copyTimeoutSeconds = copyTimeoutSeconds
+    self.buildTimeoutSeconds = buildTimeoutSeconds
+    self.logHandler = logHandler
+  }
 
-    build = None
+  deinit {
+    stop()
+  }
 
-    def stop_build():
-        global build
-        if build is None:
-            return
-        # Node starts in its own session. Terminate the whole tree even if the
-        # CLI launched a long-lived worker, then reap the direct child.
-        try:
-            os.killpg(build.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            build.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(build.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        build.wait()
-        build = None
+  var isRunning: Bool {
+    state.withLock { $0.isRunning }
+  }
 
-    def exit_on_signal(signum, frame):
-        stop_build()
-        raise SystemExit(0)
+  var isReady: Bool {
+    state.withLock { $0.isReady }
+  }
 
-    signal.signal(signal.SIGTERM, exit_on_signal)
-    signal.signal(signal.SIGINT, exit_on_signal)
-    source = Path(sys.argv[1]).resolve(strict=True)
-    node = Path(sys.argv[2]).resolve(strict=True)
-    port = int(sys.argv[3])
-    parent_pid = int(sys.argv[4])
-    probe_token = os.environ.pop("REPOPRESS_QUARTZ_PREVIEW_TOKEN", "")
-    if not source.is_dir() or not node.is_file() or not 0 < port < 65536 or not probe_token or os.getppid() != parent_pid:
-        raise RuntimeError("Invalid Quartz preview inputs")
+  var activeProcessIdentifier: Int32? {
+    state.withLock { $0.isRunning ? ProcessInfo.processInfo.processIdentifier : nil }
+  }
 
-    with tempfile.TemporaryDirectory(prefix=f"RepoPress-Quartz-Preview-{os.getpid()}-") as temporary:
-        workspace = Path(temporary).resolve()
-        if contained(workspace, source):
-            raise RuntimeError("Quartz preview temporary directory is inside the repository")
-        staged = workspace / "source"
-        public = workspace / "public"
-        copy_deadline = time.monotonic() + \#(LocalSitePreviewStartupBudget.quartzCopyTimeoutSeconds)
-        copied_bytes = 0
-        copied_files = 0
-        visited_directories = 0
-        visited_entries = 0
+  func start() {
+    let shouldStart = state.withLock { current -> Bool in
+      guard !current.isRunning, !current.isStopped else { return false }
+      current.isRunning = true
+      return true
+    }
+    guard shouldStart else { return }
+    let group = lifecycleGroup
+    group.enter()
+    workerQueue.async { [weak self] in
+      defer { group.leave() }
+      self?.runLifecycle()
+    }
+  }
 
-        def check_copy_budget():
-            if time.monotonic() >= copy_deadline:
-                raise RuntimeError("Quartz preview copy exceeded its \#(LocalSitePreviewStartupBudget.quartzCopyTimeoutSeconds) second limit")
-            if os.getppid() != parent_pid:
-                raise RuntimeError("Quartz preview parent exited")
+  func stop() {
+    let server = state.withLock { current -> QuartzLoopbackStaticHTTPServer? in
+      current.isStopped = true
+      current.isRunning = false
+      current.isReady = false
+      if let pid = current.buildProcessID {
+        _ = Darwin.kill(-pid, SIGTERM)
+      }
+      let server = current.server
+      current.server = nil
+      return server
+    }
+    server?.stop()
+    _ = lifecycleGroup.wait(timeout: .now() + .seconds(5))
+    let workspace = state.withLock { current -> URL? in
+      let url = current.workspaceURL
+      current.workspaceURL = nil
+      return url
+    }
+    if let workspace {
+      Self.removeWorkspaceDirectory(workspace)
+    }
+  }
 
-        def check_directory(directory, names):
-            global visited_directories, visited_entries
-            check_copy_budget()
-            visited_directories += 1
-            visited_entries += len(names)
-            if visited_directories > 20000:
-                raise RuntimeError("Quartz preview copy exceeded its directory limit")
-            if visited_entries > 200000:
-                raise RuntimeError("Quartz preview copy exceeded its entry limit")
-            return []
+  private func checkNotStopped() throws {
+    if state.withLock({ $0.isStopped }) {
+      throw QuartzStaticPreviewError.cancelled
+    }
+  }
 
-        def bounded_copy(origin, destination):
-            global copied_bytes, copied_files
-            check_copy_budget()
-            info = os.stat(origin, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
-                raise RuntimeError("Quartz preview copy contains a non-regular file")
-            copied_files += 1
-            if copied_files > 200000 or copied_bytes + info.st_size > 2 * 1024**3:
-                raise RuntimeError("Quartz preview copy exceeded its file or 2 GiB size limit")
-            if shutil.disk_usage(workspace).free < info.st_size + 512 * 1024**2:
-                raise RuntimeError("Quartz preview copy would exhaust available disk space")
-            with open(origin, "rb") as input_file, open(destination, "wb") as output_file:
-                while True:
-                    check_copy_budget()
-                    chunk = input_file.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    output_file.write(chunk)
-                    copied_bytes += len(chunk)
-            shutil.copystat(origin, destination, follow_symlinks=False)
-            return destination
+  private func runLifecycle() {
+    do {
+      try checkNotStopped()
+      guard port > 0, port < 65_536, !probeToken.isEmpty else {
+        throw QuartzStaticPreviewError.invalidInputs("Invalid Quartz preview inputs")
+      }
+      let sourceURL = URL(fileURLWithPath: sourceRootPath, isDirectory: true)
+        .standardizedFileURL.resolvingSymlinksInPath()
+      var sourceIsDir: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &sourceIsDir),
+        sourceIsDir.boolValue,
+        FileManager.default.isExecutableFile(atPath: nodeExecutablePath)
+      else {
+        throw QuartzStaticPreviewError.invalidInputs("Invalid Quartz preview inputs")
+      }
 
-        shutil.copytree(source, staged, symlinks=True, ignore=check_directory, copy_function=bounded_copy)
-        reject_escaping_links(staged)
-        if not (staged / "quartz.config.ts").is_file() or not (staged / "quartz/bootstrap-cli.mjs").is_file():
-            raise RuntimeError("Quartz 4 configuration or CLI is unavailable")
-        environment = os.environ.copy()
-        environment.update({"CI": "1", "HOME": str(workspace), "TMPDIR": str(workspace), "XDG_CACHE_HOME": str(workspace / "cache")})
-        output_bytes = bytearray()
-        output_stream = None
-        try:
-            build = subprocess.Popen(
-                [str(node), "quartz/bootstrap-cli.mjs", "build", "--output", str(public)],
-                cwd=staged, env=environment, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, start_new_session=True,
-            )
-            output_stream = build.stdout
-            deadline = time.monotonic() + \#(LocalSitePreviewStartupBudget.quartzBuildTimeoutSeconds)
-            while build.poll() is None:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Quartz preview build timed out")
-                if os.getppid() != parent_pid:
-                    raise RuntimeError("Quartz preview parent exited")
-                if select.select([output_stream], [], [], 0.1)[0]:
-                    chunk = os.read(output_stream.fileno(), 4096)
-                    if not chunk:
-                        time.sleep(0.1)
-                        continue
-                    output_bytes.extend(chunk)
-                    if len(output_bytes) > 65536:
-                        raise RuntimeError("Quartz preview build exceeded its log limit")
-            build_status = build.returncode
-        finally:
-            stop_build()
-            if output_stream is not None:
-                os.set_blocking(output_stream.fileno(), False)
-                while len(output_bytes) <= 65536:
-                    try:
-                        chunk = os.read(output_stream.fileno(), 4096)
-                    except BlockingIOError:
-                        break
-                    if not chunk:
-                        break
-                    output_bytes.extend(chunk)
-                output_stream.close()
-            if output_bytes:
-                print(output_bytes[:65536].decode("utf-8", errors="replace").replace(str(staged), str(source)), flush=True)
-        if len(output_bytes) > 65536:
-            raise RuntimeError("Quartz preview build exceeded its log limit")
-        if build_status != 0 or public.is_symlink() or not (public / "index.html").is_file():
-            raise RuntimeError("Quartz preview build failed or produced no index.html")
-        reject_escaping_links(public)
+      let workspace = try createWorkspaceDirectory(outside: sourceURL)
+      let staged = workspace.appendingPathComponent("source", isDirectory: true)
+      let publicDirectory = workspace.appendingPathComponent("public", isDirectory: true)
+      try QuartzStaticPreviewStaging.copyRepository(
+        from: sourceURL,
+        to: staged,
+        workspace: workspace,
+        timeoutSeconds: copyTimeoutSeconds,
+        checkNotStopped: checkNotStopped
+      )
+      try QuartzStaticPreviewStaging.rejectEscapingLinks(
+        in: staged, checkNotStopped: checkNotStopped
+      )
 
-        class Handler(http.server.SimpleHTTPRequestHandler):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, directory=str(public), **kwargs)
+      guard
+        QuartzStaticPreviewStaging.isRegularFile(staged.appendingPathComponent("quartz.config.ts")),
+        QuartzStaticPreviewStaging.isRegularFile(
+          staged.appendingPathComponent("quartz/bootstrap-cli.mjs")
+        )
+      else {
+        throw QuartzStaticPreviewError.invalidInputs("Quartz 4 configuration or CLI is unavailable")
+      }
 
-            def translate_path(self, request_path):
-                candidate = Path(super().translate_path(request_path)).resolve(strict=False)
-                return str(candidate if contained(candidate, public) else public / "__blocked__")
+      try runQuartzBuild(
+        staged: staged,
+        source: sourceURL,
+        publicDirectory: publicDirectory,
+        workspace: workspace
+      )
+      try QuartzStaticPreviewStaging.rejectEscapingLinks(
+        in: publicDirectory, checkNotStopped: checkNotStopped
+      )
+      try checkNotStopped()
 
-            def do_GET(self):
-                if self.path == "/.__repopress_quartz_probe":
-                    self.send_response(200)
-                    self.send_header("X-RepoPress-Quartz-Preview", probe_token)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                super().do_GET()
+      let server = QuartzLoopbackStaticHTTPServer(
+        publicRoot: publicDirectory,
+        probeToken: probeToken
+      )
+      let installed = state.withLock { current -> Bool in
+        guard !current.isStopped else { return false }
+        current.server = server
+        return true
+      }
+      guard installed else { throw QuartzStaticPreviewError.cancelled }
+      try server.start(port: port)
+      state.withLock { current in
+        if !current.isStopped {
+          current.isReady = true
+        }
+      }
+      try checkNotStopped()
+      logHandler(QuartzStaticPreviewRunner.readyLogLine + "\n")
+    } catch QuartzStaticPreviewError.cancelled {
+      cleanupAfterFailure()
+    } catch {
+      logHandler(error.localizedDescription + "\n")
+      cleanupAfterFailure()
+    }
+  }
 
-            def list_directory(self, directory):
-                self.send_error(403)
-                return None
+  private func cleanupAfterFailure() {
+    let snapshot = state.withLock { current -> (QuartzLoopbackStaticHTTPServer?, URL?) in
+      let result = (current.server, current.workspaceURL)
+      current.server = nil
+      current.workspaceURL = nil
+      return result
+    }
+    snapshot.0?.stop()
+    if let workspace = snapshot.1 {
+      Self.removeWorkspaceDirectory(workspace)
+    }
+    state.withLock { current in
+      current.isRunning = false
+      current.isReady = false
+    }
+  }
 
-            def end_headers(self):
-                self.send_header("Cache-Control", "no-store")
-                super().end_headers()
+  private func createWorkspaceDirectory(outside sourceURL: URL) throws -> URL {
+    let resolvedTemp = temporaryRoot.standardizedFileURL.resolvingSymlinksInPath()
+    if QuartzLoopbackStaticHTTPServer.isContained(resolvedTemp, within: sourceURL) {
+      throw QuartzStaticPreviewError.invalidInputs(
+        "Quartz preview temporary directory is inside the repository"
+      )
+    }
+    try checkNotStopped()
+    let directoryName =
+      "RepoPress-Quartz-Preview-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
+    let workspace = resolvedTemp.appendingPathComponent(directoryName, isDirectory: true)
+    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+    let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath()
+    state.withLock { current in
+      current.workspaceURL = resolvedWorkspace
+    }
+    try checkNotStopped()
+    return resolvedWorkspace
+  }
 
-            def log_message(self, format, *args):
-                pass
+  private func runQuartzBuild(
+    staged: URL,
+    source: URL,
+    publicDirectory: URL,
+    workspace: URL
+  ) throws {
+    try checkNotStopped()
+    let outputPipe = Pipe()
+    defer {
+      Self.closeHandle(outputPipe.fileHandleForReading)
+      Self.closeHandle(outputPipe.fileHandleForWriting)
+    }
+    let readFD = outputPipe.fileHandleForReading.fileDescriptor
+    guard POSIXProcessGroup.makeNonblocking(readFD) else { throw Self.pipeConfigureError }
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        print("Quartz static preview ready on 127.0.0.1", flush=True)
-        server.timeout = 1
-        while os.getppid() == parent_pid:
-            server.handle_request()
-        server.server_close()
-    """#
+    var environment = baseEnvironment
+    environment["CI"] = "1"
+    environment["HOME"] = workspace.path
+    environment["TMPDIR"] = workspace.path
+    environment["XDG_CACHE_HOME"] = workspace.appendingPathComponent("cache").path
+    let writeFD = outputPipe.fileHandleForWriting.fileDescriptor
+    let processID: pid_t
+    do {
+      processID = try POSIXProcessGroup.spawn(
+        executablePath: nodeExecutablePath,
+        arguments: ["quartz/bootstrap-cli.mjs", "build", "--output", publicDirectory.path],
+        environment: environment,
+        workingDirectoryPath: staged.path,
+        standardOutputFD: writeFD,
+        standardErrorFD: writeFD
+      )
+    } catch {
+      throw QuartzStaticPreviewError.buildFailed("Quartz preview failed to spawn builder")
+    }
+    Self.closeHandle(outputPipe.fileHandleForWriting)
+
+    let registered = state.withLock { current -> Bool in
+      guard !current.isStopped else { return false }
+      current.buildProcessID = processID
+      return true
+    }
+
+    var outputBytes = Data()
+    var exceededLogLimit = false
+    var pipeClosed = false
+    var timedOut = false
+    var leaderExited = false
+    let deadline = ProcessInfo.processInfo.systemUptime + buildTimeoutSeconds
+
+    func collectPipeOutput() {
+      guard !pipeClosed else { return }
+      var buffer = [UInt8](repeating: 0, count: 8_192)
+      for _ in 0..<32 {
+        let count = Darwin.read(readFD, &buffer, buffer.count)
+        if count == -1, errno == EINTR { continue }
+        if count == 0 {
+          pipeClosed = true
+          return
+        }
+        guard count > 0 else { return }
+        let remaining = max(0, QuartzStaticPreviewRunner.maximumBuildLogBytes - outputBytes.count)
+        if remaining > 0 {
+          outputBytes.append(buffer, count: min(count, remaining))
+        }
+        if count > remaining {
+          exceededLogLimit = true
+          return
+        }
+      }
+    }
+
+    if registered {
+      while true {
+        collectPipeOutput()
+        if exceededLogLimit || state.withLock({ $0.isStopped }) { break }
+        var info = siginfo_t()
+        let result = Darwin.waitid(P_PID, id_t(processID), &info, WEXITED | WNOWAIT | WNOHANG)
+        if result == 0, info.si_pid == processID {
+          leaderExited = true
+          break
+        }
+        if result == -1, errno != EINTR { break }
+        if ProcessInfo.processInfo.systemUptime >= deadline {
+          timedOut = true
+          break
+        }
+        if pipeClosed {
+          Thread.sleep(forTimeInterval: 0.01)
+        } else {
+          var descriptor = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
+          _ = Darwin.poll(&descriptor, 1, 20)
+        }
+      }
+    }
+
+    // Clear buildProcessID before reaping so concurrent stop() cannot signal a
+    // reused PID; keep the leader unreaped until terminateAndReap finishes.
+    state.withLock { current in
+      if current.buildProcessID == processID {
+        current.buildProcessID = nil
+      }
+    }
+    let (waitResult, status) = POSIXProcessGroup.terminateAndReap(
+      processID: processID,
+      leaderAlreadyExited: leaderExited,
+      gracePeriod: 1.5,
+      onPoll: collectPipeOutput
+    )
+    collectPipeOutput()
+
+    if !outputBytes.isEmpty {
+      let text = String(decoding: outputBytes, as: UTF8.self)
+        .replacingOccurrences(of: staged.path, with: source.path)
+      logHandler(text.hasSuffix("\n") ? text : text + "\n")
+    }
+
+    try checkNotStopped()
+    if timedOut {
+      throw QuartzStaticPreviewError.buildFailed("Quartz preview build timed out")
+    }
+    if exceededLogLimit {
+      throw QuartzStaticPreviewError.buildFailed("Quartz preview build exceeded its log limit")
+    }
+    let exitedNormally = waitResult == processID && (status & 0x7f) == 0
+    let exitCode = (status >> 8) & 0xff
+    var publicInfo = stat()
+    let publicExists = Darwin.lstat(publicDirectory.path, &publicInfo) == 0
+    let publicIsSymlink = publicExists && (publicInfo.st_mode & S_IFMT) == S_IFLNK
+    guard exitedNormally,
+      exitCode == 0,
+      !publicIsSymlink,
+      QuartzStaticPreviewStaging.isRegularFile(publicDirectory.appendingPathComponent("index.html"))
+    else {
+      throw QuartzStaticPreviewError.buildFailed(
+        "Quartz preview build failed or produced no index.html"
+      )
+    }
+  }
+
+  private static let pipeConfigureError = QuartzStaticPreviewError.buildFailed(
+    "Quartz preview could not configure build pipe"
+  )
+
+  private static func closeHandle(_ handle: FileHandle) {
+    do { try handle.close() } catch {}
+  }
+
+  static func removeWorkspaceDirectory(_ url: URL) {
+    do {
+      if FileManager.default.fileExists(atPath: url.path) {
+        try FileManager.default.removeItem(at: url)
+      }
+    } catch {
+      NSLog(
+        "RepoPress could not remove a Quartz preview temporary directory: %@",
+        error.localizedDescription
+      )
+    }
+  }
 }

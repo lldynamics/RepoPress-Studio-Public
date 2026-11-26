@@ -126,6 +126,20 @@ public final class WorkbenchOperationHistoryStore: ObservableObject {
     return state.writeErrorMessage == nil ? state.document : nil
   }
 
+  /// Exit needs the current ledger, including mutations accepted while disk
+  /// writes are in flight. Keep `flush()`'s frozen-prefix contract for backups.
+  func flushUntilCurrent() async -> WorkbenchOperationLedgerDocument? {
+    while true {
+      let pending = persistenceTail
+      let revisionAtFlush = revision
+      let state = await pending.value
+      guard revision == revisionAtFlush else { continue }
+      document = state.document
+      applyMessages(from: state)
+      return state.writeErrorMessage == nil ? state.document : nil
+    }
+  }
+
   /// Returns true once the record is visible in the in-memory projection and
   /// its persistence write has been queued. It does not mean the data is
   /// already durable; callers that need durability must await `flush()`.

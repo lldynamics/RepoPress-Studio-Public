@@ -11,6 +11,7 @@ struct WorkspaceQuickSearchSnapshot {
 
 struct WorkspaceQuickSearchView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @EnvironmentObject private var sceneCommandRouter: WorkspaceSceneCommandRouter
   let store: WorkbenchStore
   let scope: WorkspaceQuickSearchScope
   let selectedSection: WorkspaceSection
@@ -164,7 +165,6 @@ struct WorkspaceQuickSearchView: View {
           identifier: "image-sidebar-stage-\(item.rawValue)"
         ) {
           stage.wrappedValue = item
-          if item == .resources { imageBrowserSession?.resourceMode = .repository }
         }
       }
     }
@@ -228,11 +228,12 @@ struct WorkspaceQuickSearchView: View {
         .foregroundStyle(.workbenchSecondary)
         .accessibilityHidden(true)
 
-      TextField("搜索当前站点文章", text: $query)
+      TextField("筛选标题、标签等", text: $query)
         .textFieldStyle(.plain)
         .focused($isSearchFocused)
         .onSubmit(openFirstResult)
-        .accessibilityLabel("搜索当前站点文章")
+        .accessibilityLabel("筛选当前站点文章信息")
+        .help("仅筛选标题、Slug、摘要、标签、分类和路径；正文请使用全文搜索。")
         .accessibilityValue(query.nilIfEmpty ?? "未输入")
         .accessibilityIdentifier("workspace-quick-search-field")
 
@@ -243,8 +244,10 @@ struct WorkspaceQuickSearchView: View {
         } label: {
           Image(systemName: "xmark.circle.fill")
             .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .help("清除搜索")
         .accessibilityLabel("清除搜索")
         .accessibilityIdentifier("workspace-quick-search-clear")
@@ -300,11 +303,6 @@ struct WorkspaceQuickSearchView: View {
         .accessibilityHidden(true)
       Text("图片资源")
         .font(.workbenchItemTitle)
-      Text("图片工作区只管理图片资源。文章缺图、无效引用、过大图片等问题请到“检查”处理。")
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .padding(.horizontal, WorkbenchSpacing.page)
@@ -368,12 +366,12 @@ struct WorkspaceQuickSearchView: View {
 
         Image(systemName: "chevron.right")
           .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.tertiary)
+          .foregroundStyle(.workbenchSecondary)
           .accessibilityHidden(true)
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .help("打开文章\(title)")
     .accessibilityLabel(title)
     .accessibilityHint("打开文章并进入写作页面")
@@ -408,6 +406,15 @@ struct WorkspaceQuickSearchView: View {
         .accessibilityHidden(true)
       Text("没有匹配的文章")
         .font(.workbenchItemTitle)
+      Button("在正文中查找") {
+        if let request = WorkspaceQuickSearchPresentation.fullTextSearchRequest(query: query) {
+          sceneCommandRouter.draftFullTextSearchAction?.open(request)
+        }
+      }
+      .buttonStyle(.link)
+      .disabled(sceneCommandRouter.draftFullTextSearchAction == nil)
+      .help("在当前站点的全文搜索中继续查找")
+      .accessibilityIdentifier("workspace-quick-search-find-in-body")
       Button("清除搜索") {
         query = ""
         isSearchFocused = true

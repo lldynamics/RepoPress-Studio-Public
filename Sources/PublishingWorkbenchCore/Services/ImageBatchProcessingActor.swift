@@ -23,6 +23,19 @@ public enum ImageBatchOperation: String, Sendable {
   }
 }
 
+/// Immutable routing ownership for the latest image batch. This survives
+/// completion or failure so task-center navigation never follows a later
+/// active-profile selection.
+public struct ImageBatchTaskOwner: Equatable, Sendable {
+  public let profileID: UUID?
+  public let draftID: UUID?
+
+  public init(profileID: UUID?, draftID: UUID?) {
+    self.profileID = profileID
+    self.draftID = draftID
+  }
+}
+
 public struct ImageBatchProgress: Equatable, Sendable {
   public let operation: ImageBatchOperation
   public let completedDraftCount: Int
@@ -84,10 +97,17 @@ public actor ImageBatchProcessingActor {
     operation: ImageBatchOperation,
     drafts: [ArticleDraft],
     includedAttachmentIDsByDraftID: [UUID: Set<UUID>] = [:],
+    reservingPathsIn otherDrafts: [ArticleDraft] = [],
     destinationRoot: URL,
     cancellationToken: ImageProcessingCancellationToken,
     progress: @MainActor @Sendable @escaping (ImageBatchProgress) -> Void
   ) async throws -> ImageBatchProcessingResult {
+    let webPPaths =
+      operation == .convertWebP
+      ? try WebPConversionPathPlanner.plan(
+        drafts: drafts, reservingPathsIn: otherDrafts,
+        includedAttachmentIDsByDraftID: includedAttachmentIDsByDraftID
+      ) : [:]
     let outputDirectory =
       destinationRoot
       .appendingPathComponent(".image-batch-\(UUID().uuidString)", isDirectory: true)
@@ -162,6 +182,7 @@ public actor ImageBatchProcessingActor {
               operation: operation,
               draft: draft,
               includedAttachmentIDs: includedAttachmentIDs,
+              webPPaths: webPPaths[draft.id] ?? [:],
               destinationDirectory: draftOutputDirectory,
               cancellationToken: cancellationToken
             )
@@ -216,6 +237,7 @@ public actor ImageBatchProcessingActor {
     operation: ImageBatchOperation,
     draft: ArticleDraft,
     includedAttachmentIDs: Set<UUID>?,
+    webPPaths: [UUID: WebPConversionPathPlanner.Paths],
     destinationDirectory: URL,
     cancellationToken: ImageProcessingCancellationToken
   ) throws -> ImageOptimizationResult {
@@ -238,8 +260,10 @@ public actor ImageBatchProcessingActor {
       return try service.convertAttachmentsToWebP(
         draft: draft,
         destinationDirectory: destinationDirectory,
+        quality: 0.78,
         cancellationToken: cancellationToken,
-        includedAttachmentIDs: includedAttachmentIDs
+        includedAttachmentIDs: includedAttachmentIDs,
+        plannedPaths: webPPaths
       )
     case .optimizeSVG:
       return try service.optimizeSVGAttachments(

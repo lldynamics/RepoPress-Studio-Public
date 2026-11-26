@@ -26,7 +26,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
       .appendingPathComponent("FirstRunWindowCreation-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(fileURL: rootURL.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let original = ArticleDraft(siteProfileID: store.activeProfileID, title: "Other window")
     store.setDrafts([original])
@@ -116,6 +118,24 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     )
   }
 
+  func testCloneSourceNormalizesBrowserRoutesWithoutRelaxingInputChecks() {
+    for (input, expected) in [
+      ("https://github.com/example/site/tree/main", "https://github.com/example/site"),
+      ("https://gitlab.com/group/nested/site/-/tree/main", "https://gitlab.com/group/nested/site"),
+    ] {
+      XCTAssertEqual(FirstRunRepositoryCloneSource(text: input)?.url.absoluteString, expected)
+    }
+    for input in [
+      "https://github.com/example/site/tree/%2e%2e",
+      "https://github.com/example/site/tree/main?token=synthetic",
+      "https://user:synthetic@github.com/example/site/tree/main",
+      "https://github.com/example/site/tree/a%2fb",
+      "https://github.com/example/site/unrecognized/main",
+    ] {
+      XCTAssertNil(FirstRunRepositoryCloneSource(text: input), input)
+    }
+  }
+
   func testCloneSourceAcceptsOnlyCanonicalGitHubAndGitLabHTTPSRepositories() {
     XCTAssertEqual(
       FirstRunRepositoryCloneSource(text: "https://github.com/example/my-site.git")?.folderName,
@@ -183,7 +203,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("FirstRunAutoConfiguration-\(UUID().uuidString)", isDirectory: false)
     defer { try? FileManager.default.removeItem(at: fileURL) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let originalProfile = store.activeProfile
     let repositoryURL = URL(fileURLWithPath: "/tmp/detected-astro-site", isDirectory: true)
     let proposal = RepositoryAutoConfigurationProposal(
@@ -227,7 +249,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("FirstRunStaging-\(UUID().uuidString)", isDirectory: false)
     defer { try? FileManager.default.removeItem(at: fileURL) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let originalProfile = store.activeProfile
     var staging = FirstRunSetupProfileStaging(profile: originalProfile)
 
@@ -248,9 +272,13 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("FirstRunCommit-\(UUID().uuidString)", isDirectory: false)
     defer { try? FileManager.default.removeItem(at: fileURL) }
-    let initialStore = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let initialStore = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(initialStore.saveCurrentStateSynchronously())
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertFalse(store.hasUnsavedChanges)
     var stagedProfile = store.activeProfile
     stagedProfile.localRepositoryRootPath = "/tmp/committed-site"
@@ -265,14 +293,18 @@ final class FirstRunSetupPresentationTests: XCTestCase {
 
     XCTAssertEqual(result, .completed)
     XCTAssertFalse(store.hasUnsavedChanges)
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.activeProfile.localRepositoryRootPath, "/tmp/committed-site")
   }
 
   @MainActor
   func testRepositorySetupReportsFailureInsteadOfCompletingWhenPersistenceFails() {
     let invalidFileURL = URL(fileURLWithPath: "/dev/null/FirstRun-\(UUID().uuidString).json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: invalidFileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: invalidFileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var repositoryDraft = ArticleDraft(
       siteProfileID: store.activeProfileID,
       title: "保留仓库绑定",
@@ -312,7 +344,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
   @MainActor
   func testLocalDraftPersistenceFailureRequiresRetryingTheSamePath() {
     let invalidFileURL = URL(fileURLWithPath: "/dev/null/FirstRunLocal-\(UUID().uuidString).json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: invalidFileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: invalidFileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
 
     let result = FirstRunSetupPersistenceCommit.apply(
       FirstRunSetupCompletion(path: .localDrafts, stagedProfile: nil),
@@ -339,7 +373,8 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: fileURL) }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: fileURL)
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     store.prepareLocalDraftWorkspace()
@@ -358,7 +393,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("FirstRunLegacyDrafts-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: fileURL) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var initial = try XCTUnwrap(store.selectedDraft)
     initial.bodyMarkdown = "# 未命名文章\n\n从这里开始写作。\n"
     store.updateDraft(initial)
@@ -374,7 +411,9 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("FirstRunEditedDrafts-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: fileURL) }
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let profileID = store.activeProfileID
     var initial = try XCTUnwrap(store.selectedDraft)
     initial.bodyMarkdown = "My first paragraph"
@@ -387,5 +426,28 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     XCTAssertEqual(preserved.bodyMarkdown, "My first paragraph")
     XCTAssertEqual(preserved.siteProfileID, profileID)
     XCTAssertFalse(preserved.isGeneralDraft)
+  }
+}
+
+/// Test credential stores never read or write the developer's login Keychain;
+/// `check_test_isolation.py` requires them wherever production defaults would.
+/// Shared by this test target, which is at its Workbench import ceiling.
+extension KeychainTokenStore {
+  static func inMemoryAI() -> KeychainTokenStore {
+    inMemory(accountPrefix: "ai-provider")
+  }
+
+  static func inMemoryRepository() -> KeychainTokenStore {
+    inMemory(accountPrefix: "repository-provider")
+  }
+
+  static func inMemoryDeployment() -> KeychainTokenStore {
+    inMemory(accountPrefix: "deployment-provider")
+  }
+
+  private static func inMemory(accountPrefix: String) -> KeychainTokenStore {
+    KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.\(accountPrefix).\(UUID().uuidString)",
+      accountPrefix: accountPrefix, inMemory: true)
   }
 }

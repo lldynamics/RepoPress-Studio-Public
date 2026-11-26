@@ -1234,6 +1234,117 @@ final class DeploymentStatusServiceTests: XCTestCase {
     )
   }
 
+  func testCustomDeploymentRestoredEndpointSubstitutionRequiresExplicitTokenSave() async throws {
+    let originalProfile = deploymentProfile {
+      $0.deploymentProvider = .custom
+      $0.deploymentStatusEndpointURL =
+        "https://status.example.test/trusted/status?project=trusted&view=deploy"
+      $0.deploymentStatusEndpointUsesToken = true
+      $0.deploymentSiteURL = nil
+    }
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.RestoredCustomDeployment",
+      accountPrefix: "restored-custom-deployment",
+      inMemory: true
+    )
+    let (original, _) = try restoredCustomDeploymentStore(
+      profile: originalProfile,
+      transport: SequencedDeploymentTransport(responses: []),
+      tokenStore: tokenStore
+    )
+    XCTAssertTrue(original.saveDeploymentAccessToken("trusted-token"))
+
+    for replacement in [
+      "https://status.example.test/untrusted/status?project=trusted&view=deploy",
+      "https://status.example.test/trusted/status?project=attacker&view=deploy",
+    ] {
+      var substitutedProfile = originalProfile
+      substitutedProfile.deploymentStatusEndpointURL = replacement
+      // Two responses keep a leaked baseline request observable without an unrelated
+      // mock-exhaustion failure obscuring the credential and request assertions.
+      let transport = SequencedDeploymentTransport(responses: [
+        deploymentResponse(statusCode: 200, json: #"{"ok":true}"#),
+        deploymentResponse(statusCode: 200, json: #"{"ok":true}"#),
+      ])
+      let (restored, record) = try restoredCustomDeploymentStore(
+        profile: substitutedProfile, transport: transport, tokenStore: tokenStore)
+      XCTAssertEqual(restored.activeProfile.id, originalProfile.id)
+      XCTAssertEqual(restored.activeProfile.deploymentStatusEndpointURL, replacement)
+      restored.refreshDeploymentTokenAvailability()
+      XCTAssertEqual(restored.deploymentTokenAvailability.accessState, .missing, replacement)
+
+      let blockedSnapshot = await restored.refreshDeploymentStatus(for: record)
+
+      XCTAssertEqual(blockedSnapshot?.level, .unknown, replacement)
+      let blockedRequests = await transport.capturedRequests()
+      XCTAssertTrue(blockedRequests.isEmpty, replacement)
+
+      let matchingTransport = SequencedDeploymentTransport(responses: [
+        deploymentResponse(statusCode: 200, json: #"{"ok":true}"#)
+      ])
+      let (matching, matchingRecord) = try restoredCustomDeploymentStore(
+        profile: originalProfile, transport: matchingTransport, tokenStore: tokenStore)
+      let matchingSnapshot = await matching.refreshDeploymentStatus(for: matchingRecord)
+      XCTAssertEqual(matchingSnapshot?.level, .success)
+      let matchingRequests = await matchingTransport.capturedRequests()
+      XCTAssertEqual(matchingRequests.count, 1)
+      XCTAssertEqual(
+        matchingRequests.first?.url?.absoluteString,
+        originalProfile.deploymentStatusEndpointURL)
+      XCTAssertEqual(
+        matchingRequests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer trusted-token")
+
+      XCTAssertTrue(restored.saveDeploymentAccessToken("replacement-token"))
+      XCTAssertEqual(restored.deploymentTokenAvailability.accessState, .available)
+      let savedSnapshot = await restored.refreshDeploymentStatus(for: record)
+      XCTAssertEqual(savedSnapshot?.level, .success)
+      let savedRequests = await transport.capturedRequests()
+      XCTAssertEqual(savedRequests.count, 1, replacement)
+      XCTAssertEqual(savedRequests.last?.url?.absoluteString, replacement)
+      XCTAssertEqual(
+        savedRequests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer replacement-token")
+      await restored.waitForPendingSave()
+      await matching.waitForPendingSave()
+      // Keep both substitutions independent when running against the vulnerable baseline.
+      XCTAssertTrue(original.saveDeploymentAccessToken("trusted-token"))
+    }
+    await original.waitForPendingSave()
+  }
+
+  func testCustomDeploymentUppercaseHTTPSRequestsTheCredentialBoundEndpoint() async throws {
+    let profile = deploymentProfile {
+      $0.deploymentProvider = .custom
+      $0.deploymentStatusEndpointURL = "HTTPS://status.example.test/private/Ready?project=one"
+      $0.deploymentStatusEndpointUsesToken = true
+      $0.deploymentSiteURL = nil
+    }
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentUppercaseHTTPS",
+      accountPrefix: "custom-deployment-uppercase-https",
+      inMemory: true
+    )
+    let transport = SequencedDeploymentTransport(responses: [
+      deploymentResponse(statusCode: 200, json: #"{"ok":true}"#)
+    ])
+    let (store, record) = try restoredCustomDeploymentStore(
+      profile: profile, transport: transport, tokenStore: tokenStore)
+    XCTAssertTrue(store.saveDeploymentAccessToken("uppercase-scheme-token"))
+
+    let snapshot = await store.refreshDeploymentStatus(for: record)
+
+    XCTAssertEqual(snapshot?.level, .success)
+    let requests = await transport.capturedRequests()
+    XCTAssertEqual(requests.count, 1)
+    let request = try XCTUnwrap(requests.first)
+    XCTAssertEqual(request.url?.scheme?.lowercased(), "https")
+    XCTAssertEqual(request.url?.host?.lowercased(), "status.example.test")
+    XCTAssertEqual(request.url?.path, "/private/Ready")
+    XCTAssertEqual(request.url?.query, "project=one")
+    XCTAssertEqual(
+      request.value(forHTTPHeaderField: "Authorization"), "Bearer uppercase-scheme-token")
+    await store.waitForPendingSave()
+  }
+
   func testStoreRefreshDeploymentStatusCachesSnapshotForRecord() async throws {
     let transport = SequencedDeploymentTransport(responses: [
       deploymentResponse(
@@ -1250,6 +1361,7 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       deploymentStatusService: DeploymentStatusService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
       deploymentTokenStore: deploymentTokenStore
     )
     store.updateActiveProfile { profile in
@@ -1272,7 +1384,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     )
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.deploymentStatusSnapshot(for: record)?.level, .success)
     XCTAssertEqual(reloaded.releaseLedger.entries.first?.status, .succeeded)
     XCTAssertEqual(reloaded.releaseLedger.entries.first?.deploymentStatus?.provider, .custom)
@@ -1292,6 +1406,7 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       deploymentStatusService: DeploymentStatusService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
       deploymentTokenStore: deploymentTokenStore
     )
     store.updateActiveProfile { profile in
@@ -1346,7 +1461,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(store.deploymentStatusHistory(for: record).map(\.level), [.success, .failed])
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.deploymentStatusSnapshot(for: record)?.level, .success)
     XCTAssertEqual(reloaded.deploymentStatusHistory(for: record).map(\.level), [.success, .failed])
   }
@@ -1372,6 +1489,7 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       deploymentStatusService: DeploymentStatusService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
       deploymentTokenStore: deploymentTokenStore
     )
     store.updateActiveProfile { profile in
@@ -1410,7 +1528,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
 
   func testStoreBlocksDeploymentStatusCheckWhenNoProviderEvidenceExists() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.deploymentProvider = .custom
@@ -1436,7 +1556,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
 
   func testStoreAllowsDeploymentStatusChecksFromPlatformProjectConfiguration() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.deploymentProvider = .vercel
@@ -1537,7 +1659,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(checkedRequests.count, 2)
     await store.waitForPendingSave()
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: store.persistenceStore.persistence.fileURL)
+      persistence: WorkbenchPersistence(fileURL: store.persistenceStore.persistence.fileURL),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     XCTAssertEqual(reloaded.deploymentPollingState(for: firstID).status, .checked)
     XCTAssertEqual(reloaded.deploymentPollingState(for: secondID).status, .checked)
@@ -1669,7 +1793,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(skippedRequests.count, 0)
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: url))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: url), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertTrue(reloaded.deploymentPollingSettings.isEnabled)
     XCTAssertEqual(reloaded.deploymentPollingSettings.normalizedIntervalMinutes, 15)
   }
@@ -1750,7 +1876,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(checkedRequests.count, 1)
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.deploymentPollingSettings.normalizedIntervalMinutes, 5)
     XCTAssertTrue(reloaded.deploymentPollingSettings.isEnabled)
     XCTAssertEqual(reloaded.deploymentPollingState.status, .checked)
@@ -1821,7 +1949,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(checkedRequests.count, 1)
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(
       reloaded.deploymentPollingState.checkedRecords.first?.releaseStatus, .pendingRemoteRecovery)
     XCTAssertEqual(reloaded.deploymentPollingState.successCount, 0)
@@ -1951,7 +2081,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: reviewTransport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: repositoryTokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2006,7 +2137,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
     XCTAssertEqual(deploymentRequests.count, 1)
 
     await store.waitForPendingSave()
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.releaseRecords.first?.commitSHA, "review-head-sha")
     XCTAssertEqual(reloaded.releaseRecords.first?.reviewStatus?.mergeCommitSHA, "merge-target-sha")
     XCTAssertEqual(reloaded.releaseLedger.entries.first?.status, .succeeded)
@@ -2030,7 +2163,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: reviewTransport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: repositoryTokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2087,7 +2221,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: reviewTransport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2124,8 +2259,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
         persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
         remoteRepositoryPublishService: RemoteRepositoryPublishService(
           transport: SequencedRemoteRepositoryTransport(responses: responses)
-        ),
-        repositoryTokenStore: tokenStore
+        ), keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
       )
       store.updateActiveProfile { profile in
         profile.repositoryProvider = .github
@@ -2200,7 +2335,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: repositoryTokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2253,7 +2389,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: repositoryTokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2303,7 +2440,8 @@ final class DeploymentStatusServiceTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: repositoryTokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: repositoryTokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.repositoryProvider = .github
@@ -2336,7 +2474,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
 
   func testReviewHeadAcceptanceReportsSuccessAndStaleRecordFailure() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var record = ReleaseRecord(
       kind: .remoteReviewRequest,
@@ -2382,7 +2522,9 @@ final class DeploymentStatusServiceTests: XCTestCase {
 
   func testOperationalPollingUsesOneSharedHeartbeatUntilLastWindowStops() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let firstClient = UUID()
     let secondClient = UUID()
@@ -2571,6 +2713,31 @@ final class DeploymentStatusServiceTests: XCTestCase {
     )
   }
 
+  private func restoredCustomDeploymentStore(
+    profile: SiteProfile,
+    transport: RemoteRepositoryHTTPTransport,
+    tokenStore: KeychainTokenStore
+  ) throws -> (WorkbenchStore, ReleaseRecord) {
+    // A fresh record has no previous deployment target or snapshot that could
+    // independently block the substituted endpoint before credential lookup.
+    let record = releaseRecord(
+      title: "线上发布：Restored endpoint", summary: "custom", siteProfileID: profile.id)
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile], activeProfileID: profile.id,
+      drafts: [ArticleDraft.empty(profile: profile)], releaseRecords: [record])
+    let serializedSnapshot = try JSONEncoder().encode(snapshot)
+    let restoredSnapshot = try JSONDecoder().decode(
+      WorkbenchSnapshot.self, from: serializedSnapshot)
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: restoredSnapshot)),
+      deploymentStatusService: DeploymentStatusService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: tokenStore
+    )
+    return (store, record)
+  }
+
   private func deploymentStore(
     transport: RemoteRepositoryHTTPTransport,
     persistenceURL: URL? = nil,
@@ -2587,6 +2754,7 @@ final class DeploymentStatusServiceTests: XCTestCase {
     return WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: url),
       deploymentStatusService: DeploymentStatusService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
       deploymentTokenStore: tokenStore
     )
   }
@@ -2694,4 +2862,17 @@ private func deploymentResponse(
     data: Data(json.utf8),
     delayNanoseconds: delayNanoseconds
   )
+}
+
+extension ManagedURLSessionTests {
+  func testURLOnlyDeploymentCalculationsNeverCreateNetworkSessions() throws {
+    let service = DeploymentStatusService()
+    let transport = try XCTUnwrap(service.transport as? URLSessionRemoteRepositoryHTTPTransport)
+    var profile = SiteProfile.defaultProfile
+    profile.deploymentSiteURL = "https://example.com"
+    for index in 0..<500 {
+      XCTAssertNotNil(service.publicArticleURL(profile: profile, publicPath: "posts/\(index)/"))
+    }
+    XCTAssertFalse(transport.hasCreatedSession)
+  }
 }

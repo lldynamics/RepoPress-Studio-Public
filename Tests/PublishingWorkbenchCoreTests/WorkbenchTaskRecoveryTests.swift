@@ -9,7 +9,9 @@ final class WorkbenchTaskRecoveryTests: WorkbenchStoreRemotePublishingTestCase {
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let package = store.publishingPackage(for: draft)

@@ -7,9 +7,25 @@ extension KnowledgeLibraryService {
     query: String,
     limit: Int
   ) throws -> [KnowledgeSearchResult] {
+    try lexicalSearchReadOnly(query: query, limit: limit, onlyRemoteAIAllowed: true)
+  }
+
+  /// Read-only lexical search that never triggers semantic-index backfill or
+  /// background writes. Safe for headless CLI and MCP queries.
+  public func lexicalSearchReadOnly(
+    query: String,
+    limit: Int,
+    onlyRemoteAIAllowed: Bool = false
+  ) throws -> [KnowledgeSearchResult] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, limit > 0 else { return [] }
     let database = try database()
     try Task.checkCancellation()
-    return try database.search(query: query, limit: limit, onlyRemoteAIAllowed: true)
+    return try database.search(
+      query: trimmed,
+      limit: limit,
+      onlyRemoteAIAllowed: onlyRemoteAIAllowed
+    )
   }
 
   /// The caller owns authorization; storage binds the lookup to both document

@@ -12,7 +12,8 @@ public struct URLSessionRemoteRepositoryHTTPTransport: RemoteRepositoryHTTPTrans
   var hasCreatedSession: Bool { sessionOwner.hasCreatedSession }
 
   public init(session: URLSession? = nil) {
-    sessionOwner = session.map { ManagedURLSession(session: $0) }
+    sessionOwner =
+      session.map { ManagedURLSession(session: $0) }
       ?? ManagedURLSession { CredentialSafeURLSession.make() }
   }
 

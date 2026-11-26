@@ -81,7 +81,8 @@ public struct RepositoryReleaseHistoryCommandPolicy: Sendable {
   private static let commitFormat = "%H%x00%an%x00%aI%x00%B%x00%x00"
   // `for-each-ref` uses `%00` for a NUL byte; `%x00` is the pretty-format
   // spelling used by `git log` and is not portable to ref formatting.
-  private static let tagFormat = "%(refname:short)%00%(objectname)%00%(objecttype)%00%(subject)%00%(*objectname)%00%(*objecttype)%00%00"
+  private static let tagFormat =
+    "%(refname:short)%00%(objectname)%00%(objecttype)%00%(subject)%00%(*objectname)%00%(*objecttype)%00%00"
 
   public init() {}
 

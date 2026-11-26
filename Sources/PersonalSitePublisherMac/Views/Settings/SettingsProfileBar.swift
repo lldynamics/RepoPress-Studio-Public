@@ -8,13 +8,16 @@ struct SettingsProfileBar: View {
   let activeProfileBinding: Binding<SiteProfile>
   let createProfile: () -> Void
   let duplicateActiveProfile: () -> Void
-  let deleteActiveProfile: () -> Void
-  let activeProfileDraftCount: Int
+  let deletionImpact: () -> SiteProfileDeletionImpact?
+  let deleteActiveProfile: (SiteProfileDeletionImpact) -> Bool
+  let openBackup: () -> Void
   let recentlyDeletedProfile: RecentlyDeletedProfile?
   let restoreRecentlyDeletedProfile: () -> Void
 
   @State private var isProfileManagementPresented = false
   @State private var isDeleteConfirmationPresented = false
+  @State private var pendingDeletionImpact: SiteProfileDeletionImpact?
+  @State private var deletionReviewExpired = false
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
@@ -112,6 +115,9 @@ struct SettingsProfileBar: View {
           .accessibilityLabel("复制当前站点配置")
 
           Button(role: .destructive) {
+            guard let impact = deletionImpact() else { return }
+            pendingDeletionImpact = impact
+            deletionReviewExpired = false
             isDeleteConfirmationPresented = true
           } label: {
             Label("删除", systemImage: "trash")
@@ -119,6 +125,13 @@ struct SettingsProfileBar: View {
           .disabled(profiles.count <= 1)
           .accessibilityLabel("删除当前站点配置")
         }
+      }
+
+      if deletionReviewExpired {
+        AccessibleStatusMessage(
+          message: String(localized: "站点或相关内容已变化，请重新检查删除范围。"),
+          severity: .warning
+        )
       }
 
       if let recentlyDeletedProfile {
@@ -138,12 +151,24 @@ struct SettingsProfileBar: View {
       isPresented: $isDeleteConfirmationPresented,
       titleVisibility: .visible
     ) {
-      Button("删除站点配置和 \(activeProfileDraftCount) 篇草稿", role: .destructive) {
-        deleteActiveProfile()
+      if let impact = pendingDeletionImpact {
+        Button("删除站点配置和 \(impact.draftCount) 篇草稿", role: .destructive) {
+          deletionReviewExpired = !deleteActiveProfile(impact)
+          pendingDeletionImpact = nil
+        }
+        Button("先检查备份…") {
+          pendingDeletionImpact = nil
+          isProfileManagementPresented = false
+          openBackup()
+        }
       }
       Button("取消", role: .cancel) {}
     } message: {
-      Text("将删除「\(activeProfile.name)」及其 \(activeProfileDraftCount) 篇草稿；可在本次会话中通过“撤销删除”恢复。")
+      if let impact = pendingDeletionImpact {
+        Text(
+          "将删除「\(impact.profileName)」的站点配置、\(impact.draftCount) 篇草稿、\(impact.versionCount) 个历史版本、\(impact.recycledDraftCount) 篇回收站文章、\(impact.snippetCount) 个站点片段及 \(impact.cleanupRequestCount) 条仓库清理记录。本次会话只能撤销最近一次站点删除，重新启动后无法在此撤销。"
+        )
+      }
     }
   }
 }

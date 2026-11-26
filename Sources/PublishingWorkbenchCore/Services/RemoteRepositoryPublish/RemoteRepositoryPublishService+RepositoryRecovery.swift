@@ -30,7 +30,8 @@ extension RemoteRepositoryPublishService {
       githubRequest(
         repository: repository,
         method: "POST",
-        path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/git/commits",
+        path:
+          "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/git/commits",
         token: token,
         body: GitHubCreateCommitBody(
           message: draft.commitMessage,
@@ -43,7 +44,8 @@ extension RemoteRepositoryPublishService {
       githubRequest(
         repository: repository,
         method: "PATCH",
-        path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/git/refs/heads/\(encodedRepositoryPath(draft.targetBranch))",
+        path:
+          "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/git/refs/heads/\(encodedRepositoryPath(draft.targetBranch))",
         token: token,
         body: GitHubUpdateReferenceBody(sha: rollbackCommit.sha, force: false)
       )
@@ -56,7 +58,8 @@ extension RemoteRepositoryPublishService {
       rolledBackCommitSHA: draft.commitSHA,
       rollbackCommitSHA: rollbackCommit.sha,
       changedPaths: draft.changedPaths,
-      remoteURL: "https://github.com/\(repository.owner)/\(repository.name)/commit/\(rollbackCommit.sha)"
+      remoteURL:
+        "https://github.com/\(repository.owner)/\(repository.name)/commit/\(rollbackCommit.sha)"
     )
   }
 
@@ -69,7 +72,8 @@ extension RemoteRepositoryPublishService {
       gitLabRequest(
         repository: repository,
         method: "POST",
-        path: "/projects/\(encodedPathComponent(repository.projectPath))/repository/commits/\(encodedPathComponent(draft.commitSHA))/revert",
+        path:
+          "/projects/\(encodedPathComponent(repository.projectPath))/repository/commits/\(encodedPathComponent(draft.commitSHA))/revert",
         token: token,
         body: GitLabRevertCommitBody(branch: draft.targetBranch)
       )
@@ -95,7 +99,8 @@ extension RemoteRepositoryPublishService {
       githubRequest(
         repository: repository,
         method: "PATCH",
-        path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls/\(draft.reviewNumber)",
+        path:
+          "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls/\(draft.reviewNumber)",
         token: token,
         body: GitHubClosePullRequestBody(state: "closed")
       )
@@ -120,7 +125,8 @@ extension RemoteRepositoryPublishService {
       gitLabRequest(
         repository: repository,
         method: "PUT",
-        path: "/projects/\(encodedPathComponent(repository.projectPath))/merge_requests/\(draft.reviewNumber)",
+        path:
+          "/projects/\(encodedPathComponent(repository.projectPath))/merge_requests/\(draft.reviewNumber)",
         token: token,
         body: GitLabCloseMergeRequestBody(stateEvent: "close")
       )

@@ -1,9 +1,30 @@
+import AppKit
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
 @testable import PublishingWorkbenchCore
 
 final class WritingDraftListCacheTests: XCTestCase {
+  func testUntitledRowsAreDistinguishableWithoutExposingMaskedContents() {
+    let profile = SiteProfile.defaultProfile
+    let first = ArticleDraft(
+      id: UUID(uuidString: "11111111-0000-0000-0000-000000000000")!,
+      siteProfileID: profile.id, title: "未命名文章", slug: "private-path",
+      bodyMarkdown: "private body")
+    let second = ArticleDraft(
+      id: UUID(uuidString: "22222222-0000-0000-0000-000000000000")!,
+      siteProfileID: profile.id, title: "未命名文章")
+    let display = PrivateContentDisplay(title: "未命名文章", summary: "Masked", isMasked: true)
+    let firstRow = WritingDraftRowPresentation(draft: first, profile: profile, display: display)
+    let secondRow = WritingDraftRowPresentation(draft: second, profile: profile, display: display)
+
+    XCTAssertNotEqual(firstRow.title, secondRow.title)
+    XCTAssertTrue(firstRow.title.hasPrefix(String(localized: "未命名文章")))
+    XCTAssertFalse(firstRow.title.contains(first.bodyMarkdown))
+    XCTAssertFalse(firstRow.title.contains(first.slug))
+  }
+
   func testDraftListDateUsesTimeForTodayAndShortDateForOtherDays() {
     var calendar = Calendar(identifier: .gregorian)
     guard let utc = TimeZone(secondsFromGMT: 0) else {
@@ -391,6 +412,39 @@ final class WritingDraftListCacheTests: XCTestCase {
     XCTAssertEqual(cache.rowPresentationBuildCount, pageSize)
   }
 
+  func testGrowingFilteredFolderResultsRemainVisibleOnFirstPage() {
+    let profile = folderCacheProfile()
+    let drafts = Array(folderCacheDrafts(profileID: profile.id).prefix(2))
+    var cache = WritingDraftListCache()
+    cache.replaceRenderedSourceDrafts(drafts)
+    for count in [0, 1, 2] {
+      let filtered = Array(drafts.prefix(count))
+      cache.updateFolderProjectionCache(
+        profile: profile, universeDrafts: drafts, filteredDrafts: filtered,
+        sortOrder: .updatedNewest, maskedDraftIDs: [])
+      let limit = WritingDraftListCache.reconciledPageLimit(
+        currentLimit: max(0, count - 1), resultCount: count, pageSize: 36)
+      cache.updateFolderEntriesCache(
+        expandedFolderIDs: Set(cache.universeFolderProjection?.root.allFolderIDs ?? []),
+        loadedDraftIDs: Set(filtered.prefix(limit).map(\.id)))
+      XCTAssertEqual(Set(cache.folderEntries.compactMap(\.draftID)), Set(filtered.map(\.id)))
+    }
+  }
+
+  func testResultCountChangesRetainLoadedPagesAndBoundFirstPage() {
+    XCTAssertEqual(
+      WritingDraftListCache.reconciledPageLimit(currentLimit: 72, resultCount: 100, pageSize: 36),
+      72)
+    XCTAssertEqual(
+      WritingDraftListCache.reconciledPageLimit(currentLimit: 72, resultCount: 40, pageSize: 36), 40
+    )
+    XCTAssertEqual(
+      WritingDraftListCache.reconciledPageLimit(currentLimit: 0, resultCount: 100, pageSize: 36), 36
+    )
+    XCTAssertEqual(
+      WritingDraftListCache.reconciledPageLimit(currentLimit: 36, resultCount: 0, pageSize: 36), 0)
+  }
+
   func testCachePrunesDeletedRowsBeforeFillingNextPage() {
     let profile = SiteProfile.defaultProfile
     let drafts = (0..<72).map { index in
@@ -769,6 +823,148 @@ final class WritingDraftListCacheTests: XCTestCase {
     XCTAssertEqual(updatedOrder, [drafts[1].id, drafts[0].id])
   }
 
+  func testPendingChangesFilterSeparatesLocalStatesFromStableRemoteStates() {
+    let profile = SiteProfile.defaultProfile
+    let siteDraft = ArticleDraft(siteProfileID: profile.id, title: "Site article")
+    var generalDraft = siteDraft
+    generalDraft.assignToGeneralDraft(editingProfileID: profile.id)
+
+    for state in [DraftRepositorySyncState.localOnly, .projectSaved, .localChanged] {
+      XCTAssertTrue(
+        DraftListFilter.pendingChanges.matches(siteDraft, taskState: nil, repositoryState: state),
+        "Expected \(state) to be a pending change"
+      )
+    }
+    for state in [DraftRepositorySyncState.awaitingReview, .synced, .diverged, .failed] {
+      XCTAssertFalse(
+        DraftListFilter.pendingChanges.matches(siteDraft, taskState: nil, repositoryState: state),
+        "Expected \(state) to remain outside pending changes"
+      )
+    }
+    XCTAssertFalse(
+      DraftListFilter.pendingChanges.matches(
+        generalDraft, taskState: nil, repositoryState: .localChanged)
+    )
+  }
+
+  func testAttentionFilterCombinesChecksSyncFailureAndPublishFailure() {
+    let profile = SiteProfile.defaultProfile
+    let plain = ArticleDraft(siteProfileID: profile.id, title: "Plain")
+    let task = DraftTaskQueueState(
+      draftID: plain.id,
+      signature: .init(draft: plain, profileID: profile.id, imageIssueCount: 0),
+      hasPreflightErrors: false,
+      hasImageIssues: false,
+      hasPreflightWarnings: true
+    )
+    XCTAssertTrue(DraftListFilter.attention.matches(plain, taskState: task))
+    XCTAssertTrue(
+      DraftListFilter.attention.matches(plain, taskState: nil, repositoryState: .diverged))
+    XCTAssertFalse(DraftListFilter.attention.matches(plain, taskState: nil))
+
+    let failed = ArticleDraft(siteProfileID: profile.id, title: "Failed", status: .failed)
+    XCTAssertTrue(DraftListFilter.attention.matches(failed, taskState: nil))
+  }
+
+  func testRepositoryBadgeRequiresVerifiedMatchingRemoteEvidence() {
+    let profile = SiteProfile.defaultProfile
+    var draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Repository article", repositoryPath: "content/a.md")
+
+    XCTAssertNil(
+      WritingDraftRepositoryBadge.resolve(draft: draft, profile: profile, state: .synced))
+    draft.confirmRepositoryBinding(
+      profile: profile, repositoryPath: "content/a.md", remoteRevision: "abc123",
+      renderedContentDigest: "digest")
+    XCTAssertEqual(
+      WritingDraftRepositoryBadge.resolve(draft: draft, profile: profile, state: .synced), .synced)
+    XCTAssertEqual(
+      WritingDraftRepositoryBadge.resolve(draft: draft, profile: profile, state: .localChanged),
+      .pendingPush
+    )
+    XCTAssertNil(
+      WritingDraftRepositoryBadge.resolve(draft: draft, profile: profile, state: .projectSaved))
+
+    var otherProfile = profile
+    otherProfile.branch = "other"
+    XCTAssertNil(
+      WritingDraftRepositoryBadge.resolve(draft: draft, profile: otherProfile, state: .synced))
+  }
+
+  func testPrivateMaskedHelpNeverLeaksPathOrTitleWithRepositoryBadge() {
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Secret title", slug: "secret/path", draft: false,
+      visibility: .private, status: .ready
+    )
+    let display = PrivateContentDisplay(title: "Masked", summary: "Private summary", isMasked: true)
+    let presentation = WritingDraftRowPresentation(
+      draft: draft, profile: profile, display: display,
+      attention: WritingDraftRowAttention(repositoryBadge: .synced)
+    )
+
+    XCTAssertFalse(presentation.help.contains(draft.title))
+    XCTAssertFalse(presentation.help.contains(draft.slug))
+    XCTAssertTrue(presentation.help.contains(display.summary))
+    XCTAssertTrue(presentation.help.contains(WritingDraftRepositoryBadge.synced.help))
+  }
+
+  func testRepositoryStateCacheReusesUnchangedSnapshotsAndInvalidatesInputs() {
+    let profile = SiteProfile.defaultProfile
+    var draft = ArticleDraft(siteProfileID: profile.id, title: "Cached")
+    var cache = WritingDraftListCache()
+
+    XCTAssertEqual(cache.repositoryState(for: draft, profile: profile), .localOnly)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 1)
+    _ = cache.repositoryState(for: draft, profile: profile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 1)
+
+    draft.bodyMarkdown = "changed"
+    _ = cache.repositoryState(for: draft, profile: profile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 2)
+
+    var changedProfile = profile
+    changedProfile.contentRoot = "site-content"
+    _ = cache.repositoryState(for: draft, profile: changedProfile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 3)
+  }
+
+  func testRepositoryStateCacheDetectsSameLengthBodyChangesAndRevertsAgainstRemoteBaseline() {
+    let profile = SiteProfile.defaultProfile
+    var draft = ArticleDraft(siteProfileID: profile.id, title: "Remote", bodyMarkdown: "alpha")
+    let digest = draft.renderedRepositoryContentDigest(profile: profile)
+    draft.confirmRepositoryBinding(
+      profile: profile, repositoryPath: "content/remote.md", remoteRevision: "abc123",
+      renderedContentDigest: digest)
+    var cache = WritingDraftListCache()
+    XCTAssertEqual(cache.repositoryState(for: draft, profile: profile), .synced)
+    draft.bodyMarkdown = "bravo"
+    XCTAssertEqual(cache.repositoryState(for: draft, profile: profile), .localChanged)
+    draft.bodyMarkdown = "alpha"
+    XCTAssertEqual(cache.repositoryState(for: draft, profile: profile), .synced)
+    var changedProfile = profile
+    changedProfile.branch = "different"
+    XCTAssertEqual(cache.repositoryState(for: draft, profile: changedProfile), .diverged)
+  }
+
+  func testReplacingRenderedSourceDraftsRemovesDeletedRepositorySnapshots() {
+    let profile = SiteProfile.defaultProfile
+    let first = ArticleDraft(siteProfileID: profile.id, title: "First")
+    let second = ArticleDraft(siteProfileID: profile.id, title: "Second")
+    var cache = WritingDraftListCache()
+    cache.replaceRenderedSourceDrafts([first, second])
+    _ = cache.repositoryState(for: first, profile: profile)
+    _ = cache.repositoryState(for: second, profile: profile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 2)
+
+    cache.replaceRenderedSourceDrafts([second])
+    _ = cache.repositoryState(for: second, profile: profile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 2)
+    cache.replaceRenderedSourceDrafts([first])
+    _ = cache.repositoryState(for: first, profile: profile)
+    XCTAssertEqual(cache.repositoryStateBuildCount, 3)
+  }
+
   private func folderCacheProfile() -> SiteProfile {
     SiteProfile(
       id: UUID(uuidString: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!,
@@ -797,5 +993,93 @@ final class WritingDraftListCacheTests: XCTestCase {
         metadataUpdatedAt: Date(timeIntervalSince1970: 200)
       ),
     ]
+  }
+}
+
+@MainActor
+extension WritingDraftListCacheTests {
+  func testMountedQuickFiltersAndSearchFollowLiveArticleState() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "MountedWritingFilters-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workbench.json")),
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let first = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Unique Alpha", draft: true, status: .draft)
+    let failed = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Unique Failed", draft: false, status: .failed)
+    store.setDrafts([first, failed])
+    let state = WritingListWindowPresentationState()
+    let router = WorkspaceSceneCommandRouter()
+    let ui = EditorAccessibilityFixture(
+      WritingDraftColumn(
+        store: store, isCompact: true, selectedDraftID: nil,
+        onSelectDraft: { _ in }, onFocusDraft: { _, _ in }, writingListState: state
+      ).environmentObject(router), width: 280, height: 850)
+    defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "writing-draft-quick-filter-attention") != nil }
+    for candidate in [DraftListFilter.pendingChanges, .draft, .attention, .all] {
+      try ui.press(identifier: "writing-draft-quick-filter-\(candidate.rawValue)")
+      try await ui.wait { state.filter == candidate }
+    }
+    let input = try XCTUnwrap(ui.element(identifier: "writing-draft-search"))
+    try input.enterText("Unique Alpha")
+    try await ui.wait { state.searchText == "Unique Alpha" }
+    try await ui.wait {
+      ui.element(label: "清除草稿搜索") != nil
+        && ui.elements().contains {
+          ($0.accessibilityLabel() ?? "").contains("Unique Alpha")
+        }
+    }
+    try ui.press(label: "清除草稿搜索")
+    try await ui.wait { state.searchText.isEmpty }
+
+    // Changing a status must refresh a cached row without requiring an
+    // unrelated title/body edit or a change to the window's search controls.
+    try ui.press(identifier: "writing-draft-quick-filter-draft")
+    try await ui.wait { state.filter == .draft }
+    var ready = first
+    ready.draft = false
+    XCTAssertTrue(store.updateDraftFromEditor(ready))
+    try await ui.wait {
+      !ui.elements().contains { ($0.accessibilityLabel() ?? "").contains("Unique Alpha") }
+    }
+    XCTAssertEqual(state.filter, .draft)
+  }
+
+  func testMountedRepositoryBadgesAndRiskFiltersKeepTheirDistinctMeanings() async throws {
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(siteProfileID: profile.id, title: "Badge article", draft: false)
+    for badge in [WritingDraftRepositoryBadge.pendingPush, .synced] {
+      let presentation = WritingDraftRowPresentation(
+        draft: draft, profile: profile,
+        display: PrivateContentDisplay(title: draft.title, summary: "", isMasked: false),
+        attention: WritingDraftRowAttention(repositoryBadge: badge))
+      let ui = EditorAccessibilityFixture(
+        WritingDraftRow(presentation: presentation), width: 280, height: 100)
+      XCTAssertTrue(ui.elements().contains { $0.accessibilityLabel() == presentation.help })
+      XCTAssertFalse(presentation.help.isEmpty)
+      XCTAssertGreaterThan(ui.window.contentView?.fittingSize.height ?? 0, 0)
+      ui.tearDown()
+    }
+    XCTAssertFalse(
+      DraftListFilter.pendingChanges.matches(draft, taskState: nil, repositoryState: .synced))
+    for repositoryState in [DraftRepositorySyncState.localOnly, .projectSaved, .localChanged] {
+      XCTAssertTrue(
+        DraftListFilter.pendingChanges.matches(
+          draft, taskState: nil, repositoryState: repositoryState))
+    }
+    XCTAssertTrue(
+      DraftListFilter.attention.matches(draft, taskState: nil, repositoryState: .diverged))
+    XCTAssertTrue(DraftListFilter.attention.matches(draft, taskState: nil, hasAdditionalRisk: true))
+    var general = draft
+    general.assignToGeneralDraft()
+    XCTAssertFalse(
+      DraftListFilter.pendingChanges.matches(
+        general, taskState: nil, repositoryState: .localChanged))
+    XCTAssertFalse(
+      DraftListFilter.attention.matches(general, taskState: nil, hasAdditionalRisk: true))
   }
 }

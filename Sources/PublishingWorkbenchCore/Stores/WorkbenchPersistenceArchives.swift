@@ -1,4 +1,3 @@
-
 import CryptoKit
 import Foundation
 
@@ -122,6 +121,6 @@ extension WorkbenchPersistence {
         try? FileManager.default.removeItem(at: temporaryURL)
         throw error
       }
+    }
   }
-}
 }

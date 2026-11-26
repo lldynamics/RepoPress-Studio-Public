@@ -161,6 +161,7 @@ struct KnowledgeWritingContextView: View {
     }
     .buttonStyle(.borderless)
     .controlSize(.small)
+    .fixedSize(horizontal: true, vertical: false)
     .help("更换资料要写入的文章")
     .accessibilityLabel("更换资料写作目标")
     .accessibilityIdentifier("knowledge-writing-target-picker")
@@ -365,7 +366,7 @@ struct KnowledgeWritingTargetPicker: View {
             } label: {
               targetRow(target)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
             .disabled(target.id == selectedID)
             .help(target.help)
             .accessibilityLabel(target.accessibilityLabel)
@@ -394,7 +395,9 @@ struct KnowledgeWritingTargetPicker: View {
   private func targetRow(_ target: KnowledgeWritingTargetPickerPresentation) -> some View {
     HStack(spacing: 9) {
       Image(systemName: target.id == selectedID ? "checkmark.circle.fill" : "doc.text")
-        .foregroundStyle(target.id == selectedID ? workbenchAccentColor : .secondary)
+        .foregroundStyle(
+          target.id == selectedID ? workbenchAccentColor : WorkbenchTheme.secondaryText
+        )
         .frame(width: 16)
         .accessibilityHidden(true)
 

@@ -15,7 +15,7 @@ struct WorkspaceModuleSettingsSection: View {
         Divider()
         moduleToggle(
           title: "资料库",
-          subtitle: "收集资料与笔记；关闭后同时隐藏菜单栏速记。",
+          subtitle: "收集资料与笔记。",
           isOn: $visibility.libraryEnabled,
           identifier: "settings-module-library-toggle"
         )

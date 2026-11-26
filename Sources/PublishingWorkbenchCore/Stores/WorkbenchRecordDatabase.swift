@@ -118,10 +118,13 @@ final class WorkbenchRecordDatabase {
   /// Unchanged rows are never rewritten. All deletions and replacements belong
   /// to one transaction, so interrupted commits expose either complete version.
   @discardableResult
-  func replace(with records: [WorkbenchStorageRecord]) throws -> Int {
+  func replace(
+    with records: [WorkbenchStorageRecord],
+    existingRecords: [WorkbenchStorageRecord]? = nil
+  ) throws -> Int {
     try execute("BEGIN IMMEDIATE")
     do {
-      let existing = try self.records()
+      let existing = try existingRecords ?? self.records()
       func key(_ row: WorkbenchStorageRecord) -> String { row.collection + "/" + row.id }
       let previous = Dictionary(uniqueKeysWithValues: existing.map { (key($0), $0) })
       let desired = Set(records.map(key))
@@ -189,6 +192,10 @@ final class WorkbenchRecordDatabase {
     guard result == SQLITE_DONE, finished == SQLITE_OK else {
       throw WorkbenchRecordStorageError.database(String(cString: sqlite3_errmsg(target)))
     }
+  }
+
+  func recordCount() throws -> Int {
+    try scalar("SELECT count(*) FROM records")
   }
 
   private func execute(_ sql: String) throws {

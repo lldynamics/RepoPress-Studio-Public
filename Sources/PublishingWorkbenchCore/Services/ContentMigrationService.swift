@@ -282,7 +282,6 @@ public struct ContentMigrationService: Sendable {
     var redirectKeys = Set<String>()
     var drafts: [ArticleDraft] = []
     var slugs = Set<String>()
-
     for record in records where !record.title.trimmedForPublishing.isEmpty {
       try Task.checkCancellation()
       let baseSlug = record.slug?.nilIfEmpty ?? SlugService.slug(from: record.title)
@@ -296,6 +295,7 @@ public struct ContentMigrationService: Sendable {
         siteProfileID: profile.id,
         title: record.title,
         date: date,
+        articleDateIsTrusted: record.date != nil,
         slug: slug,
         tags: record.tags,
         categories: record.categories,
@@ -747,7 +747,7 @@ private final class XMLItemCollector: NSObject, XMLParserDelegate {
         link: currentItem["link"],
         body: body,
         summary: currentItem["excerpt:encoded"] ?? currentItem["summary"] ?? currentItem["description"] ?? "",
-        date: parseMigrationDate(currentItem["wp:post_date"] ?? currentItem["pubDate"] ?? currentItem["published"] ?? currentItem["updated"]),
+        date: parseMigrationDate(currentItem["wp:post_date"] ?? currentItem["pubDate"] ?? currentItem["published"]),
         updatedAt: parseMigrationDate(currentItem["wp:post_date_gmt"] ?? currentItem["updated"]),
         tags: tags,
         categories: categories,

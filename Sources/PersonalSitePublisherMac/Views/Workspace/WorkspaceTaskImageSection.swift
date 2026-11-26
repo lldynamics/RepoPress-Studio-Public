@@ -145,7 +145,7 @@ private struct ImageMetadataEditorRow: View {
         Spacer()
 
         Image(systemName: item?.fileExists == false ? "xmark.octagon" : "checkmark.circle")
-          .foregroundStyle(item?.fileExists == false ? WorkbenchTheme.risk : Color.secondary)
+          .foregroundStyle(item?.fileExists == false ? WorkbenchTheme.risk : WorkbenchTheme.neutral)
       }
 
       Text(attachment.relativePublishPath)

@@ -4,8 +4,7 @@ import SwiftUI
 struct RepositoryWorkspaceGitManagementSection: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let store: WorkbenchStore
-  @ObservedObject private var workspaceObservation:
-    WorkbenchRepositoryWorkspaceObservationFacade
+  @ObservedObject private var workspaceObservation: WorkbenchRepositoryWorkspaceObservationFacade
   @State private var isExpanded = false
   @State private var newBranchName = ""
   @State private var showAllCommits = false

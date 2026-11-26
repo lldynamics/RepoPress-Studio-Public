@@ -130,7 +130,8 @@ public enum RSSOPMLWriter {
       return RSSOPMLSubscription(
         title: feedTitle.isEmpty ? fallbackTitle : feedTitle,
         url: feedURL,
-        siteURL: subscription.siteURL.flatMap { isSupported($0) ? $0 : nil }
+        siteURL: subscription.siteURL.flatMap { isSupported($0) ? $0 : nil },
+        folder: subscription.folder
       )
     }
   }
@@ -163,7 +164,8 @@ public enum RSSOPMLWriter {
     return RSSOPMLSubscription(
       title: subscription.title,
       url: feedURL,
-      siteURL: siteURL
+      siteURL: siteURL,
+      folder: subscription.folder
     )
   }
 
@@ -182,16 +184,46 @@ public enum RSSOPMLWriter {
       "  <body>",
     ]
 
+    var orderedFolders: [String] = []
+    var groupedByFolder: [String: [RSSOPMLSubscription]] = [:]
+    var uncategorized: [RSSOPMLSubscription] = []
     for subscription in subscriptions {
-      let escapedTitle = escaped(subscription.title)
-      let escapedFeedURL = escaped(subscription.url.absoluteString)
-      let htmlURLAttribute =
-        subscription.siteURL.map {
-          " htmlUrl=\"\(escaped($0.absoluteString))\""
-        } ?? ""
-      lines.append(
-        "    <outline text=\"\(escapedTitle)\" title=\"\(escapedTitle)\" type=\"rss\" xmlUrl=\"\(escapedFeedURL)\"\(htmlURLAttribute)/>"
-      )
+      if let folder = subscription.folder?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !folder.isEmpty
+      {
+        if groupedByFolder[folder] == nil {
+          orderedFolders.append(folder)
+        }
+        groupedByFolder[folder, default: []].append(subscription)
+      } else {
+        uncategorized.append(subscription)
+      }
+    }
+
+    for folder in orderedFolders {
+      let components =
+        folder
+        .split(separator: "/")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+      let segments = components.isEmpty ? [folder] : components
+      for (depthIndex, segment) in segments.enumerated() {
+        let indent = String(repeating: "  ", count: 2 + depthIndex)
+        let escapedSegment = escaped(segment)
+        lines.append("\(indent)<outline text=\"\(escapedSegment)\" title=\"\(escapedSegment)\">")
+      }
+      let leafIndent = String(repeating: "  ", count: 2 + segments.count)
+      for subscription in groupedByFolder[folder] ?? [] {
+        lines.append(outlineLine(for: subscription, indent: leafIndent))
+      }
+      for depthIndex in stride(from: segments.count - 1, through: 0, by: -1) {
+        let indent = String(repeating: "  ", count: 2 + depthIndex)
+        lines.append("\(indent)</outline>")
+      }
+    }
+
+    for subscription in uncategorized {
+      lines.append(outlineLine(for: subscription, indent: "    "))
     }
 
     lines.append(contentsOf: [
@@ -200,6 +232,20 @@ public enum RSSOPMLWriter {
       "",
     ])
     return Data(lines.joined(separator: "\n").utf8)
+  }
+
+  private static func outlineLine(
+    for subscription: RSSOPMLSubscription,
+    indent: String
+  ) -> String {
+    let escapedTitle = escaped(subscription.title)
+    let escapedFeedURL = escaped(subscription.url.absoluteString)
+    let htmlURLAttribute =
+      subscription.siteURL.map {
+        " htmlUrl=\"\(escaped($0.absoluteString))\""
+      } ?? ""
+    return
+      "\(indent)<outline text=\"\(escapedTitle)\" title=\"\(escapedTitle)\" type=\"rss\" xmlUrl=\"\(escapedFeedURL)\"\(htmlURLAttribute)/>"
   }
 
   private static func isSupported(_ url: URL) -> Bool {

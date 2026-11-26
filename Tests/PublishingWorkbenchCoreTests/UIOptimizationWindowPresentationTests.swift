@@ -9,7 +9,10 @@ final class UIOptimizationWindowPresentationTests: XCTestCase {
       .appendingPathComponent("UIOptimizationWindow-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workspace.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workspace.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let presentation = store.rootPresentation
     store.setInspectorPresented(false)
@@ -27,7 +30,10 @@ final class UIOptimizationWindowPresentationTests: XCTestCase {
       .appendingPathComponent("UIOptimizationWindow-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workspace.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workspace.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let presentation = store.rootPresentation
     presentation.prepareInitialWindowPresentation()

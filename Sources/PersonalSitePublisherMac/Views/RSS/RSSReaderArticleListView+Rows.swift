@@ -1,6 +1,6 @@
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 /// RSS 文章列表的骨架屏占位：模拟文章行，列表在后台准备时显示，
@@ -70,7 +70,6 @@ struct RSSArticleRefreshProgressLine: View {
 
 struct RSSArticleRow: View {
   let article: RSSArticleHeader
-  let translatedTitle: String?
   let feed: RSSFeed?
   let summary: String
   let readingProgress: Double
@@ -99,7 +98,7 @@ struct RSSArticleRow: View {
           )
           .toggleStyle(.checkbox)
           .labelsHidden()
-          .accessibilityLabel("选择文章：\(translatedTitle ?? article.title)")
+          .accessibilityLabel("选择文章：\(article.title)")
           .accessibilityValue(isBatchSelected ? "已选择" : "未选择")
         }
         Circle()
@@ -107,13 +106,13 @@ struct RSSArticleRow: View {
           .frame(width: 7, height: 7)
           .overlay {
             Circle()
-              .stroke(article.isRead ? Color.secondary.opacity(0.45) : Color.clear, lineWidth: 1)
+              .stroke(article.isRead ? Color.primary.opacity(0.24) : Color.clear, lineWidth: 1)
           }
           .padding(.top, WorkbenchSpacing.icon)
           .accessibilityHidden(true)
 
         VStack(alignment: .leading, spacing: 5) {
-          Text(translatedTitle ?? article.title)
+          Text(article.title)
             .font(article.isRead ? .workbenchBody : .workbenchBody.weight(.semibold))
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
@@ -128,7 +127,7 @@ struct RSSArticleRow: View {
             Text(relativeDate)
             if article.isStarred {
               Image(systemName: "star.fill")
-                .foregroundStyle(.yellow)
+                .foregroundStyle(WorkbenchTheme.star)
                 .accessibilityHidden(true)
             }
           }
@@ -153,7 +152,7 @@ struct RSSArticleRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(translatedTitle ?? article.title)
+        .accessibilityLabel(article.title)
         .accessibilityValue(accessibilityValue(relativeDate: relativeDate))
 
         if let coverURL = article.coverURL {

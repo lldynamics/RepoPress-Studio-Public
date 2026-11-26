@@ -384,7 +384,9 @@ final class WorkbenchStoreBatchPublishTests: XCTestCase {
     }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -443,7 +445,9 @@ final class WorkbenchStoreBatchPublishTests: XCTestCase {
     }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()))
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
     profile.markdownPathPattern = "content/posts/{slug}.md"

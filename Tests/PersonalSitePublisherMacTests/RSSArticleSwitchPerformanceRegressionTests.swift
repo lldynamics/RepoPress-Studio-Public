@@ -173,7 +173,7 @@ final class RSSArticleSwitchPerformanceRegressionTests: XCTestCase {
 
     let key = makeKey(article, false, 17, .system)
     XCTAssertEqual(key, makeKey(article, false, 17, .system))
-    XCTAssertTrue(key.hasPrefix("\(article.id)|v2|"))
+    XCTAssertTrue(key.hasPrefix("\(article.id)|v4|"))
     XCTAssertEqual(key.split(separator: "|").last?.count, 64)
     let keyCache = RSSArticleHTMLRenderer.RSSArticleRenderCache(costLimit: 64)
     keyCache.setHTML("cached", forKey: key)

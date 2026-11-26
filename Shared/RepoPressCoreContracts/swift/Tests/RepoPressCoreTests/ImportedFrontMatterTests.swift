@@ -157,4 +157,49 @@ struct ImportedFrontMatterTests {
     let restored = try JSONDecoder().decode(ImportedFrontMatter.self, from: JSONEncoder().encode(original))
     #expect(restored == original)
   }
+
+  @Test func yamlBlockListsFinishAtAdjacentMappingsAndEndOfEnvelope() throws {
+    let raw = "---\nauthors:\n  - Ada\n  - Lin\ntags:\n  - Swift\ncategories:\n  - Writing\n---"
+    let original = try #require(ImportedFrontMatter.split(raw).frontMatter)
+    #expect(original.strings(for: "authors") == ["Ada", "Lin"])
+    #expect(original.strings(for: "tags") == ["Swift"])
+    #expect(original.strings(for: "categories") == ["Writing"])
+    #expect(try original.replacing([:]) == raw)
+  }
+
+  @Test func yamlBlockListsPreserveCommentsQuotesUnicodeAndCRLF() throws {
+    let raw = "---\r\ntitle: Original\r\nauthors:\r\n  - 'One, two'\r\n\r\n  # keep this comment\r\n  - \"林\"\r\ntags:\r\n  - 'it''s Swift'\r\n---\r"
+    let original = try #require(ImportedFrontMatter.split(raw).frontMatter)
+    #expect(original.strings(for: "authors") == ["One, two", "林"])
+    #expect(original.strings(for: "tags") == ["it's Swift"])
+    #expect(try original.replacing([:]) == raw)
+    #expect(try original.replacing(["title": "Changed"])
+      == raw.replacingOccurrences(of: "title: Original", with: "title: Changed"))
+    #expect(throws: FrontMatterPreservationError.self) {
+      try original.replacing(["authors": "[\"replacement\"]"])
+    }
+  }
+
+  @Test func yamlBlockListsKeepInvalidSuffixAndDuplicateKeyBehavior() throws {
+    let invalid = "---\nauthors:\n  - Ada\n  - invalid: nested\n  - ignored\ntags:\n  - Swift\n---"
+    let original = try #require(ImportedFrontMatter.split(invalid).frontMatter)
+    #expect(original.strings(for: "authors") == ["Ada"])
+    #expect(original.strings(for: "tags") == ["Swift"])
+    #expect(try original.replacing([:]) == invalid)
+    let duplicate = "---\nauthors:\n  - Ada\nauthors:\n  - Lin\n---"
+    let ambiguous = try #require(ImportedFrontMatter.split(duplicate).frontMatter)
+    #expect(ambiguous.value(for: "authors") == nil)
+    #expect(throws: FrontMatterPreservationError.self) { try ambiguous.replacing([:]) }
+  }
+
+  @Test func longYAMLBlockListRetainsAllItemsAndRawSource() throws {
+    let values = (0..<1_000).map { "author-\($0)" }
+    let raw = "---\ntitle: Original\nauthors:\n"
+      + values.map { "  - " + $0 }.joined(separator: "\n") + "\n---"
+    let original = try #require(ImportedFrontMatter.split(raw).frontMatter)
+    #expect(original.strings(for: "authors") == values)
+    #expect(original.rawBlock == raw)
+    #expect(try original.replacing(["title": "Changed"])
+      == raw.replacingOccurrences(of: "title: Original", with: "title: Changed"))
+  }
 }

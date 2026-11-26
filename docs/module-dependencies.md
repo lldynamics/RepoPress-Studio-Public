@@ -20,6 +20,8 @@ python3 script/check_swift_module_boundaries.py --describe-policy
 
 输出中的 `productionDependencies` / `testDependencies` 是精确内部依赖集合；未列出的边不允许引入，删除已列出的边也要同步审查策略。`externalProductDependencies` 指定每个 target 允许依赖的产品及 package，`externalProductModules` 说明产品提供的导入模块。产品名不一定等于模块名，例如同一个 Markdown parser 产品还提供 inline parser 模块。当前 macOS 包通过本地 `RepoPressShared` 依赖引入 `RepoPressCore`（给 `PublishingCoreSupport` 的凭据安全重定向策略）和 `RepoPressAppleSupport`（给 `PublishingKnowledgeCore` 的笔记交换与同步格式）；这两条边必须保持直接、精确的声明。
 
+实际检查使用保留 SwiftPM 沙箱的 `dump-package`，并将清单编译缓存、配置和临时输出隔离。环境拒绝沙箱启动时应通过平台正常审批或报告阻碍，不能关闭沙箱来取得通过结果。合成自测可以显式提供 package JSON；它不替代当前源码的真实清单核对。
+
 ## 模块职责与方向
 
 | 层次 | 职责和方向 |
@@ -37,7 +39,15 @@ python3 script/check_swift_module_boundaries.py --describe-policy
 
 公共值类型优先放在合适的契约模块，领域实现留在所属 Core，跨域工作流由上层组合。不要为了复用一个类型让底层反向依赖工作台。不要通过新增 re-export 隐藏消费者的真实依赖。
 
-工作区交换编解码和仓库同步服务的底层实现已按单向依赖迁出。`ArticleVisibility` 位于值契约模块，`SiteProfile` 通过同步核心的窄协议提供仓库身份。Workbench 中仍保留需要完整草稿、快照或 Store 状态的适配与编排；兼容导入尚未归零，不能将本阶段视为 umbrella 退役验收。
+共享 `RepoPressCore` 的 `RepositoryEndpoint.url(path:queryItems:)` 接收已百分号编码的请求路径。在写入 Foundation URL 组件前，它检查拼接后的路径：字面字符限于 URL 路径字符，百分号后必须是两个 ASCII 十六进制数字；无效输入抛出既有的 `RepositoryEndpointError.invalidURL`。合法转义的字节与大小写、企业端点基础路径、边界斜杠处理及查询项顺序保持不变，不先解码或重复编码路径。
+
+退出保存校验结果 `WorkbenchSafeTerminationValidationFailure` 与发布反馈状态 `PublishActionMessageStatus` 由 `PublishingDomainContracts` 提供，界面展示与工作台编排共享这些值契约。远端仓库发布进度 `RemoteRepositoryPublishProgress` 及其阶段值由 `PublishingGitCore` 提供；工作台保留发布编排，进度的编解码与展示格式随仓库领域值维护。消费者直接导入所属模块，现有工作台兼容导出继续支持其他调用方。
+
+浏览器外链校验 `ExternalWebURLPolicy` 属于 `PublishingCoreSupport`，与其使用的地址、凭据和字符串基础策略同层维护。应用打开器与策略测试直接导入该模块；工作台已有兼容导出继续保留调用兼容性，模块依赖图无需增加新的边。
+
+测试兼容导入达到上限时，先核对用到的符号在当前源码中的归属。仅使用叶子模块 API 的测试应显式导入该模块；公共 API 使用普通 `import`，确实访问内部实现时才使用 `@testable`。仍使用工作台 Store 或编排服务的测试保留真实依赖，不能机械替换所有 Workbench 导入。迁移后保持原测试和断言，验证对应 Swift 用例及边界门；回归 fixture 同时验证新增兼容导入会超限、改为直接导入后在同一上限下通过，以及重新引入时再次失败。
+
+工作区交换编解码和仓库同步服务的底层实现已按单向依赖迁出。`ArticleVisibility` 位于值契约模块，`SiteProfile` 通过同步核心的窄协议提供仓库身份。结构化 AI 编辑校验与审阅服务（`AIStructuredEditingService`）已迁入 `PublishingAICore`，RSS 摘要解析与内容哈希（`RSSIntelligenceModels`）已迁入 `PublishingKnowledgeCore`，无符号链接跟随的恢复文件系统能力（`WorkspaceRestoreFileSystem`）已迁入 `PublishingBackupCore`。Workbench 中仍保留需要完整草稿、快照或 Store 状态的适配与编排；兼容导入尚未归零，不能将本阶段视为 umbrella 退役验收。
 
 `PublishingAgentContracts` 是已退役的应用内部运行时产品，已从此 SwiftPM 包的公开产品、target、兼容导出和边界策略中移除。本仓不据此推断外部使用者的迁移情况。旧会话的可编码工具身份仍分别由 `PublishingAICore` 的 `AIAgentExternalToolBinding` 与 `PublishingWorkbenchCore` 的会话/检查点模型保留；它们用于读取历史记录，不恢复外部工具注册或执行协议。
 

@@ -1,6 +1,7 @@
 import Foundation
 import PublishingDomainContracts
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 @testable import PublishingWorkbenchCore
@@ -840,6 +841,229 @@ final class DraftAISuggestionStateTests: XCTestCase {
     XCTAssertEqual(requestCount, 1)
   }
 
+  #if DEBUG
+    func testOnlyPublishReviewActionsBuildPublishingArtifacts() async throws {
+      let transport = DraftSuggestionTransport(responses: [.init(content: "结果")])
+      let (store, drafts) = try makeStore(transport: transport)
+      var draft = drafts[0]
+      draft.bodyMarkdown = "# 测试\n\n未选中的私有正文。"
+      store.updateDraft(draft)
+      let initialBuildCount = store.aiStore.aiPublishingRequestArtifactsBuildCount
+
+      _ = await store.performAIAction(
+        .polishSelection, draft: draft, selectedText: "要润色的句子。")
+      XCTAssertEqual(store.aiStore.aiPublishingRequestArtifactsBuildCount, initialBuildCount)
+      let selectionText = try await sentText(transport)
+      XCTAssertTrue(selectionText.contains("要润色的句子。"))
+      XCTAssertFalse(selectionText.contains("未选中的私有正文。"))
+      XCTAssertFalse(selectionText.contains("发布路径："))
+      XCTAssertFalse(selectionText.contains("本地 diff"))
+      XCTAssertFalse(selectionText.contains(draft.id.uuidString))
+
+      _ = await store.performAIAction(.draftConclusion, draft: draft)
+      XCTAssertEqual(store.aiStore.aiPublishingRequestArtifactsBuildCount, initialBuildCount)
+      let articleText = try await sentText(transport)
+      XCTAssertTrue(articleText.contains("未选中的私有正文。"))
+      XCTAssertFalse(articleText.contains("本地 diff"))
+
+      _ = await store.performAIAction(.publishingReadiness, draft: draft)
+      XCTAssertEqual(store.aiStore.aiPublishingRequestArtifactsBuildCount, initialBuildCount + 1)
+      let reviewText = try await sentText(transport)
+      XCTAssertTrue(reviewText.contains("本地 diff"))
+    }
+  #endif
+
+  func testInlineContinuationSendsBoundedUnflushedContextAndPreservesTruncation() async throws {
+    let transport = DraftSuggestionTransport(
+      responses: [.init(content: "续写到一半", finishReason: "length")])
+    let (store, drafts) = try makeStore(transport: transport)
+    let draft = drafts[0]
+    let prefix =
+      "省略前文\npassword: distant-prefix-secret\n" + String(repeating: "a", count: 3_200)
+      + "\n光标前的句子。"
+    let suffix =
+      "光标后的句子。" + String(repeating: "b", count: 800)
+      + "\npassword: distant-suffix-secret\n省略后文"
+    let body = prefix + suffix
+    let originalBuffer = store.draftBodyEditorBuffer(for: draft.id)
+    let snapshot = try XCTUnwrap(
+      store.stageDraftBody(body, for: draft.id, baseRevision: originalBuffer.revision)
+    ).buffer
+    store.draftBodyCommitTasks[draft.id]?.cancel()
+    #if DEBUG
+      let initialBuildCount = store.aiStore.aiPublishingRequestArtifactsBuildCount
+    #endif
+
+    let result = await store.ai.inlineContinuation(
+      for: draft.id, body: body, bufferRevision: snapshot.revision,
+      cursorUTF16Location: prefix.utf16.count
+    )
+    XCTAssertEqual(result?.kind, .continueAfterSelection)
+    XCTAssertEqual(result?.content, "续写到一半")
+    XCTAssertEqual(result?.isTruncated, true)
+    XCTAssertEqual(result?.knowledgeCitations.isEmpty, true)
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: draft.id).isDirty)
+    XCTAssertNil(store.aiStore.aiActionResult)
+    #if DEBUG
+      XCTAssertEqual(store.aiStore.aiPublishingRequestArtifactsBuildCount, initialBuildCount)
+    #endif
+    let request = await transport.lastRequest()
+    let data = try XCTUnwrap(request?.httpBody)
+    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual((payload["max_tokens"] ?? payload["max_completion_tokens"]) as? Int, 256)
+    XCTAssertEqual(payload["model"] as? String, "draft-suggestion-test")
+    let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+    let content = try XCTUnwrap(messages.last?["content"] as? String)
+    XCTAssertTrue(content.contains("文章标题：A"))
+    XCTAssertTrue(content.contains("光标前的句子。"))
+    XCTAssertTrue(content.contains("光标后的句子。"))
+    for (marker, limit) in [("before_cursor", 3_200), ("after_cursor", 800)] {
+      let start = try XCTUnwrap(content.range(of: "<\(marker)>\n"))
+      let end = try XCTUnwrap(content.range(of: "\n</\(marker)>"))
+      XCTAssertLessThanOrEqual(content[start.upperBound..<end.lowerBound].utf16.count, limit)
+    }
+    for excluded in [
+      "省略前文", "省略后文", "distant-prefix-secret", "distant-suffix-secret", "仓库：", "本地资料库", "发布检查",
+    ] {
+      XCTAssertFalse(content.contains(excluded), excluded)
+    }
+  }
+
+  func testInlineContinuationRejectsSensitiveLinesIntersectingCursorWindow() async throws {
+    let transport = DraftSuggestionTransport(responses: [.init(content: "不应发送")])
+    let (store, drafts) = try makeStore(transport: transport, remote: true)
+    let draftID = drafts[0].id
+    for (prefix, suffix) in [
+      ("前文\npass", "word: synthetic-secret\n后文"),
+      ("前文\npassword: synthetic-", "secret\n后文"),
+      ("前文\n/Us", "ers/synthetic/private.md\n后文"),
+      ("password: " + String(repeating: "s", count: 3_300) + "\n前文", "后文"),
+      ("前文", String(repeating: "a", count: 796) + " /Users/synthetic/private.md"),
+    ] {
+      let body = prefix + suffix
+      let original = store.draftBodyEditorBuffer(for: draftID)
+      let staged = try XCTUnwrap(
+        store.stageDraftBody(body, for: draftID, baseRevision: original.revision))
+      let result = await store.ai.inlineContinuation(
+        for: draftID, body: body, bufferRevision: staged.buffer.revision,
+        cursorUTF16Location: prefix.utf16.count
+      )
+      XCTAssertNil(result)
+    }
+    let count = await transport.requestCount()
+    XCTAssertEqual(count, 0)
+  }
+
+  func testInlineContinuationKeepsExplicitActionLaneAndPresentation() async throws {
+    let transport = NonCooperativeSuggestionTransport()
+    let (store, drafts) = try makeStore(transport: transport)
+    let action = Task { await store.performAIAction(.draftConclusion, draft: drafts[0]) }
+    await transport.waitForRequest(1)
+    XCTAssertTrue(store.isAIActionRunning)
+    let actionMessage = store.aiStore.aiActionMessage
+
+    let ghost = Task { await inlineContinuation(store, draftID: drafts[0].id) }
+    await transport.waitForRequest(2)
+    XCTAssertTrue(store.isAIActionRunning)
+    await transport.complete(2, with: .success("续写。"))
+    let ghostResult = await ghost.value
+    XCTAssertEqual(ghostResult?.content, "续写。")
+    XCTAssertTrue(store.isAIActionRunning)
+    XCTAssertEqual(store.aiStore.aiActionMessage, actionMessage)
+    XCTAssertNil(store.aiStore.aiActionResult)
+
+    await transport.complete(1, with: .success("## 结尾"))
+    let actionResult = await action.value
+    XCTAssertEqual(actionResult?.content, "## 结尾")
+    XCTAssertEqual(store.aiStore.aiActionResult?.content, "## 结尾")
+    XCTAssertFalse(store.isAIActionRunning)
+  }
+
+  func testInlineContinuationRejectsStaleSnapshotAndLateCancelledResult() async throws {
+    let transport = NonCooperativeSuggestionTransport()
+    let (store, drafts) = try makeStore(transport: transport)
+    let draft = drafts[0]
+    let stale = await store.ai.inlineContinuation(
+      for: draft.id, body: "已改变的正文", bufferRevision: 0, cursorUTF16Location: 3
+    )
+    XCTAssertNil(stale)
+    let initialCount = await transport.numberOfRequests()
+    XCTAssertEqual(initialCount, 0)
+
+    let task = Task { await inlineContinuation(store, draftID: draft.id) }
+    await transport.waitForRequest(1)
+    task.cancel()
+    await transport.complete(1, with: .success("过期回复"))
+    let canceled = await task.value
+    XCTAssertNil(canceled)
+    XCTAssertNil(store.aiStore.aiActionResult)
+  }
+
+  func testInlineContinuationChangesAtTransportPreventPOST() async throws {
+    for change in ["edit", "revert", "title", "site", "consent", "credential", "cancel"] {
+      let transport = DraftSuggestionTransport(responses: [.init(content: "不应发送")])
+      let mutation = InlineTransportMutation()
+      let (store, drafts) = try makeStore(
+        transport: transport, beforeTransport: { @MainActor in try mutation.apply() },
+        remote: change == "consent" || change == "credential"
+      )
+      let original = drafts[0]
+      let destinationID = change == "site" ? store.createProfile(named: "Other site").id : nil
+      mutation.perform = { [unowned store] in
+        switch change {
+        case "edit", "revert":
+          let buffer = store.draftBodyEditorBuffer(for: original.id)
+          let staged = try XCTUnwrap(
+            store.stageDraftBody("编辑后的正文", for: original.id, baseRevision: buffer.revision))
+          if change == "revert" {
+            _ = store.stageDraftBody(
+              buffer.bodyMarkdown, for: original.id, baseRevision: staged.buffer.revision)
+          }
+        case "title":
+          var renamed = original
+          renamed.title = "New title"
+          store.updateDraft(renamed)
+        case "site":
+          var moved = original
+          moved.assignToSite(try XCTUnwrap(destinationID))
+          store.updateDraft(moved)
+        case "consent":
+          store.aiStore.revokeAIDataSharingConsent()
+        case "credential":
+          XCTAssertTrue(store.aiStore.saveAIAPIKey("rotated-inline-fixture-key"))
+        case "cancel":
+          guard
+            let generation = store.aiStore.currentAIRequestGeneration(
+              .inlineCompletion(original.id))
+          else { return XCTFail("Expected an active inline continuation") }
+          store.aiStore.cancelAIRequest(.inlineCompletion(original.id), generation: generation)
+        default:
+          XCTFail("Unrecognized mutation")
+        }
+      }
+
+      let result = await inlineContinuation(store, draftID: original.id)
+      let count = await transport.requestCount()
+      XCTAssertNil(result, change)
+      XCTAssertEqual(count, 0, change)
+      XCTAssertTrue(mutation.wasApplied, change)
+    }
+  }
+
+  private func inlineContinuation(_ store: WorkbenchStore, draftID: UUID) async
+    -> AIPublishingActionResult?
+  {
+    let buffer = store.draftBodyEditorBuffer(for: draftID)
+    return await store.ai.inlineContinuation(
+      for: draftID, body: buffer.bodyMarkdown, bufferRevision: buffer.revision,
+      cursorUTF16Location: buffer.bodyMarkdown.utf16.count)
+  }
+
+  private func sentText(_ transport: DraftSuggestionTransport) async throws -> String {
+    let request = await transport.lastRequest()
+    return String(decoding: try XCTUnwrap(request?.httpBody), as: UTF8.self)
+  }
+
   private func exercisePublishingKnowledgeAuthorization(
     change: String?, atTransport: Bool = false
   )
@@ -915,7 +1139,8 @@ final class DraftAISuggestionStateTests: XCTestCase {
       connection.config.model = "changed-fixture-model"
       XCTAssertTrue(store.updateAIConnectionProfile(connection))
     case "remoteBinding":
-      let other = store.createAIConnectionProfile(named: "other-fixture", preset: .local)
+      let other = try XCTUnwrap(
+        store.createAIConnectionProfile(named: "other-fixture", preset: .local))
       XCTAssertTrue(store.selectAIConnectionProfile(other.id))
     default: break
     }
@@ -979,7 +1204,7 @@ final class DraftAISuggestionStateTests: XCTestCase {
         service: "DraftAISuggestionStateTests.\(UUID().uuidString)",
         accountPrefix: "draft-suggestion-tests",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiPublishingAssistantService: AIPublishingAssistantService(
         client: client
       ),
@@ -1099,7 +1324,7 @@ private actor DraftSuggestionTransport: AIChatTransport {
     let data: Data
     let delayNanoseconds: UInt64
 
-    init(content: String, delayNanoseconds: UInt64 = 0) {
+    init(content: String, delayNanoseconds: UInt64 = 0, finishReason: String = "stop") {
       self.data =
         (try? JSONSerialization.data(withJSONObject: [
           "model": "draft-suggestion-test",
@@ -1108,7 +1333,8 @@ private actor DraftSuggestionTransport: AIChatTransport {
               "message": [
                 "role": "assistant",
                 "content": content,
-              ]
+              ],
+              "finish_reason": finishReason,
             ]
           ],
         ])) ?? Data()
@@ -1159,6 +1385,17 @@ private actor DraftSuggestionTransport: AIChatTransport {
 
   func cancellationCount() -> Int {
     observedCancellationCount
+  }
+}
+
+@MainActor
+private final class InlineTransportMutation {
+  var perform: () throws -> Void = {}
+  private(set) var wasApplied = false
+
+  func apply() throws {
+    wasApplied = true
+    try perform()
   }
 }
 
@@ -1227,11 +1464,8 @@ private actor NonCooperativeSuggestionTransport: AIChatTransport {
 
 /// Search computes the query embedding after capturing its lexical results.
 /// Gate only the exact request query, so startup maintenance cannot consume it.
-private final class PublishingKnowledgeSearchGate: KnowledgeSemanticEmbeddingProvider,
-  @unchecked Sendable
-{
-  private let lock = NSLock()
-  private var expectedQuery: String?
+private final class PublishingKnowledgeSearchGate: KnowledgeSemanticEmbeddingProvider, Sendable {
+  private let expectedQuery = OSAllocatedUnfairLock<String?>(initialState: nil)
   private let captured = DispatchSemaphore(value: 0)
   private let resumed = DispatchSemaphore(value: 0)
 
@@ -1243,17 +1477,16 @@ private final class PublishingKnowledgeSearchGate: KnowledgeSemanticEmbeddingPro
   }
 
   func arm(query: String) {
-    lock.lock()
-    expectedQuery = query
-    lock.unlock()
+    expectedQuery.withLock { $0 = query }
   }
 
   func vector(for input: KnowledgeSemanticEmbeddingInput) -> KnowledgeSemanticVector? {
     guard input.role == .query else { return nil }
-    lock.lock()
-    let shouldWait = expectedQuery == input.text
-    if shouldWait { expectedQuery = nil }
-    lock.unlock()
+    let shouldWait = expectedQuery.withLock { expected -> Bool in
+      guard expected == input.text else { return false }
+      expected = nil
+      return true
+    }
     if shouldWait {
       captured.signal()
       _ = resumed.wait(timeout: .now() + 10)

@@ -3,6 +3,7 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct AIChatMessageSurface<Content: View>: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let role: AIPublishingChatRole
   let timestamp: Date?
   let headerAccessory: (() -> AnyView)?
@@ -42,7 +43,7 @@ struct AIChatMessageSurface<Content: View>: View {
           headerAccessory()
         }
       }
-      .foregroundStyle(isUser ? Color.primary : Color.secondary)
+      .foregroundStyle(isUser ? Color.primary : WorkbenchTheme.secondaryText)
       .padding(.horizontal, WorkbenchSpacing.tight)
 
       content()
@@ -53,25 +54,21 @@ struct AIChatMessageSurface<Content: View>: View {
           alignment: isUser ? .trailing : .leading
         )
         .background {
-          RoundedRectangle(
-            cornerRadius: isUser ? 14 : WorkbenchCornerRadius.control,
-            style: .continuous
-          )
-          .fill(isUser ? AnyShapeStyle(.thinMaterial) : WorkbenchBackgroundStyle.card)
-          if isUser {
-            RoundedRectangle(cornerRadius: WorkbenchCornerRadius.bubble, style: .continuous)
-              .fill(Color.primary.opacity(0.04))
-          }
+          let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
+          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(
+              isUser
+                ? AnyShapeStyle(workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground))
+                : WorkbenchBackgroundStyle.card
+            )
         }
         .overlay {
-          RoundedRectangle(
-            cornerRadius: isUser ? 14 : WorkbenchCornerRadius.control,
-            style: .continuous
-          )
-          .stroke(
-            isUser ? Color.primary.opacity(0.12) : Color.primary.opacity(0.08),
-            lineWidth: 1
-          )
+          let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
+          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .stroke(
+              isUser ? workbenchAccentColor.opacity(0.26) : Color.primary.opacity(0.08),
+              lineWidth: 1
+            )
         }
     }
     .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)

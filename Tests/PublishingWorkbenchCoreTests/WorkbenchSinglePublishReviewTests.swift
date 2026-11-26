@@ -14,7 +14,8 @@ final class WorkbenchSinglePublishReviewTests: WorkbenchStoreRemotePublishingTes
       let store = WorkbenchStore(
         persistence: try TestWorkbenchFactory.persistence(),
         remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-        repositoryTokenStore: tokenStore
+        keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
       )
       var profile = store.activeProfile
       profile.repositoryProvider = .github
@@ -76,7 +77,8 @@ final class WorkbenchSinglePublishReviewTests: WorkbenchStoreRemotePublishingTes
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github

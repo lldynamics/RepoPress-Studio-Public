@@ -1,5 +1,6 @@
 import Combine
 import XCTest
+
 @testable import PersonalSitePublisherMac
 
 @MainActor
@@ -254,6 +255,54 @@ final class WorkspaceSceneCommandRouterTests: XCTestCase {
     XCTAssertNil(first.markdownEditorCommandActions?.exportDocument)
     second.markdownEditorCommandActions?.exportDocument?(.markdown)
     XCTAssertEqual(secondExports, ["markdown"])
+  }
+
+  func testRichTextCopyUsesLatestWindowActionAndUnregistersWithItsOwner() {
+    let first = WorkspaceSceneCommandRouter()
+    let second = WorkspaceSceneCommandRouter()
+    let owner = UUID()
+    let staleOwner = UUID()
+    let draftID = UUID()
+    var copiedWindows: [String] = []
+    var actions = makeMarkdownActions(draftID: draftID) {}
+    actions.copyForWeChatAndZhihu = { copiedWindows.append("stale") }
+    first.registerMarkdownEditor(actions, owner: staleOwner)
+    actions.copyForWeChatAndZhihu = { copiedWindows.append("first") }
+    first.registerMarkdownEditor(actions, owner: owner)
+    actions.copyForWeChatAndZhihu = { copiedWindows.append("second") }
+    second.registerMarkdownEditor(actions, owner: UUID())
+
+    first.unregisterMarkdownEditor(owner: staleOwner)
+    first.markdownEditorCommandActions?.copyForWeChatAndZhihu?()
+    XCTAssertEqual(copiedWindows, ["first"])
+    first.unregisterMarkdownEditor(owner: owner)
+    XCTAssertNil(first.markdownEditorCommandActions?.copyForWeChatAndZhihu)
+    second.markdownEditorCommandActions?.copyForWeChatAndZhihu?()
+    XCTAssertEqual(copiedWindows, ["first", "second"])
+  }
+
+  func testRichTextCopyAvailabilityNotifiesMenusAndEditorPresentation() {
+    let router = WorkspaceSceneCommandRouter()
+    let owner = UUID()
+    var actions = makeMarkdownActions(draftID: UUID()) {}
+    var notificationCount = 0
+    let cancellable = router.objectWillChange.sink { notificationCount += 1 }
+    router.registerMarkdownEditor(actions, owner: owner)
+    drainDefaultRunLoop()
+    XCTAssertFalse(actions.sceneCommandPresentation.canCopyForWeChatAndZhihu)
+
+    actions.copyForWeChatAndZhihu = {}
+    XCTAssertTrue(actions.sceneCommandPresentation.canCopyForWeChatAndZhihu)
+    router.registerMarkdownEditor(actions, owner: owner)
+    drainDefaultRunLoop()
+    XCTAssertEqual(notificationCount, 2)
+
+    actions.copyForWeChatAndZhihu = nil
+    router.registerMarkdownEditor(actions, owner: owner)
+    drainDefaultRunLoop()
+    XCTAssertEqual(notificationCount, 3)
+    XCTAssertNil(router.markdownEditorCommandActions?.copyForWeChatAndZhihu)
+    withExtendedLifetime(cancellable) {}
   }
 
   private func drainDefaultRunLoop() {

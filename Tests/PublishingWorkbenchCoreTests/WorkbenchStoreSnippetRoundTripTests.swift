@@ -9,7 +9,9 @@ final class WorkbenchStoreSnippetRoundTripTests: XCTestCase {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let fileURL = directory.appendingPathComponent("state.json")
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let snippet = MarkdownSnippet(
       id: "custom-round-trip",
       title: "提示",
@@ -27,7 +29,9 @@ final class WorkbenchStoreSnippetRoundTripTests: XCTestCase {
     store.save()
     await store.waitForPendingSave()
 
-    let reloaded = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    let reloaded = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let saved = try XCTUnwrap(reloaded.customMarkdownSnippets.first)
     XCTAssertEqual(saved.shortcut, "callout")
     XCTAssertEqual(saved.previewKind, .callout)

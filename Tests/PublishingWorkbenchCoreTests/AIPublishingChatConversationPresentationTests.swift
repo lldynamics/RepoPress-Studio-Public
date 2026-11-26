@@ -53,7 +53,8 @@ final class AIPublishingChatConversationPresentationTests: XCTestCase {
         role: .user,
         content: " \n ",
         imageAttachments: [
-          AIChatImageAttachment(filename: "cover.png", mimeType: "image/png", data: Data("image".utf8))
+          AIChatImageAttachment(
+            filename: "cover.png", mimeType: "image/png", data: Data("image".utf8))
         ]
       )
     ]

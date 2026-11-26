@@ -21,35 +21,44 @@ enum KnowledgeImportPreviewExecutionPolicy {
 extension KnowledgeLibraryService {
   public func makeImportPreview(
     sourceURL: URL,
-    options: KnowledgeImportOptions = KnowledgeImportOptions()
+    options: KnowledgeImportOptions = KnowledgeImportOptions(),
+    progress: (@Sendable (KnowledgeImportProgress) -> Void)? = nil
   ) async throws -> KnowledgeImportPreview {
     let service = self
-    return try await makeLocalImportPreview(sourceURLs: [sourceURL]) {
-      try service.makeImportPreviewSynchronously(sourceURL: sourceURL, options: options)
+    let execution = KnowledgeImportExecution(progress: progress)
+    return try await makeLocalImportPreview(sourceURLs: [sourceURL], execution: execution) {
+      try service.makeImportPreviewSynchronously(
+        sourceURL: sourceURL, options: options, execution: execution
+      )
     }
   }
 
   public func makeImportPreview(
     sourceURLs: [URL],
-    options: KnowledgeImportOptions = KnowledgeImportOptions()
+    options: KnowledgeImportOptions = KnowledgeImportOptions(),
+    progress: (@Sendable (KnowledgeImportProgress) -> Void)? = nil
   ) async throws -> KnowledgeImportPreview {
     let service = self
-    return try await makeLocalImportPreview(sourceURLs: sourceURLs) {
+    let execution = KnowledgeImportExecution(progress: progress)
+    return try await makeLocalImportPreview(sourceURLs: sourceURLs, execution: execution) {
       try service.makeImportPreviewSynchronously(
         sourceURLs: sourceURLs,
-        options: options
+        options: options,
+        execution: execution
       )
     }
   }
 
   private func makeLocalImportPreview(
     sourceURLs: [URL],
+    execution: KnowledgeImportExecution,
     operation: @escaping @Sendable () throws -> KnowledgeImportPreview
   ) async throws -> KnowledgeImportPreview {
     let directPriority = KnowledgeImportPreviewExecutionPolicy.priority(for: sourceURLs)
     if directPriority == .background {
       return try await runDetachedImportPreview(
         priority: directPriority,
+        execution: execution,
         operation: operation
       )
     }
@@ -62,6 +71,7 @@ extension KnowledgeLibraryService {
     guard containsDirectory else {
       return try await runDetachedImportPreview(
         priority: directPriority,
+        execution: execution,
         operation: operation
       )
     }
@@ -75,6 +85,7 @@ extension KnowledgeLibraryService {
       try await inspectionTask.value
     } onCancel: {
       inspectionTask.cancel()
+      execution.cancel()
     }
     try Task.checkCancellation()
 
@@ -82,21 +93,27 @@ extension KnowledgeLibraryService {
       for: sourceURLs,
       sourceTreeContainsPDF: sourceTreeContainsPDF
     )
-    return try await runDetachedImportPreview(priority: priority, operation: operation)
+    return try await runDetachedImportPreview(
+      priority: priority, execution: execution, operation: operation
+    )
   }
 
   private func runDetachedImportPreview(
     priority: TaskPriority,
+    execution: KnowledgeImportExecution,
     operation: @escaping @Sendable () throws -> KnowledgeImportPreview
   ) async throws -> KnowledgeImportPreview {
     let task = Task.detached(priority: priority) {
-      try Task.checkCancellation()
-      return try operation()
+      try execution.checkCancellation()
+      let preview = try operation()
+      try execution.checkCancellation()
+      return preview
     }
     return try await withTaskCancellationHandler {
       try await task.value
     } onCancel: {
       task.cancel()
+      execution.cancel()
     }
   }
 
@@ -184,7 +201,8 @@ extension KnowledgeLibraryService {
 
   func makeImportPreviewSynchronously(
     sourceURL: URL,
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportPreview {
     var isDirectory: ObjCBool = false
     guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory) else {
@@ -192,10 +210,10 @@ extension KnowledgeLibraryService {
     }
 
     if isDirectory.boolValue {
-      return try makeFolderPreview(sourceURL, options: options)
+      return try makeFolderPreview(sourceURL, options: options, execution: execution)
     }
 
-    let candidate = try fileCandidate(sourceURL, options: options)
+    let candidate = try fileCandidate(sourceURL, options: options, execution: execution)
     return KnowledgeImportPreview(sourceName: sourceURL.lastPathComponent, candidates: [candidate])
   }
 
@@ -240,7 +258,8 @@ extension KnowledgeLibraryService {
 
   func makeImportPreviewSynchronously(
     sourceURLs: [URL],
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportPreview {
     var seenTopLevelPaths = Set<String>()
     let uniqueSourceURLs = sourceURLs.compactMap { sourceURL -> URL? in
@@ -268,7 +287,8 @@ extension KnowledgeLibraryService {
       do {
         preview = try makeImportPreviewSynchronously(
           sourceURL: sourceURL,
-          options: options
+          options: options,
+          execution: execution
         )
       } catch is CancellationError {
         throw CancellationError()
@@ -321,7 +341,8 @@ extension KnowledgeLibraryService {
 
   func makeFolderPreview(
     _ directoryURL: URL,
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportPreview {
     let canonicalRoot = directoryURL.standardizedFileURL.resolvingSymlinksInPath()
     guard
@@ -339,7 +360,7 @@ extension KnowledgeLibraryService {
     var totalBytes = 0
     let supportedExtensions = Set([
       "md", "markdown", "mdx", "txt", "text", "html", "htm", "pdf", "jpg", "jpeg", "png",
-      "heic", "heif", "webp",
+      "heic", "heif", "webp", "epub", "docx", "rtf", "bib", "bibtex", "ris",
     ])
 
     for case let fileURL as URL in enumerator {
@@ -368,9 +389,11 @@ extension KnowledgeLibraryService {
       }
 
       do {
-        candidates.append(try fileCandidate(canonicalFile, options: options))
+        candidates.append(try fileCandidate(canonicalFile, options: options, execution: execution))
       } catch let error as KnowledgeLibraryError {
         warnings.append(error.localizedDescription)
+      } catch let error as KnowledgePDFOCRExtractionFailure {
+        warnings.append("\(canonicalFile.lastPathComponent)：\(error.localizedDescription)")
       }
     }
 
@@ -383,8 +406,11 @@ extension KnowledgeLibraryService {
 
   func fileCandidate(
     _ sourceURL: URL,
-    options: KnowledgeImportOptions
+    options: KnowledgeImportOptions,
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportCandidate {
+    try execution?.checkCancellation()
+    execution?.report(.readingSource(sourceName: sourceURL.lastPathComponent))
     let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
     let fileSize = values.fileSize ?? 0
     guard fileSize <= 50 * 1_024 * 1_024 else {
@@ -417,7 +443,8 @@ extension KnowledgeLibraryService {
       fileExtension: lowerExtension,
       preferredKind: nil,
       sourceModifiedAt: values.contentModificationDate,
-      options: options
+      options: options,
+      execution: execution
     )
   }
 
@@ -428,7 +455,8 @@ extension KnowledgeLibraryService {
     fileExtension: String,
     preferredKind: KnowledgeDocumentKind?,
     sourceModifiedAt: Date?,
-    options: KnowledgeImportOptions = KnowledgeImportOptions()
+    options: KnowledgeImportOptions = KnowledgeImportOptions(),
+    execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportCandidate {
     let lowerExtension = fileExtension.lowercased()
     let extraction = try contentExtractionService.extract(
@@ -436,7 +464,8 @@ extension KnowledgeLibraryService {
       sourceName: sourceName,
       fileExtension: lowerExtension,
       preferredKind: preferredKind,
-      options: options
+      options: options,
+      execution: execution
     )
     let normalizedImageExtension: String?
     if extraction.kind == .image {
@@ -474,6 +503,7 @@ extension KnowledgeLibraryService {
 
     return KnowledgeImportCandidate(
       existingDocumentID: existing?.document.id,
+      expectedCurrentRevisionID: existing?.document.currentRevisionID,
       disposition: disposition,
       kind: preferredKind ?? extraction.kind,
       title: extraction.title.nilIfEmpty ?? contentExtractionService.humanizedFilename(sourceName),

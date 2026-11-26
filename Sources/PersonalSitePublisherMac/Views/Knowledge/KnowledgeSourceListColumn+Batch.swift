@@ -43,7 +43,7 @@ extension KnowledgeSourceListColumn {
       } label: {
         Image(systemName: "tag")
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .help("批量添加标签")
       .accessibilityLabel("批量添加标签")
 
@@ -100,7 +100,7 @@ extension KnowledgeSourceListColumn {
       } label: {
         Image(systemName: "trash")
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .help("移到回收站")
       .accessibilityLabel("将所选资料移到回收站")
     }

@@ -2,7 +2,6 @@ import Foundation
 import XCTest
 
 @testable import PublishingAICore
-@testable import PublishingWorkbenchCore
 
 final class AIProviderAdvancedSettingsTests: XCTestCase {
   func testDetectedLocalEngineDropsRemoteProxyAndFallback() throws {
@@ -58,96 +57,6 @@ final class AIProviderAdvancedSettingsTests: XCTestCase {
 
     XCTAssertNil(config.advancedSettings)
     XCTAssertTrue(config.resolvedAdvancedSettings.isDefault)
-  }
-
-  func testCodexReasoningEffortOverrideEntersInteractiveNormalizedRequest() throws {
-    let client = AIChatCompletionClient()
-    let config = AIProviderConfig(
-      preset: .codexAppServer,
-      baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
-      model: AIProviderPreset.codexDefaultModel,
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(reasoningEffortOverride: " high ")
-    )
-
-    let normalized = try client.normalizedRequest(
-      AIChatCompletionRequest(
-        model: config.model,
-        messages: [AIChatMessage(role: "user", content: "Hello")]
-      ),
-      config: config,
-      purpose: .interactiveChat
-    )
-
-    XCTAssertEqual(normalized.reasoningEffort, "high")
-  }
-
-  func testExplicitSessionReasoningEffortWinsOverCodexPersistedOverride() throws {
-    let client = AIChatCompletionClient()
-    let config = AIProviderConfig(
-      preset: .codexAppServer,
-      baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
-      model: AIProviderPreset.codexDefaultModel,
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(reasoningEffortOverride: "high")
-    )
-
-    let normalized = try client.normalizedRequest(
-      AIChatCompletionRequest(
-        model: config.model,
-        messages: [AIChatMessage(role: "user", content: "Hello")],
-        reasoningEffort: "low"
-      ),
-      config: config,
-      purpose: .interactiveChat
-    )
-
-    XCTAssertEqual(normalized.reasoningEffort, "low")
-  }
-
-  func testCodexPersistedReasoningEffortIsInteractiveOnly() throws {
-    let client = AIChatCompletionClient()
-    let config = AIProviderConfig(
-      preset: .codexAppServer,
-      baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
-      model: AIProviderPreset.codexDefaultModel,
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(reasoningEffortOverride: "high")
-    )
-
-    let normalized = try client.normalizedRequest(
-      AIChatCompletionRequest(
-        model: config.model,
-        messages: [AIChatMessage(role: "user", content: "Return JSON")]
-      ),
-      config: config,
-      purpose: .utilityTask
-    )
-
-    XCTAssertNil(normalized.reasoningEffort)
-  }
-
-  func testCodexLegacyReasoningPreferenceDoesNotCompeteWithAccountEffort() throws {
-    let client = AIChatCompletionClient()
-    let config = AIProviderConfig(
-      preset: .codexAppServer,
-      baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
-      model: AIProviderPreset.codexDefaultModel,
-      requiresAPIKey: false,
-      advancedSettings: AIProviderAdvancedSettings(reasoningPreference: .high)
-    )
-
-    let normalized = try client.normalizedRequest(
-      AIChatCompletionRequest(
-        model: config.model,
-        messages: [AIChatMessage(role: "user", content: "Hello")]
-      ),
-      config: config,
-      purpose: .interactiveChat
-    )
-
-    XCTAssertNil(normalized.reasoningEffort)
-    XCTAssertNil(normalized.thinking)
   }
 
   func testInteractiveChatAppliesAdvancedOverridesAndStripsUnknownReasoning() async throws {
@@ -278,8 +187,7 @@ final class AIProviderAdvancedSettingsTests: XCTestCase {
     XCTAssertEqual(messages.first?["content"] as? String, "Return JSON.")
   }
 
-  func testDeepSeekRemovesUnsupportedAdvancedTemperatureAndKeepsConversationReasoning() async throws
-  {
+  func testDeepSeekRemovesUnsupportedTemperatureAndKeepsExplicitRequestReasoning() async throws {
     let transport = RecordingAIChatTransport(
       data: successfulResponseData,
       statusCode: 200

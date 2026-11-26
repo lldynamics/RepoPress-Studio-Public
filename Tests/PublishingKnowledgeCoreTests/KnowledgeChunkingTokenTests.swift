@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeChunkingTokenTests: XCTestCase {
@@ -32,6 +33,8 @@ final class KnowledgeChunkingTokenTests: XCTestCase {
     )
     XCTAssertGreaterThan(chunks.count, 1)
     XCTAssertTrue(chunks.allSatisfy { $0.tokenEstimate > 0 })
-    XCTAssertTrue(chunks.allSatisfy { $0.content.trimmingCharacters(in: .whitespacesAndNewlines) == $0.content })
+    XCTAssertTrue(
+      chunks.allSatisfy { $0.content.trimmingCharacters(in: .whitespacesAndNewlines) == $0.content }
+    )
   }
 }

@@ -244,7 +244,8 @@ final class WorkbenchStoreRemotePublishFrozenLifecycleTests:
       persistence: WorkbenchPersistence(
         fileURL: rootURL.appendingPathComponent("app-data/workbench.json")),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore)
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment())
     var profile = store.activeProfile
     profile.repositoryProvider = provider
     profile.repositoryBaseURL = provider.defaultBaseURL

@@ -159,7 +159,6 @@ extension WorkbenchAIStore {
     }
   }
 
-
   func cacheCurrentAIChatSessionForAIStore() {
     guard let draftID = aiChatDraftID else { return }
     let prepared = currentAIChatSessionState().prepared()
@@ -268,65 +267,6 @@ extension WorkbenchAIStore {
     setAIChatSessionState(state, for: identity, streaming: streaming)
   }
 
-  func aiChatAvailableAPIKey(for profile: SiteProfile) throws -> String? {
-    let connection = store.aiConnectionProfile(for: profile)
-    let config = connection.config
-    let consent = aiDataSharingConsentStore.presentation(for: config)
-    guard consent.isGranted else {
-      throw AIPublishingAssistantError.dataSharingConsentRequired(
-        providerName: consent.providerName,
-        destination: consent.destination
-      )
-    }
-    guard config.requiresAPIKey else { return nil }
-    guard
-      let token = try aiCredentialStore.token(
-        forConnectionProfileID: connection.id,
-        legacyProfile: connection.canUseLegacyCredentials ? profile : nil
-      )?.nilIfEmpty
-    else {
-      throw AIPublishingAssistantError.missingAPIKey
-    }
-    return token
-  }
-
-  /// The final credential lookup must still refer to the connection that was
-  /// approved for this payload. This prevents a changed endpoint from using a
-  /// credential resolved under an earlier configuration.
-  func aiChatAvailableAPIKey(
-    for profile: SiteProfile,
-    matching expectedConfig: AIProviderConfig,
-    connectionProfileID expectedConnectionID: UUID
-  ) throws -> String? {
-    guard let currentProfile = store.profiles.first(where: { $0.id == profile.id }),
-      currentProfile.aiConnectionProfileID == expectedConnectionID,
-      let connection = store.aiConnectionProfile(for: expectedConnectionID)
-    else {
-      throw AIOutboundPayloadConfirmationError.drifted
-    }
-    let currentConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(connection.config)
-    guard currentConfig == expectedConfig else {
-      throw AIOutboundPayloadConfirmationError.drifted
-    }
-    let consent = aiDataSharingConsentStore.presentation(for: connection.config)
-    guard consent.isGranted else {
-      throw AIPublishingAssistantError.dataSharingConsentRequired(
-        providerName: consent.providerName,
-        destination: consent.destination
-      )
-    }
-    guard connection.config.requiresAPIKey else { return nil }
-    guard
-      let token = try aiCredentialStore.token(
-        forConnectionProfileID: expectedConnectionID,
-        legacyProfile: connection.canUseLegacyCredentials ? currentProfile : nil
-      )?.nilIfEmpty
-    else {
-      throw AIPublishingAssistantError.missingAPIKey
-    }
-    return token
-  }
-
   /// Resolves only the currently stored reusable connection. A captured
   /// `SiteProfile` may still carry an embedded legacy config, which must never
   /// authorize a request after that stored connection changed.
@@ -420,99 +360,12 @@ extension WorkbenchAIStore {
     return operationID
   }
 
-  func aiChatRequest(
-    for draft: ArticleDraft,
-    conversationIdentity: AIChatConversationIdentity,
-    transportConfig: AIProviderConfig,
-    transportVariant: AIOutboundPayloadTransportVariant? = nil,
-    initialRequest: AIPublishingChatRequest? = nil
-  ) async throws -> AIAuthorizedPublishingChatAttempt {
-    let privacyService = AIOutboundPayloadPrivacyService()
-    let resolvedInitialRequest: AIPublishingChatRequest
-    if let initialRequest {
-      resolvedInitialRequest = initialRequest
-    } else {
-      resolvedInitialRequest = await assembledAIChatRequest(
-        for: draft,
-        conversationIdentity: conversationIdentity,
-        privacyService: privacyService,
-        knowledgeContextAssembly: .derive
-      )
-    }
-    let initialTransport = try aiPublishingAssistantService.prepareTransport(
-      for: resolvedInitialRequest,
-      config: transportConfig,
-      privacyService: privacyService,
-      transportVariant: transportVariant
-    )
-
-    let outcome = await AIOutboundPayloadApprovalBroker.shared.requestApproval(
-      for: initialTransport.payload.preview,
-      scopeID: conversationIdentity.conversationID
-    )
-    guard case .confirmed(let confirmation) = outcome else {
-      throw AIOutboundPayloadConfirmationError.cancelled
-    }
-    guard !Task.isCancelled else {
-      throw CancellationError()
-    }
-
-    try await requireValidAIKnowledgeAuthorization(
-      resolvedInitialRequest.knowledgeContext?.authorizationBindings ?? [],
-      policy: resolvedInitialRequest.knowledgePolicy
-    )
-
-    let refreshedRequest = await assembledAIChatRequest(
-      for: draft,
-      conversationIdentity: conversationIdentity,
-      privacyService: privacyService,
-      knowledgeContextAssembly: .frozenKnowledge(resolvedInitialRequest.knowledgeContext)
-    )
-    let refreshedConfig = privacyService.sanitizedProviderConfig(
-      store.aiProviderConfig(for: refreshedRequest.profile)
-    )
-    guard refreshedConfig == transportConfig else {
-      throw AIOutboundPayloadConfirmationError.drifted
-    }
-    let refreshedTransport = try aiPublishingAssistantService.prepareTransport(
-      for: refreshedRequest,
-      config: refreshedConfig,
-      privacyService: privacyService,
-      transportVariant: transportVariant,
-      now: initialTransport.payload.preview.createdAt,
-      nonce: initialTransport.payload.preview.nonce
-    )
-    try privacyService.validate(
-      confirmation: confirmation,
-      prepared: refreshedTransport.payload
-    )
-    let authorizedTransport = refreshedTransport.bindingAuthorizationDeadline(
-      refreshedTransport.payload.preview.expiresAt
-    )
-    let connectionProfileID = try aiChatConnectionProfileID(
-      for: refreshedRequest.profile,
-      matching: refreshedConfig
-    )
-    return AIAuthorizedPublishingChatAttempt(
-      transport: authorizedTransport,
-      authorization: AIOutboundPayloadTransportAuthorization(
-        confirmation: confirmation,
-        prepared: authorizedTransport.payload,
-        privacyService: privacyService
-      ),
-      knowledgeAuthorizationBindings: resolvedInitialRequest.knowledgeContext?.authorizationBindings
-        ?? [],
-      knowledgePolicy: resolvedInitialRequest.knowledgePolicy,
-      providerConfig: refreshedConfig,
-      connectionProfileID: connectionProfileID
-    )
-  }
-
   func assembledAIChatRequest(
     for draft: ArticleDraft,
     conversationIdentity: AIChatConversationIdentity,
     privacyService: AIOutboundPayloadPrivacyService,
-    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive
+    knowledgeContextAssembly: AIKnowledgeContextAssembly = .derive,
+    originatingWindowID: UUID? = nil
   ) async -> AIPublishingChatRequest {
     let session =
       aiChatSessionState(for: conversationIdentity)
@@ -523,9 +376,8 @@ extension WorkbenchAIStore {
         $0.id == focusedID
       }
     }
-    let editorSelection = store.activeEditorSelection.flatMap { selection in
-      selection.validatedRange(in: artifacts.draft) == nil ? nil : selection
-    }
+    let editorSelection =
+      validatedEditorSelection(for: artifacts.draft, windowID: originatingWindowID)
     let latestQuestion = session.messages.last(where: { $0.role == .user })?.content
     let explicitContextReferences =
       session.messages.last(where: { $0.role == .user })?.contextReferences ?? []

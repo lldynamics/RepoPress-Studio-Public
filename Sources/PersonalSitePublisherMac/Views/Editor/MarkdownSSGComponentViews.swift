@@ -75,7 +75,7 @@ struct MarkdownSSGComponentThumbnail: View {
         .foregroundStyle(.workbenchSecondary)
         .lineLimit(2)
       Capsule()
-        .fill(Color.secondary.opacity(0.28))
+        .fill(Color.primary.opacity(0.14))
         .frame(width: 90, height: 4)
     }
     .padding(WorkbenchSpacing.card)
@@ -84,7 +84,7 @@ struct MarkdownSSGComponentThumbnail: View {
   private var videoPreview: some View {
     ZStack {
       LinearGradient(
-        colors: [Color.black.opacity(0.72), Color.secondary.opacity(0.55)],
+        colors: [Color.black.opacity(0.72), Color.primary.opacity(0.35)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
       )
@@ -120,8 +120,8 @@ struct MarkdownSSGComponentThumbnail: View {
         .foregroundStyle(.workbenchSecondary)
         .lineLimit(1)
       HStack(spacing: 5) {
-        Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 28, height: 4)
-        Capsule().fill(Color.secondary.opacity(0.3)).frame(width: 44, height: 4)
+        Capsule().fill(Color.primary.opacity(0.26)).frame(width: 28, height: 4)
+        Capsule().fill(Color.primary.opacity(0.16)).frame(width: 44, height: 4)
       }
     }
     .padding(WorkbenchSpacing.card)
@@ -132,7 +132,7 @@ struct MarkdownSSGComponentThumbnail: View {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
         .fill(
           LinearGradient(
-            colors: [Color.secondary.opacity(0.30), Color.secondary.opacity(0.08)],
+            colors: [Color.primary.opacity(0.16), Color.primary.opacity(0.05)],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
           )
@@ -168,7 +168,7 @@ struct MarkdownSSGComponentThumbnail: View {
         .foregroundStyle(.workbenchSecondary)
         .lineLimit(2)
       Capsule()
-        .fill(Color.secondary.opacity(0.30))
+        .fill(Color.primary.opacity(0.16))
         .frame(width: 72, height: 4)
     }
     .padding(WorkbenchSpacing.card)
@@ -201,7 +201,7 @@ struct MarkdownSSGComponentPreviewStrip: View {
                   .frame(width: 164, alignment: .leading)
               }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
             .help("定位到第 \(occurrence.lineNumber) 行的\(occurrence.title)")
             .accessibilityLabel("定位到第 \(occurrence.lineNumber) 行的\(occurrence.title)")
           }

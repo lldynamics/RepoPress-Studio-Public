@@ -42,6 +42,8 @@ public enum AssetResourceReferenceIssueKind: String, Codable, Hashable, Sendable
 }
 
 public struct AssetResourceReferenceLocation: Codable, Hashable, Sendable {
+  /// Historical name retained for encoded reports; this may also identify a
+  /// template, stylesheet, script, or configuration file.
   public let sourceMarkdownPath: String
   public let lineNumber: Int
   public let rawPath: String
@@ -190,6 +192,10 @@ public struct AssetResourceScanReport: Codable, Hashable, Sendable {
   public let brokenReferences: [AssetResourceBrokenReference]
   public let scannedMarkdownFileCount: Int
   public let skippedMarkdownFileCount: Int
+  /// Nil denotes a report created before supplemental source scanning existed.
+  /// Such a report cannot authorize cleanup because its scan scope is unknown.
+  public let scannedSupplementalFileCount: Int?
+  public let skippedSupplementalFileCount: Int?
   public let wasTruncated: Bool
 
   public init(
@@ -202,6 +208,8 @@ public struct AssetResourceScanReport: Codable, Hashable, Sendable {
     brokenReferences: [AssetResourceBrokenReference],
     scannedMarkdownFileCount: Int,
     skippedMarkdownFileCount: Int = 0,
+    scannedSupplementalFileCount: Int? = 0,
+    skippedSupplementalFileCount: Int? = 0,
     wasTruncated: Bool = false
   ) {
     self.revisionID = revisionID
@@ -213,6 +221,8 @@ public struct AssetResourceScanReport: Codable, Hashable, Sendable {
     self.brokenReferences = brokenReferences
     self.scannedMarkdownFileCount = scannedMarkdownFileCount
     self.skippedMarkdownFileCount = skippedMarkdownFileCount
+    self.scannedSupplementalFileCount = scannedSupplementalFileCount
+    self.skippedSupplementalFileCount = skippedSupplementalFileCount
     self.wasTruncated = wasTruncated
   }
 
@@ -228,11 +238,11 @@ public struct AssetResourceScanReport: Codable, Hashable, Sendable {
     assets.filter(\.canCompress)
   }
 
-  /// An incomplete reference scan cannot safely establish that an asset is
-  /// orphaned. Callers must keep destructive cleanup unavailable until a
-  /// complete scan succeeds.
+  /// An incomplete scan cannot support a cleanup review. Even a complete scan
+  /// only covers recognizable static references; candidates need human review.
   public var isComplete: Bool {
     !wasTruncated && skippedMarkdownFileCount == 0
+      && scannedSupplementalFileCount != nil && skippedSupplementalFileCount == 0
   }
 
   public var totalByteSize: Int64 {

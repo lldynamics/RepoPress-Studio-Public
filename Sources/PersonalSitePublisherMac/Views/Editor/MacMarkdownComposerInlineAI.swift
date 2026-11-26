@@ -2,29 +2,20 @@ import Foundation
 import PublishingMarkdownCore
 
 extension MacMarkdownComposerView {
-  private var inlineAIContextService: MarkdownInlineAIContextService {
-    MarkdownInlineAIContextService()
-  }
-
   func requestInlineGhostText() {
     cancelInlineGhostText()
     guard !isFrontMatterSelection,
-          selectedRange.length == 0,
-          !isSelectionAIActionRunning,
-          isAIEnabledForDraft else {
+      selectedRange.length == 0,
+      !isSelectionAIActionRunning,
+      isAIEnabledForDraft
+    else {
       return
     }
 
     let requestedBody = editorBody
+    let requestedRevision = editorBodyRevision
     let cursor = selectedRange.location
-    guard let context = inlineAIContextService.context(
-      in: requestedBody,
-      cursorUTF16Location: cursor
-    ) else {
-      return
-    }
-
-    let requestedDraft = previewDraft
+    let requestedDraftID = draft.id
     let requestID = UUID()
     inlineGhostRequestID = requestID
     inlineGhostTask = Task { @MainActor in
@@ -35,27 +26,49 @@ extension MacMarkdownComposerView {
         }
       }
       guard !Task.isCancelled,
-            inlineGhostRequestID == requestID,
-            draft.id == requestedDraft.id,
-            editorBody == requestedBody,
-            selectedRange.length == 0,
-            selectedRange.location == cursor else {
+        inlineGhostRequestID == requestID,
+        draft.id == requestedDraftID,
+        editorBody == requestedBody,
+        editorBodyRevision == requestedRevision,
+        selectedRange.length == 0,
+        selectedRange.location == cursor
+      else {
         return
       }
 
-      let result = await aiActions.performAction(
-        .continueAfterSelection,
-        draft: requestedDraft,
-        selectedText: context
+      let result = await aiActions.inlineContinuation(
+        for: requestedDraftID, body: requestedBody, bufferRevision: requestedRevision,
+        cursorUTF16Location: cursor
       )
       guard !Task.isCancelled,
-            inlineGhostRequestID == requestID,
-            draft.id == requestedDraft.id,
-            editorBody == requestedBody,
-            selectedRange.length == 0,
-            selectedRange.location == cursor,
-            let content = result?.content,
-            let normalized = inlineAIContextService.normalizedContinuation(content) else {
+        inlineGhostRequestID == requestID,
+        draft.id == requestedDraftID,
+        editorBody == requestedBody,
+        editorBodyRevision == requestedRevision,
+        selectedRange.length == 0,
+        selectedRange.location == cursor
+      else {
+        return
+      }
+      guard let normalized = MarkdownInlineAICompletionPolicy.continuation(from: result) else {
+        if let result, result.isTruncated {
+          selectionEditPreview = .init(
+            draftID: requestedDraftID,
+            sourceBodyMarkdown: requestedBody,
+            kind: result.kind,
+            range: NSRange(location: cursor, length: 0),
+            originalText: "",
+            replacementText: result.content,
+            application: .insertAtRange,
+            providerName: result.providerName,
+            model: result.model,
+            knowledgeCitations: result.knowledgeCitations,
+            isTruncated: true
+          )
+          showWritingContextPanel(.aiReview)
+          selectionActionMessage = MarkdownInlineAICompletionPolicy.truncationNotice
+          EditorAccessibilityAnnouncementCenter.announce(selectionActionMessage)
+        }
         return
       }
       inlineGhostText = normalized

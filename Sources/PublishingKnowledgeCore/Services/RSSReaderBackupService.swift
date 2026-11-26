@@ -61,6 +61,11 @@ public final class RSSReaderBackupService: Sendable {
   // when the installed database is opened.
   private static let legacyDatabaseSchemaVersion = 5
   private static let fullTextTableName = "rss_article_full_text"
+  private static let v8ExtraTableNames = [
+    "rss_article_ai_summaries",
+    "rss_smart_views",
+    "rss_automation_rules",
+  ]
   private static let requiredTableNames = [
     "rss_feeds",
     "rss_articles",
@@ -225,19 +230,12 @@ public final class RSSReaderBackupService: Sendable {
   }
 
   private func inspectDatabase(_ handle: OpaquePointer) throws -> RSSReaderBackupInspection {
-    let journalMode = try scalarText("PRAGMA journal_mode;", on: handle).lowercased()
-    guard journalMode == "delete" else {
-      throw RSSReaderBackupError.databaseIntegrity(
-        CoreL10n.format("备份必须使用 DELETE journal，实际为 %@", journalMode)
-      )
-    }
-    try validateQuickCheck(on: handle)
-    try validateForeignKeys(on: handle)
-
     let databaseSchemaVersion = try scalarInt("PRAGMA user_version;", on: handle)
     let requiredTableNames: [String]
     switch databaseSchemaVersion {
     case RSSReaderDatabase.currentSchemaVersion:
+      requiredTableNames = Self.requiredTableNames + Self.v8ExtraTableNames
+    case 6, 7:
       requiredTableNames = Self.requiredTableNames
     case Self.legacyDatabaseSchemaVersion:
       requiredTableNames = Self.requiredTableNames.filter { $0 != Self.fullTextTableName }
@@ -247,6 +245,18 @@ public final class RSSReaderBackupService: Sendable {
         supported: RSSReaderDatabase.currentSchemaVersion
       )
     }
+    do { try SQLiteSchemaBoundary.validate(handle) } catch {
+      throw RSSReaderBackupError.databaseIntegrity(error.localizedDescription)
+    }
+    let journalMode = try scalarText("PRAGMA journal_mode;", on: handle).lowercased()
+    guard journalMode == "delete" else {
+      throw RSSReaderBackupError.databaseIntegrity(
+        CoreL10n.format("备份必须使用 DELETE journal，实际为 %@", journalMode)
+      )
+    }
+    try validateQuickCheck(on: handle)
+    try validateForeignKeys(on: handle)
+
     let requiredTableList =
       requiredTableNames
       .map { "'\($0)'" }

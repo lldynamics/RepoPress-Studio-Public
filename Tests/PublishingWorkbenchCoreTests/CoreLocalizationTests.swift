@@ -1,30 +1,8 @@
 import Foundation
+import PublishingCoreSupport
 import XCTest
-@testable import PublishingWorkbenchCore
 
 final class CoreLocalizationTests: XCTestCase {
-  func testCoreLocalizationResolvesChineseAndEnglishResources() {
-    XCTAssertEqual(
-      CoreL10n.text("标题为空", locale: Locale(identifier: "zh-Hans")),
-      "标题为空"
-    )
-    XCTAssertEqual(
-      CoreL10n.text("标题为空", locale: Locale(identifier: "en")),
-      "Missing title"
-    )
-  }
-
-  func testCoreLocalizationPreservesFormatArguments() {
-    XCTAssertEqual(
-      CoreL10n.format(
-        "%@ 已被另一篇草稿占用。",
-        locale: Locale(identifier: "en"),
-        arguments: ["content/post.md"]
-      ),
-      "content/post.md is already used by another draft."
-    )
-  }
-
   func testEnglishErrorAndPrivateContentCopyResolvesFromCoreResources() {
     let english = Locale(identifier: "en")
     XCTAssertEqual(
@@ -187,14 +165,6 @@ final class CoreLocalizationTests: XCTestCase {
     let english = Locale(identifier: "en")
 
     XCTAssertEqual(
-      CoreL10n.format(
-        "# %@ Token 权限证据包",
-        locale: english,
-        arguments: ["GitHub"]
-      ),
-      "# GitHub Token Permission Evidence"
-    )
-    XCTAssertEqual(
       CoreL10n.text("# GitHub/GitLab 线上发布核对包", locale: english),
       "# GitHub/GitLab Online Publishing Checklist"
     )
@@ -205,14 +175,6 @@ final class CoreLocalizationTests: XCTestCase {
         arguments: ["Token has write access"]
       ),
       "- Permission check result: Token has write access"
-    )
-    XCTAssertEqual(
-      CoreL10n.format(
-        "# %@ 线上发布实测包",
-        locale: english,
-        arguments: ["GitLab"]
-      ),
-      "# GitLab Online Publishing Verification"
     )
     XCTAssertEqual(
       CoreL10n.text("仓库访问 Token 已保存到 Keychain。", locale: english),
@@ -301,24 +263,5 @@ final class CoreLocalizationTests: XCTestCase {
       CoreL10n.text("工作区恢复包已安全暂存，应用重新启动后生效", locale: english),
       "The workspace restore package has been safely staged and will take effect after the app restarts."
     )
-  }
-
-  func testPublicRiskCategorySurvivesLocalizationAndLegacyDecoding() throws {
-    let issue = PreflightIssue(
-      severity: .error,
-      title: "Localized title",
-      message: "Localized message",
-      field: "body",
-      category: .publicRisk
-    )
-    XCTAssertTrue(issue.isPublicRiskIssue)
-
-    let encoded = try JSONEncoder().encode(issue)
-    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-    object.removeValue(forKey: "category")
-    let legacyData = try JSONSerialization.data(withJSONObject: object)
-    let legacyIssue = try JSONDecoder().decode(PreflightIssue.self, from: legacyData)
-
-    XCTAssertNil(legacyIssue.category)
   }
 }

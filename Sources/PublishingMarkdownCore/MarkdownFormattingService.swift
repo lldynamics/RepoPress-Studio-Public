@@ -49,7 +49,8 @@ public struct MarkdownFormattingService: Sendable {
     let selectedText = source.substring(with: selection)
     let selectedSource = selectedText as NSString
     if selectedSource.length >= delimiterLength * 2,
-       hasToggleableMarkers(aroundContentsOf: selectedText, delimiter: delimiter) {
+      hasToggleableMarkers(aroundContentsOf: selectedText, delimiter: delimiter)
+    {
       let innerRange = NSRange(
         location: delimiterLength,
         length: selectedSource.length - delimiterLength * 2
@@ -109,7 +110,8 @@ public struct MarkdownFormattingService: Sendable {
   ) -> Bool {
     let delimiterLength = (delimiter as NSString).length
     guard selection.location >= delimiterLength,
-          NSMaxRange(selection) + delimiterLength <= source.length else {
+      NSMaxRange(selection) + delimiterLength <= source.length
+    else {
       return false
     }
 
@@ -117,7 +119,8 @@ public struct MarkdownFormattingService: Sendable {
       var leadingCount = 0
       var location = selection.location - 1
       while location >= 0,
-            source.substring(with: NSRange(location: location, length: 1)) == "*" {
+        source.substring(with: NSRange(location: location, length: 1)) == "*"
+      {
         leadingCount += 1
         location -= 1
       }
@@ -125,21 +128,24 @@ public struct MarkdownFormattingService: Sendable {
       var trailingCount = 0
       location = NSMaxRange(selection)
       while location < source.length,
-            source.substring(with: NSRange(location: location, length: 1)) == "*" {
+        source.substring(with: NSRange(location: location, length: 1)) == "*"
+      {
         trailingCount += 1
         location += 1
       }
       return leadingCount % 2 == 1 && trailingCount % 2 == 1
     }
 
-    return source.substring(with: NSRange(
-      location: selection.location - delimiterLength,
-      length: delimiterLength
-    )) == delimiter
-      && source.substring(with: NSRange(
-        location: NSMaxRange(selection),
+    return source.substring(
+      with: NSRange(
+        location: selection.location - delimiterLength,
         length: delimiterLength
       )) == delimiter
+      && source.substring(
+        with: NSRange(
+          location: NSMaxRange(selection),
+          length: delimiterLength
+        )) == delimiter
   }
 
   private func linkEdit(
@@ -174,12 +180,14 @@ public struct MarkdownFormattingService: Sendable {
       )
     }
 
-    let label = selectedText
+    let label =
+      selectedText
       .replacingOccurrences(of: #"\"#, with: #"\\"#)
       .replacingOccurrences(of: "]", with: #"\]"#)
     let destination = "https://"
     let replacement = "[\(label)](\(destination))"
-    let destinationLocation = selection.location
+    let destinationLocation =
+      selection.location
       + ("[\(label)](" as NSString).length
     return MarkdownSmartEdit(
       replacedRange: selection,
@@ -196,11 +204,12 @@ public struct MarkdownFormattingService: Sendable {
     selectedRange: NSRange,
     level: Int
   ) -> MarkdownSmartEdit? {
-    guard (1 ... 6).contains(level) else { return nil }
+    guard (1...6).contains(level) else { return nil }
     let source = markdown as NSString
     guard let selection = clamped(selectedRange, length: source.length),
-          let affectedRange = affectedLineRange(in: source, selection: selection),
-          !isInsideFencedCodeBlock(source, before: affectedRange.location) else {
+      let affectedRange = affectedLineRange(in: source, selection: selection),
+      !isInsideFencedCodeBlock(source, before: affectedRange.location)
+    else {
       return nil
     }
 
@@ -258,13 +267,15 @@ public struct MarkdownFormattingService: Sendable {
     if let match {
       let indentation = source.substring(with: match.range(at: 1))
       let currentLevel = match.range(at: 2).length
-      let newPrefix = currentLevel == level
+      let newPrefix =
+        currentLevel == level
         ? indentation
         : indentation + String(repeating: "#", count: level) + " "
       let contents = source.substring(from: NSMaxRange(match.range))
       return (
         newPrefix + contents,
-        MarkdownHeadingPrefixChange(oldLength: match.range.length, newLength: (newPrefix as NSString).length)
+        MarkdownHeadingPrefixChange(
+          oldLength: match.range.length, newLength: (newPrefix as NSString).length)
       )
     }
 
@@ -278,10 +289,12 @@ public struct MarkdownFormattingService: Sendable {
   private func markdownLinkLabel(in text: String) -> String? {
     let source = text as NSString
     let pattern = #"^\[([^\]]*)\]\((.+)\)$"#
-    guard let match = try? NSRegularExpression(pattern: pattern).firstMatch(
-      in: text,
-      range: NSRange(location: 0, length: source.length)
-    ), match.range.location == 0, match.range.length == source.length else {
+    guard
+      let match = try? NSRegularExpression(pattern: pattern).firstMatch(
+        in: text,
+        range: NSRange(location: 0, length: source.length)
+      ), match.range.location == 0, match.range.length == source.length
+    else {
       return nil
     }
     return source.substring(with: match.range(at: 1))
@@ -291,9 +304,10 @@ public struct MarkdownFormattingService: Sendable {
 
   private func surroundingLinkRange(in source: NSString, selection: NSRange) -> NSRange? {
     guard selection.location > 0,
-          source.substring(with: NSRange(location: selection.location - 1, length: 1)) == "[",
-          NSMaxRange(selection) + 2 <= source.length,
-          source.substring(with: NSRange(location: NSMaxRange(selection), length: 2)) == "](" else {
+      source.substring(with: NSRange(location: selection.location - 1, length: 1)) == "[",
+      NSMaxRange(selection) + 2 <= source.length,
+      source.substring(with: NSRange(location: NSMaxRange(selection), length: 2)) == "]("
+    else {
       return nil
     }
 
@@ -335,8 +349,10 @@ public struct MarkdownFormattingService: Sendable {
       )
       result.append(
         MarkdownFormattingLineSegment(
-          content: block.substring(with: NSRange(location: location, length: contentsEnd - location)),
-          ending: block.substring(with: NSRange(location: contentsEnd, length: lineEnd - contentsEnd))
+          content: block.substring(
+            with: NSRange(location: location, length: contentsEnd - location)),
+          ending: block.substring(
+            with: NSRange(location: contentsEnd, length: lineEnd - contentsEnd))
         )
       )
       location = lineEnd

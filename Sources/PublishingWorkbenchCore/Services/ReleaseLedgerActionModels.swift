@@ -46,8 +46,8 @@ public enum ReleaseLedgerActionKind: String, Codable, Hashable, Sendable {
   }
 }
 
-public extension ReleaseLedgerActionKind {
-  var supportsDeploymentRecheck: Bool {
+extension ReleaseLedgerActionKind {
+  public var supportsDeploymentRecheck: Bool {
     switch self {
     case .failedRelease, .retryDeploymentCheck, .observeDeployment, .recoverPartialRemotePublish:
       return true

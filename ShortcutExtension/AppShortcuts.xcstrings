@@ -22,6 +22,29 @@
         }
       }
     },
+    "在 ${applicationName} 中订阅 RSS": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Subscribe to RSS in ${applicationName}",
+              "Subscribe to a feed with ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "在 ${applicationName} 中订阅 RSS",
+              "用 ${applicationName} 订阅源"
+            ]
+          }
+        }
+      }
+    },
     "打开 ${applicationName} 的站点检查": {
       "extractionState": "extracted_with_value",
       "localizations": {
@@ -128,6 +151,29 @@
             "state": "translated",
             "values": [
               "用 ${applicationName} 发布当前文章"
+            ]
+          }
+        }
+      }
+    },
+    "获取 ${applicationName} 的 RSS 未读摘要": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Get unread RSS digest from ${applicationName}",
+              "Check unread articles in ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "获取 ${applicationName} 的 RSS 未读摘要",
+              "查看 ${applicationName} 未读文章"
             ]
           }
         }

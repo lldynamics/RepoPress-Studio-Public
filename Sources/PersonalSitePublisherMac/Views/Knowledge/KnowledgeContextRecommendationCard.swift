@@ -291,7 +291,7 @@ struct KnowledgeContextRecommendationCard: View {
             .foregroundStyle(.workbenchSecondary)
             .padding(.horizontal, WorkbenchSpacing.icon)
             .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.1), in: Capsule())
+            .background(Color.primary.opacity(0.06), in: Capsule())
         }
         if let location = hit.locationLabel {
           Text(location)

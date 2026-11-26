@@ -79,7 +79,10 @@ final class AIChatImageAttachmentLoaderTests: XCTestCase {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let imageAttachments = try (1...4).map { index in
       let url = directory.appendingPathComponent("image-\(index).png")

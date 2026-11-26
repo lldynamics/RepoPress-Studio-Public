@@ -28,7 +28,8 @@ public struct DeploymentSourceFileService: Sendable {
   {
     guard
       let document = try profile.withLocalRepositoryRootAccess({ root in
-        let path = try repositoryPath(entry.filePath, root: root)
+        let path = try repositoryPath(
+          entry.filePath, root: root, configuredRootPath: profile.localRepositoryRootPath)
         let text = try SafeFileReader.utf8String(
           relativePath: path, under: root, maximumByteCount: Self.maximumByteCount)
         guard !text.contains("\0") else { throw DeploymentSourceFileError.unsupportedFile }
@@ -41,14 +42,27 @@ public struct DeploymentSourceFileService: Sendable {
     return document
   }
 
-  func repositoryPath(_ suppliedPath: String?, root: URL) throws -> String {
+  func repositoryPath(
+    _ suppliedPath: String?, root: URL, configuredRootPath: String? = nil
+  ) throws -> String {
     guard var path = suppliedPath?.trimmingCharacters(in: .whitespacesAndNewlines),
       !path.isEmpty, !path.contains("\\"), !path.contains(":"),
-      !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     else { throw DeploymentSourceFileError.unsafePath }
     if path.hasPrefix("/") {
-      let prefix = root.standardizedFileURL.path + "/"
-      guard path.hasPrefix(prefix) else { throw DeploymentSourceFileError.unsafePath }
+      let standardizedRoot = root.standardizedFileURL.path
+      var rootPaths = [standardizedRoot]
+      if let configuredRootPath, !configuredRootPath.isEmpty {
+        let configuredRoot = URL(fileURLWithPath: configuredRootPath, isDirectory: true)
+        if configuredRoot.standardizedFileURL.path == standardizedRoot {
+          rootPaths.append(configuredRoot.path)
+        }
+      }
+      let prefixes = rootPaths.map { $0 == "/" ? "/" : $0 + "/" }
+        .sorted { $0.count > $1.count }
+      guard let prefix = prefixes.first(where: { path.hasPrefix($0) }) else {
+        throw DeploymentSourceFileError.unsafePath
+      }
       path = String(path.dropFirst(prefix.count))
     }
     while path.hasPrefix("./") { path = String(path.dropFirst(2)) }

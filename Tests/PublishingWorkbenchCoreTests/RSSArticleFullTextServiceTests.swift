@@ -72,10 +72,10 @@ final class RSSArticleFullTextServiceTests: XCTestCase {
     let sourceURL = try XCTUnwrap(URL(string: "https://example.com/post"))
     let resolvedURL = try XCTUnwrap(URL(string: "https://www.example.com/post"))
     let html = """
-    <html><body><article class="post-content"><h1>完整文章</h1>
-    <p>第一段是有完整语义的正文，不是导航或登录页面。</p>
-    <p>第二段继续补充文章细节，并保留基本排版。</p></article></body></html>
-    """
+      <html><body><article class="post-content"><h1>完整文章</h1>
+      <p>第一段是有完整语义的正文，不是导航或登录页面。</p>
+      <p>第二段继续补充文章细节，并保留基本排版。</p></article></body></html>
+      """
     let client = RSSArticlePageClient(downloadOperation: { _, _, _ in
       (
         Data(html.utf8),
@@ -210,9 +210,9 @@ final class RSSArticleFullTextServiceTests: XCTestCase {
   func testForceRefreshAndExtractorUpgradeBypassValidators() async throws {
     let url = try XCTUnwrap(URL(string: "https://example.com/fresh"))
     let html = """
-    <html><body><article><h1>Fresh</h1>
-    <p>Fresh complete article body with enough prose and punctuation.</p></article></body></html>
-    """
+      <html><body><article><h1>Fresh</h1>
+      <p>Fresh complete article body with enough prose and punctuation.</p></article></body></html>
+      """
     let client = RSSArticlePageClient(downloadOperation: { request, _, _ in
       XCTAssertNil(request.value(forHTTPHeaderField: "If-None-Match"))
       return (

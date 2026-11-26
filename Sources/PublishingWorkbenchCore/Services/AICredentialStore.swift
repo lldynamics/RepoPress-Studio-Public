@@ -1,4 +1,5 @@
 import Foundation
+import PublishingAICore
 
 public enum AICredentialStorageMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable
 {
@@ -17,6 +18,20 @@ public enum AICredentialStorageMode: String, CaseIterable, Codable, Hashable, Id
 /// isolated unless the user explicitly selects a source.
 public final class AICredentialStore: @unchecked Sendable {
   public static let storageModePreferenceKey = "ai.credentialStorageMode"
+
+  struct ResolvedToken: Equatable {
+    enum Source: Equatable {
+      case connection(AICredentialStorageMode)
+      case legacySite(UUID)
+    }
+
+    let value: String
+    let source: Source
+
+    static func == (left: Self, right: Self) -> Bool {
+      left.source == right.source && left.value.utf8.elementsEqual(right.value.utf8)
+    }
+  }
 
   private struct StoredCredential: Codable {
     var token: String
@@ -135,7 +150,7 @@ public final class AICredentialStore: @unchecked Sendable {
   /// This migration reads preference metadata only, never any credential.
   public func initializeStorageModes(forConnectionProfileIDs ids: [UUID]) {
     synchronized {
-      for id in ids { _ = resolvedStorageMode(for: id) }
+      for id in ids { _ = resolvedStorageMode(for: id, persistIfMissing: true) }
     }
   }
 
@@ -151,30 +166,35 @@ public final class AICredentialStore: @unchecked Sendable {
     forConnectionProfileID id: UUID,
     legacyProfile: SiteProfile? = nil
   ) throws -> String? {
+    try resolvedToken(forConnectionProfileID: id, legacyProfile: legacyProfile)?.value
+  }
+
+  func resolvedToken(
+    forConnectionProfileID id: UUID,
+    legacyProfile: SiteProfile? = nil
+  ) throws -> ResolvedToken? {
     try synchronized {
-      switch resolvedStorageMode(for: id) {
+      let mode = resolvedStorageMode(for: id)
+      // A generation mismatch also blocks legacy Keychain credentials after
+      // an endpoint or identity change.
+      guard selectedModeHasCurrentGeneration(for: id) else { return nil }
+      let token: String?
+      switch mode {
       case .localFile:
-        guard selectedModeHasCurrentGeneration(for: id) else { return nil }
-        return try localDocument().credentials[id.uuidString]?.token.nilIfEmpty
+        token = try localDocument().credentials[id.uuidString]?.token.nilIfEmpty
       case .keychain:
-        // A generation mismatch is a fail-closed boundary. In particular, do
-        // not fall back to an origin-bound legacy item after an endpoint or
-        // identity change, even if that item is still present in Keychain.
-        guard selectedModeHasCurrentGeneration(for: id) else { return nil }
-        if let shared = try keychainTokenStore
-          .aiToken(forConnectionProfileID: id)?.nilIfEmpty
-        {
-          return shared
+        token = try keychainTokenStore.aiToken(forConnectionProfileID: id)?.nilIfEmpty
+        if token == nil, var legacyProfile {
+          // Read only the origin-bound item after checking the shared account.
+          legacyProfile.aiConnectionProfileID = nil
+          if let legacy = try keychainTokenStore.aiToken(for: legacyProfile)?.nilIfEmpty {
+            return ResolvedToken(value: legacy, source: .legacySite(legacyProfile.id))
+          }
         }
-        // Legacy Keychain items are origin-bound and are only consulted while
-        // the connection identity is still current. This preserves compatible
-        // restores without allowing an invalidated credential to reactivate.
-        guard let legacyProfile else { return nil }
-        return try keychainTokenStore.aiToken(for: legacyProfile)?.nilIfEmpty
       case .session:
-        guard selectedModeHasCurrentGeneration(for: id) else { return nil }
-        return sessionCredentials[id]?.token.nilIfEmpty
+        token = sessionCredentials[id]?.token.nilIfEmpty
       }
+      return token.map { ResolvedToken(value: $0, source: .connection(mode)) }
     }
   }
 
@@ -205,9 +225,10 @@ public final class AICredentialStore: @unchecked Sendable {
         if shared.hasToken || shared.accessFailureMessage != nil {
           return shared
         }
-        guard let legacyProfile else {
+        guard var legacyProfile else {
           return KeychainTokenAvailability(hasToken: false)
         }
+        legacyProfile.aiConnectionProfileID = nil
         return try keychainTokenStore.aiTokenAvailability(for: legacyProfile)
       case .session:
         guard selectedModeHasCurrentGeneration(for: id) else {
@@ -234,7 +255,7 @@ public final class AICredentialStore: @unchecked Sendable {
         throw AICredentialStoreError.emptyToken
       }
       let credential = StoredCredential(token: normalizedToken, updatedAt: Date())
-      switch resolvedStorageMode(for: id) {
+      switch resolvedStorageMode(for: id, persistIfMissing: true) {
       case .localFile:
         var document = try localDocument()
         document.credentials[id.uuidString] = credential
@@ -298,13 +319,9 @@ public final class AICredentialStore: @unchecked Sendable {
   ) throws {
     try synchronized {
       if resolvedStorageMode(for: id) == .keychain {
-        // A Codex connection uses a loopback sentinel as an internal
-        // transport identity. It never had an origin-bound legacy Keychain
-        // item, so asking the Keychain store to construct that account is
-        // expected to fail with `invalidCredentialOrigin`. Treat only this
-        // exact, known-impossible legacy shape as absent; all other errors
-        // remain fail-closed and prevent the shared credential from being
-        // removed behind the caller's back.
+        // Credentialless local HTTP endpoints cannot have
+        // HTTPS-origin-bound legacy items. Only their invalid-origin error is
+        // treated as absence; shared credential deletion must still succeed.
         for profile in legacyProfiles {
           do {
             try keychainTokenStore.deleteLegacyAIToken(for: profile)
@@ -312,7 +329,7 @@ public final class AICredentialStore: @unchecked Sendable {
             guard
               let keychainError = error as? KeychainTokenStoreError,
               case .invalidCredentialOrigin = keychainError,
-              Self.isLegacyCodexSentinel(profile)
+              Self.hasNoLegacyCredentialOrigin(profile)
             else {
               throw error
             }
@@ -329,12 +346,11 @@ public final class AICredentialStore: @unchecked Sendable {
     }
   }
 
-  private static func isLegacyCodexSentinel(_ profile: SiteProfile) -> Bool {
+  private static func hasNoLegacyCredentialOrigin(_ profile: SiteProfile) -> Bool {
     let config = profile.aiProviderConfig
-    return
-      (config.preset == .custom || config.preset == .codexAppServer)
-      && config.baseURL == AIProviderPreset.codexAppServer.defaultBaseURL
-      && !config.requiresAPIKey
+    return !config.requiresAPIKey && config.isLocalEndpoint
+      && URL(string: config.normalizedBaseURL)?.scheme?.lowercased() == "http"
+      && AIConnectionEndpointValidation.validate(config: config).isUsable
   }
 
   private func synchronized<T>(_ operation: () throws -> T) rethrows -> T {
@@ -353,15 +369,20 @@ public final class AICredentialStore: @unchecked Sendable {
     return transientMode ?? defaultMode
   }
 
-  private func resolvedStorageMode(for id: UUID) -> AICredentialStorageMode {
+  private func resolvedStorageMode(
+    for id: UUID,
+    persistIfMissing: Bool = false
+  ) -> AICredentialStorageMode {
     let key = id.uuidString.lowercased()
     var modes = connectionStorageModes()
     if let rawValue = modes[key], let mode = AICredentialStorageMode(rawValue: rawValue) {
       return mode
     }
     let mode = resolvedStorageMode()
-    modes[key] = mode.rawValue
-    setConnectionStorageModes(modes)
+    if persistIfMissing {
+      modes[key] = mode.rawValue
+      setConnectionStorageModes(modes)
+    }
     return mode
   }
 
@@ -451,6 +472,7 @@ public final class AICredentialStore: @unchecked Sendable {
       // Tighten permissions and backup metadata when an explicitly selected
       // legacy file is read. This is a compatibility repair only; it never
       // migrates, copies, or removes the user's existing credential file.
+      try Self.ensureRegularNonSymlinkFile(at: localFileURL)
       try applyRestrictedPermissionsToExistingFile()
       let data = try Data(contentsOf: localFileURL)
       let document = try JSONDecoder().decode(LocalCredentialDocument.self, from: data)
@@ -484,8 +506,10 @@ public final class AICredentialStore: @unchecked Sendable {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
       let data = try encoder.encode(document)
-      try data.write(to: localFileURL, options: .atomic)
-      try applyRestrictedPermissionsToExistingFile()
+      try Self.writeRestrictedAtomicFile(data, to: localFileURL) { temporaryURL in
+        try excludeFromBackup(temporaryURL)
+      }
+      try excludeFromBackup(localFileURL)
     } catch let error as AICredentialStoreError {
       throw error
     } catch {

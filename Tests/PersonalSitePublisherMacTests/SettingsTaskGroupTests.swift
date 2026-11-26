@@ -6,19 +6,19 @@ final class SettingsTaskGroupTests: XCTestCase {
   func testEverySettingsTabAppearsInExactlyOneTaskGroup() {
     let groupedTabs = SettingsTaskGroup.allCases.flatMap(\.tabs)
 
-    XCTAssertEqual(Set(groupedTabs), Set(SettingsTab.allCases))
-    XCTAssertEqual(groupedTabs.count, SettingsTab.allCases.count)
+    XCTAssertEqual(Set(groupedTabs), Set(SettingsTab.visibleTabs))
+    XCTAssertEqual(groupedTabs.count, SettingsTab.visibleTabs.count)
   }
 
   func testScopeGroupsKeepTheExpectedNavigationOrder() {
     XCTAssertEqual(SettingsTaskGroup.allCases, [.application, .currentSite])
     XCTAssertEqual(
       SettingsTaskGroup.application.tabs,
-      [.appearance, .editor, .ai, .rss, .dataManagement, .privacy]
+      [.appearance, .editor, .ai, .rss, .dataManagement]
     )
     XCTAssertEqual(
       SettingsTaskGroup.currentSite.tabs,
-      [.configurationStatus, .defaultRules, .token]
+      [.defaultRules, .token]
     )
     XCTAssertTrue(SettingsTaskGroup.application.tabs.allSatisfy { !$0.isSiteScoped })
     XCTAssertTrue(SettingsTaskGroup.currentSite.tabs.allSatisfy(\.isSiteScoped))

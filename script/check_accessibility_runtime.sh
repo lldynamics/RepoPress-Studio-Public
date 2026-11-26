@@ -76,12 +76,33 @@ if [[ "$NON_SCREENSHOT_REGRESSION" == "1" && -z "$APP_PATH" ]]; then
 fi
 
 cleanup() {
+  local previous_status=$?
   if [[ -n "$TEST_DIST_DIR" ]]; then
     test_app="$TEST_DIST_DIR/RepoPress Studio.app"
     test_binary="$test_app/Contents/MacOS/PersonalSitePublisherMac"
-    while IFS= read -r pid; do
-      [[ -z "$pid" ]] || kill "$pid" >/dev/null 2>&1 || true
-    done < <(pgrep -f "^${test_binary}([[:space:]]|$)" 2>/dev/null || true)
+    local pids process_status=0 exited=0
+    pids="$(pgrep -f "^${test_binary}([[:space:]]|$)" 2>/dev/null)" || process_status=$?
+    if [[ "$process_status" -le 1 ]]; then
+      while IFS= read -r pid; do
+        [[ -z "$pid" ]] || kill "$pid" >/dev/null 2>&1 || true
+      done <<< "$pids"
+      # A quit request can be refused by the save guard. Never remove a live
+      # test app's data or bundle, including when process lookup is unavailable.
+      for ((attempt = 0; attempt < 50; attempt++)); do
+        if pgrep -f "^${test_binary}([[:space:]]|$)" >/dev/null 2>&1; then
+          sleep 0.1
+        else
+          process_status=$?
+          [[ "$process_status" -ne 1 ]] || exited=1
+          break
+        fi
+      done
+    fi
+    if [[ "$exited" != "1" ]]; then
+      echo "runtime accessibility gate: test app exit was not confirmed; retaining bundle and fixture data: $TEST_DIST_DIR" >&2
+      [[ "$previous_status" -ne 0 ]] || previous_status=1
+      exit "$previous_status"
+    fi
     if [[ -x "$LSREGISTER_TOOL" ]]; then
       "$LSREGISTER_TOOL" -u "$test_app" >/dev/null 2>&1 || true
     fi

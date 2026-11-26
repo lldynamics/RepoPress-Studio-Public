@@ -110,7 +110,9 @@ public enum MarkdownSyntaxMarkerRangeService {
       return []
     }
     guard cursor < end, isHorizontalWhitespace(source.character(at: cursor)) else { return [] }
-    repeat { cursor += 1 } while cursor < end && isHorizontalWhitespace(source.character(at: cursor))
+    repeat {
+      cursor += 1
+    } while cursor < end && isHorizontalWhitespace(source.character(at: cursor))
     if supportsTaskMarker,
       cursor + 3 < end,
       source.character(at: cursor) == 91,
@@ -120,7 +122,9 @@ public enum MarkdownSyntaxMarkerRangeService {
       let state = source.character(at: cursor + 1)
       if state == 32 || state == 120 || state == 88 {
         cursor += 3
-        repeat { cursor += 1 } while cursor < end && isHorizontalWhitespace(source.character(at: cursor))
+        repeat {
+          cursor += 1
+        } while cursor < end && isHorizontalWhitespace(source.character(at: cursor))
         presentation = .taskList(isChecked: state == 120 || state == 88)
       }
     }
@@ -222,12 +226,14 @@ public enum MarkdownSyntaxMarkerRangeService {
     )
     guard let openingMarkerStart else { return [] }
     let marker = source.character(at: openingMarkerStart)
-    guard repeatedMarkerLength(
-      in: source,
-      from: openingMarkerStart,
-      limit: min(openingContentsEnd, end),
-      marker: marker
-    ) >= 3 else { return [] }
+    guard
+      repeatedMarkerLength(
+        in: source,
+        from: openingMarkerStart,
+        limit: min(openingContentsEnd, end),
+        marker: marker
+      ) >= 3
+    else { return [] }
 
     var ranges = [
       NSRange(

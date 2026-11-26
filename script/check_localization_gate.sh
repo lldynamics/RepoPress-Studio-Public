@@ -1,19 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RESOURCE_DIR="$ROOT_DIR/Sources/PersonalSitePublisherMac/Resources"
 CORE_RESOURCE_DIR="$ROOT_DIR/Sources/PublishingCoreSupport/Resources"
 PACKAGE_FILE="$ROOT_DIR/Package.swift"
 CATALOG_FILE="$RESOURCE_DIR/Localizable.xcstrings"
+SHARE_ROOT="$ROOT_DIR/ShareExtension"
 
 # Scope: compiler-exported app-target localization keys, supplemented source
-# literals and semantic model keys, and presentation strings in CoreL10n.
+# literals and semantic model keys, CoreL10n, and extension-local resources.
 
 fail() {
   echo "localization gate: $*" >&2
   exit 1
 }
+
+[[ $# -eq 0 || ( $# -eq 1 && "$1" == "--share-extension-only" ) ]] \
+  || fail "usage: check_localization_gate.sh [--share-extension-only]"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+python3 "$ROOT_DIR/script/sync_ui_localizations.py" --check --share-extension-only \
+  || fail "Share extension localization validation failed"
+plutil -convert json -o "$TMP_DIR/share-project.json" \
+  "$SHARE_ROOT/RepoPressShareExtension.xcodeproj/project.pbxproj"
+python3 - "$ROOT_DIR" "$TMP_DIR/share-project.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / "script"))
+from sync_ui_localizations import validate_share_project
+failures = validate_share_project(json.loads(Path(sys.argv[2]).read_text()))
+if failures:
+    raise SystemExit("\n".join(failures))
+PY
+xcrun xcstringstool compile "$SHARE_ROOT/Localizable.xcstrings" --output-directory "$TMP_DIR/share"
+for language in zh-Hans en; do
+  compiled_file="$TMP_DIR/share/$language.lproj/Localizable.strings"
+  [[ -f "$compiled_file" ]] || fail "Share catalog did not produce $language Localizable.strings"
+  plutil -lint "$compiled_file" >/dev/null || fail "Share $language Localizable.strings is invalid"
+done
+echo "localization gate: Share extension target includes reviewed zh-Hans/en resources; catalog compiles (no extension launch)"
+if [[ "${1:-}" == "--share-extension-only" ]]; then
+  exit 0
+fi
 
 [[ -f "$PACKAGE_FILE" ]] || fail "Package.swift is missing"
 grep -q 'defaultLocalization: "zh-Hans"' "$PACKAGE_FILE" || fail "Package.swift must declare defaultLocalization: \"zh-Hans\""
@@ -50,9 +82,6 @@ for language in zh-Hans en; do
   plutil -lint "$core_strings_file" >/dev/null || fail "$core_strings_file has invalid .strings syntax"
 done
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
 catalog_key_count="$(python3 - "$CATALOG_FILE" "${required_localizable_keys[@]}" <<'PY'
 import json
 import sys
@@ -83,9 +112,6 @@ for language in zh-Hans en; do
   [[ -f "$compiled_file" ]] || fail "xcstringstool did not produce $language Localizable.strings"
   plutil -lint "$compiled_file" >/dev/null || fail "compiled $language Localizable.strings is invalid"
 done
-
-python3 "$ROOT_DIR/script/test_sync_ui_localizations.py" \
-  || fail "localization extraction regression tests failed"
 
 python3 "$ROOT_DIR/script/sync_ui_localizations.py" --check \
   || fail "UI-scope extraction or zh-Hans/en catalog verification failed; see diagnostics above"

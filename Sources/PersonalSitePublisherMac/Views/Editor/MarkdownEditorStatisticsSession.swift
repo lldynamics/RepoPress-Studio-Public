@@ -24,6 +24,7 @@ final class MarkdownEditorStatisticsSession {
   var statisticsFullScanCount = 0
   var statisticsIncrementalUpdateCount = 0
   var statisticsRevisionValidatedUpdateCount = 0
+  private(set) var pendingFullScanIsInitialLoad: Bool?
   private(set) var isInvalidated = false
 
   init(clock: any Clock<Duration> = ContinuousClock()) {
@@ -40,6 +41,7 @@ final class MarkdownEditorStatisticsSession {
     statisticsContextGeneration += 1
     statisticsTask?.cancel()
     statisticsTask = nil
+    pendingFullScanIsInitialLoad = nil
     statisticsDocumentRevision = nil
     statisticsBodyUTF16Offset = nil
     currentContext = nil
@@ -51,6 +53,10 @@ final class MarkdownEditorStatisticsSession {
       // A scan queued for a previous represented body cannot publish into
       // this context, even when its revision and offset happen to match.
       statisticsContextGeneration += 1
+      if pendingFullScanIsInitialLoad != nil {
+        statisticsTask?.cancel()
+        statisticsTask = nil
+      }
     }
     if bodyOffsetChanged {
       statisticsDocumentRevision = nil
@@ -65,6 +71,7 @@ final class MarkdownEditorStatisticsSession {
   ) {
     guard !isInvalidated else { return }
     statisticsFullScanCount += 1
+    pendingFullScanIsInitialLoad = isInitialLoad
     statisticsTask?.cancel()
     statisticsDocumentRevision = nil
     statisticsBodyUTF16Offset = nil
@@ -237,10 +244,12 @@ final class MarkdownEditorStatisticsSession {
       current.hasValidDocumentBodyMapping ? context.documentRevision : nil
     statisticsBodyUTF16Offset = current.hasValidDocumentBodyMapping ? context.bodyUTF16Offset : nil
     statisticsTask = nil
+    pendingFullScanIsInitialLoad = nil
     onStatisticsChanged?(updatedStatistics)
   }
 
   private func scheduleStatisticsDelivery() {
+    pendingFullScanIsInitialLoad = nil
     statisticsTask?.cancel()
     statisticsGeneration += 1
     let generation = statisticsGeneration

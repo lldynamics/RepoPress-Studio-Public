@@ -3,6 +3,7 @@ import Network
 import PublishingPreviewCore
 import PublishingTestSupport
 import XCTest
+import os
 
 private actor IgnoringCancellationProbe {
   private var continuation: CheckedContinuation<LocalSitePreviewPageProbeResult, Never>?
@@ -417,22 +418,19 @@ final class LocalSitePreviewPageReadinessServiceTests: XCTestCase {
   }
 }
 
-private final class LockedProbeCounter: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
+private final class LockedProbeCounter: Sendable {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
 
   @discardableResult
   func increment() -> Int {
-    lock.lock()
-    defer { lock.unlock() }
-    count += 1
-    return count
+    count.withLock { current in
+      current += 1
+      return current
+    }
   }
 
   var value: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    count.withLock { $0 }
   }
 }
 
@@ -607,19 +605,22 @@ private final class LocalSitePreviewStreamingHTTPServer: @unchecked Sendable {
   }
 }
 
-private final class LocalSitePreviewListenerStartupState: @unchecked Sendable {
-  private let lock = NSLock()
-  private var storedPort: UInt16?
-  private var storedFailure: NWError?
+private final class LocalSitePreviewListenerStartupState: Sendable {
+  private struct State: Sendable {
+    var port: UInt16?
+    var failure: NWError?
+  }
 
-  var port: UInt16? { lock.withLock { storedPort } }
-  var failure: NWError? { lock.withLock { storedFailure } }
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var port: UInt16? { state.withLock { $0.port } }
+  var failure: NWError? { state.withLock { $0.failure } }
 
   func markReady(port: UInt16) {
-    lock.withLock { storedPort = port }
+    state.withLock { $0.port = port }
   }
 
   func markFailed(_ error: NWError) {
-    lock.withLock { storedFailure = error }
+    state.withLock { $0.failure = error }
   }
 }

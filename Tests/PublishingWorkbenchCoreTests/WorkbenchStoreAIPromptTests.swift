@@ -8,7 +8,9 @@ import XCTest
 final class WorkbenchStoreAIPromptTests: XCTestCase {
   func testAIEntryOpensInspectorAssistantBesideWritingWorkspace() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -39,7 +41,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testAIEntryWithoutSelectedDraftSelectsEditableDraftAndOpensInspector() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let expectedDraftID = try XCTUnwrap(store.drafts.first?.id)
     store.selectDraft(nil)
@@ -56,7 +60,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testAIEntryCanCarryQuickPromptIntoInspectorAssistant() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -75,7 +81,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
   func testAIChatCustomPromptsPersistAndCanBeDeleted() async throws {
     let persistenceURL = try temporaryPersistenceURL()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     let saved = try XCTUnwrap(
@@ -90,7 +97,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     await store.waitForPendingSave()
 
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     XCTAssertEqual(reloaded.aiChatCustomPrompts.map(\.id), [saved.id])
@@ -103,7 +111,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testAIChatBranchCreatesNewConversationAndPreservesOriginal() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     store.prepareAIChat(for: draft)
@@ -137,7 +147,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       try? FileManager.default.removeItem(at: persistenceURL)
     }
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let firstMessage = AIPublishingChatMessage(role: .user, content: "第一条对话")
@@ -195,7 +206,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
   func testAIChatContextModePersistsWithActiveConversation() async throws {
     let persistenceURL = try temporaryPersistenceURL()
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -205,7 +217,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     XCTAssertTrue(store.flushPendingChanges())
 
     let reloaded = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: persistenceURL)
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let conversation = try XCTUnwrap(
       reloaded.aiStore.aiChatConversations(for: draft.id).first
@@ -218,7 +231,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testSelectingChatDraftPreparesItsActiveConversationBeforeChangingConfiguration() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let firstDraft = try XCTUnwrap(store.selectedDraft)
     let secondDraft = ArticleDraft(
@@ -249,7 +264,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testAIChatModelSelectionUsesMobileModelCandidatesAndDefaultReset() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -274,7 +291,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testCopiedPublishingPromptIncludesSameMacWorkflowContextAsAIActions() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -290,7 +309,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testBackgroundPublishingPromptMatchesMacWorkflowContext() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var draft = try XCTUnwrap(store.selectedDraft)
     draft.bodyMarkdown = "这篇文章的正文用于验证后台发布提示保留文章内容。"
@@ -318,7 +339,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -330,25 +353,28 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       title: "AI Remote Risk",
       slug: "ai-remote-risk",
       draft: false,
-      bodyMarkdown: "This body is intentionally long enough so the AI prompt test focuses on remote same-path publishing risk."
+      bodyMarkdown:
+        "This body is intentionally long enough so the AI prompt test focuses on remote same-path publishing risk."
     )
     store.setDrafts([draft])
     store.setSelectedDraftID(draft.id)
-    store.setRepositoryReport(RepositoryScanReport(
-      rootPath: rootURL.path,
-      detectedKind: profile.siteKind,
-      expectedKind: profile.siteKind,
-      hasGitDirectory: true,
-      contentRootExists: true,
-      assetRootExists: true,
-      markdownFileCount: 0,
-      imageFileCount: 0,
-      changedFiles: [],
-      remoteChangedFiles: [
-        RepositoryChangedFile(status: "M", path: "content/posts/ai-remote-risk.md", kind: .modified)
-      ],
-      preflightIssues: []
-    ))
+    store.setRepositoryReport(
+      RepositoryScanReport(
+        rootPath: rootURL.path,
+        detectedKind: profile.siteKind,
+        expectedKind: profile.siteKind,
+        hasGitDirectory: true,
+        contentRootExists: true,
+        assetRootExists: true,
+        markdownFileCount: 0,
+        imageFileCount: 0,
+        changedFiles: [],
+        remoteChangedFiles: [
+          RepositoryChangedFile(
+            status: "M", path: "content/posts/ai-remote-risk.md", kind: .modified)
+        ],
+        preflightIssues: []
+      ))
 
     let prompt = store.publishingAIPrompt(for: draft)
 
@@ -474,7 +500,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftExampleSection))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftTutorialVersion))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftChecklistSection))
-    XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftTroubleshootingSection))
+    XCTAssertTrue(
+      AIPublishingActionKind.promptLibraryActions.contains(.draftTroubleshootingSection))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftCodeExample))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftGlossary))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftReferencesSection))
@@ -500,7 +527,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftContentRefreshPlan))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftNewsletterSummary))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftPublishNote))
-    XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftCrossPlatformAnnouncement))
+    XCTAssertTrue(
+      AIPublishingActionKind.promptLibraryActions.contains(.draftCrossPlatformAnnouncement))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftShortVideoScript))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftUpdateNote))
     XCTAssertTrue(AIPublishingActionKind.promptLibraryActions.contains(.draftCommentReply))
@@ -642,7 +670,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       bodyMarkdown: "正文已经有足够内容，可以继续写、补摘要并做发布前检查。"
     )
 
-    let bodyRecommendation = AIPublishingActionRecommendationService.recommendation(draft: bodyDraft)
+    let bodyRecommendation = AIPublishingActionRecommendationService.recommendation(
+      draft: bodyDraft)
     XCTAssertEqual(
       bodyRecommendation.actions,
       [
@@ -728,7 +757,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       editingSnapshot.recommendedWorkflowGuides.map(\.id),
       ["selection-rewrite", "selection-to-structure", "bilingual-release-kit"]
     )
-    XCTAssertFalse(editingSnapshot.editorActionSections.flatMap(\.actions).contains(.polishSelection))
+    XCTAssertFalse(
+      editingSnapshot.editorActionSections.flatMap(\.actions).contains(.polishSelection))
 
     let searchSnapshot = AIPublishingPromptLibraryService.snapshot(
       selectedScope: .all,
@@ -737,7 +767,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     )
     XCTAssertNil(searchSnapshot.recommendation)
     XCTAssertTrue(searchSnapshot.recommendedWorkflowGuides.isEmpty)
-    XCTAssertEqual(searchSnapshot.editorActionSections.flatMap(\.actions), [.pullRequestDescription])
+    XCTAssertEqual(
+      searchSnapshot.editorActionSections.flatMap(\.actions), [.pullRequestDescription])
 
     let legacySearchSnapshot = AIPublishingPromptLibraryService.snapshot(
       selectedScope: .editing,
@@ -758,10 +789,12 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       AIPublishingWritingActionCatalog.selectionActions.map(\.kind).contains(.polishSelection)
     )
     XCTAssertFalse(
-      AIPublishingWritingActionCatalog.selectionActions.map(\.kind).contains(.sharpenOpeningSelection)
+      AIPublishingWritingActionCatalog.selectionActions.map(\.kind).contains(
+        .sharpenOpeningSelection)
     )
     XCTAssertFalse(
-      AIPublishingWritingActionCatalog.selectionActions.map(\.kind).contains(.rewriteSelectionReaderFriendly)
+      AIPublishingWritingActionCatalog.selectionActions.map(\.kind).contains(
+        .rewriteSelectionReaderFriendly)
     )
     XCTAssertTrue(
       AIPublishingActionKind.promptLibraryActions.contains(.sharpenOpeningSelection)
@@ -800,34 +833,42 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(.draftFrontMatterPack)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(.draftBilingualMetadata)
+      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(
+        .draftBilingualMetadata)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(.flagUnsupportedClaims)
+      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(
+        .flagUnsupportedClaims)
     )
     XCTAssertTrue(
       AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(.auditImagePrivacy)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(.reviewTechnicalAccuracy)
+      AIPublishingWritingActionCatalog.publishingActions.map(\.kind).contains(
+        .reviewTechnicalAccuracy)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(.draftPublishAssetPack)
+      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(
+        .draftPublishAssetPack)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(.draftNewsletterSummary)
+      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(
+        .draftNewsletterSummary)
     )
     XCTAssertTrue(
       AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(.draftPublishNote)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(.draftCrossPlatformAnnouncement)
+      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(
+        .draftCrossPlatformAnnouncement)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(.draftShortVideoScript)
+      AIPublishingWritingActionCatalog.distributionActions.map(\.kind).contains(
+        .draftShortVideoScript)
     )
     XCTAssertTrue(
-      AIPublishingWritingActionCatalog.maintenanceActions.map(\.kind).contains(.draftContentRefreshPlan)
+      AIPublishingWritingActionCatalog.maintenanceActions.map(\.kind).contains(
+        .draftContentRefreshPlan)
     )
     XCTAssertTrue(
       AIPublishingWritingActionCatalog.maintenanceActions.map(\.kind).contains(.draftUpdateNote)
@@ -838,16 +879,27 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
     let articleActionKinds = Set(AIPublishingWritingActionCatalog.articleActions.map(\.kind))
 
-    XCTAssertTrue(articleActionKinds.isSuperset(of: Set(AIPublishingWritingActionCatalog.writingActions.map(\.kind))))
-    XCTAssertTrue(articleActionKinds.isSuperset(of: Set(AIPublishingWritingActionCatalog.publishingActions.map(\.kind))))
-    XCTAssertTrue(articleActionKinds.isSuperset(of: Set(AIPublishingWritingActionCatalog.distributionActions.map(\.kind))))
-    XCTAssertTrue(articleActionKinds.isSuperset(of: Set(AIPublishingWritingActionCatalog.maintenanceActions.map(\.kind))))
-    XCTAssertTrue(AIPublishingWritingActionCatalog.articleActions.allSatisfy { !$0.systemImage.isEmpty })
+    XCTAssertTrue(
+      articleActionKinds.isSuperset(
+        of: Set(AIPublishingWritingActionCatalog.writingActions.map(\.kind))))
+    XCTAssertTrue(
+      articleActionKinds.isSuperset(
+        of: Set(AIPublishingWritingActionCatalog.publishingActions.map(\.kind))))
+    XCTAssertTrue(
+      articleActionKinds.isSuperset(
+        of: Set(AIPublishingWritingActionCatalog.distributionActions.map(\.kind))))
+    XCTAssertTrue(
+      articleActionKinds.isSuperset(
+        of: Set(AIPublishingWritingActionCatalog.maintenanceActions.map(\.kind))))
+    XCTAssertTrue(
+      AIPublishingWritingActionCatalog.articleActions.allSatisfy { !$0.systemImage.isEmpty })
   }
 
   func testApplyAIMetadataSuggestionUpdatesCurrentDraftFields() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -865,12 +917,14 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
     XCTAssertEqual(store.aiActionMessage, "已应用 AI 标题建议。")
 
     updated = try XCTUnwrap(
-      store.applyAIMetadataSuggestion(field: .slug, value: "  AI Generated Slug.md  ", draft: updated)
+      store.applyAIMetadataSuggestion(
+        field: .slug, value: "  AI Generated Slug.md  ", draft: updated)
     )
     XCTAssertEqual(updated.slug, "ai-generated-slug")
 
     updated = try XCTUnwrap(
-      store.applyAIMetadataSuggestion(field: .summary, value: "  这是一段 AI 生成的摘要，用于检查写回行为。  ", draft: updated)
+      store.applyAIMetadataSuggestion(
+        field: .summary, value: "  这是一段 AI 生成的摘要，用于检查写回行为。  ", draft: updated)
     )
     XCTAssertEqual(updated.summary, "这是一段 AI 生成的摘要，用于检查写回行为。")
 
@@ -886,7 +940,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testApplyAIMetadataSuggestionRejectsEmptyValues() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
 
@@ -897,7 +953,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testApplyAllAIMetadataSuggestionsUpdatesChangedFields() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let suggestion = AIPublishingMetadataSuggestion(
@@ -925,7 +983,9 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
 
   func testApplyAllAIMetadataSuggestionsSkipsUnchangedFields() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     let suggestion = AIPublishingMetadataSuggestion(
@@ -958,10 +1018,10 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       from: AIPublishingActionResult(
         kind: .suggestTitles,
         content: """
-        1. “Mac AI 发布助手”
-        - Mac AI 发布助手
-        - 用 AI 检查个人网站文章
-        """
+          1. “Mac AI 发布助手”
+          - Mac AI 发布助手
+          - 用 AI 检查个人网站文章
+          """
       )
     )
     XCTAssertEqual(titleSuggestion?.titles, ["Mac AI 发布助手", "用 AI 检查个人网站文章"])
@@ -971,12 +1031,13 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       from: AIPublishingActionResult(
         kind: .suggestSlug,
         content: """
-        - Mac AI Publishing Assistant.md
-        - personal-site-ai-review.markdown
-        """
+          - Mac AI Publishing Assistant.md
+          - personal-site-ai-review.markdown
+          """
       )
     )
-    XCTAssertEqual(slugSuggestion?.slugs, ["mac-ai-publishing-assistant", "personal-site-ai-review"])
+    XCTAssertEqual(
+      slugSuggestion?.slugs, ["mac-ai-publishing-assistant", "personal-site-ai-review"])
 
     let summarySuggestion = AIPublishingMetadataActionSuggestionFactory.suggestion(
       from: AIPublishingActionResult(
@@ -1001,23 +1062,23 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       from: AIPublishingActionResult(
         kind: .draftFrontMatterPack,
         content: """
-        ## Front Matter 套餐
-        ### 标题候选 3 个
-        - Mac AI 发布助手
-        - 用 AI 检查个人网站文章
+          ## Front Matter 套餐
+          ### 标题候选 3 个
+          - Mac AI 发布助手
+          - 用 AI 检查个人网站文章
 
-        ### slug 候选 3 个
-        - mac-ai-publishing-assistant
-        - personal-site-ai-review
+          ### slug 候选 3 个
+          - mac-ai-publishing-assistant
+          - personal-site-ai-review
 
-        ### summary/description 候选 2 条
-        - 用 Mac 版发布控制台生成可落地的标题、路径、摘要和标签建议，发布前仍由作者确认。
+          ### summary/description 候选 2 条
+          - 用 Mac 版发布控制台生成可落地的标题、路径、摘要和标签建议，发布前仍由作者确认。
 
-        ### tags 候选 5 到 8 个
-        - Mac
-        - AI
-        - Publishing
-        """
+          ### tags 候选 5 到 8 个
+          - Mac
+          - AI
+          - Publishing
+          """
       )
     )
     XCTAssertEqual(frontMatterPackSuggestion?.titles.first, "Mac AI 发布助手")
@@ -1058,7 +1119,8 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       )
     )
 
-    XCTAssertFalse(AIPublishingActionAvailabilityService.canRun(.continueArticle, draft: titleOnlyDraft))
+    XCTAssertFalse(
+      AIPublishingActionAvailabilityService.canRun(.continueArticle, draft: titleOnlyDraft))
     XCTAssertTrue(AIPublishingActionAvailabilityService.canRun(.continueArticle, draft: bodyDraft))
     XCTAssertTrue(
       AIPublishingActionAvailabilityService.canRun(
@@ -1068,13 +1130,17 @@ final class WorkbenchStoreAIPromptTests: XCTestCase {
       )
     )
 
-    XCTAssertFalse(AIPublishingActionAvailabilityService.canRun(.draftArticleFAQ, draft: titleOnlyDraft))
+    XCTAssertFalse(
+      AIPublishingActionAvailabilityService.canRun(.draftArticleFAQ, draft: titleOnlyDraft))
     XCTAssertTrue(AIPublishingActionAvailabilityService.canRun(.draftArticleFAQ, draft: bodyDraft))
 
     XCTAssertFalse(AIPublishingActionAvailabilityService.canRun(.draftOpening, draft: emptyDraft))
-    XCTAssertTrue(AIPublishingActionAvailabilityService.canRun(.draftOpening, draft: titleOnlyDraft))
-    XCTAssertTrue(AIPublishingActionAvailabilityService.canRun(.suggestTitles, draft: titleOnlyDraft))
-    XCTAssertTrue(AIPublishingActionAvailabilityService.canRun(.publishingReadiness, draft: titleOnlyDraft))
+    XCTAssertTrue(
+      AIPublishingActionAvailabilityService.canRun(.draftOpening, draft: titleOnlyDraft))
+    XCTAssertTrue(
+      AIPublishingActionAvailabilityService.canRun(.suggestTitles, draft: titleOnlyDraft))
+    XCTAssertTrue(
+      AIPublishingActionAvailabilityService.canRun(.publishingReadiness, draft: titleOnlyDraft))
 
     XCTAssertEqual(
       AIPublishingActionAvailabilityService.presentation(
@@ -1419,9 +1485,28 @@ final class WorkbenchStoreAIQuickPromptDeliveryTests: XCTestCase {
     withExtendedLifetime((requestObservation, facadeObservation)) {}
   }
 
+  func testPrepareGeneralAIChatWorkspacePreservesSectionAndCreatesOrReusesConversation() throws {
+    let store = makeStore()
+    store.selectSection(.rss)
+    store.setInspectorPresented(false)
+
+    let firstConversationID = try XCTUnwrap(store.prepareGeneralAIChatWorkspace())
+    XCTAssertEqual(store.selectedSection, .rss)
+    XCTAssertEqual(store.aiChatContextMode, .general)
+    XCTAssertTrue(store.isAIPublishingAssistantPresented)
+    XCTAssertTrue(store.isInspectorPresented)
+    XCTAssertEqual(store.aiStore.activeGeneralAIChatConversationID, firstConversationID)
+
+    let reusedConversationID = store.prepareGeneralAIChatWorkspace()
+    XCTAssertEqual(reusedConversationID, firstConversationID)
+    XCTAssertEqual(store.selectedSection, .rss)
+  }
+
   private func makeStore() -> WorkbenchStore {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("ai-quick-prompt-\(UUID().uuidString).json")
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 }

@@ -289,7 +289,9 @@ final class RSSHistoryBackfillTests: XCTestCase {
     let reopened = RSSReaderStore(fileURL: fixture.store.fileURL, userDefaults: fixture.defaults)
     XCTAssertEqual(try reopened.database?.article(id: article.id), article)
     XCTAssertNil(try reopened.database?.historyBackfillProgress(feedID: fixture.feedID))
-    XCTAssertEqual(try reopened.database?.scalarInt("PRAGMA user_version;"), 7)
+    XCTAssertEqual(
+      try reopened.database?.scalarInt("PRAGMA user_version;"),
+      RSSReaderDatabase.currentSchemaVersion)
     XCTAssertEqual(
       try reopened.database?.scalarInt(
         "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rss_history_jobs';"), 0)

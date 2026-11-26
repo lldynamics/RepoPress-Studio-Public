@@ -6,6 +6,51 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIConnectionSetupPresentationTests: XCTestCase {
+  func testLocalPresetRoutesKeyRequiredAndRemoteEndpointsThroughStandardSetup() {
+    var config = AIProviderConfig(
+      preset: .local, baseURL: "https://localhost:11434/v1",
+      model: "local-model", requiresAPIKey: true)
+    XCTAssertTrue(AIConnectionSetupPresentation.showsCredentials(for: config))
+    XCTAssertFalse(AIConnectionSetupPresentation.usesLocalEngineSetup(for: config))
+    XCTAssertEqual(
+      AIConnectionSetupPresentation.make(
+        config: config, tokenAvailability: .init(hasToken: false),
+        dataSharingConsent: consent(granted: true), report: nil, isTesting: false
+      ).nextStep,
+      .missingAPIKey)
+    config.baseURL = "https://gateway.example.com/v1"
+    config.requiresAPIKey = false
+    XCTAssertFalse(AIConnectionSetupPresentation.usesLocalEngineSetup(for: config))
+    XCTAssertEqual(
+      AIConnectionSetupPresentation.make(
+        config: config, tokenAvailability: .init(hasToken: false),
+        dataSharingConsent: consent(granted: false), report: nil, isTesting: false
+      ).nextStep,
+      .consentRequired)
+    XCTAssertEqual(
+      AIConnectionSetupPresentation.localEndpointFootnote(for: config),
+      "当前地址指向远程服务。发送请求前需要明确授权。")
+    config.baseURL = "http://localhost:11434/v1"
+    XCTAssertTrue(AIConnectionSetupPresentation.usesLocalEngineSetup(for: config))
+    XCTAssertFalse(AIConnectionSetupPresentation.showsCredentials(for: config))
+    XCTAssertEqual(
+      AIConnectionSetupPresentation.localEndpointFootnote(for: config),
+      "内容只发送到这台 Mac 上配置的本地模型服务。")
+  }
+
+  func testClearingAnOpenAIModelDoesNotRestoreThePresetModel() {
+    var config = AIProviderConfig(preset: .openAICompatible)
+    config.applyPresetDefaults()
+    XCTAssertFalse(config.normalizedModel.isEmpty)
+    config.model = "  \n"
+    XCTAssertTrue(config.normalizedModel.isEmpty)
+    let availability = AIConnectionTestAvailability(
+      config: config, tokenAvailability: .init(hasToken: true),
+      dataSharingConsent: consent(granted: true))
+    XCTAssertEqual(availability, .missingModel)
+    XCTAssertFalse(availability.isEnabled)
+  }
+
   func testSuccessfulKeySaveNavigatesToExplicitConsentBeforeModelSelection() {
     XCTAssertEqual(
       AIConnectionSetupContinuation.afterSavingKey(dataSharingConsent: consent(granted: false)),

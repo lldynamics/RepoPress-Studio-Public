@@ -1,21 +1,30 @@
+import AppKit
 import PublishingAICore
 import PublishingWorkbenchCore
 import SwiftUI
+
+struct AIChatConnectionTestRequestIdentity: Hashable {
+  let scope: AIChatConnectionTestScope
+  let connectionProfileID: UUID
+  let config: AIProviderConfig
+  let model: String
+}
 
 struct AIChatModelQuickSwitchSheet: View {
   let ai: WorkbenchAIFeatureFacade
   @ObservedObject var chatState: WorkbenchAIChatFeatureFacade
   let draft: ArticleDraft?
+  var generalConversationID: UUID?
 
   @Environment(\.dismiss) private var dismiss
   @State private var searchText = ""
   @State private var customModelInput = ""
-  @State private var connectionReport: AIConnectionTestReport?
+  @State private var testedConnection:
+    (identity: AIChatConnectionTestRequestIdentity, report: AIConnectionTestReport)?
+  @State private var failedConnectionTest: AIChatConnectionTestRequestIdentity?
+  @State private var testedKeyAvailability: KeychainTokenAvailability?
   @State private var connectionTestRequestState = AIChatConnectionTestRequestState()
   @State private var connectionTestTask: Task<Void, Never>?
-  @State var codexModels: [CodexAppServerModel] = []
-  @State var isLoadingCodexModels = false
-  @State var codexModelsError: String?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -28,28 +37,30 @@ struct AIChatModelQuickSwitchSheet: View {
         } label: {
           Image(systemName: "xmark")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .accessibilityLabel(String(localized: "关闭 AI 快捷切换"))
+        .keyboardShortcut(.cancelAction)
       }
       .padding(.horizontal, WorkbenchSpacing.content)
       .padding(.vertical, WorkbenchSpacing.content)
 
       Divider()
 
+      connectionStatusCard
+        .padding(WorkbenchSpacing.content)
       searchBar
 
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            connectionStatusCard
-          }
           if !hasSearchResults {
             noSearchResultsView
           } else {
             if !filteredProfiles.isEmpty {
               connectionProfilesSection
+                .disabled(!canChangeSelection)
             }
             modelSection
+              .disabled(!canChangeSelection)
           }
         }
         .padding(WorkbenchSpacing.content)
@@ -71,7 +82,10 @@ struct AIChatModelQuickSwitchSheet: View {
             )
           }
         }
-        .disabled(isTestingConnection)
+        .disabled(
+          !canChangeSelection || isTestingConnection || currentConnectionTestIdentity == nil
+            || currentConfig.isRetiredAccountConnection
+        )
 
         Spacer()
 
@@ -84,25 +98,26 @@ struct AIChatModelQuickSwitchSheet: View {
       .padding(.horizontal, WorkbenchSpacing.content)
       .padding(.vertical, WorkbenchSpacing.card)
     }
-    .frame(minWidth: 470, minHeight: 520)
+    .frame(minWidth: 500, idealWidth: 560, minHeight: 620, idealHeight: 720)
     .workbenchGlassContainer(material: .regularMaterial)
     .onAppear {
+      refreshCurrentKeyAvailability()
       synchronizeCustomModelInput()
-      loadCodexModelsIfNeeded()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    {
+      _ in refreshCurrentKeyAvailability()
+    }
+    .onChange(of: currentConnection?.id) { _, _ in
+      refreshCurrentKeyAvailability()
     }
     .onChange(of: currentConnectionTestIdentity) { _, _ in
       invalidateConnectionTest()
       synchronizeCustomModelInput()
     }
-    .onChange(of: chatState.chatSelectedModel) { _, _ in
+    .onChange(of: currentSelectedModel) { _, _ in
       invalidateConnectionTest()
       synchronizeCustomModelInput()
-      normalizeCodexReasoningEffort()
-    }
-    .onChange(of: chatState.activeChatConnectionProfile.id) { _, _ in
-      codexModels = []
-      codexModelsError = nil
-      loadCodexModelsIfNeeded()
     }
     .onDisappear {
       invalidateConnectionTest()
@@ -114,32 +129,42 @@ struct AIChatModelQuickSwitchSheet: View {
   }
 
   var displayedGeneralConversation: AIConversation? {
-    ai.activeGeneralChatConversation
+    if let generalConversationID {
+      return ai.generalChatConversation(withID: generalConversationID)
+    }
+    return ai.activeGeneralChatConversation
+  }
+
+  var currentConnection: AIConnectionProfile? {
+    if isGeneralMode {
+      if let conversation = displayedGeneralConversation {
+        guard let id = conversation.connectionProfileID else { return nil }
+        return chatState.chatConnectionProfiles.first { $0.id == id }
+      }
+      return generalConversationID == nil ? chatState.activeChatConnectionProfile : nil
+    }
+    return draft.map(ai.chatConnectionProfile(for:))
   }
 
   var currentConfig: AIProviderConfig {
-    if isGeneralMode {
-      return ai.activeGeneralChatProviderConfig ?? chatState.activeChatConnectionProfile.config
-    }
-    guard let draft else { return chatState.activeChatConnectionProfile.config }
-    return chatState.chatProviderConfig(for: draft)
+    currentConnection?.config ?? AIProviderConfig()
   }
 
   var currentGrade: AIChatModelGrade {
     if isGeneralMode {
       return displayedGeneralConversation?.modelGrade ?? chatState.chatModelGrade
     }
-    return chatState.chatModelGrade
+    return draft.map { ai.chatModelGrade(for: $0) } ?? chatState.chatModelGrade
   }
 
   var currentSelectedModel: String {
     if isGeneralMode {
       return displayedGeneralConversation?.selectedModel ?? chatState.chatSelectedModel
     }
-    return chatState.chatSelectedModel
+    return draft.map { ai.chatSelectedModel(for: $0) } ?? chatState.chatSelectedModel
   }
 
-  private var currentSelection: AIChatModelSelectionPresentation? {
+  var currentSelection: AIChatModelSelectionPresentation? {
     return AIChatModelSelectionPresentationService.presentation(
       grade: currentGrade,
       selectedModel: currentSelectedModel,
@@ -147,14 +172,14 @@ struct AIChatModelQuickSwitchSheet: View {
     )
   }
 
-  private var modelCandidates: [AIChatInspectorModelGradeCandidate] {
-    return AIChatInspectorHeaderPresentation.modelGradeCandidates(
-      for: currentConfig,
-      currentModel: currentSelectedModel
-    )
+  var modelCandidates: [AIChatInspectorModelGradeCandidate] {
+    AIChatQuickSwitchPresentation.distinctCandidates(
+      AIChatInspectorHeaderPresentation.modelGradeCandidates(
+        for: currentConfig, currentModel: currentSelectedModel))
   }
 
-  private var connectionStatusColor: Color {
+  var connectionStatusColor: Color {
+    if hasConnectionTestFailure { return WorkbenchTheme.warning }
     if connectionReport != nil { return WorkbenchTheme.success }
     return currentReadiness.isReady ? WorkbenchTheme.success : WorkbenchTheme.warning
   }
@@ -163,72 +188,66 @@ struct AIChatModelQuickSwitchSheet: View {
     connectionTestRequestState.isTesting
   }
 
-  private var currentConnectionTestIdentity: AIChatConnectionTestRequestIdentity {
-    AIChatConnectionTestRequestIdentity(
-      connectionProfileID: activeConnectionProfileID,
-      config: currentConfig,
-      model: currentSelection?.activeModel ?? currentSelectedModel
+  var currentConnectionTestIdentity: AIChatConnectionTestRequestIdentity? {
+    guard let currentConnection, let scope = currentConnectionTestScope else { return nil }
+    return AIChatConnectionTestRequestIdentity(
+      scope: scope,
+      connectionProfileID: currentConnection.id,
+      config: currentConnection.config,
+      model: currentConnection.config.requestModel(resolving: currentSelection?.activeModel)
     )
   }
 
-  private var connectionStatusTitle: String {
+  private var currentConnectionTestScope: AIChatConnectionTestScope? {
+    if isGeneralMode {
+      if let conversation = displayedGeneralConversation, !conversation.isArchived {
+        return .general(
+          conversationID: conversation.id, followsActiveConversation: generalConversationID == nil)
+      }
+      return generalConversationID == nil && displayedGeneralConversation == nil ? .newGeneral : nil
+    }
+    return draft.flatMap(ai.chatConnectionTestScope(for:))
+  }
+
+  var connectionReport: AIConnectionTestReport? {
+    guard currentReadiness.isReady, currentKeyAvailability == testedKeyAvailability,
+      let testedConnection,
+      testedConnection.identity == currentConnectionTestIdentity
+    else {
+      return nil
+    }
+    return testedConnection.report
+  }
+
+  var hasConnectionTestFailure: Bool {
+    failedConnectionTest != nil && failedConnectionTest == currentConnectionTestIdentity
+      && currentKeyAvailability == testedKeyAvailability
+  }
+
+  var connectionStatusTitle: String {
+    if hasConnectionTestFailure { return String(localized: "连接测试未完成") }
     if let connectionReport { return connectionReport.headline }
     return currentReadiness.title
   }
 
-  private var currentReadiness: AIChatConnectionReadiness {
+  var currentReadiness: AIChatConnectionReadiness {
     AIChatConnectionStatusPresentation.readiness(
       for: currentConfig,
       activeModel: currentSelection?.activeModel,
-      hasToken: chatState.tokenAvailability.hasToken,
+      hasToken: currentKeyAvailability.hasToken,
       hasDraft: draft != nil || isGeneralMode
     )
   }
 
-  private var connectionStatusCard: some View {
-    let modelSummary = AIChatInspectorHeaderPresentation.modelSummary(
-      for: currentConfig,
-      activeModel: currentSelection?.activeModel
-    )
-    return VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .top, spacing: 8) {
-        Circle()
-          .fill(connectionStatusColor)
-          .frame(width: 9, height: 9)
-        Text(connectionStatusTitle)
-          .font(.workbenchBody.weight(.semibold))
-        Spacer()
-        Text(modelSummary)
-          .font(.workbenchMetadata.monospaced())
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(2)
-          .truncationMode(.tail)
-          .fixedSize(horizontal: false, vertical: true)
-          .help(modelSummary)
-      }
-
-      Text(connectionReport?.detailText ?? connectionDetail)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-        .lineLimit(connectionReport == nil ? 2 : 4)
-        .textSelection(.enabled)
-    }
-    .padding(WorkbenchSpacing.card)
-    .background(
-      connectionStatusColor.opacity(0.08),
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous)
-        .stroke(connectionStatusColor.opacity(0.18), lineWidth: 1)
-    )
+  private var currentKeyAvailability: KeychainTokenAvailability {
+    if !isGeneralMode, let draft { return chatState.keyAvailability(for: draft) }
+    return currentConnection.map { chatState.keyAvailability(forConnectionProfileID: $0.id) }
+      ?? KeychainTokenAvailability(hasToken: false)
   }
 
-  private var connectionDetail: String {
-    if currentConfig.normalizedBaseURL.isEmpty {
-      return String(localized: "当前连接档案没有 Base URL，点击下方档案即可快速切换到已配置服务。")
-    }
-    return String(localized: "Endpoint：") + currentConfig.normalizedBaseURL
+  private func refreshCurrentKeyAvailability() {
+    guard let currentConnection else { return }
+    ai.refreshKeyAvailability(forConnectionProfileID: currentConnection.id)
   }
 
   private var searchBar: some View {
@@ -248,18 +267,18 @@ struct AIChatModelQuickSwitchSheet: View {
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         .accessibilityLabel(String(localized: "清空搜索"))
       }
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, WorkbenchSpacing.control)
     .background(
-      Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+      Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
     )
     .overlay(
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+        .stroke(Color.primary.opacity(0.09), lineWidth: 1)
     )
     .padding(.horizontal, WorkbenchSpacing.content)
     .padding(.top, WorkbenchSpacing.card)
@@ -287,8 +306,11 @@ struct AIChatModelQuickSwitchSheet: View {
 
   var filteredProfiles: [AIConnectionProfile] {
     let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !query.isEmpty else { return chatState.chatConnectionProfiles }
-    return chatState.chatConnectionProfiles.filter {
+    let available = chatState.chatConnectionProfiles.filter {
+      !$0.config.isRetiredAccountConnection
+    }
+    guard !query.isEmpty else { return available }
+    return available.filter {
       $0.name.lowercased().contains(query) || $0.summary.lowercased().contains(query)
     }
   }
@@ -301,107 +323,30 @@ struct AIChatModelQuickSwitchSheet: View {
     }
   }
 
-  var filteredCodexModels: [CodexAppServerModel] {
-    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !query.isEmpty else { return codexModels }
-    return codexModels.filter {
-      $0.localizedDisplayName.lowercased().contains(query)
-        || $0.model.lowercased().contains(query)
-        || ($0.description?.lowercased().contains(query) ?? false)
-    }
-  }
-
-  private var hasSearchResults: Bool {
+  var hasSearchResults: Bool {
     let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return true }
-    if currentConfig.usesCodexAppServer {
-      return !filteredProfiles.isEmpty || !filteredCodexModels.isEmpty
-    }
-    return !filteredProfiles.isEmpty || !filteredModelCandidates.isEmpty
+    return !filteredProfiles.isEmpty || !filteredModelCandidates.isEmpty || showsCustomModelOption
   }
 
-  private var activeConnectionProfileID: UUID {
-    if isGeneralMode {
-      return displayedGeneralConversation?.connectionProfileID
-        ?? chatState.activeChatConnectionProfile.id
-    }
-    return chatState.activeChatConnectionProfile.id
-  }
-
-  private var connectionProfilesSection: some View {
+  var modelSection: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(String(localized: "连接配置档案"))
+      Text(String(localized: "选择模型"))
         .font(.workbenchMetadata.weight(.semibold))
         .foregroundStyle(.workbenchSecondary)
 
-      if filteredProfiles.isEmpty {
-        Text(String(localized: "还没有可复用的连接档案。"))
+      if currentConfig.isRetiredAccountConnection {
+        Text(AIConnectionEntryPresentation.legacyMessage)
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
-      } else {
-        ForEach(filteredProfiles) { profile in
-          Button {
-            if isGeneralMode {
-              ai.setGeneralChatConnectionProfile(profile.id)
-            }
-            ai.selectChatConnectionProfile(profile.id)
-            synchronizeCustomModelInput()
-          } label: {
-            HStack(spacing: 9) {
-              Image(
-                systemName: activeConnectionProfileID == profile.id
-                  ? "checkmark.circle.fill" : "circle"
-              )
-              .foregroundStyle(
-                activeConnectionProfileID == profile.id
-                  ? WorkbenchTheme.primary : Color.secondary
-              )
-              VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name)
-                  .font(.workbenchBody.weight(.medium))
-                Text(profile.summary)
-                  .font(.workbenchMetadata)
-                  .foregroundStyle(.workbenchSecondary)
-                  .lineLimit(2)
-                  .truncationMode(.tail)
-                  .help(profile.summary)
-              }
-              Spacer(minLength: 8)
-            }
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityAddTraits(
-            activeConnectionProfileID == profile.id ? .isSelected : []
-          )
-        }
-      }
-    }
-  }
-
-  private var modelSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(
-        currentConfig.usesCodexAppServer
-          ? String(localized: "模型与思考等级")
-          : String(localized: "模型档位")
-      )
-      .font(.workbenchMetadata.weight(.semibold))
-      .foregroundStyle(.workbenchSecondary)
-
-      if currentConfig.usesCodexAppServer {
-        codexModelSection
       } else {
         standardModelSection
       }
 
-      if !currentConfig.usesCodexAppServer {
+      if !currentConfig.isRetiredAccountConnection {
         Button {
-          if isGeneralMode {
-            ai.setGeneralChatModelGrade(.standard)
-            ai.setGeneralChatSelectedModel("")
-          }
-          ai.resetChatModelToProfileDefault()
+          guard canChangeSelection else { return }
+          selectModelGrade(.standard)
           synchronizeCustomModelInput()
         } label: {
           Label(String(localized: "恢复默认模型"), systemImage: "arrow.counterclockwise")
@@ -417,11 +362,8 @@ struct AIChatModelQuickSwitchSheet: View {
     Group {
       ForEach(filteredModelCandidates) { candidate in
         Button {
-          if isGeneralMode {
-            ai.setGeneralChatModelGrade(candidate.grade)
-            ai.setGeneralChatSelectedModel("")
-          }
-          ai.setChatModelGrade(candidate.grade)
+          guard canChangeSelection else { return }
+          selectModelGrade(candidate.grade)
         } label: {
           HStack(spacing: 9) {
             Image(
@@ -430,20 +372,13 @@ struct AIChatModelQuickSwitchSheet: View {
             )
             .foregroundStyle(
               isGradeCandidateSelected(candidate)
-                ? WorkbenchTheme.primary : Color.secondary
+                ? WorkbenchTheme.primary : WorkbenchTheme.secondaryText
             )
             VStack(alignment: .leading, spacing: 2) {
               HStack(spacing: 6) {
                 Text(candidate.title)
                   .font(.workbenchBody.weight(.medium))
-                if !candidate.model.isEmpty {
-                  Text(AIChatRequestTokenBudget.formattedContextWindow(forModel: candidate.model))
-                    .font(.workbenchMetadata.weight(.medium).monospaced())
-                    .foregroundStyle(.workbenchSecondary)
-                    .padding(.horizontal, WorkbenchSpacing.tight)
-                    .padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
-                }
+
               }
               Text(candidate.model)
                 .font(.workbenchMetadata.monospaced())
@@ -454,20 +389,17 @@ struct AIChatModelQuickSwitchSheet: View {
             }
             Spacer(minLength: 8)
           }
-          .contentShape(Rectangle())
+          .quickSwitchSelectionRow(isSelected: isGradeCandidateSelected(candidate))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .accessibilityAddTraits(isGradeCandidateSelected(candidate) ? .isSelected : [])
       }
 
-      if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || "自定义模型".contains(searchText.lowercased())
-      {
+      if showsCustomModelOption {
         Button {
           synchronizeCustomModelInput()
-          if isGeneralMode {
-            ai.setGeneralChatModelGrade(.custom)
-          }
-          ai.setChatModelGrade(.custom)
+          guard canChangeSelection else { return }
+          selectModelGrade(.custom)
         } label: {
           HStack(spacing: 9) {
             Image(
@@ -476,15 +408,16 @@ struct AIChatModelQuickSwitchSheet: View {
             )
             .foregroundStyle(
               currentGrade == .custom
-                ? WorkbenchTheme.primary : Color.secondary
+                ? WorkbenchTheme.primary : WorkbenchTheme.secondaryText
             )
             Text(String(localized: "自定义模型"))
               .font(.workbenchBody.weight(.medium))
             Spacer(minLength: 8)
           }
-          .contentShape(Rectangle())
+          .quickSwitchSelectionRow(isSelected: currentGrade == .custom)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .accessibilityAddTraits(currentGrade == .custom ? .isSelected : [])
       }
 
       if AIChatInspectorHeaderPresentation.showsCustomModelInput(selection: currentSelection) {
@@ -493,14 +426,7 @@ struct AIChatModelQuickSwitchSheet: View {
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel(String(localized: "自定义模型名称"))
             .onSubmit(applyCustomModel)
-          if !customModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text(AIChatRequestTokenBudget.formattedContextWindow(forModel: customModelInput))
-              .font(.workbenchMetadata.weight(.medium).monospaced())
-              .foregroundStyle(.workbenchSecondary)
-              .padding(.horizontal, WorkbenchSpacing.tight)
-              .padding(.vertical, 2)
-              .background(Color.secondary.opacity(0.12), in: Capsule())
-          }
+
           Button(String(localized: "应用"), action: applyCustomModel)
             .disabled(customModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -509,11 +435,55 @@ struct AIChatModelQuickSwitchSheet: View {
   }
 
   private func isGradeCandidateSelected(_ candidate: AIChatInspectorModelGradeCandidate) -> Bool {
-    currentGrade == candidate.grade && (currentSelectedModel.isEmpty || candidate.grade == .custom)
+    currentGrade != .custom && currentSelection?.activeModel == candidate.model
   }
 
-  // Shared with the Codex extension so selecting the account default can keep
-  // the existing custom-model field in sync without duplicating state logic.
+  var canChangeSelection: Bool {
+    guard !ai.isChatRunning, !ai.isAutomationRunning else { return false }
+    if isGeneralMode {
+      return (generalConversationID == nil || displayedGeneralConversation != nil)
+        && displayedGeneralConversation?.isArchived != true
+    }
+    guard let draft, let currentDraft = ai.chatDraft(for: draft.id) else { return false }
+    return currentDraft.siteProfileID == draft.siteProfileID
+      && currentDraft.isGeneralDraft == draft.isGeneralDraft
+  }
+
+  var showsCustomModelOption: Bool {
+    AIChatQuickSwitchPresentation.matchesCustomModel(
+      searchText, selectedModel: currentSelectedModel)
+  }
+
+  func selectConnection(_ profileID: UUID) {
+    guard canChangeSelection else { return }
+    if isGeneralMode {
+      if let conversation = displayedGeneralConversation {
+        ai.setGeneralChatConnectionProfile(profileID, conversationID: conversation.id)
+      } else if generalConversationID == nil {
+        _ = ai.startNewGeneralChatConversation(connectionProfileID: profileID)
+      }
+    } else if let draft {
+      ai.selectChatConnectionProfile(profileID, for: draft)
+    }
+    synchronizeCustomModelInput()
+  }
+
+  func selectModelGrade(_ grade: AIChatModelGrade) {
+    guard canChangeSelection else { return }
+    if isGeneralMode {
+      guard let conversation = generalConversationForSelection() else { return }
+      ai.setGeneralChatModelGrade(grade, conversationID: conversation.id)
+    } else if let draft {
+      ai.setChatModelGrade(grade, for: draft)
+    }
+  }
+
+  private func generalConversationForSelection() -> AIConversation? {
+    if let conversation = displayedGeneralConversation { return conversation }
+    guard generalConversationID == nil else { return nil }
+    return ai.startNewGeneralChatConversation(connectionProfileID: currentConnection?.id)
+  }
+
   func synchronizeCustomModelInput() {
     customModelInput =
       currentSelectedModel.nilIfEmpty
@@ -523,29 +493,42 @@ struct AIChatModelQuickSwitchSheet: View {
 
   private func applyCustomModel() {
     let model = customModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !model.isEmpty else { return }
+    guard canChangeSelection, !model.isEmpty else { return }
     customModelInput = model
     if isGeneralMode {
-      ai.setGeneralChatSelectedModel(model)
+      guard let conversation = generalConversationForSelection() else { return }
+      ai.setGeneralChatSelectedModel(model, conversationID: conversation.id)
+    } else {
+      if let draft { ai.setChatCustomModel(model, for: draft) }
     }
-    ai.setChatCustomModel(model)
   }
 
   private func testConnection() {
-    guard draft != nil else { return }
-    let request = connectionTestRequestState.begin(for: currentConnectionTestIdentity)
-    connectionReport = nil
+    guard canChangeSelection, let identity = currentConnectionTestIdentity,
+      !identity.config.isRetiredAccountConnection
+    else { return }
+    refreshCurrentKeyAvailability()
+    testedKeyAvailability = currentKeyAvailability
+    let request = connectionTestRequestState.begin(for: identity)
+    testedConnection = nil
+    failedConnectionTest = nil
     connectionTestTask?.cancel()
     connectionTestTask = Task {
-      let report = await ai.testConnection()
-      guard !Task.isCancelled else { return }
+      let report = await ai.testChatConnection(
+        scope: identity.scope,
+        connectionProfileID: identity.connectionProfileID,
+        model: identity.model,
+        expectedConfig: identity.config
+      )
+      guard !Task.isCancelled, let currentConnectionTestIdentity else { return }
       guard
         connectionTestRequestState.finish(
           request,
           whileCurrentIdentityIs: currentConnectionTestIdentity
         )
       else { return }
-      connectionReport = report
+      testedConnection = report.map { (identity, $0) }
+      failedConnectionTest = report == nil ? identity : nil
     }
   }
 
@@ -553,6 +536,7 @@ struct AIChatModelQuickSwitchSheet: View {
     connectionTestTask?.cancel()
     connectionTestTask = nil
     connectionTestRequestState.invalidate()
-    connectionReport = nil
+    testedConnection = nil
+    failedConnectionTest = nil
   }
 }

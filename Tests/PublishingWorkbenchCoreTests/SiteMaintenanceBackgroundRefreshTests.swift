@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
@@ -52,7 +53,8 @@ final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      siteMaintenanceService: service
+      siteMaintenanceService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     var draft = ArticleDraft(
@@ -109,7 +111,8 @@ final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      siteMaintenanceService: service
+      siteMaintenanceService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let source = ArticleDraft(
@@ -159,7 +162,8 @@ final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
       safeMode: true,
-      siteMaintenanceService: service
+      siteMaintenanceService: service, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = ArticleDraft(
       siteProfileID: store.activeProfileID,
@@ -191,7 +195,9 @@ final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
   @MainActor
   func testStartupDoesNotGenerateMaintenanceSnapshotUntilRequested() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     try await Task.sleep(for: .milliseconds(400))
@@ -202,7 +208,9 @@ final class SiteMaintenanceBackgroundRefreshTests: XCTestCase {
 
   private func temporaryPersistenceURL() -> URL {
     FileManager.default.temporaryDirectory
-      .appendingPathComponent("site-maintenance-background-tests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "site-maintenance-background-tests-\(UUID().uuidString)", isDirectory: true
+      )
       .appendingPathComponent("workbench.json")
   }
 }

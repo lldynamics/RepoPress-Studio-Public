@@ -163,102 +163,6 @@ enum MarkdownSyntaxSelectionInvalidationPlan {
   }
 }
 
-enum MarkdownSyntaxPaintedRangeTransform {
-  static func range(
-    _ range: NSRange,
-    previousLength: Int,
-    currentLength: Int,
-    replacedRange: NSRange
-  ) -> NSRange? {
-    guard isValid(range, length: previousLength),
-      isValid(replacedRange, length: previousLength)
-    else { return nil }
-    let insertedLength = currentLength - (previousLength - replacedRange.length)
-    guard insertedLength >= 0 else { return nil }
-    let delta = insertedLength - replacedRange.length
-    let editEnd = NSMaxRange(replacedRange)
-    let insertedEnd = replacedRange.location + insertedLength
-    let transformedStart: Int
-    let transformedEnd: Int
-
-    if NSMaxRange(range) <= replacedRange.location {
-      transformedStart = range.location
-      transformedEnd = NSMaxRange(range)
-    } else if range.location >= editEnd {
-      transformedStart = range.location + delta
-      transformedEnd = NSMaxRange(range) + delta
-    } else {
-      transformedStart = min(range.location, replacedRange.location)
-      transformedEnd = max(insertedEnd, NSMaxRange(range) + delta)
-    }
-
-    let start = min(max(0, transformedStart), currentLength)
-    let end = min(max(start, transformedEnd), currentLength)
-    guard end > start else { return nil }
-    return NSRange(location: start, length: end - start)
-  }
-
-  static func retainedMarkerRanges(
-    _ ranges: [NSRange],
-    previousLength: Int,
-    currentLength: Int,
-    replacedRange: NSRange
-  ) -> [NSRange] {
-    ranges.compactMap { range in
-      guard !selection(replacedRange, touches: range) else { return nil }
-      return self.range(
-        range,
-        previousLength: previousLength,
-        currentLength: currentLength,
-        replacedRange: replacedRange
-      )
-    }
-  }
-
-  static func selectionRange(
-    _ selection: NSRange,
-    previousLength: Int,
-    currentLength: Int,
-    replacedRange: NSRange
-  ) -> NSRange? {
-    guard isValid(selection, length: previousLength),
-      isValid(replacedRange, length: previousLength)
-    else { return nil }
-    let insertedLength = currentLength - (previousLength - replacedRange.length)
-    guard insertedLength >= 0 else { return nil }
-    let delta = insertedLength - replacedRange.length
-    let editEnd = NSMaxRange(replacedRange)
-
-    if NSMaxRange(selection) <= replacedRange.location {
-      return selection
-    }
-    if selection.location >= editEnd {
-      let shiftedLocation = selection.location + delta
-      guard shiftedLocation >= 0,
-        shiftedLocation <= currentLength,
-        selection.length <= currentLength - shiftedLocation
-      else { return nil }
-      return NSRange(location: shiftedLocation, length: selection.length)
-    }
-    return nil
-  }
-
-  private static func selection(_ selection: NSRange, touches range: NSRange) -> Bool {
-    if selection.length == 0 {
-      return selection.location >= range.location && selection.location <= NSMaxRange(range)
-    }
-    return NSIntersectionRange(selection, range).length > 0
-  }
-
-  private static func isValid(_ range: NSRange, length: Int) -> Bool {
-    range.location != NSNotFound
-      && range.location >= 0
-      && range.length >= 0
-      && range.location <= length
-      && range.length <= length - range.location
-  }
-}
-
 struct MarkdownDiagnosticOverlayUpdateMetrics: Equatable, Sendable {
   let removedCount: Int
   let appliedCount: Int
@@ -813,11 +717,7 @@ extension MacMarkdownTextView.Coordinator {
     )
     let preserveInlineAttachmentDrawings = repaintReason.preservesInlineAttachmentDrawings
     if !canApplyIncrementalUpdate, !preserveInlineAttachmentDrawings {
-      // A content fallback still represents the same editable document.  Its
-      // cards may be repainted after the next run-loop turn, so keep their
-      // paragraph geometry until attachment reconciliation has proved that a
-      // source span or reference is no longer valid. Appearance changes and
-      // explicit cache invalidation remain complete cleanup boundaries.
+      // Keep attachment paragraph geometry across content fallbacks until reconciliation runs.
       clearInlineAttachmentDrawings(
         in: textView,
         preservingGeometry: repaintReason == .content
@@ -840,10 +740,16 @@ extension MacMarkdownTextView.Coordinator {
     }
     var appliedRunCount = 0
     for applicationSnapshot in renderPlan.applicationSnapshots {
+      let unclippedBlocks = runIndex.runs(
+        intersecting: applicationSnapshot.range,
+        clippingToIntersection: false
+      ).compactMap { $0.style == .codeBlock ? $0.range : nil }
       appliedRunCount += MarkdownTextKit2RangeAdapter.applySyntaxHighlighting(
         applicationSnapshot,
         defaultAttributes: syntaxHighlightPalette.defaultAttributes,
         styleAttributes: syntaxHighlightPalette.styleAttributes,
+        codeTokenAttributes: syntaxHighlightPalette.codeTokenAttributes,
+        unclippedCodeBlockRanges: unclippedBlocks,
         in: textView
       )
     }
@@ -868,7 +774,7 @@ extension MacMarkdownTextView.Coordinator {
       activeSelection: textView.selectedRange()
     ).compactMap { marker -> MarkdownSyntaxMarker? in
       let intersection = NSIntersectionRange(marker.range, applicationRange)
-      guard intersection.length > 0 else { return nil }
+      guard intersection.length > 0, !intersectsFoldedSection(intersection) else { return nil }
       return MarkdownSyntaxMarker(range: intersection, presentation: marker.presentation)
     }
     let markerApplicationRanges = renderPlan.applicationSnapshots.map(\.range)
@@ -895,12 +801,13 @@ extension MacMarkdownTextView.Coordinator {
         case .unorderedList, .orderedList, .quote: nil
         }
       }
+      let excludedRanges = collapsedMarkerRanges + activeFoldedDocumentRanges
       for applicationSnapshot in renderPlan.applicationSnapshots {
         MarkdownTextViewSemanticAttributeApplier.synchronizeLayoutAttributes(
           applicationSnapshot,
           in: textStorage,
           within: applicationSnapshot.range,
-          excluding: collapsedMarkerRanges,
+          excluding: excludedRanges,
           defaultAttributes: syntaxHighlightPalette.defaultAttributes,
           styleAttributes: syntaxHighlightPalette.styleAttributes
         )
@@ -932,6 +839,11 @@ extension MacMarkdownTextView.Coordinator {
       }
     }
     textStorage?.endEditing()
+    reapplyFoldedSectionRendering(
+      in: textView,
+      within: applicationRange,
+      rangeResolver: applicationRangeResolver
+    )
     collapsedSyntaxMarkerRanges = inactiveMarkers.compactMap { marker in
       switch marker.presentation {
       case .hidden, .taskList:
@@ -976,9 +888,6 @@ extension MacMarkdownTextView.Coordinator {
     )
     scheduleInlineAttachmentDrawingApplication(
       in: textView,
-      // Syntax highlighting keeps 50 context lines warm, but image and formula
-      // drawings are only useful inside the actual viewport. Avoid measuring
-      // cards for the padded context during attachment-heavy scrolling.
       applicationRange: visibleRange,
       preservingExisting: preserveInlineAttachmentDrawings,
       documentRevision: syntaxDocumentRevision
@@ -1376,9 +1285,4 @@ extension MacMarkdownTextView.Coordinator {
     return overlays
   }
 
-  private static func clamped(_ range: NSRange, length: Int) -> NSRange {
-    let location = min(max(range.location, 0), length)
-    let maxLength = max(0, length - location)
-    return NSRange(location: location, length: min(range.length, maxLength))
-  }
 }

@@ -1,6 +1,17 @@
 import Foundation
 
 extension WorkbenchStore {
+  static func mergedRecoveryRecords(from records: [DraftRecoveryRecord]) -> [UUID:
+    DraftRecoveryRecord]
+  {
+    Dictionary(
+      records.map { ($0.draftID, $0) },
+      uniquingKeysWith: { lhs, rhs in
+        lhs.capturedAt >= rhs.capturedAt ? lhs : rhs
+      }
+    )
+  }
+
   func recordDraftRecovery(for draft: ArticleDraft, bodyMarkdown: String) {
     if let existingRecord = draftRecoveryRecords[draft.id],
       existingRecord.recoveredBodyMarkdown != bodyMarkdown,

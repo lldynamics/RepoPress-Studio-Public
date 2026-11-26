@@ -67,21 +67,21 @@ final class MarkdownEditableOverlayGeometryTests: XCTestCase {
 
   func testEditableTextKit2OverlayGeometryFollowsPostReflowTaskAndImageLines() throws {
     let body = """
-    😀 编辑器几何回归
+      😀 编辑器几何回归
 
-    > 引用块在任务之前。
-    - [ ] 审阅原生任务复选框
-      - [x] 嵌套任务保持缩进
-    10. 两位数序号进入编辑时恢复源码
+      > 引用块在任务之前。
+      - [ ] 审阅原生任务复选框
+        - [x] 嵌套任务保持缩进
+      10. 两位数序号进入编辑时恢复源码
 
-    ```swift
-    let renderer = TextKitRenderer()
-    ```
+      ```swift
+      let renderer = TextKitRenderer()
+      ```
 
-    ![发布预览](cover.png)
-    - [ ] 图片后的任务必须位于卡片之后。
-    - 图片后的普通列表必须位于卡片之后。
-    """
+      ![发布预览](cover.png)
+      - [ ] 图片后的任务必须位于卡片之后。
+      - 图片后的普通列表必须位于卡片之后。
+      """
     let source = "---\ntitle = \"Unicode 😀\"\n---\n" + body
     let bodyOffset = (source as NSString).range(of: body).location
     let fixtureURL = try makePNGFixture()

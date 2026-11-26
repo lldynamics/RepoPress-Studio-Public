@@ -1,14 +1,21 @@
 import CryptoKit
-import PublishingBackupCore
+import Darwin
 import Foundation
+import PublishingBackupCore
 
 extension WorkspaceBackupService {
   func copyRegularFile(
     from sourceURL: URL,
     to destinationURL: URL,
     relativePath: String,
-    component: WorkspaceBackupComponent
+    component: WorkspaceBackupComponent,
+    restoreFileSystem: WorkspaceRestoreFileSystem? = nil
   ) throws -> WorkspaceBackupFileRecord {
+    if let restoreFileSystem {
+      return try copyRestoreRegularFile(
+        from: sourceURL, to: destinationURL, relativePath: relativePath,
+        component: component, fileSystem: restoreFileSystem)
+    }
     try Task.checkCancellation()
     try validateRelativePath(relativePath)
     let sourceValues = try sourceURL.resourceValues(
@@ -72,6 +79,59 @@ extension WorkspaceBackupService {
           "复制 \(relativePath) 失败：\(error.localizedDescription)；部分文件清理失败：\(cleanupError.localizedDescription)"
         )
       }
+      throw error
+    }
+  }
+
+  private func copyRestoreRegularFile(
+    from sourceURL: URL, to destinationURL: URL, relativePath: String,
+    component: WorkspaceBackupComponent, fileSystem: WorkspaceRestoreFileSystem
+  ) throws -> WorkspaceBackupFileRecord {
+    try validateRelativePath(relativePath)
+    let input = try fileSystem.openFileForReading(at: sourceURL)
+    defer { try? input.close() }
+    let descriptor = input.fileDescriptor
+    var metadata = stat()
+    guard Darwin.fstat(descriptor, &metadata) == 0,
+      metadata.st_mode & S_IFMT == S_IFREG, metadata.st_size >= 0,
+      metadata.st_size <= limits.maximumSingleFileByteCount
+    else { throw WorkspaceBackupError.invalidPath(relativePath) }
+    let output = try fileSystem.createFile(at: destinationURL)
+    defer { try? output.close() }
+    do {
+      var copied: Int64 = 0
+      while true {
+        try Task.checkCancellation()
+        let data = try input.read(upToCount: 1_048_576) ?? Data()
+        if data.isEmpty { break }
+        copied += Int64(data.count)
+        guard copied <= metadata.st_size else {
+          throw WorkspaceBackupError.fileSizeMismatch(relativePath)
+        }
+        try output.write(contentsOf: data)
+        fileCopyProgressHook(relativePath, copied)
+      }
+      guard copied == metadata.st_size, try output.seekToEnd() == UInt64(copied) else {
+        throw WorkspaceBackupError.fileSizeMismatch(relativePath)
+      }
+      try output.synchronize()
+      try output.seek(toOffset: 0)
+      var hasher = SHA256()
+      var hashed: Int64 = 0
+      while true {
+        try Task.checkCancellation()
+        let data = try output.read(upToCount: 1_048_576) ?? Data()
+        if data.isEmpty { break }
+        hashed += Int64(data.count)
+        guard hashed <= copied else { throw WorkspaceBackupError.fileSizeMismatch(relativePath) }
+        hasher.update(data: data)
+      }
+      guard hashed == copied else { throw WorkspaceBackupError.fileSizeMismatch(relativePath) }
+      return WorkspaceBackupFileRecord(
+        relativePath: relativePath, component: component, byteCount: copied,
+        sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined())
+    } catch {
+      try fileSystem.remove(destinationURL)
       throw error
     }
   }
@@ -143,7 +203,8 @@ extension WorkspaceBackupService {
     for record in records {
       try Task.checkCancellation()
       guard record.byteCount >= 0,
-            record.byteCount <= limits.maximumSingleFileByteCount else {
+        record.byteCount <= limits.maximumSingleFileByteCount
+      else {
         throw WorkspaceBackupError.fileTooLarge(
           path: record.relativePath,
           maximumByteCount: limits.maximumSingleFileByteCount
@@ -151,7 +212,8 @@ extension WorkspaceBackupService {
       }
       let addition = totalByteCount.addingReportingOverflow(record.byteCount)
       guard !addition.overflow,
-            addition.partialValue <= limits.maximumTotalByteCount else {
+        addition.partialValue <= limits.maximumTotalByteCount
+      else {
         throw WorkspaceBackupError.backupTooLarge(
           maximumByteCount: limits.maximumTotalByteCount
         )
@@ -163,13 +225,19 @@ extension WorkspaceBackupService {
 
   func encodeManifest(
     _ manifest: WorkspaceBackupManifest,
-    to url: URL
+    to url: URL,
+    restoreFileSystem: WorkspaceRestoreFileSystem? = nil
   ) throws {
     try Task.checkCancellation()
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    try encoder.encode(manifest).write(to: url, options: .atomic)
+    let data = try encoder.encode(manifest)
+    if let restoreFileSystem {
+      try restoreFileSystem.write(data, to: url)
+    } else {
+      try data.write(to: url, options: .atomic)
+    }
   }
 
   func encodedWorkbenchSnapshot(_ snapshot: WorkbenchSnapshot) throws -> Data {
@@ -190,23 +258,49 @@ extension WorkspaceBackupService {
   func safeFilename(_ raw: String, fallback: String) -> String {
     let forbidden = CharacterSet(charactersIn: "/:\\?%*|\"<>")
       .union(.controlCharacters)
-    let sanitized = raw
+    let sanitized =
+      raw
       .components(separatedBy: forbidden)
       .joined(separator: "-")
       .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
     return String((sanitized.nilIfEmpty ?? fallback).prefix(160))
   }
 
-  func installDirectory(
-    _ stagedURL: URL,
-    at destinationURL: URL
+  func replaceRestorePackage(
+    from source: URL, to destination: URL, fileSystem fs: WorkspaceRestoreFileSystem
   ) throws {
-    guard fileManager.fileExists(atPath: stagedURL.path) else { return }
-    try fileManager.createDirectory(
-      at: destinationURL.deletingLastPathComponent(),
-      withIntermediateDirectories: true
-    )
-    try fileManager.moveItem(at: stagedURL, to: destinationURL)
+    try Task.checkCancellation()
+    guard try fs.validate(source, expecting: .directory, recursive: true) else {
+      throw CocoaError(.fileNoSuchFile)
+    }
+    guard try fs.validate(destination, expecting: .directory, recursive: true) else {
+      try fs.move(from: source, to: destination)
+      return
+    }
+    let displaced = destination.deletingLastPathComponent().appendingPathComponent(
+      ".\(destination.lastPathComponent).replaced-\(UUID().uuidString)")
+    try fs.validateMove(from: source, to: destination)
+    try fs.move(from: destination, to: displaced)
+    do {
+      try Task.checkCancellation()
+      try fs.move(from: source, to: destination)
+    } catch let publicationError {
+      // Restore only our own displaced entry, and never overwrite a racing
+      // replacement. An ambiguous destination leaves the recovery copy intact.
+      do {
+        guard try fs.kind(at: destination) == nil else { throw CocoaError(.fileWriteFileExists) }
+        try fs.move(from: displaced, to: destination)
+      } catch let rollbackError {
+        throw WorkspaceBackupError.replacementRollbackFailed(
+          path: displaced.path,
+          reason: "\(publicationError.localizedDescription)；\(rollbackError.localizedDescription)")
+      }
+      throw publicationError
+    }
+    do { try fs.remove(displaced) } catch {
+      throw WorkspaceBackupError.replacementCleanupFailed(
+        path: displaced.path, reason: error.localizedDescription)
+    }
   }
 
   func replaceItem(at destinationURL: URL, withItemAt sourceURL: URL) throws {

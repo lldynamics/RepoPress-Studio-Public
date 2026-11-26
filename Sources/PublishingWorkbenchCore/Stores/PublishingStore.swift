@@ -1,15 +1,7 @@
 import Combine
-import PublishingPreviewCore
 import Foundation
 import PublishingDomainContracts
-
-public enum PublishActionMessageStatus: String, Hashable, Sendable {
-  case information
-  case inProgress
-  case success
-  case warning
-  case failure
-}
+import PublishingPreviewCore
 
 /// Names the workflow that produced a shared action message. Consumers that
 /// surface messages in a focused UI must not infer the workflow from text or
@@ -84,8 +76,8 @@ extension PublishingStore {
   {
     guard remoteRepositoryMutationContext == nil,
       localRepositoryMutationContext == nil,
-      (remoteConflictResolutionOperationID == nil
-        || remoteConflictResolutionOperationID == conflictResolutionOperationID),
+      remoteConflictResolutionOperationID == nil
+        || remoteConflictResolutionOperationID == conflictResolutionOperationID,
       !store.isLocalRepositoryBranchOperationRunning,
       !store.isRemoteRepositoryChecking
     else { return nil }

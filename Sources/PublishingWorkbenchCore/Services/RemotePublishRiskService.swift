@@ -68,9 +68,10 @@ public struct RemotePublishRiskService: Sendable {
     }
 
     guard let repositoryReport,
-          repositoryReport.hasGitDirectory,
-          repositoryReport.branchStatus?.upstreamName?.trimmedForPublishing.nilIfEmpty != nil,
-          now.timeIntervalSince(repositoryReport.scannedAt) <= maximumReportAge else {
+      repositoryReport.hasGitDirectory,
+      repositoryReport.branchStatus?.upstreamName?.trimmedForPublishing.nilIfEmpty != nil,
+      now.timeIntervalSince(repositoryReport.scannedAt) <= maximumReportAge
+    else {
       return RemotePublishRiskAssessment(state: .unknown)
     }
 

@@ -186,10 +186,7 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
   ) -> AIPreparedOutboundPayload {
     let scanned = sanitizedMessageScan(preparedRequest.normalizedRequest.messages)
     let messages = preparedRequest.normalizedRequest.messages
-    let destination =
-      taskConfig.usesCodexAppServer
-      ? "codex-app-server://chatgpt"
-      : sanitizedDestination(preparedRequest.endpointURL)
+    let destination = sanitizedDestination(preparedRequest.endpointURL)
     let payloadMetrics = metrics(for: messages)
     let counts = normalizedContextCounts(
       contextCounts,
@@ -206,9 +203,7 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
     )
     let preview = AIOutboundPayloadPreview(
       destination: destination,
-      model: taskConfig.usesCodexAppServer
-        ? CoreL10n.text("账户默认模型")
-        : preparedRequest.normalizedRequest.model,
+      model: preparedRequest.normalizedRequest.model,
       contextCounts: counts,
       textCharacterCount: payloadMetrics.textCharacterCount,
       imageCount: payloadMetrics.imageCount,
@@ -223,9 +218,7 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
       fingerprint: fingerprint,
       createdAt: now,
       expiresAt: now.addingTimeInterval(confirmationLifetime),
-      isLoopback: taskConfig.usesCodexAppServer
-        ? false
-        : isLoopback(preparedRequest.endpointURL)
+      isLoopback: isLoopback(preparedRequest.endpointURL)
     )
     return AIPreparedOutboundPayload(
       messages: messages,
@@ -669,92 +662,11 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
   }
 }
 
-extension AIPublishingAssistantService {
-  func outboundContextCounts(
-    references: [AIContextReference],
-    hasAutomaticKnowledge: Bool,
-    includesImplicitArticleContext: Bool,
-    conversationMessageCount: Int
-  ) -> [AIOutboundPayloadContextCount] {
-    var values: [AIOutboundPayloadContextCategory: Int] = [:]
-    if conversationMessageCount > 0 {
-      values[.conversationHistory] = conversationMessageCount
-    }
-    if includesImplicitArticleContext {
-      values[.currentArticle, default: 0] += 1
-      values[.siteProfile, default: 0] += 1
-      values[.publishCheck, default: 0] += 1
-    }
-    for reference in references {
-      let category: AIOutboundPayloadContextCategory
-      switch reference.kind {
-      case .currentSelection: category = .currentSelection
-      case .currentArticle: category = .currentArticle
-      case .specifiedArticle: category = .specifiedArticle
-      case .siteProfile: category = .siteProfile
-      case .knowledgeEntry: category = .knowledgeEntry
-      case .publishCheck: category = .publishCheck
-      }
-      values[category, default: 0] += 1
-    }
-    if hasAutomaticKnowledge {
-      values[.automaticKnowledge, default: 0] += 1
-    }
-    return AIOutboundPayloadContextCategory.allCases.compactMap { category in
-      guard let count = values[category], count > 0 else { return nil }
-      return AIOutboundPayloadContextCount(category: category, count: count)
-    }
-  }
-
-  func outboundContextBindingValues(
-    references: [AIContextReference],
-    contextMode: AIPublishingChatContextMode,
-    knowledgePolicy: KnowledgeRetrievalPolicy,
-    reasoningLevel: AIChatReasoningLevel,
-    modelGrade: AIChatModelGrade,
-    includesImplicitArticleContext: Bool,
-    transportVariant: AIOutboundPayloadTransportVariant,
-    config: AIProviderConfig
-  ) -> [String] {
-    let advancedSettings = config.resolvedAdvancedSettings
-    let temperature = advancedSettings.normalizedTemperature.map { String($0) } ?? ""
-    let maximumOutputTokens =
-      advancedSettings.normalizedMaximumOutputTokens.map {
-        String($0)
-      } ?? ""
-    var values = [
-      "context-mode:\(contextMode.rawValue)",
-      "knowledge-policy:\(knowledgePolicy.rawValue)",
-      "reasoning-level:\(reasoningLevel.rawValue)",
-      "model-grade:\(modelGrade.rawValue)",
-      "implicit-article:\(includesImplicitArticleContext)",
-      "temperature:\(temperature)",
-      "max-output:\(maximumOutputTokens)",
-      "reasoning-preference:\(advancedSettings.reasoningPreference.rawValue)",
-      "authorization-required:\(config.requiresAPIKey)",
-      "transport-variant:\(transportVariant.rawValue)",
-    ]
-    values.append(
-      contentsOf: references.map { reference in
-        [
-          reference.kind.rawValue,
-          reference.resourceID ?? "",
-          String(reference.characterCount),
-          reference.sourceRange.map { "\($0.location):\($0.length)" } ?? "",
-        ].joined(separator: "|")
-      })
-    return values
-  }
-}
-
 @MainActor
 public final class AIOutboundPayloadApprovalBroker: ObservableObject {
   public static let shared = AIOutboundPayloadApprovalBroker()
 
-  @Published private var pendingRequestsByID: [UUID: AIOutboundPayloadApprovalRequest] = [:]
   @Published private var lastPreviewsByScopeID: [UUID: AIOutboundPayloadPreview] = [:]
-  private var continuationsByRequestID:
-    [UUID: CheckedContinuation<AIOutboundPayloadApprovalOutcome, Never>] = [:]
   var testingDecisionProvider:
     (@MainActor @Sendable (AIOutboundPayloadPreview) async -> AIOutboundPayloadApprovalDecision)?
   var testingConfirmationDateProvider: (@MainActor @Sendable (AIOutboundPayloadPreview) -> Date)?
@@ -785,46 +697,14 @@ public final class AIOutboundPayloadApprovalBroker: ObservableObject {
     return confirmedOutcome(for: preview)
   }
 
-  public func pendingRequest(for scopeID: UUID) -> AIOutboundPayloadApprovalRequest? {
-    pendingRequestsByID.values
-      .filter { $0.scopeID == scopeID }
-      .max { $0.preview.createdAt < $1.preview.createdAt }
-  }
+  public func pendingRequest(for scopeID: UUID) -> AIOutboundPayloadApprovalRequest? { nil }
 
   public func lastPreview(for scopeID: UUID) -> AIOutboundPayloadPreview? {
     lastPreviewsByScopeID[scopeID]
   }
 
-  public func cancelPendingRequest() {
-    for requestID in Array(pendingRequestsByID.keys) {
-      resolve(.cancel, requestID: requestID)
-    }
-  }
-
-  public func cancelPendingRequests(for scopeID: UUID) {
-    let requestIDs = pendingRequestsByID.values
-      .filter { $0.scopeID == scopeID }
-      .map(\.id)
-    for requestID in requestIDs {
-      resolve(.cancel, requestID: requestID)
-    }
-  }
-
-  private func resolve(
-    _ decision: AIOutboundPayloadApprovalDecision,
-    requestID: UUID
-  ) {
-    guard let request = pendingRequestsByID.removeValue(forKey: requestID) else { return }
-    let continuation = continuationsByRequestID.removeValue(forKey: requestID)
-    let outcome: AIOutboundPayloadApprovalOutcome
-    switch decision {
-    case .confirm:
-      outcome = confirmedOutcome(for: request.preview)
-    case .cancel:
-      outcome = .cancelled
-    }
-    continuation?.resume(returning: outcome)
-  }
+  public func cancelPendingRequest() {}
+  public func cancelPendingRequests(for scopeID: UUID) {}
 
   private func confirmedOutcome(
     for preview: AIOutboundPayloadPreview
@@ -850,11 +730,6 @@ public final class AIOutboundPayloadApprovalBroker: ObservableObject {
     lastPreviewsByScopeID.removeValue(forKey: oldest.key)
   }
 
-  var pendingRequestCountForTesting: Int {
-    pendingRequestsByID.count
-  }
-
-  var continuationCountForTesting: Int {
-    continuationsByRequestID.count
-  }
+  var pendingRequestCountForTesting: Int { 0 }
+  var continuationCountForTesting: Int { 0 }
 }

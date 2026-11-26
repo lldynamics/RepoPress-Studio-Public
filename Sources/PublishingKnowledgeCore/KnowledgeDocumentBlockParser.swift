@@ -28,7 +28,8 @@ public struct KnowledgeDocumentBlockParser: Sendable {
   public init() {}
 
   public func blocks(in source: String) -> [KnowledgeDocumentBlock] {
-    let normalized = source
+    let normalized =
+      source
       .replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
     let lines = normalized.components(separatedBy: "\n")
@@ -78,7 +79,8 @@ public struct KnowledgeDocumentBlockParser: Sendable {
       if trimmed.hasPrefix("```") {
         flushTextBlocks()
         isInsideCodeFence = true
-        codeLanguage = String(trimmed.dropFirst(3))
+        codeLanguage =
+          String(trimmed.dropFirst(3))
           .trimmingCharacters(in: .whitespacesAndNewlines)
           .nilIfEmpty
         continue
@@ -163,7 +165,8 @@ public struct KnowledgeDocumentBlockParser: Sendable {
     }
     let numberText = line[..<separator]
     guard !numberText.isEmpty,
-          numberText.allSatisfy(\.isNumber) else {
+      numberText.allSatisfy(\.isNumber)
+    else {
       return nil
     }
     let contentStart = line.index(after: separator)
@@ -176,10 +179,11 @@ public struct KnowledgeDocumentBlockParser: Sendable {
 
   private static func locator(in line: String) -> String? {
     guard line.count <= 120,
-          line.hasPrefix("["),
-          line.hasSuffix("]"),
-          !line.contains("]("),
-          !line.contains("[") || line.first == "[" else {
+      line.hasPrefix("["),
+      line.hasSuffix("]"),
+      !line.contains("]("),
+      !line.contains("[") || line.first == "["
+    else {
       return nil
     }
     return String(line.dropFirst().dropLast())

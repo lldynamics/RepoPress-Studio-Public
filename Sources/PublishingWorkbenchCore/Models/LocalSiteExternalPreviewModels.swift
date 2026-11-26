@@ -30,6 +30,7 @@ public struct LocalSiteExternalPreviewPreparation: Equatable, Sendable {
 public enum LocalSiteExternalPreviewPreparationError: LocalizedError, Equatable, Sendable {
   case draftNotFound
   case generalDraftRequiresProject
+  case privateDraftRequiresLocalPreview
   case draftNotAddedToProject
   case inactiveSite
   case projectSaveFailed(String)
@@ -41,6 +42,8 @@ public enum LocalSiteExternalPreviewPreparationError: LocalizedError, Equatable,
       return CoreL10n.text("找不到要预览的文章。")
     case .generalDraftRequiresProject:
       return CoreL10n.text("仅本地草稿尚未属于站点；请先将它加入项目再预览。")
+    case .privateDraftRequiresLocalPreview:
+      return CoreL10n.text("私密文章不会写入公开预览服务；请使用编辑器右侧的分栏预览查看本地排版与图片。")
     case .draftNotAddedToProject:
       return CoreL10n.text("这篇草稿尚未加入项目；写入项目后才能在浏览器预览。")
     case .inactiveSite:

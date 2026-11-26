@@ -15,14 +15,105 @@ The progressive benchmark contract is configured in
 [`script/quality_baselines.json`](../script/quality_baselines.json); this
 document does not duplicate its numeric baseline values.
 
+## Release launch artifact reuse
+
+`script/check_launch_performance.sh --release` requests
+`build_and_run.sh --release --launch-baseline --reuse-release-artifact`.
+The existing bundle output lock covers identity validation through launch.
+A matching manifest binds the current commit, build inputs and bundle contents;
+launch validation also checks the actual Release identity, configured version,
+non-screenshot marker, deep code signature and non-sandboxed entitlements.
+When `BUILD_VERSION_CONFIG` selects a custom version configuration, that same
+configuration is used for every manifest launch validation.
+An accepted artifact bypasses application and extension builds, packaging and
+signing, and its contents and permissions remain unchanged.
+
+A missing, stale or invalid artifact returns to the normal build and packaging
+path, then creates and validates a fresh manifest before launch. Explicit signing
+configuration always uses the normal build path. A busy bundle lock fails rather
+than replacing another task's output. The runtime visible-window and elapsed-time
+checks still run; artifact fixture tests alone are not real launch acceptance.
+Plain development launches and explicit package builds retain their existing behavior.
+
+For local gate artifact reporting, explicitly setting `RELEASE_ARTIFACT_MANIFEST`
+selects the canonical `dist/RepoPress Studio.app` only after the same manifest
+validator confirms its path, commit, build inputs and content. Other acceptance
+packages may remain in `dist`. Without an explicit manifest, multiple packages
+still block artifact selection. A missing, malformed or stale explicit manifest
+fails closed; the reporter does not select another package or rebuild anything.
+This selection is local artifact evidence, not authorization to distribute it.
+
 ## Bounded background and editor work
+
+Normalized editor scroll positions use the clip view's visible document rect.
+Folding Front Matter excludes its hidden prefix from both progress reporting and
+restoration, so an empty body stays at zero and cannot create a spurious change
+to the session after a safe-exit checkpoint.
+
+The shared RSS full-text broker records one diagnostic per extraction attempt, even
+when multiple callers share that request. Its fixed counters distinguish failures,
+cancellations and rejected content, and retain only the latest event. Durations
+include time waiting for the concurrency limit. Unified logs use the `com.repopress`
+subsystem and `RSSFullText` category; events contain a random request identifier,
+a fixed outcome label and elapsed time. URLs, article identifiers, credentials,
+response content and raw error messages are excluded.
+
+An input-triggered caret reveal retains ownership across cached TextKit layout
+passes. It rechecks exact insertion geometry and only adds a scroll when that
+caret is outside the viewport; a positive-height zero-width insertion rect is
+treated as one point wide. User wheel/live scrolling, focus loss, a changed
+selection and window migration still cancel that ownership. The mounted EOF
+interaction regression owns native-layout acceptance; pure geometry checks do
+not establish AppKit convergence or user-scroll behavior.
 
 The current implementation bounds these workloads without changing persisted
 article content or search ranking:
 
-- The composer computes outline entries only while the outline panel is visible
-  or an explicit caller requests them. Diagnostics continue independently;
-  opening or pinning the outline immediately schedules a current full analysis.
+- Explicit article saves prepare and commit the workspace checkpoint off the
+  main actor. The initial safe-exit checkpoint uses the same background path;
+  the final exit checkpoint and disk proof remain synchronous. Revision checks
+  reject success feedback after newer edits or recovery changes, and editor
+  request identities discard feedback after replacement or navigation. Record
+  commits reuse the validated primary read under the writer lock and copy
+  recovery bodies one at a time, retaining checksum and recovery validation.
+  Background persistence allows one active preparation/commit and one latest
+  pending frozen snapshot. Replaced pending snapshots never enter encoding;
+  edits, recovery protection and synchronous flushes invalidate them. Each
+  checkpoint waits for its own revision, so replacing a pending request cannot
+  make an older caller report success or wait for unrelated later edits.
+  `WorkbenchAsyncCheckpointTests` verifies responsiveness with a blocked writer;
+  record and exit tests verify durability and damaged-primary recovery. These
+  contracts do not establish a Release latency or peak-memory improvement.
+- Debounced analysis computes lightweight outline navigation for the chapter
+  markers. Per-section public-risk scanning runs only while the full outline is
+  visible or explicitly requested; opening or pinning schedules current analysis.
+- Optional live block previews retain Markdown source and paint snapshots only
+  for visible, inactive blocks. The planner caps document size, block size and
+  candidate count. Each rendering session serializes jobs through one reusable
+  offline WebView and loads each required bundled library once; immutable library
+  text is read on a background actor and shared between sessions. Cancellation,
+  failure and process termination discard the old JavaScript realm, while job
+  identities reject late callbacks. The session bounds its image cache and
+  abandons failed or oversized output without hiding source.
+  Limits are owned by `MarkdownLiveBlockPlanService`,
+  `MarkdownLiveBlockPreviewSession` and `MarkdownLiveBlockRenderer`. These
+  contracts do not establish a Release latency or memory baseline.
+- Inline attachment plans can reparse a bounded edited line and relocate later
+  items when the original document and new line are self-contained. Cross-line
+  or unfinished image syntax, code spans/fences, display math, references and
+  enabled live block previews keep the conservative structural-edit fallback.
+  `MarkdownInlineAttachmentPlanServiceTests` compares incremental output with a
+  full parse through UTF-16 and multi-step edit sequences.
+- Inline image reconciliation uses an in-memory preparation state; file path
+  resolution, metadata probes and decoding run on the image-cache actor. Visible
+  images are checked on the next reconciliation after the freshness interval,
+  without a polling timer, and failed paths can recover. A decode must match its
+  source's signature before and after reading. Attachment generations and request
+  identities reject obsolete results. The existing decoded-byte budget and
+  memory-pressure policy remain in force. `MarkdownInlineImageInteractionTests`
+  and `MarkdownEditorAppKitInteractionSyntaxAndAttachmentTests` cover warm redraws,
+  file replacement/deletion, cancellation and cache retention; the live block
+  renderer tests exercise actual offline WebKit snapshots and reuse.
 - Selection-only editor updates within the visible area retain the document-height
   cache. Offscreen selections, text edits, wrapping-width changes and folded front
   matter still invalidate geometry. Mounted AppKit interaction
@@ -51,12 +142,35 @@ article content or search ranking:
   The cancellation handler is scoped to read queries and removed before the
   connection is reused. Write transactions retain their existing semantics.
 - Draft updates reconcile deleted image-report state only when draft membership
-  changes. Background refreshes reuse their completed input signature for cache
-  lookup; explicit reads and final installation still check external image files.
-- Creating or renaming a knowledge folder preserves an already-current semantic
-  vector snapshot. This exception applies only to folder-label writes: earlier
-  document, permission, archival, revision or vector changes still invalidate it.
-  Search remains exact and continues to enforce current permissions.
+  changes. Image-report and site-summary reads reuse in-memory validation for
+  the current workspace input revision; unchanged bodies reuse their parsed
+  image references. These getters show the last validated snapshot and do not
+  inspect external files. Opening or explicitly refreshing the image workbench
+  checks file signatures in the background, including before installing a
+  completed result. Detected file changes discard obsolete snapshots; cancellation
+  alone preserves an otherwise valid snapshot. File-mutating operations retain
+  their own authoritative validation. The relevant contracts are covered by
+  `ImageWorkbenchBackgroundRefreshTests` and `ImageWorkbenchCacheReadTests`.
+- General and article AI conversations publish transient reply text without
+  sorting and normalizing the entire conversation history on each stream tick.
+  Structural writes and completion, cancellation, and error boundaries still
+  apply retention before persistence. `WorkbenchStoreAIChatStreamingTests`
+  checks both the transient publication count and completed reply contents.
+- Semantic-index repair walks stable chunk primary keys with a bounded keyset
+  cursor. Each page resumes after the last inspected chunk, including pages
+  with no repairs; document timestamp changes cannot reorder the scan. Current
+  revision, archival, local-index permissions, and cancellation remain enforced.
+  `KnowledgeSemanticIndexContractTests` checks multi-page behavior and the
+  production SQL query plan for primary-key range access without temporary
+  sorting. These contracts do not establish application latency measurements.
+- Folder-label, annotation, backlink and pin writes preserve an already-current
+  semantic vector snapshot after a successful write. Earlier document,
+  permission, archival, revision or vector changes still invalidate it, as do
+  failed transactions that changed the connection's write counter. An independent
+  SQLite data-version check detects commits from other connections; metadata
+  writes cannot acknowledge those changes on behalf of a search. Search remains
+  exact and continues to enforce current permissions. `KnowledgeSemanticVectorTests`
+  covers repeated metadata writes, rollback, external writes and memory pressure.
 - The composer requests scroll progress without querying a top-visible source
   line, because its session persistence consumes only progress. Other consumers
   retain source-line reporting by default, and source-line scroll application
@@ -79,6 +193,17 @@ article content or search ranking:
   UTF-16 replacement ranges and placeholder selection. This reduces work in
   the automatic snippet path; it does not establish native IME or overall
   editor latency improvements.
+- Interactive completion reuses code ranges for the editor's document identity
+  and body-change version. The editor advances that version for every body
+  replacement; callers that omit a version validate the complete source instead.
+  Internal-link completion reuses normalized article search fields, title order
+  and unchanged destinations, constructs only the visible candidate prefix and
+  retains the full match count. Slash and language triggers avoid building the
+  article catalog. Explicit service calls keep their complete candidate results
+  unless they request a link display limit; slash keyboard candidates remain
+  complete. `MarkdownCursorPerformanceTests`, `MarkdownCursorWorkflowServicesTests`
+  and `MarkdownWorkflowUIPresentationTests` cover reuse and invalidation, including
+  equal-length edits, UTF-16 ranges and document switches.
 - Stale palette paragraph metrics are reset by a synchronous MainActor range
   walk. This avoids capturing AppKit objects in a nested Objective-C enumeration
   block that fails Swift 6 Release isolation diagnostics, while preserving
@@ -103,6 +228,11 @@ article content or search ranking:
   for one represented editor. Its context generation also changes when the
   represented body changes, so switching articles rejects a previous scan
   even if the new editor reuses the same document revision and body offset.
+  If a pending full scan is invalidated by a body-context echo, it resumes
+  only after the body matches the currently represented source. Stale echoes
+  cannot acquire the current revision, and an initial scan retains its short
+  initial delay. Completed scans and incremental delivery do not gain extra
+  full scans from context echoes.
   Dismantling invalidates the session. The AppKit coordinator retains text,
   selection, command routing and native input ownership. These lifecycle
   regressions establish correctness, not a measured latency improvement.
@@ -379,6 +509,13 @@ python3 script/benchmark_swift_module_builds.py \
 ```
 
 Its host wall time is trend evidence only; it does not define a release gate.
+
+By default, each repetition uses an owned temporary directory that is removed
+after its cold, warm and incremental scenarios finish, including on failure.
+Logs and the JSON report remain outside that directory. This bounds temporary
+disk usage to the active repetition without changing the measured scenarios or
+sample count. Pass `--work-root` when the build directories and source copies
+must remain available for debugging; that explicit mode retains them.
 
 ## Complexity boundary
 

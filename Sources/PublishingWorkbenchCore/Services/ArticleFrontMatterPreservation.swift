@@ -34,6 +34,11 @@ enum ArticleFrontMatterPreservation {
     for key in ["cover", "image", "socialimage", "og_preview_img"] {
       if let value = source.string(for: "extra." + key) { values[key] = [value] }
     }
+    for key in ["private", "visibility"] {
+      if values[key] == nil, let value = source.string(for: "extra." + key) {
+        values[key] = [value]
+      }
+    }
     return values
   }
 
@@ -55,7 +60,7 @@ enum ArticleFrontMatterPreservation {
     let current = editableValues(draft: draft, profile: profile, source: source)
     var replacements = current.filter { source.baseline[$0.key] != $0.value }
     // A missing taxonomy table can safely be introduced as one root value.
-    if profile.siteKind == .zola,
+    if profile.siteKind.usesZolaFrontMatter,
       source.value(for: "taxonomies") == nil,
       source.value(for: "taxonomies.tags") == nil,
       source.value(for: "taxonomies.categories") == nil,
@@ -180,7 +185,9 @@ enum ArticleFrontMatterPreservation {
   private static func taxonomyPath(_ key: String, source: ImportedFrontMatter, profile: SiteProfile)
     -> String
   {
-    guard profile.siteKind == .zola, key == "tags" || key == "categories" else { return key }
+    guard profile.siteKind.usesZolaFrontMatter, key == "tags" || key == "categories" else {
+      return key
+    }
     if source.value(for: "taxonomies." + key) != nil { return "taxonomies." + key }
     return source.value(for: key) != nil ? key : "taxonomies." + key
   }
@@ -215,17 +222,27 @@ enum ArticleFrontMatterPreservation {
     } else if includesDraftFlag || source.value(for: "draft") != nil {
       values["draft"] = draft.draft ? "true" : "false"
     }
-    // The canonical renderer never writes visibility, so only edit an existing field.
+    // The canonical renderer never writes visibility, so only edit existing fields.
+    // Synchronize every present root and `extra.*` privacy key so promoting a
+    // private draft to `content/` cannot leave stale `private = true` or
+    // `visibility = "private"` flags behind.
     if source.value(for: "private") != nil {
       values["private"] = draft.isPrivate ? "true" : "false"
-    } else if source.value(for: "visibility") != nil {
+    }
+    if source.value(for: "visibility") != nil {
       values["visibility"] = quote(draft.visibility.rawValue)
+    }
+    if source.value(for: "extra.private") != nil {
+      values["extra.private"] = draft.isPrivate ? "true" : "false"
+    }
+    if source.value(for: "extra.visibility") != nil {
+      values["extra.visibility"] = quote(draft.visibility.rawValue)
     }
     if profile.siteKind == .hugo {
       values[path(["translationKey", "translationkey"])] = quote(draft.translationKey ?? "")
     }
     let coverPath = path(
-      profile.siteKind == .zola
+      profile.siteKind.usesZolaFrontMatter
         ? ["extra.og_preview_img", "extra.cover", "cover", "image"]
         : [
           profile.siteKind.coverFrontMatterFieldName, "cover", "image", "socialImage",
@@ -249,6 +266,11 @@ extension FrontMatterRenderer {
     do {
       if ArticleFrontMatterPreservation.requiresLegacyRecovery(draft: draft) {
         throw FrontMatterPreservationError.unsafe("legacy")
+      }
+      if draft.importedFrontMatter == nil, draft.customFrontMatterPresetFields != nil {
+        _ = try NewArticleFrontMatterPreset.addingCustomFields(
+          from: draft,
+          to: FrontMatterRenderer().render(draft: draft, profile: profile), profile: profile)
       }
       _ = try ArticleFrontMatterPreservation.rendered(draft: draft, profile: profile)
       return nil

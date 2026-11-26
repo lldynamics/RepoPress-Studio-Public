@@ -19,6 +19,7 @@ extension KnowledgeDatabase {
           supported: Self.currentSchemaVersion
         )
       }
+      try SQLiteSchemaBoundary.validate(handle)
       return try backupInspectionUnlocked(validateIntegrity: true)
     }
   }
@@ -28,6 +29,12 @@ extension KnowledgeDatabase {
       guard let handle else {
         throw KnowledgeLibraryBackupError.databaseIntegrity("资料库数据库尚未打开")
       }
+      let userVersion = try scalarIntUnlocked("PRAGMA user_version;")
+      guard userVersion <= Self.currentSchemaVersion else {
+        throw KnowledgeLibraryBackupError.unsupportedDatabaseVersion(
+          found: userVersion, supported: Self.currentSchemaVersion)
+      }
+      try SQLiteSchemaBoundary.validate(handle)
       try FileManager.default.createDirectory(
         at: destinationURL.deletingLastPathComponent(),
         withIntermediateDirectories: true
@@ -124,6 +131,7 @@ extension KnowledgeDatabase {
             supported: Self.currentSchemaVersion
           )
         }
+        try SQLiteSchemaBoundary.validate(database.handle)
         return try database.backupInspectionUnlocked(validateIntegrity: true)
       }
     } catch let error as KnowledgeLibraryBackupError {

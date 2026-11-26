@@ -11,7 +11,7 @@ enum ReleaseHistoryStatusStyle {
     case .failed:
       return AnyShapeStyle(WorkbenchTheme.risk)
     case .unknown:
-      return AnyShapeStyle(.secondary)
+      return AnyShapeStyle(WorkbenchTheme.secondaryText)
     }
   }
 
@@ -24,7 +24,7 @@ enum ReleaseHistoryStatusStyle {
     case .failed:
       return AnyShapeStyle(WorkbenchTheme.risk)
     case .localOnly, .previewOnly, .reviewWithdrawn, .unknown:
-      return AnyShapeStyle(.secondary)
+      return AnyShapeStyle(WorkbenchTheme.secondaryText)
     }
   }
 
@@ -35,7 +35,7 @@ enum ReleaseHistoryStatusStyle {
     case .medium:
       return AnyShapeStyle(WorkbenchTheme.warning)
     case .low:
-      return AnyShapeStyle(.secondary)
+      return AnyShapeStyle(WorkbenchTheme.secondaryText)
     }
   }
 
@@ -46,7 +46,7 @@ enum ReleaseHistoryStatusStyle {
     case .medium:
       return WorkbenchTheme.warning.opacity(0.14)
     case .low:
-      return Color.secondary.opacity(0.12)
+      return WorkbenchTheme.secondaryText.opacity(0.12)
     }
   }
 

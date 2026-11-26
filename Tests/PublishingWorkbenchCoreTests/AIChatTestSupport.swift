@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingAICore
 
 actor RecordingAIChatTransport: AIChatStreamingTransport {
@@ -41,7 +42,9 @@ actor RecordingAIChatTransport: AIChatStreamingTransport {
     return (data, response)
   }
 
-  func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
+  func lines(for request: URLRequest) async throws -> (
+    AsyncThrowingStream<String, Error>, URLResponse
+  ) {
     lastRequest = request
     requestCount += 1
 
@@ -135,7 +138,9 @@ actor ScriptedAIChatStreamingTransport: AIChatStreamingTransport {
     return (Data(), response)
   }
 
-  func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
+  func lines(for request: URLRequest) async throws -> (
+    AsyncThrowingStream<String, Error>, URLResponse
+  ) {
     requestCount += 1
     let attempt = attempt(at: requestCount - 1)
     let response = HTTPURLResponse(

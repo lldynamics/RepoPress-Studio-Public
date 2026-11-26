@@ -1,21 +1,22 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 
-private final class RSSQueryProgressGate: @unchecked Sendable {
+private final class RSSQueryProgressGate: Sendable {
   let entered = DispatchSemaphore(value: 0)
   let release = DispatchSemaphore(value: 0)
-  private let lock = NSLock()
-  private var waitsForProgress = true
+  private let waitsForProgress = OSAllocatedUnfairLock(initialState: true)
 
-  /// The one-shot flag is protected by `lock`; immutable thread-safe semaphores
+  /// The one-shot flag is protected by `waitsForProgress`; immutable thread-safe semaphores
   /// make cancellation timing deterministic across detached-query boundaries.
   func pauseAtFirstProgressHandlerInvocation() {
-    lock.lock()
-    let shouldWait = waitsForProgress
-    waitsForProgress = false
-    lock.unlock()
+    let shouldWait = waitsForProgress.withLock { waits -> Bool in
+      let current = waits
+      waits = false
+      return current
+    }
     guard shouldWait else { return }
     entered.signal()
     release.wait()

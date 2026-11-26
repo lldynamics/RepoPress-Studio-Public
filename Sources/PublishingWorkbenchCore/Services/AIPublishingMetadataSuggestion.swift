@@ -49,6 +49,8 @@ public struct AIPublishingMetadataSuggestion: Hashable, Sendable {
 }
 
 public enum AIPublishingMetadataSuggestionParser {
+  static let maximumSummaryCharacters = 320
+
   private enum Section {
     case title
     case slug
@@ -98,7 +100,8 @@ public enum AIPublishingMetadataSuggestionParser {
   }
 
   private static func sectionHeader(_ line: String) -> (section: Section, value: String?)? {
-    let normalized = line
+    let normalized =
+      line
       .replacingOccurrences(
         of: #"^\s*(?:[-*]\s+|\d+[\).）、]\s*|#{1,6}\s*)"#,
         with: "",
@@ -109,8 +112,10 @@ public enum AIPublishingMetadataSuggestionParser {
     let separators = [":", "：", "-", "—"]
     for separator in separators {
       if let range = normalized.range(of: separator) {
-        let key = String(normalized[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = String(normalized[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = String(normalized[..<range.lowerBound]).trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let value = String(normalized[range.upperBound...]).trimmingCharacters(
+          in: .whitespacesAndNewlines)
         if let section = section(for: key) {
           return (section, value)
         }
@@ -124,7 +129,8 @@ public enum AIPublishingMetadataSuggestionParser {
   }
 
   private static func section(for key: String) -> Section? {
-    let normalized = key
+    let normalized =
+      key
       .lowercased()
       .replacingOccurrences(of: " ", with: "")
       .replacingOccurrences(of: "_", with: "")
@@ -141,19 +147,23 @@ public enum AIPublishingMetadataSuggestionParser {
       return .tags
     default:
       if normalized.hasPrefix("title") || normalized.hasPrefix("titles")
-        || normalized.hasPrefix("标题") || normalized.hasPrefix("候选标题") {
+        || normalized.hasPrefix("标题") || normalized.hasPrefix("候选标题")
+      {
         return .title
       }
       if normalized.hasPrefix("slug") || normalized.hasPrefix("slugs")
-        || normalized.hasPrefix("路径") || normalized.hasPrefix("候选slug") {
+        || normalized.hasPrefix("路径") || normalized.hasPrefix("候选slug")
+      {
         return .slug
       }
       if normalized.hasPrefix("summary") || normalized.hasPrefix("description")
-        || normalized.hasPrefix("摘要") || normalized.hasPrefix("描述") {
+        || normalized.hasPrefix("摘要") || normalized.hasPrefix("描述")
+      {
         return .summary
       }
       if normalized.hasPrefix("tag") || normalized.hasPrefix("tags")
-        || normalized.hasPrefix("标签") {
+        || normalized.hasPrefix("标签")
+      {
         return .tags
       }
       return nil
@@ -162,12 +172,14 @@ public enum AIPublishingMetadataSuggestionParser {
 
   public static func parseTitleCandidates(_ text: String) -> [String] {
     var seen: Set<String> = []
-    return text
+    return
+      text
       .components(separatedBy: .newlines)
       .compactMap { rawLine in
         let title = cleanedListValue(rawLine)
         guard (4...90).contains(title.count) else { return nil }
-        let key = title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let key = title.folding(
+          options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         guard seen.insert(key).inserted else { return nil }
         return title
       }
@@ -175,12 +187,14 @@ public enum AIPublishingMetadataSuggestionParser {
 
   public static func parseSlugCandidates(_ text: String) -> [String] {
     var seen: Set<String> = []
-    return text
+    return
+      text
       .components(separatedBy: .newlines)
       .compactMap { rawLine in
-        let slug = SlugService.slug(from: cleanedListValue(rawLine)
-          .replacingOccurrences(of: ".md", with: "")
-          .replacingOccurrences(of: ".markdown", with: ""))
+        let slug = SlugService.slug(
+          from: cleanedListValue(rawLine)
+            .replacingOccurrences(of: ".md", with: "")
+            .replacingOccurrences(of: ".markdown", with: ""))
         guard (3...90).contains(slug.count) else { return nil }
         guard seen.insert(slug).inserted else { return nil }
         return slug
@@ -188,13 +202,14 @@ public enum AIPublishingMetadataSuggestionParser {
   }
 
   public static func parseSummaryCandidate(_ text: String) -> String? {
-    let summary = text
+    let summary =
+      text
       .components(separatedBy: .newlines)
       .map(cleanedListValue)
       .filter { !$0.isEmpty }
       .joined(separator: " ")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard (8...320).contains(summary.count) else {
+    guard (8...maximumSummaryCharacters).contains(summary.count) else {
       return nil
     }
     return summary
@@ -202,7 +217,8 @@ public enum AIPublishingMetadataSuggestionParser {
 
   public static func parseTagCandidates(_ text: String) -> [String] {
     var seen: Set<String> = []
-    return text
+    return
+      text
       .components(separatedBy: CharacterSet(charactersIn: "\n,，、;；"))
       .compactMap { rawTag in
         let tag = cleanedListValue(rawTag)
@@ -216,7 +232,8 @@ public enum AIPublishingMetadataSuggestionParser {
   }
 
   private static func cleanedListValue(_ rawLine: String) -> String {
-    var value = rawLine
+    var value =
+      rawLine
       .replacingOccurrences(
         of: #"^\s*(?:[-*]\s+|\d+[\).）、]\s*|#+\s*)"#,
         with: "",
@@ -239,6 +256,7 @@ public enum AIPublishingMetadataActionSuggestionFactory {
   public static func suggestion(
     from result: AIPublishingActionResult
   ) -> AIPublishingMetadataSuggestion? {
+    guard !result.isTruncated else { return nil }
     let suggestion: AIPublishingMetadataSuggestion
     switch result.kind {
     case .suggestTitles:
@@ -271,8 +289,8 @@ public enum AIPublishingMetadataActionSuggestionFactory {
   }
 }
 
-public extension AIPublishingActionKind {
-  var producesMetadataSuggestion: Bool {
+extension AIPublishingActionKind {
+  public var producesMetadataSuggestion: Bool {
     switch self {
     case .suggestTitles, .suggestSlug, .suggestSummary, .suggestTags,
       .titleSummaryTags, .draftFrontMatterPack, .draftBilingualMetadata:

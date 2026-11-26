@@ -59,7 +59,7 @@ enum WorkspaceBackupSelectionPanel {
     panel.title = String(localized: "选择备份")
     panel.prompt = String(localized: "验证备份")
     panel.message = String(
-      localized: "可从 Google Drive for desktop 等文件位置选择备份包。应用会先校验清单、快照、资料库、RSS 和附件；此步骤不会修改当前工作区。"
+      localized: "应用会先校验清单、快照、资料库、RSS 和附件；此步骤不会修改当前工作区。"
     )
     panel.allowedContentTypes =
       includesLibraryBackups

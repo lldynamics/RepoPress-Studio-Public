@@ -5,6 +5,30 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class DraftFullTextSearchPresentationSnapshotTests: XCTestCase {
+  func testSidebarBodyHandoffKeepsCurrentSiteAndPrivateContentMasking() throws {
+    let request = try XCTUnwrap(
+      WorkspaceQuickSearchPresentation.fullTextSearchRequest(query: "  正文关键词  "))
+    var received: DraftFullTextSearchRequest?
+    DraftFullTextSearchAction(
+      open: { XCTFail("Must use the contextual route") },
+      openRequest: { received = $0 }
+    ).open(request)
+    XCTAssertEqual(received?.query, "正文关键词")
+    let siteID = UUID()
+    let current = ArticleDraft(siteProfileID: siteID, title: "当前文章")
+    let otherSite = ArticleDraft(siteProfileID: UUID(), title: "其他站点")
+    let hidden = ArticleDraft(siteProfileID: siteID, title: "私密文章", visibility: .private)
+    let prepared = DraftFullTextSearchPreparation.prepare(
+      inputs: [current, otherSite, hidden].map {
+        DraftFullTextSearchInput(draft: $0, bodyMarkdown: "只在正文出现的正文关键词")
+      }, masksPrivateContent: true)
+    let scoped = prepared.filter { request.scope.includes($0, activeProfileID: siteID) }
+    let hits = DraftFullTextSearchService().search(query: request.query, drafts: scoped)
+    XCTAssertEqual(Set(hits.map(\.draftID)), [current.id])
+    XCTAssertTrue(hits.allSatisfy { $0.field == .body })
+    XCTAssertNil(WorkspaceQuickSearchPresentation.fullTextSearchRequest(query: " \n "))
+  }
+
   func testSnapshotGroupsInterleavedHitsInStableFirstSeenOrder() {
     let firstDraftID = UUID()
     let secondDraftID = UUID()

@@ -3,6 +3,7 @@ import PublishingAICore
 import PublishingCoreSupport
 
 enum AIConnectionSetupNextStep: Equatable {
+  case legacyAccount
   case missingBaseURL
   case invalidEndpoint
   case missingAPIKey
@@ -35,6 +36,28 @@ struct AIConnectionSetupPresentation: Equatable {
   let message: String
   let guide: AIProviderSetupGuide?
 
+  static func showsCredentials(for config: AIProviderConfig) -> Bool {
+    !config.isRetiredAccountConnection && (config.preset != .local || config.requiresAPIKey)
+  }
+
+  static func usesLocalEngineSetup(for config: AIProviderConfig) -> Bool {
+    guard config.preset == .local, !config.requiresAPIKey, !config.isRetiredAccountConnection else {
+      return false
+    }
+    if config.normalizedBaseURL.isEmpty { return true }
+    let validation = AIConnectionEndpointValidation.validate(config: config)
+    return config.isLocalEndpoint && validation.isUsable
+  }
+
+  static func localEndpointFootnote(for config: AIProviderConfig) -> String? {
+    guard config.preset == .local, !config.normalizedBaseURL.isEmpty else { return nil }
+    let validation = AIConnectionEndpointValidation.validate(config: config)
+    if let message = validation.message { return message }
+    return config.isLocalEndpoint
+      ? String(localized: "内容只发送到这台 Mac 上配置的本地模型服务。")
+      : String(localized: "当前地址指向远程服务。发送请求前需要明确授权。")
+  }
+
   static func make(
     config: AIProviderConfig,
     tokenAvailability: KeychainTokenAvailability,
@@ -42,6 +65,11 @@ struct AIConnectionSetupPresentation: Equatable {
     report: AIConnectionTestReport?,
     isTesting: Bool
   ) -> AIConnectionSetupPresentation {
+    if config.isRetiredAccountConnection {
+      return make(
+        .legacyAccount, AIConnectionEntryPresentation.legacyTitle,
+        AIConnectionEntryPresentation.legacyMessage, nil)
+    }
     let guide = AIProviderSetupGuide.guide(for: config)
     if isTesting {
       return AIConnectionSetupPresentation(
@@ -56,7 +84,7 @@ struct AIConnectionSetupPresentation: Equatable {
       return make(
         .consentRequired,
         String(localized: "需要重新授权 AI 数据发送"),
-        String(localized: "当前 ChatGPT 账户授权已失效，请重新明确同意后再测试连接。"),
+        String(localized: "当前数据发送授权已失效，请重新明确同意后再测试连接。"),
         guide
       )
     }
@@ -78,6 +106,9 @@ struct AIConnectionSetupPresentation: Equatable {
       )
     }
     switch availability {
+    case .legacyAccount:
+      return make(
+        .legacyAccount, AIConnectionEntryPresentation.legacyTitle, availability.message, nil)
     case .missingBaseURL:
       return make(
         .missingBaseURL, String(localized: "尚未填写服务地址"), String(localized: "请先填写 API 基础地址。"), guide)

@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingCoreSupport
 
 final class SafeFileReaderTests: XCTestCase {
@@ -43,8 +44,9 @@ final class SafeFileReaderTests: XCTestCase {
     XCTAssertThrowsError(
       try SafeFileReader.data(at: linkURL, maximumByteCount: 1_024)
     ) { error in
-      guard case let SafeFileReadError.cannotOpen(path, _) = error,
-            path == linkURL.path else {
+      guard case SafeFileReadError.cannotOpen(let path, _) = error,
+        path == linkURL.path
+      else {
         return XCTFail("Unexpected error: \(error)")
       }
     }
@@ -70,8 +72,9 @@ final class SafeFileReaderTests: XCTestCase {
         maximumByteCount: 1_024
       )
     ) { error in
-      guard case let SafeFileReadError.cannotOpen(path, _) = error,
-            path == "content/article.md" else {
+      guard case SafeFileReadError.cannotOpen(let path, _) = error,
+        path == "content/article.md"
+      else {
         return XCTFail("Unexpected error: \(error)")
       }
     }
@@ -136,9 +139,10 @@ final class SafeFileReaderTests: XCTestCase {
     XCTAssertThrowsError(
       try SafeFileReader.sha256(at: fileURL, maximumByteCount: 8)
     ) { error in
-      guard case let SafeFileReadError.exceedsByteLimit(path, limit) = error,
-            path == fileURL.path,
-            limit == 8 else {
+      guard case SafeFileReadError.exceedsByteLimit(let path, let limit) = error,
+        path == fileURL.path,
+        limit == 8
+      else {
         return XCTFail("Unexpected error: \(error)")
       }
     }
@@ -155,8 +159,9 @@ final class SafeFileReaderTests: XCTestCase {
     XCTAssertThrowsError(
       try SafeFileReader.sha256(at: linkURL, maximumByteCount: 1_024)
     ) { error in
-      guard case let SafeFileReadError.cannotOpen(path, _) = error,
-            path == linkURL.path else {
+      guard case SafeFileReadError.cannotOpen(let path, _) = error,
+        path == linkURL.path
+      else {
         return XCTFail("Unexpected error: \(error)")
       }
     }

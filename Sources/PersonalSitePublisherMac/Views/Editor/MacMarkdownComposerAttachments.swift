@@ -10,6 +10,7 @@ final class MarkdownPendingAttachmentInsertion {
   let sourceDraft: ArticleDraft
   let snapshot: MarkdownComposerAttachmentInsertionSnapshot
   let attachments: [DraftAttachment]
+  let requiresUniqueAttachmentPaths: Bool
   let continuation: CheckedContinuation<ArticleDraft?, Never>
   var committedDraft: ArticleDraft?
   var failureMessage = String(localized: "正文已变化，媒体导入未插入。")
@@ -17,12 +18,14 @@ final class MarkdownPendingAttachmentInsertion {
   init(
     requestID: UUID, sourceDraft: ArticleDraft,
     snapshot: MarkdownComposerAttachmentInsertionSnapshot,
-    attachments: [DraftAttachment], continuation: CheckedContinuation<ArticleDraft?, Never>
+    attachments: [DraftAttachment], requiresUniqueAttachmentPaths: Bool,
+    continuation: CheckedContinuation<ArticleDraft?, Never>
   ) {
     self.requestID = requestID
     self.sourceDraft = sourceDraft
     self.snapshot = snapshot
     self.attachments = attachments
+    self.requiresUniqueAttachmentPaths = requiresUniqueAttachmentPaths
     self.continuation = continuation
   }
 }
@@ -40,7 +43,7 @@ extension MacMarkdownComposerView {
     guard requireBodyEditingContext() else { return }
     let imageURLs = ImageFileSupport.supportedImageURLs(in: urls)
     guard !imageURLs.isEmpty else {
-      selectionActionMessage = "没有可插入的图片文件。"
+      selectionActionMessage = String(localized: "没有可插入的图片文件。")
       EditorAccessibilityAnnouncementCenter.announce(
         String(localized: "没有可插入的图片文件。"),
         priority: .high
@@ -69,6 +72,7 @@ extension MacMarkdownComposerView {
     attachmentImportTask = Task { @MainActor in
       var importedAttachments: [DraftAttachment] = []
       var automaticImportResults: [WorkbenchStore.AutomaticWebPAttachmentImportResult] = []
+      var importReservationDraft = sourceDraft
       var failureMessages: [String] = []
       defer {
         if attachmentImportRequestID == requestID {
@@ -83,7 +87,7 @@ extension MacMarkdownComposerView {
           if automaticallyConvertToWebP {
             let result = try await store.makeAutomaticWebPAttachment(
               from: url,
-              draft: sourceDraft,
+              draft: importReservationDraft,
               fileStore: fileStore
             )
             automaticImportResults.append(result)
@@ -99,6 +103,7 @@ extension MacMarkdownComposerView {
             attachment.altText = selectedAlt
           }
           importedAttachments.append(attachment)
+          importReservationDraft.attachments.append(attachment)
         } catch is CancellationError {
           discardManagedAttachments(importedAttachments, fileStore: fileStore)
           return
@@ -135,6 +140,7 @@ extension MacMarkdownComposerView {
           sourceDraft: sourceDraft,
           snapshot: insertionSnapshot,
           attachments: importedAttachments,
+          requiresUniqueAttachmentPaths: automaticallyConvertToWebP,
           markdown: markdownBlocks.joined(separator: "\n")
         )
       else {
@@ -181,7 +187,7 @@ extension MacMarkdownComposerView {
     guard requireBodyEditingContext() else { return }
     let videoURLs = VideoFileSupport.supportedVideoURLs(in: urls)
     guard !videoURLs.isEmpty else {
-      selectionActionMessage = "没有可插入的视频文件。"
+      selectionActionMessage = String(localized: "没有可插入的视频文件。")
       EditorAccessibilityAnnouncementCenter.announce(
         String(localized: "没有可插入的视频文件。"),
         priority: .high
@@ -346,7 +352,7 @@ extension MacMarkdownComposerView {
     }
   }
 
-  private func discardManagedAttachments(
+  func discardManagedAttachments(
     _ attachments: [DraftAttachment],
     fileStore: ManagedAttachmentFileStore
   ) {
@@ -372,10 +378,11 @@ extension MacMarkdownComposerView {
     EditorAccessibilityAnnouncementCenter.announce(message, priority: .high)
   }
 
-  private func applyAttachmentInsertion(
+  func applyAttachmentInsertion(
     sourceDraft: ArticleDraft,
     snapshot: MarkdownComposerAttachmentInsertionSnapshot,
     attachments: [DraftAttachment],
+    requiresUniqueAttachmentPaths: Bool = false,
     markdown: String
   ) async -> ArticleDraft? {
     guard
@@ -405,7 +412,8 @@ extension MacMarkdownComposerView {
     return await withCheckedContinuation { continuation in
       pendingAttachmentInsertion = MarkdownPendingAttachmentInsertion(
         requestID: request.id, sourceDraft: sourceDraft, snapshot: snapshot,
-        attachments: attachments, continuation: continuation
+        attachments: attachments, requiresUniqueAttachmentPaths: requiresUniqueAttachmentPaths,
+        continuation: continuation
       )
     }
   }
@@ -414,6 +422,14 @@ extension MacMarkdownComposerView {
     guard let pending = pendingAttachmentInsertion, pending.requestID == request.id,
       draft.id == pending.sourceDraft.id, attachmentImportCanInsert(pending.snapshot)
     else { return false }
+    do {
+      if pending.requiresUniqueAttachmentPaths {
+        try store.validateImportedImageAttachments(pending.attachments, for: pending.sourceDraft)
+      }
+    } catch {
+      pending.failureMessage = error.localizedDescription
+      return false
+    }
     var metadataDraft = pending.sourceDraft
     metadataDraft.bodyMarkdown = pending.snapshot.bodyMarkdown
     metadataDraft.attachments.append(contentsOf: pending.attachments)
@@ -521,7 +537,7 @@ extension MacMarkdownComposerView {
     guard
       store.focusImageInspector(draftID: draft.id, attachmentID: attachmentID, section: .writing)
     else {
-      selectionActionMessage = "找不到刚插入的图片，请刷新图片详情栏后重试。"
+      selectionActionMessage = String(localized: "找不到刚插入的图片，请刷新图片详情栏后重试。")
       return
     }
     dismissInsertedImageMetadata()
@@ -539,7 +555,7 @@ extension MacMarkdownComposerView {
           isCover: metadata.isCover
         )
       else {
-        selectionActionMessage = "图片附件已变化，请重新插入或前往图片详情栏处理。"
+        selectionActionMessage = String(localized: "图片附件已变化，请重新插入或前往图片详情栏处理。")
         return false
       }
       updated = result.draft
@@ -547,7 +563,7 @@ extension MacMarkdownComposerView {
 
     guard applyDraftUpdate(updated) else { return false }
     store.scheduleImageWorkbenchCachesRefresh(for: updated, force: true)
-    selectionActionMessage = "图片 alt、caption 和封面状态已更新。"
+    selectionActionMessage = String(localized: "图片 alt、caption 和封面状态已更新。")
     return true
   }
 

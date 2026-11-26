@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentHealthDetailView: View {
   @Environment(\.workbenchAccentColor) var workbenchAccentColor
+  @Environment(\.workspaceWindowSession) var workspaceWindowSession
   let store: WorkbenchStore
   @Binding var filter: ContentHealthContextFilter
   let sidebarProjection: ContentHealthSidebarProjection
@@ -25,7 +26,8 @@ struct ContentHealthDetailView: View {
   @State private var articlePresentationRequestID = UUID()
   @State var aiFixTask: Task<Void, Never>?
   @State var aiFixRequestID: UUID?
-  @State var aiFixResultPreview: ContentHealthAIFixResultPreview?
+  @State var aiFixResultPreview: ArticleInfoResultDetails?
+  @StateObject var articleInfoAssist = ArticleInfoAssistController()
   @State private var articlePresentation: ContentHealthArticlePresentation?
   @State private var issueSearch = ""
   @State private var localIssueSelection: ContentHealthIssueSelection?
@@ -86,9 +88,7 @@ struct ContentHealthDetailView: View {
         rebuildArticlePresentation()
         refreshContentHealthSnapshotIfNeeded()
       }
-      .onChange(of: severityFilter) { _, _ in
-        rebuildArticlePresentation()
-      }
+      .onChange(of: severityFilter) { rebuildArticlePresentation() }
       .onChange(of: sourceFilter) { _, source in
         if source == .maintenance {
           severityFilter = .all
@@ -98,11 +98,8 @@ struct ContentHealthDetailView: View {
         inspectorActions?.clear(ownerID: inspectorActionOwnerID)
         cancelContentHealthWork(showsCancelledState: false)
       }
-      .sheet(item: $aiFixResultPreview) { preview in
-        ContentHealthAIFixResultPreviewSheet(preview: preview) { selectedFields in
-          applySelectedAIFixFields(selectedFields, for: preview)
-        }
-      }
+      .background(articleInfoAssistHost)
+      .sheet(item: $aiFixResultPreview) { ArticleInfoResultSheet(details: $0) }
       .sheet(item: $slugReferenceReview) { review in
         SlugReferenceUpdateReviewSheet(review: review) {
           applyReviewedSlugReferences(review)
@@ -533,6 +530,7 @@ struct ContentHealthDetailView: View {
   }
 
   func cancelAIFixTask() {
+    articleInfoAssist.cancel()
     aiFixRequestID = UUID()
     aiFixTask?.cancel()
     aiFixTask = nil

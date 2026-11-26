@@ -8,9 +8,11 @@ struct TokenRepositoryTokenSection: View {
   let shouldFocusInput: Bool
   let navigationRequestID: UUID
   let tokenAvailability: KeychainTokenAvailability
+  var publishActionMessage: String? = nil
   let onSaveToken: () -> Bool
   let onDeleteToken: () -> Void
   let onRefreshTokenState: () -> Void
+  var onOpenDiagnostics: (() -> Void)? = nil
   @FocusState private var isRepositoryTokenFocused: Bool
   @State private var isDeleteConfirmationPresented = false
   @State private var isTokenRevealed = false
@@ -65,8 +67,10 @@ struct TokenRepositoryTokenSection: View {
         } label: {
           Image(systemName: isTokenRevealed ? "eye.slash" : "eye")
             .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .help(isTokenRevealed ? "隐藏令牌" : "显示令牌明文")
         .accessibilityLabel(isTokenRevealed ? "隐藏仓库访问令牌" : "显示仓库访问令牌明文")
       }
@@ -156,6 +160,26 @@ struct TokenRepositoryTokenSection: View {
         AccessibleStatusMessage(message: saveFailureMessage, severity: .error)
           .textSelection(.enabled)
       }
+
+      if let onOpenDiagnostics {
+        HStack {
+          Button(action: onOpenDiagnostics) {
+            Label("连接诊断", systemImage: "lock.shield")
+          }
+          .buttonStyle(.bordered)
+          .accessibilityLabel("打开仓库连接诊断")
+
+          Spacer()
+        }
+      }
+
+      if let publishActionMessage {
+        LabeledContent("最近结果") {
+          Text(publishActionMessage)
+            .foregroundStyle(.workbenchSecondary)
+            .multilineTextAlignment(.trailing)
+        }
+      }
     }
     .task(id: navigationRequestID) {
       guard shouldFocusInput else { return }
@@ -197,7 +221,7 @@ struct TokenRepositoryTokenSection: View {
     case .available:
       return WorkbenchTheme.success
     case .missing:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .accessFailed:
       return WorkbenchTheme.warning
     }

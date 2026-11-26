@@ -245,6 +245,67 @@ def source_file_line_limit_fixtures() -> None:
         assert rename.returncode == 0, rename.stderr
 
 
+def source_file_line_tightening_scope_fixture() -> None:
+    """Bulk tightening preserves dirty policy values and leaves current limits alone."""
+    with tempfile.TemporaryDirectory(prefix="quality-baseline-policy-tighten-scope.") as temporary:
+        repo = Path(temporary)
+        run("git", "init", "-q", cwd=repo)
+        baseline = v2()
+        ceilings = {
+            "Sources/TargetA/Shrunk.swift": 620,
+            "Sources/TargetA/Retired.swift": 640,
+            "Sources/TargetA/Unchanged.swift": 650,
+        }
+        baseline["sourceFileLineMaximums"]["existingFileMaximums"] = ceilings
+        write(repo, baseline)
+        for path, lines in ceilings.items():
+            write_swift_lines(repo, path, lines)
+        write_package(repo, source_present=True, test_present=False)
+        run("git", "add", ".", cwd=repo)
+        run("git", "-c", "user.name=gate", "-c", "user.email=gate@example.invalid", "commit", "-qm", "base", cwd=repo)
+
+        # Existing, uncommitted improvements must survive the maintenance command.
+        baseline["sourceLineCoveragePercentMinimum"] = 45
+        baseline["sourceLineCoveragePercentMinimumByTarget"]["TargetA"] = 45
+        baseline["swiftTestMinimumCountsByTarget"]["TargetATests"] = 6
+        baseline["swiftFormatWarningMaximums"]["sourcesByTarget"]["TargetA"] = 2
+        baseline["swiftModuleBoundaryMaximums"]["publishingWorkbenchCoreImportsByScope"]["Tests"] = 2
+        write(repo, baseline)
+        write_swift_lines(repo, "Sources/TargetA/Shrunk.swift", 619)
+        write_swift_lines(repo, "Sources/TargetA/Retired.swift", 600)
+        source_bytes = {path: (repo / path).read_bytes() for path in ceilings}
+        path = repo / "script/quality_baselines.json"
+        original_bytes = path.read_bytes()
+        stale = invoke(repo, "HEAD")
+        assert stale.returncode != 0 and "is stale" in stale.stderr, stale.stderr
+        assert path.read_bytes() == original_bytes, "ordinary checking must be read-only"
+
+        tightened = invoke(repo, "HEAD", tighten_source_lines=True)
+        assert tightened.returncode == 0, tightened.stderr
+        assert "source-file ceilings tightened: 2" in tightened.stdout, tightened.stdout
+        expected = json.loads(original_bytes)
+        expected["sourceFileLineMaximums"]["existingFileMaximums"] = {
+            "Sources/TargetA/Shrunk.swift": 619,
+            "Sources/TargetA/Unchanged.swift": 650,
+        }
+        assert json.loads(path.read_bytes()) == expected
+        tightened_bytes = path.read_bytes()
+        modified_at = path.stat().st_mtime_ns
+        repeated = invoke(repo, "HEAD", tighten_source_lines=True)
+        assert repeated.returncode == 0, repeated.stderr
+        assert "source-file ceilings tightened: 0" in repeated.stdout, repeated.stdout
+        assert path.read_bytes() == tightened_bytes and path.stat().st_mtime_ns == modified_at
+        assert {relative: (repo / relative).read_bytes() for relative in ceilings} == source_bytes
+
+        # Real growth is not stale debt: neither maintenance nor a normal check
+        # may silently raise a current ceiling or rewrite unrelated policy.
+        write_swift_lines(repo, "Sources/TargetA/Unchanged.swift", 651)
+        for maintenance in (False, True):
+            grown = invoke(repo, "HEAD", tighten_source_lines=maintenance)
+            assert grown.returncode != 0 and "Unchanged.swift has 651 lines" in grown.stderr
+            assert path.read_bytes() == tightened_bytes and path.stat().st_mtime_ns == modified_at
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="quality-baseline-policy.") as temporary:
         repo = Path(temporary)
@@ -394,6 +455,7 @@ def main() -> int:
             assert missing.returncode != 0 and "base-baseline-missing" in missing.stderr, missing.stderr
 
     source_file_line_limit_fixtures()
+    source_file_line_tightening_scope_fixture()
     print("quality baseline policy test: passed")
     return 0
 

@@ -30,7 +30,9 @@ public struct RepositoryScanState: Codable, Hashable, Sendable {
     )
   }
 
-  public static func finished(report: RepositoryScanReport, finishedAt: Date = Date()) -> RepositoryScanState {
+  public static func finished(report: RepositoryScanReport, finishedAt: Date = Date())
+    -> RepositoryScanState
+  {
     RepositoryScanState(
       isScanning: false,
       message: report.hasGitDirectory

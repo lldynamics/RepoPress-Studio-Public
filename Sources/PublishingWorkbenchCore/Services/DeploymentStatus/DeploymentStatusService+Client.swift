@@ -31,7 +31,8 @@ extension DeploymentStatusService {
     token: String,
     queryItems: [URLQueryItem]? = nil
   ) throws -> URLRequest {
-    var request = try apiRequest(baseURL: githubAPIBaseURL(profile), path: path, queryItems: queryItems)
+    var request = try apiRequest(
+      baseURL: githubAPIBaseURL(profile), path: path, queryItems: queryItems)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -44,7 +45,8 @@ extension DeploymentStatusService {
     token: String,
     queryItems: [URLQueryItem]? = nil
   ) throws -> URLRequest {
-    var request = try apiRequest(baseURL: gitLabAPIBaseURL(profile), path: path, queryItems: queryItems)
+    var request = try apiRequest(
+      baseURL: gitLabAPIBaseURL(profile), path: path, queryItems: queryItems)
     request.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN")
     return request
   }
@@ -101,7 +103,8 @@ extension DeploymentStatusService {
   }
 
   func apiRequest(baseURL: URL, path: String, queryItems: [URLQueryItem]?) throws -> URLRequest {
-    let normalizedBase = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let normalizedBase = baseURL.absoluteString.trimmingCharacters(
+      in: CharacterSet(charactersIn: "/"))
     guard var components = URLComponents(string: normalizedBase + path) else {
       throw DeploymentStatusError.invalidURL(normalizedBase + path)
     }
@@ -116,7 +119,8 @@ extension DeploymentStatusService {
   }
 
   func githubAPIBaseURL(_ profile: SiteProfile) throws -> URL {
-    let baseURLText = profile.repositoryBaseURL.nilIfEmpty ?? RepositoryProvider.github.defaultBaseURL
+    let baseURLText =
+      profile.repositoryBaseURL.nilIfEmpty ?? RepositoryProvider.github.defaultBaseURL
     guard let url = URL(string: baseURLText), url.scheme != nil, url.host != nil else {
       throw DeploymentStatusError.invalidURL(baseURLText)
     }
@@ -127,7 +131,8 @@ extension DeploymentStatusService {
   }
 
   func gitLabAPIBaseURL(_ profile: SiteProfile) throws -> URL {
-    let baseURLText = profile.repositoryBaseURL.nilIfEmpty ?? RepositoryProvider.gitlab.defaultBaseURL
+    let baseURLText =
+      profile.repositoryBaseURL.nilIfEmpty ?? RepositoryProvider.gitlab.defaultBaseURL
     guard let url = URL(string: baseURLText), url.scheme != nil, url.host != nil else {
       throw DeploymentStatusError.invalidURL(baseURLText)
     }

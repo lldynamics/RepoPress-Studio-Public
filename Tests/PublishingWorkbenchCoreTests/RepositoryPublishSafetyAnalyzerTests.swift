@@ -2,6 +2,7 @@ import Foundation
 import PublishingCoreSupport
 import PublishingGitCore
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -104,6 +105,141 @@ final class RepositoryPublishSafetyAnalyzerTests: XCTestCase {
 }
 
 final class RepositoryScopedPreflightTests: XCTestCase {
+  func testSnapshotSizeAndSameSizeContentDriftStopBeforeSiteRunner() throws {
+    let reviewedData = Data("reviewed\n".utf8)
+    let replacements = [
+      ("size drift", Data("reviewed with a later edit\n".utf8)),
+      ("same-size content drift", Data("replaced\n".utf8)),
+    ]
+    for (scenario, replacement) in replacements {
+      let fixture = try makeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.root) }
+      let target = fixture.root.appendingPathComponent("content/posts/target.md")
+      try reviewedData.write(to: target)
+      let reviewedBlob = try git(["hash-object", target.path], at: fixture.root)
+        .trimmedForPublishing
+      let snapshot = fixture.snapshot(entries: [
+        .init(
+          kind: .modified, status: " M", path: "content/posts/target.md",
+          byteSize: Int64(reviewedData.count), mode: "100644", blobOID: reviewedBlob)
+      ])
+      try replacement.write(to: target)
+      let indexURL = fixture.root.appendingPathComponent(".git/index")
+      let beforeStatus = try git(
+        ["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root)
+      let beforeIndex = try Data(contentsOf: indexURL)
+      let called = LockedBool()
+      let service = RepositoryPublishPreflightService(
+        commandRunner: RepositoryPublishPreflightCommandRunner { _ in
+          called.setTrue()
+          return .init(termination: .exited, exitStatus: 0)
+        }, authorizationProvider: { $0.authorize() }, trustedZolaExecutable: { "/usr/bin/true" })
+
+      XCTAssertThrowsError(
+        try RepositoryScopedPreflight.run(
+          profile: fixture.profile, snapshot: snapshot, git: GitCommandRunner(), service: service),
+        scenario
+      ) {
+        XCTAssertEqual($0 as? RepositoryWorktreePublishError, .snapshotDrift, scenario)
+      }
+      XCTAssertFalse(called.value, scenario)
+      XCTAssertEqual(try Data(contentsOf: target), replacement, scenario)
+      XCTAssertEqual(try Data(contentsOf: indexURL), beforeIndex, scenario)
+      XCTAssertEqual(
+        try git(["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root),
+        beforeStatus, scenario)
+      XCTAssertEqual(
+        try git(["rev-parse", "HEAD"], at: fixture.root).trimmedForPublishing, fixture.head,
+        scenario)
+    }
+  }
+
+  func testNodePreflightCopiesInstalledDependenciesWithoutUnreviewedSourceEdits() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let packageURL = fixture.root.appendingPathComponent("package.json")
+    let committedPackage = Data("{\"name\":\"scoped-fixture\",\"private\":true}\n".utf8)
+    try committedPackage.write(to: packageURL)
+    try Data("node_modules/\n".utf8).write(to: fixture.root.appendingPathComponent(".gitignore"))
+    _ = try git(["add", "--", "package.json", ".gitignore"], at: fixture.root)
+    _ = try git(["commit", "-m", "Astro fixture"], at: fixture.root)
+    let head = try git(["rev-parse", "HEAD"], at: fixture.root).trimmedForPublishing
+    let dependencyDirectory = fixture.root.appendingPathComponent("node_modules/.bin")
+    try FileManager.default.createDirectory(
+      at: dependencyDirectory, withIntermediateDirectories: true)
+    let dependencyData = Data("installed fixture dependency\n".utf8)
+    let dependencyURL = dependencyDirectory.appendingPathComponent("astro")
+    try dependencyData.write(to: dependencyURL)
+    let target = fixture.root.appendingPathComponent("content/posts/target.md")
+    let reviewedData = Data("reviewed article\n".utf8)
+    try reviewedData.write(to: target)
+    let blob = try git(["hash-object", target.path], at: fixture.root).trimmedForPublishing
+    let snapshot = fixture.snapshot(
+      entries: [
+        .init(
+          kind: .modified, status: " M", path: "content/posts/target.md",
+          byteSize: Int64(reviewedData.count), mode: "100644", blobOID: blob)
+      ], head: head)
+    let unreviewedPackage = Data("{\"name\":\"unreviewed-config\"}\n".utf8)
+    try unreviewedPackage.write(to: packageURL)
+    let sibling = fixture.root.appendingPathComponent("content/posts/unrelated.md")
+    let siblingData = Data("unreviewed sibling\n".utf8)
+    try siblingData.write(to: sibling)
+    let indexURL = fixture.root.appendingPathComponent(".git/index")
+    let beforeStatus = try git(
+      ["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root)
+    let beforeIndex = try Data(contentsOf: indexURL)
+    let seen = LockedStringSet()
+    let stages = LockedStringSet()
+    let runner = RepositoryPublishPreflightCommandRunner { command in
+      seen.insert(command.workingDirectoryPath)
+      stages.insert(command.stage.rawValue)
+      let staged = URL(fileURLWithPath: command.workingDirectoryPath)
+      XCTAssertNotEqual(staged.path, fixture.root.resolvingSymlinksInPath().path)
+      XCTAssertFalse(staged.path.hasPrefix(fixture.root.resolvingSymlinksInPath().path + "/"))
+      do {
+        let stagedDependency = try Data(
+          contentsOf: staged.appendingPathComponent("node_modules/.bin/astro"))
+        let stagedPackage = try Data(contentsOf: staged.appendingPathComponent("package.json"))
+        let stagedArticle = try Data(
+          contentsOf: staged.appendingPathComponent("content/posts/target.md"))
+        XCTAssertEqual(stagedDependency, dependencyData)
+        XCTAssertEqual(stagedPackage, committedPackage)
+        XCTAssertEqual(stagedArticle, reviewedData)
+      } catch {
+        XCTFail("Unable to inspect staged preflight inputs: \(error)")
+        return .init(termination: .launchFailed)
+      }
+      XCTAssertFalse(
+        FileManager.default.fileExists(
+          atPath: staged.appendingPathComponent("content/posts/unrelated.md").path))
+      return .init(termination: .exited, exitStatus: 0)
+    }
+    let service = RepositoryPublishPreflightService(
+      commandRunner: runner,
+      authorizationProvider: { $0.authorize() }, trustedExecutable: { _ in "/usr/bin/true" })
+    var profile = fixture.profile
+    profile.siteKind = .astro
+
+    let result = try RepositoryScopedPreflight.run(
+      profile: profile, snapshot: snapshot, git: GitCommandRunner(), service: service)
+
+    XCTAssertEqual(result.outcome, .passed)
+    XCTAssertEqual(stages.values, Set(["check", "build"]))
+    XCTAssertEqual(seen.values.count, 1)
+    for path in seen.values { XCTAssertFalse(FileManager.default.fileExists(atPath: path)) }
+    XCTAssertEqual(try Data(contentsOf: target), reviewedData)
+    XCTAssertEqual(try Data(contentsOf: packageURL), unreviewedPackage)
+    XCTAssertEqual(try Data(contentsOf: sibling), siblingData)
+    XCTAssertEqual(try Data(contentsOf: dependencyURL), dependencyData)
+    XCTAssertEqual(try Data(contentsOf: indexURL), beforeIndex)
+    XCTAssertEqual(
+      try git(["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root),
+      beforeStatus)
+    XCTAssertEqual(try git(["rev-parse", "HEAD"], at: fixture.root).trimmedForPublishing, head)
+    XCTAssertTrue(try git(["ls-files", "--", "node_modules"], at: fixture.root).isEmpty)
+  }
+
   func testPreflightUsesSnapshotOverlayAndExcludesUnrelatedDirtyFiles() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -139,7 +275,8 @@ final class RepositoryScopedPreflightTests: XCTestCase {
       return .init(termination: .exited, exitStatus: 0)
     }
     let service = RepositoryPublishPreflightService(
-      commandRunner: runner, trustedZolaExecutable: { "/usr/local/bin/zola" })
+      commandRunner: runner,
+      authorizationProvider: { $0.authorize() }, trustedZolaExecutable: { "/usr/bin/true" })
 
     let result = try RepositoryScopedPreflight.run(
       profile: fixture.profile, snapshot: snapshot, git: GitCommandRunner(), service: service)
@@ -168,7 +305,7 @@ final class RepositoryScopedPreflightTests: XCTestCase {
     let service = RepositoryPublishPreflightService(
       commandRunner: RepositoryPublishPreflightCommandRunner { _ in
         .init(termination: .exited, exitStatus: 1, standardError: "rejected")
-      }, trustedZolaExecutable: { "/usr/local/bin/zola" })
+      }, authorizationProvider: { $0.authorize() }, trustedZolaExecutable: { "/usr/bin/true" })
 
     let result = try RepositoryScopedPreflight.run(
       profile: fixture.profile, snapshot: snapshot, git: GitCommandRunner(), service: service)
@@ -197,7 +334,8 @@ final class RepositoryScopedPreflightTests: XCTestCase {
       return .init(termination: .exited, exitStatus: 0)
     }
     let service = RepositoryPublishPreflightService(
-      commandRunner: runner, trustedZolaExecutable: { "/usr/local/bin/zola" })
+      commandRunner: runner,
+      authorizationProvider: { $0.authorize() }, trustedZolaExecutable: { "/usr/bin/true" })
 
     let result = try RepositoryScopedPreflight.run(
       profile: fixture.profile, snapshot: snapshot, git: GitCommandRunner(), service: service)
@@ -220,7 +358,7 @@ final class RepositoryScopedPreflightTests: XCTestCase {
       commandRunner: RepositoryPublishPreflightCommandRunner { _ in
         called.setTrue()
         return .init(termination: .exited, exitStatus: 0)
-      }, trustedZolaExecutable: { "/usr/local/bin/zola" })
+      }, authorizationProvider: { $0.authorize() }, trustedZolaExecutable: { "/usr/bin/true" })
 
     XCTAssertThrowsError(
       try RepositoryScopedPreflight.run(
@@ -282,34 +420,16 @@ final class RepositoryScopedPreflightTests: XCTestCase {
   }
 }
 
-private final class LockedStringSet: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored = Set<String>()
-  var values: Set<String> {
-    lock.lock()
-    defer { lock.unlock() }
-    return stored
-  }
-  func insert(_ value: String) {
-    lock.lock()
-    stored.insert(value)
-    lock.unlock()
-  }
+private final class LockedStringSet: Sendable {
+  private let stored = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+  var values: Set<String> { stored.withLock { $0 } }
+  func insert(_ value: String) { _ = stored.withLock { $0.insert(value) } }
 }
 
-private final class LockedBool: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored = false
-  var value: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return stored
-  }
-  func setTrue() {
-    lock.lock()
-    stored = true
-    lock.unlock()
-  }
+private final class LockedBool: Sendable {
+  private let stored = OSAllocatedUnfairLock(initialState: false)
+  var value: Bool { stored.withLock { $0 } }
+  func setTrue() { stored.withLock { $0 = true } }
 }
 
 final class RepositoryDraftSourceReviewTests: XCTestCase {

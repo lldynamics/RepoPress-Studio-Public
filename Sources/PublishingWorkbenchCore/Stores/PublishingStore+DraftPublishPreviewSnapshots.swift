@@ -64,15 +64,16 @@ extension PublishingStore {
   /// Removes all draft-scoped preview values and cancels their outstanding
   /// work. Compatibility fields are then projected from the now-empty cache.
   func removeAllDraftPublishPreviewSnapshots() {
-    guard !draftPublishPreviewRefreshTasks.isEmpty
-      || !draftPublishPreviewRefreshGenerations.isEmpty
-      || !draftPublishPreviewInputBaselines.isEmpty
-      || !draftPublishPreviewSnapshots.isEmpty
-      || publishPackage != nil
-      || localPublishPreview != nil
-      || localPublishReadiness != nil
-      || remotePublishPreviewSnapshot != nil
-      || remoteReviewDraft != nil
+    guard
+      !draftPublishPreviewRefreshTasks.isEmpty
+        || !draftPublishPreviewRefreshGenerations.isEmpty
+        || !draftPublishPreviewInputBaselines.isEmpty
+        || !draftPublishPreviewSnapshots.isEmpty
+        || publishPackage != nil
+        || localPublishPreview != nil
+        || localPublishReadiness != nil
+        || remotePublishPreviewSnapshot != nil
+        || remoteReviewDraft != nil
     else {
       return
     }
@@ -92,11 +93,11 @@ extension PublishingStore {
         .filter { $0.belongs(toSiteProfileID: profileID) }
         .map(\.id)
         + draftPublishPreviewSnapshots.values
-          .filter { $0.context.profileID == profileID }
-          .map { $0.context.draftID }
+        .filter { $0.context.profileID == profileID }
+        .map { $0.context.draftID }
         + draftPublishPreviewInputBaselines
-          .filter { $0.value.context.profileID == profileID }
-          .map(\.key)
+        .filter { $0.value.context.profileID == profileID }
+        .map(\.key)
     )
     for draftID in draftIDs {
       removeDraftPublishPreviewSnapshot(for: draftID)

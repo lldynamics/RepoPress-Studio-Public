@@ -173,7 +173,9 @@ struct RepositoryImageInspectorUsageView: View {
         } else if let saveStatusText {
           Text(saveStatusText)
             .font(.workbenchMetadata)
-            .foregroundStyle(saveStatusIsError ? .red : .secondary)
+            .foregroundStyle(
+              saveStatusIsError ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+            )
             .workbenchTruncatedIdentity(saveStatusText, lineLimit: 2)
             .accessibilityIdentifier("repository-image-save-status")
         }

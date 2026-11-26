@@ -8,7 +8,7 @@ extension MacMarkdownComposerView {
   var integratedFormattingToolbar: MacMarkdownFormattingToolbar {
     MacMarkdownFormattingToolbar(
       onApplyMarkdownFormatting: applyMarkdownFormatting,
-      onApplyAdvancedFormatting: applyAdvancedMarkdownFormatting,
+      onApplyAdvancedFormatting: applyMenuAdvancedMarkdownFormatting,
       onInsertCodeBlock: insertCodeBlock,
       onInsertTable: insertTable,
       onInsertHorizontalRule: insertHorizontalRule,
@@ -38,7 +38,7 @@ extension MacMarkdownComposerView {
           insertVideoReferences(urls)
         }
       },
-      onFormatChineseTypography: formatChineseTypography,
+      onFormatChineseTypography: applyMenuChineseTypography,
       presentation: .integrated
     )
   }

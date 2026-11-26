@@ -1,5 +1,6 @@
 import Foundation
 import PublishingKnowledgeCore
+import PublishingTestSupport
 import WebKit
 import XCTest
 
@@ -74,7 +75,7 @@ final class WebContentNetworkSecurityTests: XCTestCase {
     XCTAssertEqual(trigger["url-filter-is-case-sensitive"] as? Bool, false)
     XCTAssertEqual(action["type"] as? String, "block")
 
-    let storeURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+    let storeURL = TestTemporaryDirectory.rootURL.appendingPathComponent(
       "markdown-export-rule-store-\(UUID().uuidString)",
       isDirectory: true
     )

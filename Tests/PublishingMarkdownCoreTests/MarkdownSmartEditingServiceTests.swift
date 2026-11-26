@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingMarkdownCore
 
 final class MarkdownSmartEditingServiceTests: XCTestCase {
@@ -124,6 +125,44 @@ final class MarkdownSmartEditingServiceTests: XCTestCase {
     )
   }
 
+  func testIndentsSelectedCodeLinesAndOutdentsInsideFencedCodeBlock() throws {
+    let markdown = "```swift\nlet a = 1\nlet b = 2\n```"
+    let ns = markdown as NSString
+
+    // Zero-length caret Tab inside code block yields to normal text input.
+    let singleCaret = ns.range(of: "let a").location
+    XCTAssertNil(
+      service.indentationEdit(
+        in: markdown,
+        selectedRange: NSRange(location: singleCaret, length: 0),
+        direction: .indent
+      )
+    )
+
+    // Multi-line selection Tab indents all selected code lines as one block.
+    let codeSelection = ns.range(of: "let a = 1\nlet b = 2")
+    let indentEdit = try XCTUnwrap(
+      service.indentationEdit(
+        in: markdown,
+        selectedRange: codeSelection,
+        direction: .indent
+      )
+    )
+    let indented = applying(indentEdit, to: markdown)
+    XCTAssertEqual(indented, "```swift\n  let a = 1\n  let b = 2\n```")
+
+    // Single-line Shift+Tab outdents inside code block even without selection.
+    let indentedCaret = (indented as NSString).range(of: "let a").location
+    let singleOutdent = try XCTUnwrap(
+      service.indentationEdit(
+        in: indented,
+        selectedRange: NSRange(location: indentedCaret, length: 0),
+        direction: .outdent
+      )
+    )
+    XCTAssertEqual(applying(singleOutdent, to: indented), "```swift\nlet a = 1\n  let b = 2\n```")
+  }
+
   private func assertNewline(
     _ markdown: String,
     becomes expected: String,
@@ -139,7 +178,8 @@ final class MarkdownSmartEditingServiceTests: XCTestCase {
       line: line
     )
     XCTAssertEqual(applying(edit, to: markdown), expected, file: file, line: line)
-    XCTAssertEqual(edit.selectedRange.location, (expected as NSString).length, file: file, line: line)
+    XCTAssertEqual(
+      edit.selectedRange.location, (expected as NSString).length, file: file, line: line)
   }
 
   private func applying(_ edit: MarkdownSmartEdit, to markdown: String) -> String {

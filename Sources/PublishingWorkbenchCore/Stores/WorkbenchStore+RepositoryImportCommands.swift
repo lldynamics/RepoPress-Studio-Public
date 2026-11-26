@@ -10,12 +10,18 @@ extension WorkbenchStore {
     guard !Task.isCancelled, activeProfile == expectedProfile else {
       return .empty(outcome: .cancelled)
     }
-    let startedAt = Date()
-    await repositoryStore.scanRepositoryAsync(store: self)
-    guard !Task.isCancelled, activeProfile == expectedProfile,
-      let report = repositoryReport(for: expectedProfile),
-      report.scannedAt >= startedAt
+    let discovery = RepositoryContentChangeMonitorCoordinator.shared(store: self)
+    let lease = discovery.pauseAutomaticDiscoveryForWriting()
+    defer { discovery.resumeAutomaticDiscoveryAfterWriting(lease) }
+    // Freeze the repository identity before waiting for the previous reader.
+    let target = SiteOperationConfirmationTarget(profile: expectedProfile)
+    await discovery.waitForAutomaticDiscoveryTasks()
+    guard !Task.isCancelled, target.matches(activeProfile),
+      let completion = await repositoryStore.scanRepositoryForCompletion(store: self),
+      completion.target.profile == expectedProfile,
+      repositoryStore.isCurrentRepositoryScanCompletion(completion, store: self)
     else { return .empty(outcome: .cancelled) }
+    let report = completion.report
     guard !report.rootPath.isEmpty, report.contentRootExists,
       !report.preflightIssues.contains(where: {
         $0.severity == .error && ($0.field == "repository" || $0.field == "contentRoot")
@@ -38,8 +44,9 @@ extension WorkbenchStore {
   }
 
   public func scanRepositoryAsync() async {
-    await repositoryStore.scanRepositoryAsync(store: self)
-    _ = await importMissingDraftsFromLocalRepository()
+    if let completion = await repositoryStore.scanRepositoryForCompletion(store: self) {
+      await importMissingDraftsAfterRepositoryScan(completion)
+    }
   }
 
   /// Refreshes the status display without importing repository articles into
@@ -60,8 +67,23 @@ extension WorkbenchStore {
   }
 
   public func rememberRepositoryRootAsync(_ url: URL) async {
-    await repositoryStore.rememberRepositoryRootAsync(url, store: self)
-    _ = await importMissingDraftsFromLocalRepository()
+    guard !Task.isCancelled else { return }
+    let discovery = RepositoryContentChangeMonitorCoordinator.shared(store: self)
+    let lease = discovery.pauseAutomaticDiscoveryForWriting()
+    defer { discovery.resumeAutomaticDiscoveryAfterWriting(lease) }
+    guard
+      let completion = await repositoryStore.rememberRepositoryRootForCompletion(
+        url, store: self)
+    else { return }
+    // The scan can finish before the cancelled discovery releases its import context.
+    await discovery.waitForAutomaticDiscoveryTasks()
+    await importMissingDraftsAfterRepositoryScan(completion)
+  }
+
+  private func importMissingDraftsAfterRepositoryScan(_ completion: RepositoryScanCompletion) async
+  {
+    guard repositoryStore.isCurrentRepositoryScanCompletion(completion, store: self) else { return }
+    _ = await importMissingDraftsFromLocalRepository(expectedProfile: completion.target.profile)
   }
 
   public var repositorySyncCommandPlan: RepositorySyncCommandPlan? {
@@ -89,7 +111,14 @@ extension WorkbenchStore {
 
   @discardableResult
   public func importMissingDraftsFromLocalRepository() async -> Int {
-    let insertedCount = await publishingStore.importMissingDraftsFromLocalRepository(store: self)
+    await importMissingDraftsFromLocalRepository(expectedProfile: activeProfile)
+  }
+
+  func importMissingDraftsFromLocalRepository(expectedProfile: SiteProfile) async -> Int {
+    let result = await publishingStore.importMissingDraftsFromLocalRepositoryOperation(
+      store: self, expectedProfile: expectedProfile
+    )
+    let insertedCount = result.summary.insertedCount
     if insertedCount > 0 {
       invalidateDraftDerivedCaches()
       recordContentImport(
@@ -101,7 +130,7 @@ extension WorkbenchStore {
           ),
           outcome: .succeeded
         ),
-        profileID: activeProfileID,
+        profileID: expectedProfile.id,
         actor: .background
       )
     }
@@ -113,9 +142,18 @@ extension WorkbenchStore {
   /// parsing, preserving the full-scan method for explicit/manual discovery.
   @discardableResult
   public func importMissingDraftsFromLocalRepository(repositoryPaths: [String]) async -> Int {
+    await importMissingDraftsFromLocalRepository(
+      repositoryPaths: repositoryPaths, expectedProfile: activeProfile
+    )
+  }
+
+  func importMissingDraftsFromLocalRepository(
+    repositoryPaths: [String], expectedProfile: SiteProfile
+  ) async -> Int {
     let insertedCount = await publishingStore.importMissingDraftsFromLocalRepository(
       repositoryPaths: repositoryPaths,
-      store: self
+      store: self,
+      expectedProfile: expectedProfile
     )
     if insertedCount > 0 {
       invalidateDraftDerivedCaches()
@@ -128,7 +166,7 @@ extension WorkbenchStore {
           ),
           outcome: .succeeded
         ),
-        profileID: activeProfileID,
+        profileID: expectedProfile.id,
         actor: .background
       )
     }
@@ -171,7 +209,9 @@ extension WorkbenchStore {
   }
 
   @discardableResult
-  public func importChangedArticleDraftsFromLocalRepository() async -> LocalContentImportMergeSummary {
+  public func importChangedArticleDraftsFromLocalRepository() async
+    -> LocalContentImportMergeSummary
+  {
     let profileID = activeProfileID
     let operationResult =
       await publishingStore.importChangedArticleDraftsFromLocalRepositoryOperation(store: self)

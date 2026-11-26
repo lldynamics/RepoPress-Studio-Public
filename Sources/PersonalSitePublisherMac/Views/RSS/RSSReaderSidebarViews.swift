@@ -6,9 +6,39 @@ import SwiftUI
 struct RSSReaderWorkspaceSidebar: View {
   @ObservedObject var store: RSSReaderStore
   @ObservedObject var presentation: RSSReaderPresentationState
+  var workbenchStore: WorkbenchStore? = nil
+
   @State private var feedPendingDeletion: RSSFeed?
   @State private var feedPendingAddressEdit: RSSFeed?
-  @State private var feedPendingHistoryBackfill: RSSFeed?
+  @State private var feedPendingSettings: RSSFeed?
+  @State private var smartViewPendingEdit: RSSSmartView?
+  @State private var isCreatingSmartView = false
+  @State private var isAutomationRulesPresented = false
+  @State private var isDigestComposerPresented = false
+
+  init(
+    store: RSSReaderStore,
+    presentation: RSSReaderPresentationState,
+    workbenchStore: WorkbenchStore? = nil,
+    feedPendingDeletion: RSSFeed? = nil,
+    feedPendingAddressEdit: RSSFeed? = nil,
+    feedPendingSettings: RSSFeed? = nil,
+    smartViewPendingEdit: RSSSmartView? = nil,
+    isCreatingSmartView: Bool = false,
+    isAutomationRulesPresented: Bool = false,
+    isDigestComposerPresented: Bool = false
+  ) {
+    self.store = store
+    self.presentation = presentation
+    self.workbenchStore = workbenchStore
+    _feedPendingDeletion = State(initialValue: feedPendingDeletion)
+    _feedPendingAddressEdit = State(initialValue: feedPendingAddressEdit)
+    _feedPendingSettings = State(initialValue: feedPendingSettings)
+    _smartViewPendingEdit = State(initialValue: smartViewPendingEdit)
+    _isCreatingSmartView = State(initialValue: isCreatingSmartView)
+    _isAutomationRulesPresented = State(initialValue: isAutomationRulesPresented)
+    _isDigestComposerPresented = State(initialValue: isDigestComposerPresented)
+  }
 
   var body: some View {
     RSSFeedSidebar(
@@ -18,9 +48,14 @@ struct RSSReaderWorkspaceSidebar: View {
       selectedScope: $presentation.selectedScope,
       searchDraft: presentation.searchDraft,
       isAddSubscriptionPresented: $presentation.isAddSubscriptionPresented,
+      canComposeDigest: workbenchStore != nil,
       removeFeed: { feedPendingDeletion = $0 },
       editFeedAddress: { feedPendingAddressEdit = $0 },
-      backfillHistory: { feedPendingHistoryBackfill = $0 }
+      editFeedSettings: { feedPendingSettings = $0 },
+      createSmartView: { isCreatingSmartView = true },
+      editSmartView: { smartViewPendingEdit = $0 },
+      presentAutomationRules: { isAutomationRulesPresented = true },
+      presentDigestComposer: { isDigestComposerPresented = true }
     )
     .sheet(item: $feedPendingAddressEdit) { feed in
       RSSEditFeedURLSheet(feed: feed) { newURL in
@@ -28,26 +63,47 @@ struct RSSReaderWorkspaceSidebar: View {
         Task { await store.refresh(feedID: feed.id, force: true) }
       }
     }
-    .sheet(item: $feedPendingHistoryBackfill) { feed in
-      RSSHistoryBackfillSheet(store: store, feed: feed)
+    .sheet(item: $feedPendingSettings) { feed in
+      RSSFeedSettingsSheet(feed: feed, availableFolders: store.availableFolders) { draft in
+        try saveFeedSettings(draft, for: feed)
+      }
+    }
+    .sheet(isPresented: $isCreatingSmartView) {
+      RSSSmartViewEditorSheet(
+        existingView: nil,
+        availableFolders: store.availableFolders,
+        onSave: { try saveNewSmartView($0) }
+      )
+    }
+    .sheet(item: $smartViewPendingEdit) { view in
+      RSSSmartViewEditorSheet(
+        existingView: view,
+        availableFolders: store.availableFolders,
+        onSave: { try store.upsertSmartView($0) },
+        onDelete: { try deleteEditedSmartView(id: $0) }
+      )
+    }
+    .sheet(isPresented: $isAutomationRulesPresented) {
+      RSSAutomationRuleEditorSheet(store: store)
+    }
+    .sheet(isPresented: $isDigestComposerPresented) {
+      if let workbenchStore {
+        RSSDigestComposerSheet(
+          rssStore: store,
+          workbenchStore: workbenchStore,
+          selectedScope: presentation.selectedScope
+        )
+      }
     }
     .confirmationDialog(
       "删除订阅？",
       isPresented: deletionConfirmationBinding,
       titleVisibility: .visible
     ) {
-      Button("删除订阅与本地缓存", role: .destructive) {
-        guard let pendingFeed = feedPendingDeletion else { return }
-        if case let .feed(feedID) = presentation.selectedScope, feedID == pendingFeed.id {
-          presentation.selectedScope = .all
-          presentation.selectedArticleID = nil
-        }
-        store.removeFeed(id: pendingFeed.id)
-        feedPendingDeletion = nil
-      }
-      Button("取消", role: .cancel) {
-        feedPendingDeletion = nil
-      }
+      Button("删除订阅与本地缓存", role: .destructive) { confirmFeedDeletion() }
+        .accessibilityIdentifier("rss-confirm-delete-feed")
+      Button("取消", role: .cancel) { cancelFeedDeletion() }
+        .accessibilityIdentifier("rss-cancel-delete-feed")
     } message: {
       Text(
         "将删除“\(feedPendingDeletion?.displayTitle ?? "该订阅")”及本机缓存文章（包括已加入稍后阅读的文章）。删除后可在底部立即撤销。"
@@ -56,6 +112,42 @@ struct RSSReaderWorkspaceSidebar: View {
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-reader-sidebar")
   }
+
+  func saveFeedSettings(_ draft: RSSFeedSettingsDraft, for feed: RSSFeed) throws {
+    try store.updateFeedMetadata(
+      feedID: feed.id, customTitle: draft.customTitle, folder: draft.folder,
+      isPinned: draft.isPinned, isPaused: draft.isPaused,
+      isMutedFromUnreadCounts: draft.isMutedFromUnreadCounts, isVIP: draft.isVIP,
+      autoFullTextOverride: draft.autoFullText.optionalBool,
+      autoTranslateOverride: draft.autoTranslate.optionalBool,
+      customRefreshIntervalMinutes: draft.customRefreshMinutes > 0
+        ? draft.customRefreshMinutes : nil
+    )
+  }
+
+  func saveNewSmartView(_ view: RSSSmartView) throws {
+    try store.upsertSmartView(view)
+    presentation.selectedScope = .smartView(view.id)
+  }
+
+  func deleteEditedSmartView(id: UUID) throws {
+    if case .smartView(let selectedID) = presentation.selectedScope, selectedID == id {
+      presentation.selectedScope = .all
+    }
+    try store.deleteSmartView(id: id)
+  }
+
+  func confirmFeedDeletion() {
+    guard let pendingFeed = feedPendingDeletion else { return }
+    if case .feed(let feedID) = presentation.selectedScope, feedID == pendingFeed.id {
+      presentation.selectedScope = .all
+      presentation.selectedArticleID = nil
+    }
+    store.removeFeed(id: pendingFeed.id)
+    feedPendingDeletion = nil
+  }
+
+  func cancelFeedDeletion() { feedPendingDeletion = nil }
 
   private var deletionConfirmationBinding: Binding<Bool> {
     Binding(
@@ -66,6 +158,7 @@ struct RSSReaderWorkspaceSidebar: View {
     )
   }
 }
+
 struct RSSFeedSidebar: View {
   @ObservedObject var store: RSSReaderStore
   @ObservedObject var presentation: RSSReaderPresentationState
@@ -73,21 +166,25 @@ struct RSSFeedSidebar: View {
   @Binding var selectedScope: RSSArticleScope?
   @ObservedObject var searchDraft: RSSArticleSearchDraft
   @Binding var isAddSubscriptionPresented: Bool
+  var canComposeDigest: Bool = false
   @State private var isAttentionSectionExpanded = false
+  @State private var expandedFolders: Set<String> = []
   @FocusState private var isSearchFocused: Bool
   let removeFeed: (RSSFeed) -> Void
   let editFeedAddress: (RSSFeed) -> Void
-  var backfillHistory: (RSSFeed) -> Void = { _ in }
+  var editFeedSettings: (RSSFeed) -> Void = { _ in }
+  var createSmartView: () -> Void = {}
+  var editSmartView: (RSSSmartView) -> Void = { _ in }
+  var presentAutomationRules: () -> Void = {}
+  var presentDigestComposer: () -> Void = {}
 
   var body: some View {
-    let feedGroups = RSSFeedSidebarFeedGroups(feeds: store.feeds)
     let now = Date()
+    let feedGroups = RSSFeedSidebarFeedGroups(feeds: store.feeds, now: now)
     let failedFeedCount = store.feeds.filter { feed in
       switch feed.healthStatus(now: now) {
-      case .failing, .backingOff:
-        true
-      case .never, .healthy:
-        false
+      case .failing, .backingOff: true
+      case .never, .healthy: false
       }
     }.count
 
@@ -107,39 +204,15 @@ struct RSSFeedSidebar: View {
         .accessibilityLabel("添加 RSS 或 Atom 订阅")
         .accessibilityIdentifier("rss-add-subscription")
 
-        if failedFeedCount > 0 {
-          Button {
-            Task { await store.refreshFailedFeeds() }
-          } label: {
-            WorkspaceSidebarHeaderIcon("arrow.triangle.2.circlepath")
-          }
-          .disabled(store.isRefreshing)
-          .help("重试全部失败订阅（\(failedFeedCount)）")
-          .accessibilityLabel("重试全部失败订阅（\(failedFeedCount)）")
-          .accessibilityIdentifier("rss-retry-failed-feeds")
-        }
-
         Menu {
-          Button {
-            Task { await store.refreshAll() }
-          } label: {
-            Label(store.isRefreshing ? "正在刷新…" : "刷新全部", systemImage: "arrow.clockwise")
-          }
-          .disabled(store.isRefreshing || store.feeds.isEmpty)
-          .keyboardShortcut("r", modifiers: [.command])
-          Button {
-            Task { await store.refreshFailedFeeds() }
-          } label: {
-            Label("重试失败订阅（\(failedFeedCount)）", systemImage: "arrow.triangle.2.circlepath")
-          }
-          .disabled(store.isRefreshing || failedFeedCount == 0)
+          managementMenuItems(failedFeedCount: failedFeedCount)
         } label: {
           WorkspaceSidebarHeaderIcon("ellipsis.circle")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .help("订阅刷新选项")
-        .accessibilityLabel("订阅刷新选项")
+        .help("订阅刷新与整理选项")
+        .accessibilityLabel("订阅刷新与整理选项")
         .accessibilityIdentifier("rss-subscription-management")
       }
       .padding(.horizontal, WorkspaceSidebarMetrics.horizontalPadding)
@@ -161,34 +234,41 @@ struct RSSFeedSidebar: View {
             scope: .all,
             count: store.articleHeaders.count
           )
-          scopeRow(
-            title: "未读",
-            systemImage: "circle",
-            scope: .unread,
-            count: counts.unreadCount
-          )
-          scopeRow(
-            title: "稍后阅读",
-            systemImage: "star",
-            scope: .starred,
-            count: counts.starredCount
-          )
+          scopeRow(title: "未读", systemImage: "circle", scope: .unread, count: counts.unreadCount)
+          scopeRow(title: "稍后阅读", systemImage: "star", scope: .starred, count: counts.starredCount)
+        }
+
+        RSSSidebarSmartViewsSection(
+          smartViews: store.smartViews,
+          onEditSmartView: editSmartView,
+          onDeleteSmartView: { view in
+            Self.deleteSmartView(
+              view,
+              store: store,
+              presentation: presentation,
+              selectedScope: $selectedScope
+            )
+          }
+        )
+
+        if !feedGroups.pinned.isEmpty {
+          Section("置顶订阅") {
+            ForEach(feedGroups.pinned) { feed in
+              rowView(for: feed, now: now)
+            }
+          }
         }
 
         if !feedGroups.needsAttention.isEmpty {
           DisclosureGroup(isExpanded: $isAttentionSectionExpanded) {
             ForEach(feedGroups.needsAttention) { feed in
-              feedRow(
-                feed,
-                unreadCount: counts.unreadCount(for: feed.id),
-                showsRecoveryAction: true
-              )
+              rowView(for: feed, now: now)
             }
           } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: WorkbenchSpacing.control) {
               Label("需要处理", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(WorkbenchTheme.risk)
-              Spacer(minLength: 4)
+              Spacer(minLength: WorkbenchSpacing.tight)
               Text(feedGroups.needsAttention.count.formatted())
                 .font(.workbenchMetadata.monospacedDigit())
                 .foregroundStyle(WorkbenchTheme.risk)
@@ -197,11 +277,39 @@ struct RSSFeedSidebar: View {
           }
           .accessibilityLabel("需要处理")
           .accessibilityValue(
-            String(
-              format: String(localized: "%lld 个订阅"),
-              Int64(feedGroups.needsAttention.count)
-            )
+            String(format: String(localized: "%lld 个订阅"), Int64(feedGroups.needsAttention.count))
           )
+        }
+
+        if !feedGroups.folders.isEmpty {
+          Section("分组订阅") {
+            ForEach(feedGroups.folders) { folderGroup in
+              DisclosureGroup(
+                isExpanded: Binding(
+                  get: { expandedFolders.contains(folderGroup.name) },
+                  set: { setFolder(folderGroup.name, expanded: $0) }
+                )
+              ) {
+                ForEach(folderGroup.feeds) { feed in
+                  rowView(for: feed, now: now)
+                }
+              } label: {
+                HStack(spacing: WorkbenchSpacing.tight) {
+                  Label(folderGroup.name, systemImage: "folder")
+                  Spacer(minLength: WorkbenchSpacing.tight)
+                  let folderUnread = folderGroup.feeds.reduce(0) {
+                    $0 + counts.unreadCount(for: $1.id)
+                  }
+                  if folderUnread > 0 {
+                    Text(folderUnread.formatted())
+                      .font(.workbenchMetadata.monospacedDigit())
+                      .foregroundStyle(.workbenchSecondary)
+                  }
+                }
+              }
+              .tag(RSSArticleScope.folder(folderGroup.name))
+            }
+          }
         }
 
         Section("我的订阅") {
@@ -210,12 +318,8 @@ struct RSSFeedSidebar: View {
               .foregroundStyle(.workbenchSecondary)
               .fixedSize(horizontal: false, vertical: true)
           } else {
-            ForEach(feedGroups.regular) { feed in
-              feedRow(
-                feed,
-                unreadCount: counts.unreadCount(for: feed.id),
-                showsRecoveryAction: false
-              )
+            ForEach(feedGroups.unfolderedRegular) { feed in
+              rowView(for: feed, now: now)
             }
           }
         }
@@ -228,8 +332,93 @@ struct RSSFeedSidebar: View {
     }
   }
 
+  @ViewBuilder
+  func managementMenuItems(failedFeedCount: Int) -> some View {
+    Button {
+      Task { await store.refreshAll() }
+    } label: {
+      Label(store.isRefreshing ? "正在刷新…" : "刷新全部", systemImage: "arrow.clockwise")
+    }
+    .disabled(store.isRefreshing || store.feeds.isEmpty)
+    .keyboardShortcut("r", modifiers: [.command])
+    .accessibilityIdentifier("rss-refresh-all-feeds")
+
+    Button {
+      Task { await store.refreshFailedFeeds() }
+    } label: {
+      Label("重试失败订阅（\(failedFeedCount)）", systemImage: "arrow.triangle.2.circlepath")
+    }
+    .disabled(store.isRefreshing || failedFeedCount == 0)
+    .accessibilityIdentifier("rss-retry-failed-feeds")
+
+    Button {
+      Task { await store.refreshFavicons() }
+    } label: {
+      Label("刷新网站图标", systemImage: "app.badge")
+    }
+    .disabled(store.feeds.isEmpty)
+    .accessibilityIdentifier("rss-refresh-favicons")
+
+    Divider()
+
+    Button(action: createSmartView) {
+      Label("新建智能视图…", systemImage: "sparkles.rectangle.stack")
+    }
+    .accessibilityIdentifier("rss-create-smart-view")
+
+    Button(action: presentAutomationRules) {
+      Label("自动化规则…", systemImage: "gearshape.2")
+    }
+    .accessibilityIdentifier("rss-automation-rules")
+
+    if canComposeDigest {
+      Button(action: presentDigestComposer) {
+        Label("生成 AI 日报 / 周报…", systemImage: "newspaper")
+      }
+      .disabled(store.articleHeaders.isEmpty)
+      .accessibilityIdentifier("rss-compose-digest")
+    }
+  }
+
+  func setFolder(_ folderName: String, expanded: Bool) {
+    if expanded {
+      expandedFolders.insert(folderName)
+    } else {
+      expandedFolders.remove(folderName)
+    }
+  }
+
+  private func rowView(for feed: RSSFeed, now: Date) -> some View {
+    RSSSidebarFeedRow(
+      store: store,
+      feed: feed,
+      unreadCount: counts.unreadCount(for: feed.id),
+      now: now,
+      editFeedSettings: editFeedSettings,
+      editFeedAddress: editFeedAddress,
+      removeFeed: removeFeed,
+      onReportError: { presentation.errorMessage = $0 }
+    )
+  }
+
+  static func deleteSmartView(
+    _ view: RSSSmartView,
+    store: RSSReaderStore,
+    presentation: RSSReaderPresentationState,
+    selectedScope: Binding<RSSArticleScope?>
+  ) {
+    if case .smartView(let selectedID) = selectedScope.wrappedValue, selectedID == view.id {
+      selectedScope.wrappedValue = .all
+    }
+    do {
+      try store.deleteSmartView(id: view.id)
+    } catch {
+      presentation.errorMessage = error.localizedDescription
+    }
+  }
+
   private var rssSearchToolbar: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: WorkbenchSpacing.control) {
       Image(systemName: "magnifyingglass")
         .foregroundStyle(.workbenchSecondary)
         .font(.workbenchMetadata)
@@ -246,7 +435,7 @@ struct RSSFeedSidebar: View {
         } label: {
           Image(systemName: "xmark.circle.fill")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .foregroundStyle(.workbenchSecondary)
         .help("清除搜索")
         .accessibilityLabel("清除 RSS 文章搜索")
@@ -267,122 +456,16 @@ struct RSSFeedSidebar: View {
     )
   }
 
-  private func feedRow(
-    _ feed: RSSFeed,
-    unreadCount: Int,
-    showsRecoveryAction: Bool
-  ) -> some View {
-    let isRefreshing = store.refreshingFeedIDs.contains(feed.id)
-    let now = Date()
-    let health = feed.healthStatus(now: now)
-    let status = feedSecondaryStatus(feed, now: now)
-    return HStack(alignment: .top, spacing: 8) {
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          Image(systemName: health.systemImage)
-            .foregroundStyle(health.tint)
-            .accessibilityHidden(true)
-          Text(feed.displayTitle)
-            .lineLimit(2)
-          Spacer(minLength: 4)
-          if unreadCount > 0 {
-            Text(unreadCount.formatted())
-              .font(.workbenchMetadata.monospacedDigit())
-              .foregroundStyle(.workbenchSecondary)
-              .accessibilityHidden(true)
-          }
-        }
-        Text(status.text)
-          .font(.workbenchMetadata)
-          .foregroundStyle(status.isFailure ? WorkbenchTheme.risk : Color.secondary)
-          .lineLimit(2)
-          .help(status.text)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(feed.displayTitle)
-      .accessibilityValue(
-        RSSArticlePresentationSupport.feedAccessibilityValue(feed, unreadCount: unreadCount)
-      )
-    }
-    .tag(RSSArticleScope.feed(feed.id))
-    .contextMenu {
-      Button("刷新此订阅") {
-        Task { await store.refresh(feedID: feed.id, force: true) }
-      }
-      .disabled(isRefreshing)
-      Button("复制订阅地址") {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(feed.url.absoluteString, forType: .string)
-      }
-      Button("修改订阅地址") {
-        editFeedAddress(feed)
-      }
-      Button("补齐历史文章") {
-        backfillHistory(feed)
-      }
-      .accessibilityIdentifier("rss-history-backfill-menu")
-      Divider()
-      Button("删除订阅", role: .destructive) {
-        removeFeed(feed)
-      }
-    }
-  }
-
-  private func feedSecondaryStatus(
-    _ feed: RSSFeed,
-    now: Date
-  ) -> (text: String, isFailure: Bool) {
-    if let issueMessage = feed.lastIssue?.userMessage ?? feed.lastError {
-      let details = [
-        issueMessage,
-        retryDescription(for: feed, now: now),
-        lastSuccessfulRefreshDescription(for: feed)
-      ].compactMap { $0 }
-      return (details.joined(separator: " · "), true)
-    }
-    if let successDescription = lastSuccessfulRefreshDescription(for: feed) {
-      return (successDescription, false)
-    }
-    return ("尚未成功刷新", false)
-  }
-
-  private func lastSuccessfulRefreshDescription(for feed: RSSFeed) -> String? {
-    guard let lastUpdatedAt = feed.lastUpdatedAt else { return nil }
-    return "上次成功刷新 \(lastUpdatedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
-  }
-
-  private func retryDescription(for feed: RSSFeed, now: Date) -> String? {
-    if let issue = feed.lastIssue {
-      switch issue.retryStrategy {
-      case .requiresAction:
-        return String(localized: "需要修改地址、证书或访问权限后再重试。")
-      case .manual:
-        return String(localized: "不会自动重试，可手动重试。")
-      case .none:
-        return nil
-      case .automatic, .afterDate:
-        break
-      }
-    }
-    guard let retryAt = feed.nextRetryAt ?? feed.lastIssue?.retryAt else { return nil }
-    if retryAt <= now {
-      return String(localized: "已到重试时间，正在等待后台刷新。")
-    }
-    let exact = retryAt.formatted(date: .abbreviated, time: .shortened)
-    return String(localized: "自动重试：\(exact)")
-  }
-
   private func scopeRow(
     title: String,
     systemImage: String,
     scope: RSSArticleScope,
     count: Int
   ) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
+    HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.control) {
       Label(title, systemImage: systemImage)
         .fixedSize(horizontal: false, vertical: true)
-      Spacer(minLength: 4)
+      Spacer(minLength: WorkbenchSpacing.tight)
       Text(count.formatted())
         .font(.workbenchMetadata.monospacedDigit())
         .foregroundStyle(.workbenchSecondary)
@@ -395,9 +478,18 @@ struct RSSFeedSidebar: View {
   }
 }
 
+struct RSSFeedSidebarFolderGroup: Equatable, Identifiable {
+  var id: String { name }
+  let name: String
+  let feeds: [RSSFeed]
+}
+
 struct RSSFeedSidebarFeedGroups: Equatable {
   let needsAttention: [RSSFeed]
   let regular: [RSSFeed]
+  let pinned: [RSSFeed]
+  let folders: [RSSFeedSidebarFolderGroup]
+  let unfolderedRegular: [RSSFeed]
 
   init(feeds: [RSSFeed], now: Date = Date()) {
     var needsAttention: [RSSFeed] = []
@@ -411,6 +503,22 @@ struct RSSFeedSidebarFeedGroups: Equatable {
     }
     self.needsAttention = needsAttention
     self.regular = regular
+    self.pinned = regular.filter(\.isPinned)
+    let remaining = regular.filter { !$0.isPinned }
+    var byFolder: [String: [RSSFeed]] = [:]
+    var unfoldered: [RSSFeed] = []
+    for feed in remaining {
+      if let folder = feed.normalizedFolder {
+        byFolder[folder, default: []].append(feed)
+      } else {
+        unfoldered.append(feed)
+      }
+    }
+    self.folders =
+      byFolder.keys
+      .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+      .map { RSSFeedSidebarFolderGroup(name: $0, feeds: byFolder[$0] ?? []) }
+    self.unfolderedRegular = unfoldered
   }
 }
 
@@ -419,7 +527,7 @@ struct RSSFeedSidebarCounts: Equatable {
   let starredCount: Int
   private let unreadCountByFeedID: [UUID: Int]
 
-  init(articles: [RSSArticleHeader]) {
+  init(articles: [RSSArticleHeader], mutedFeedIDs: Set<UUID> = []) {
     var unreadCount = 0
     var starredCount = 0
     var unreadCountByFeedID: [UUID: Int] = [:]
@@ -429,7 +537,9 @@ struct RSSFeedSidebarCounts: Equatable {
         starredCount += 1
       }
       if !article.isRead {
-        unreadCount += 1
+        if !mutedFeedIDs.contains(article.feedID) {
+          unreadCount += 1
+        }
         unreadCountByFeedID[article.feedID, default: 0] += 1
       }
     }
@@ -456,25 +566,5 @@ struct RSSFeedLookup {
 
   subscript(feedID: UUID) -> RSSFeed? {
     feedsByID[feedID]
-  }
-}
-
-private extension RSSFeedHealthStatus {
-  var systemImage: String {
-    switch self {
-    case .never: return "circle.dashed"
-    case .healthy: return "checkmark.circle.fill"
-    case .failing: return "exclamationmark.triangle.fill"
-    case .backingOff: return "clock.arrow.circlepath"
-    }
-  }
-
-  var tint: Color {
-    switch self {
-    case .never: return .secondary
-    case .healthy: return WorkbenchTheme.success
-    case .failing: return WorkbenchTheme.risk
-    case .backingOff: return WorkbenchTheme.warning
-    }
   }
 }

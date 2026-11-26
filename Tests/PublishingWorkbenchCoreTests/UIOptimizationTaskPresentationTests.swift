@@ -9,7 +9,10 @@ final class UIOptimizationTaskPresentationTests: XCTestCase {
       .appendingPathComponent(
         "UIOptimizationTaskPresentation-\(UUID().uuidString)", isDirectory: true)
     return WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
   }
 

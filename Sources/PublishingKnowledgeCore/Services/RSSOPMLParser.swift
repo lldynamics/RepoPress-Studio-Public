@@ -5,11 +5,14 @@ public struct RSSOPMLSubscription: Equatable, Hashable, Sendable {
   public var title: String
   public var url: URL
   public var siteURL: URL?
+  public var folder: String?
 
-  public init(title: String, url: URL, siteURL: URL? = nil) {
+  public init(title: String, url: URL, siteURL: URL? = nil, folder: String? = nil) {
     self.title = title
     self.url = url
     self.siteURL = siteURL
+    let trimmedFolder = folder?.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.folder = (trimmedFolder?.isEmpty == false) ? trimmedFolder : nil
   }
 }
 
@@ -69,6 +72,7 @@ public enum RSSOPMLParser {
     private(set) var isValidOPMLDocument = false
     private var seenURLs = Set<String>()
     private var elementStack: [String] = []
+    private var folderStack: [(depth: Int, name: String)] = []
     private var bodyDepth: Int?
     private var outlineCount = 0
 
@@ -104,7 +108,15 @@ public enum RSSOPMLParser {
         let rawFeedString = attributeDict.firstValue(
           caseInsensitive: ["xmlUrl", "xmlurl", "url"]
         )
-      else { return }
+      else {
+        if let folderTitle = attributeDict.firstValue(caseInsensitive: ["text", "title"])?
+          .trimmingCharacters(in: .whitespacesAndNewlines),
+          !folderTitle.isEmpty
+        {
+          folderStack.append((depth: elementStack.count, name: folderTitle))
+        }
+        return
+      }
       let feedString = rawFeedString.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !feedString.isEmpty,
         let url = URL(string: feedString)
@@ -132,11 +144,13 @@ public enum RSSOPMLParser {
         return
       }
       let siteURL = parsedSiteURL.flatMap { isSupported($0) ? $0 : nil }
+      let folderPath = folderStack.map(\.name).joined(separator: "/")
       subscriptions.append(
         RSSOPMLSubscription(
           title: title.isEmpty ? (url.host ?? url.absoluteString) : title,
           url: url,
-          siteURL: siteURL
+          siteURL: siteURL,
+          folder: folderPath.isEmpty ? nil : folderPath
         )
       )
     }
@@ -148,6 +162,9 @@ public enum RSSOPMLParser {
       qualifiedName qName: String?
     ) {
       let name = normalizedName(elementName, qualifiedName: qName)
+      if folderStack.last?.depth == elementStack.count {
+        folderStack.removeLast()
+      }
       if name == "body", bodyDepth == elementStack.count {
         bodyDepth = nil
       }

@@ -14,7 +14,8 @@ final class AIConnectionProfileDuplicationTests: XCTestCase {
       service: "AIConnectionCopy-\(UUID())", accountPrefix: "copy-tests", inMemory: true)
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: file), safeMode: true,
-      keychainTokenStore: tokens)
+      keychainTokenStore: tokens, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     var original = store.activeAIConnectionProfile
     original.config = AIProviderConfig(
       preset: .custom, baseURL: "https://copy.example.invalid/v1",
@@ -42,7 +43,8 @@ final class AIConnectionProfileDuplicationTests: XCTestCase {
 
     let reloaded = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: file), safeMode: true,
-      keychainTokenStore: tokens)
+      keychainTokenStore: tokens, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
     XCTAssertEqual(reloaded.activeAIConnectionProfile.id, copy.id)
     XCTAssertFalse(reloaded.activeAIConnectionProfile.canUseLegacyCredentials)
     reloaded.refreshAIKeyAvailability()
@@ -71,7 +73,8 @@ final class AIConnectionProfileDuplicationTests: XCTestCase {
         fileURL: URL(fileURLWithPath: "/dev/null/copy-\(UUID()).json")),
       safeMode: true,
       keychainTokenStore: KeychainTokenStore(
-        service: "CopyRollback-\(UUID())", accountPrefix: "copy-tests", inMemory: true))
+        service: "CopyRollback-\(UUID())", accountPrefix: "copy-tests", inMemory: true),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let profiles = store.profiles
     let connections = store.aiConnectionProfiles
     XCTAssertNil(
@@ -87,7 +90,8 @@ final class AIConnectionProfileDuplicationTests: XCTestCase {
         fileURL: URL(fileURLWithPath: "/dev/null/copy-\(UUID()).json")),
       safeMode: true,
       keychainTokenStore: KeychainTokenStore(
-        service: "CopyLimit-\(UUID())", accountPrefix: "copy-tests", inMemory: true))
+        service: "CopyLimit-\(UUID())", accountPrefix: "copy-tests", inMemory: true),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     let original = store.activeAIConnectionProfile
     let profiles = store.profiles
     let connections = store.aiConnectionProfiles

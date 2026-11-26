@@ -316,6 +316,17 @@ public struct RSSFeed: Codable, Hashable, Identifiable, Sendable {
   public var refreshFailureCount: Int
   public var nextRetryAt: Date?
   public var lastRefreshDuration: TimeInterval?
+  public var folder: String?
+  public var customTitle: String?
+  public var isPinned: Bool
+  public var isPaused: Bool
+  public var isMutedFromUnreadCounts: Bool
+  public var isVIP: Bool
+  public var autoFullTextOverride: Bool?
+  public var autoTranslateOverride: Bool?
+  public var customRefreshIntervalMinutes: Int?
+  public var pendingPermanentRedirectURL: URL?
+  public var nextPageURL: URL?
 
   public init(
     id: UUID = UUID(),
@@ -332,7 +343,18 @@ public struct RSSFeed: Codable, Hashable, Identifiable, Sendable {
     lastRefreshAttemptAt: Date? = nil,
     refreshFailureCount: Int = 0,
     nextRetryAt: Date? = nil,
-    lastRefreshDuration: TimeInterval? = nil
+    lastRefreshDuration: TimeInterval? = nil,
+    folder: String? = nil,
+    customTitle: String? = nil,
+    isPinned: Bool = false,
+    isPaused: Bool = false,
+    isMutedFromUnreadCounts: Bool = false,
+    isVIP: Bool = false,
+    autoFullTextOverride: Bool? = nil,
+    autoTranslateOverride: Bool? = nil,
+    customRefreshIntervalMinutes: Int? = nil,
+    pendingPermanentRedirectURL: URL? = nil,
+    nextPageURL: URL? = nil
   ) {
     self.id = id
     self.title = title
@@ -349,11 +371,31 @@ public struct RSSFeed: Codable, Hashable, Identifiable, Sendable {
     self.refreshFailureCount = max(0, refreshFailureCount)
     self.nextRetryAt = nextRetryAt ?? lastIssue?.retryAt
     self.lastRefreshDuration = lastRefreshDuration
+    self.folder = folder?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    self.customTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    self.isPinned = isPinned
+    self.isPaused = isPaused
+    self.isMutedFromUnreadCounts = isMutedFromUnreadCounts
+    self.isVIP = isVIP
+    self.autoFullTextOverride = autoFullTextOverride
+    self.autoTranslateOverride = autoTranslateOverride
+    self.customRefreshIntervalMinutes = customRefreshIntervalMinutes.flatMap { $0 > 0 ? $0 : nil }
+    self.pendingPermanentRedirectURL = pendingPermanentRedirectURL
+    self.nextPageURL = nextPageURL
   }
 
   public var displayTitle: String {
+    if let customTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !customTitle.isEmpty
+    {
+      return customTitle
+    }
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? (url.host ?? url.absoluteString) : trimmed
+  }
+
+  public var normalizedFolder: String? {
+    folder?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
   }
 
   public var hostName: String {
@@ -385,6 +427,17 @@ public struct RSSFeed: Codable, Hashable, Identifiable, Sendable {
     case refreshFailureCount
     case nextRetryAt
     case lastRefreshDuration
+    case folder
+    case customTitle
+    case isPinned
+    case isPaused
+    case isMutedFromUnreadCounts
+    case isVIP
+    case autoFullTextOverride
+    case autoTranslateOverride
+    case customRefreshIntervalMinutes
+    case pendingPermanentRedirectURL
+    case nextPageURL
   }
 
   public init(from decoder: Decoder) throws {
@@ -419,7 +472,23 @@ public struct RSSFeed: Codable, Hashable, Identifiable, Sendable {
         ?? 0,
       nextRetryAt: try container.decodeIfPresent(Date.self, forKey: .nextRetryAt),
       lastRefreshDuration: try container.decodeIfPresent(
-        TimeInterval.self, forKey: .lastRefreshDuration)
+        TimeInterval.self, forKey: .lastRefreshDuration),
+      folder: try container.decodeIfPresent(String.self, forKey: .folder),
+      customTitle: try container.decodeIfPresent(String.self, forKey: .customTitle),
+      isPinned: try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false,
+      isPaused: try container.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false,
+      isMutedFromUnreadCounts: try container.decodeIfPresent(
+        Bool.self, forKey: .isMutedFromUnreadCounts) ?? false,
+      isVIP: try container.decodeIfPresent(Bool.self, forKey: .isVIP) ?? false,
+      autoFullTextOverride: try container.decodeIfPresent(
+        Bool.self, forKey: .autoFullTextOverride),
+      autoTranslateOverride: try container.decodeIfPresent(
+        Bool.self, forKey: .autoTranslateOverride),
+      customRefreshIntervalMinutes: try container.decodeIfPresent(
+        Int.self, forKey: .customRefreshIntervalMinutes),
+      pendingPermanentRedirectURL: try container.decodeIfPresent(
+        URL.self, forKey: .pendingPermanentRedirectURL),
+      nextPageURL: try container.decodeIfPresent(URL.self, forKey: .nextPageURL)
     )
   }
 }
@@ -443,6 +512,7 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
   public var readAt: Date?
   public var isStarred: Bool
   public var tags: [String]
+  public var enclosures: [RSSArticleEnclosure]
 
   public init(
     id: String,
@@ -458,7 +528,8 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
     fetchedAt: Date = Date(),
     readAt: Date? = nil,
     isStarred: Bool = false,
-    tags: [String] = []
+    tags: [String] = [],
+    enclosures: [RSSArticleEnclosure] = []
   ) {
     self.id = id
     self.feedID = feedID
@@ -474,6 +545,7 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
     self.readAt = readAt
     self.isStarred = isStarred
     self.tags = RSSArticle.normalizedTags(tags)
+    self.enclosures = enclosures
   }
 
   public var isRead: Bool { readAt != nil }
@@ -511,7 +583,7 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
     return max(1, Int(ceil(Double(readingUnits) / 220.0)))
   }
 
-  static func normalizedTags(_ values: [String]) -> [String] {
+  public static func normalizedTags(_ values: [String]) -> [String] {
     var seen = Set<String>()
     return values.compactMap { rawValue in
       let value = String(rawValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
@@ -536,6 +608,7 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
     case readAt
     case isStarred
     case tags
+    case enclosures
   }
 
   public init(from decoder: Decoder) throws {
@@ -554,7 +627,9 @@ public struct RSSArticle: Codable, Hashable, Identifiable, Sendable {
       fetchedAt: try container.decode(Date.self, forKey: .fetchedAt),
       readAt: try container.decodeIfPresent(Date.self, forKey: .readAt),
       isStarred: try container.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false,
-      tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+      tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [],
+      enclosures: try container.decodeIfPresent(
+        [RSSArticleEnclosure].self, forKey: .enclosures) ?? []
     )
   }
 }
@@ -583,6 +658,7 @@ public struct RSSArticleHeader: Codable, Hashable, Identifiable, Sendable {
   public var readAt: Date?
   public var isStarred: Bool
   public var tags: [String]
+  public var enclosures: [RSSArticleEnclosure]
 
   public init(
     id: String,
@@ -596,7 +672,8 @@ public struct RSSArticleHeader: Codable, Hashable, Identifiable, Sendable {
     fetchedAt: Date = Date(),
     readAt: Date? = nil,
     isStarred: Bool = false,
-    tags: [String] = []
+    tags: [String] = [],
+    enclosures: [RSSArticleEnclosure] = []
   ) {
     self.id = id
     self.feedID = feedID
@@ -610,6 +687,7 @@ public struct RSSArticleHeader: Codable, Hashable, Identifiable, Sendable {
     self.readAt = readAt
     self.isStarred = isStarred
     self.tags = RSSArticle.normalizedTags(tags)
+    self.enclosures = enclosures
   }
 
   public init(article: RSSArticle) {
@@ -635,11 +713,48 @@ public struct RSSArticleHeader: Codable, Hashable, Identifiable, Sendable {
       fetchedAt: article.fetchedAt,
       readAt: article.readAt,
       isStarred: article.isStarred,
-      tags: article.tags
+      tags: article.tags,
+      enclosures: article.enclosures
     )
   }
 
   public var isRead: Bool { readAt != nil }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case feedID
+    case title
+    case link
+    case coverURL
+    case author
+    case publishedAt
+    case readableSummary
+    case fetchedAt
+    case readAt
+    case isStarred
+    case tags
+    case enclosures
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      id: try container.decode(String.self, forKey: .id),
+      feedID: try container.decode(UUID.self, forKey: .feedID),
+      title: try container.decode(String.self, forKey: .title),
+      link: try container.decodeIfPresent(URL.self, forKey: .link),
+      coverURL: try container.decodeIfPresent(URL.self, forKey: .coverURL),
+      author: try container.decodeIfPresent(String.self, forKey: .author),
+      publishedAt: try container.decodeIfPresent(Date.self, forKey: .publishedAt),
+      readableSummary: try container.decodeIfPresent(String.self, forKey: .readableSummary) ?? "",
+      fetchedAt: try container.decode(Date.self, forKey: .fetchedAt),
+      readAt: try container.decodeIfPresent(Date.self, forKey: .readAt),
+      isStarred: try container.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false,
+      tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [],
+      enclosures: try container.decodeIfPresent(
+        [RSSArticleEnclosure].self, forKey: .enclosures) ?? []
+    )
+  }
 
   private static func normalizedReadableSummary(_ value: String) -> String {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -669,7 +784,8 @@ extension RSSArticle {
       fetchedAt: header.fetchedAt,
       readAt: header.readAt,
       isStarred: header.isStarred,
-      tags: header.tags
+      tags: header.tags,
+      enclosures: header.enclosures
     )
   }
 
@@ -683,40 +799,13 @@ extension RSSArticle {
     readAt = header.readAt
     isStarred = header.isStarred
     tags = header.tags
+    enclosures = header.enclosures
   }
 }
 
-public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
-  public var id: UUID
-  public var articleID: String
-  public var text: String
-  public var note: String
-  public var tags: [String]
-  public var createdAt: Date
-  public var updatedAt: Date
-
-  public init(
-    id: UUID = UUID(),
-    articleID: String,
-    text: String,
-    note: String = "",
-    tags: [String] = [],
-    createdAt: Date = Date(),
-    updatedAt: Date = Date()
-  ) {
-    self.id = id
-    self.articleID = articleID
-    self.text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000))
-    self.note = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000))
-    self.tags = RSSArticle.normalizedTags(tags)
-    self.createdAt = createdAt
-    self.updatedAt = updatedAt
-  }
-}
-
-/// Legacy metadata for media archived by older RSS releases. New refreshes do
-/// not create media assets, but keeping the model allows old local data and
-/// backups to be read without a destructive migration.
+/// Metadata for cached RSS article media assets stored locally under the RSS
+/// media directory. Keeps local relative paths and remote source metadata so
+/// already-cached images render offline without hitting remote servers.
 public struct RSSMediaAsset: Codable, Hashable, Identifiable, Sendable {
   public let articleID: String
   public let remoteURL: URL
@@ -771,6 +860,8 @@ public enum RSSArticleScope: Hashable, Sendable {
   case unread
   case starred
   case feed(UUID)
+  case folder(String)
+  case smartView(UUID)
 }
 
 public struct RSSRefreshSummary: Equatable, Sendable {
@@ -801,6 +892,8 @@ public struct RSSParsedArticle: Equatable, Sendable {
   public var publishedAt: Date?
   public var summaryHTML: String
   public var contentHTML: String
+  public var tags: [String]
+  public var enclosures: [RSSArticleEnclosure]
 
   public init(
     id: String,
@@ -810,7 +903,9 @@ public struct RSSParsedArticle: Equatable, Sendable {
     author: String? = nil,
     publishedAt: Date? = nil,
     summaryHTML: String = "",
-    contentHTML: String = ""
+    contentHTML: String = "",
+    tags: [String] = [],
+    enclosures: [RSSArticleEnclosure] = []
   ) {
     self.id = id
     self.title = title
@@ -820,6 +915,8 @@ public struct RSSParsedArticle: Equatable, Sendable {
     self.publishedAt = publishedAt
     self.summaryHTML = summaryHTML
     self.contentHTML = contentHTML
+    self.tags = RSSArticle.normalizedTags(tags)
+    self.enclosures = enclosures
   }
 }
 
@@ -828,17 +925,20 @@ public struct RSSParsedFeed: Equatable, Sendable {
   public var siteURL: URL?
   public var iconURL: URL?
   public var articles: [RSSParsedArticle]
+  public var nextPageURL: URL?
 
   public init(
     title: String,
     siteURL: URL? = nil,
     iconURL: URL? = nil,
-    articles: [RSSParsedArticle] = []
+    articles: [RSSParsedArticle] = [],
+    nextPageURL: URL? = nil
   ) {
     self.title = title
     self.siteURL = siteURL
     self.iconURL = iconURL
     self.articles = articles
+    self.nextPageURL = nextPageURL
   }
 }
 
@@ -977,182 +1077,5 @@ public enum RSSReaderError: Error, Equatable, LocalizedError, Sendable {
     case .issue(let issue):
       return issue
     }
-  }
-}
-
-public enum RSSHTMLTextSanitizer {
-  public static func plainText(from source: String) -> String {
-    guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      return ""
-    }
-
-    let sanitized =
-      source
-      .replacingOccurrences(
-        of: "<script\\b[\\s\\S]*?</script>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "<style\\b[\\s\\S]*?</style>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "<br\\s*/?>",
-        with: "\n",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "</(p|div|li|h[1-6]|blockquote)>",
-        with: "\n",
-        options: [.regularExpression, .caseInsensitive]
-      )
-
-    let plainText: String
-    if sanitized.utf8.count > 4_096 {
-      plainText = fastPlainText(from: sanitized)
-    } else if let attributed = try? NSAttributedString(
-      data: Data(sanitized.utf8),
-      options: [
-        .documentType: NSAttributedString.DocumentType.html,
-        .characterEncoding: String.Encoding.utf8.rawValue,
-      ],
-      documentAttributes: nil
-    ) {
-      plainText = attributed.string
-    } else {
-      plainText = sanitized.replacingOccurrences(
-        of: "<[^>]+>",
-        with: " ",
-        options: .regularExpression
-      )
-    }
-
-    return normalizedText(plainText)
-  }
-
-  /// Converts bounded list previews without invoking AppKit's HTML importer.
-  ///
-  /// Feed archives can contain thousands of large, legacy HTML documents. The
-  /// full HTML importer is useful for small user-facing snippets, but it is
-  /// too expensive for the database header query that runs during launch.
-  static func previewText(from source: String) -> String {
-    guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      return ""
-    }
-
-    let sanitized =
-      source
-      .replacingOccurrences(
-        of: "<script\\b[\\s\\S]*?</script>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "<style\\b[\\s\\S]*?</style>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "<br\\s*/?>",
-        with: "\n",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .replacingOccurrences(
-        of: "</(p|div|li|h[1-6]|blockquote)>",
-        with: "\n",
-        options: [.regularExpression, .caseInsensitive]
-      )
-
-    return normalizedText(fastPlainText(from: sanitized))
-  }
-
-  private static func fastPlainText(from source: String) -> String {
-    let withoutTags = source.replacingOccurrences(
-      of: "<[^>]+>",
-      with: " ",
-      options: .regularExpression
-    )
-    return decodeHTMLEntities(withoutTags)
-      .replacingOccurrences(of: "\u{00A0}", with: " ")
-  }
-
-  private static func decodeHTMLEntities(_ source: String) -> String {
-    var decoded = source
-    let namedEntities = [
-      "&nbsp;": " ",
-      "&amp;": "&",
-      "&quot;": "\"",
-      "&apos;": "'",
-      "&#39;": "'",
-      "&lt;": "<",
-      "&gt;": ">",
-    ]
-    for (entity, value) in namedEntities {
-      decoded = decoded.replacingOccurrences(of: entity, with: value, options: .caseInsensitive)
-    }
-
-    guard
-      let expression = try? NSRegularExpression(
-        pattern: "&#(?:x([0-9a-fA-F]+)|([0-9]+));",
-        options: .caseInsensitive
-      )
-    else {
-      return decoded
-    }
-
-    let range = NSRange(decoded.startIndex..., in: decoded)
-    var output = ""
-    var cursor = decoded.startIndex
-    expression.enumerateMatches(in: decoded, range: range) { match, _, _ in
-      guard let match,
-        let matchRange = Range(match.range, in: decoded)
-      else { return }
-      output += String(decoded[cursor..<matchRange.lowerBound])
-      let hexValueRange = Range(match.range(at: 1), in: decoded)
-      let valueRange = hexValueRange ?? Range(match.range(at: 2), in: decoded)
-      let rawValue = valueRange.map { String(decoded[$0]) } ?? ""
-      let radix = hexValueRange == nil ? 10 : 16
-      if let value = UInt32(rawValue, radix: radix), let scalar = UnicodeScalar(value) {
-        output.append(Character(String(scalar)))
-      } else {
-        output += String(decoded[matchRange])
-      }
-      cursor = matchRange.upperBound
-    }
-    if cursor < decoded.endIndex {
-      output += String(decoded[cursor...])
-    }
-    return output
-  }
-
-  private static func normalizedText(_ plainText: String) -> String {
-    let normalizedLines =
-      plainText
-      .replacingOccurrences(of: "\r\n", with: "\n")
-      .replacingOccurrences(of: "\r", with: "\n")
-      .split(separator: "\n", omittingEmptySubsequences: false)
-      .map { line in
-        line
-          .split(whereSeparator: { $0 == " " || $0 == "\t" })
-          .joined(separator: " ")
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-      }
-
-    var result: [String] = []
-    var emptyLineCount = 0
-    for line in normalizedLines {
-      if line.isEmpty {
-        emptyLineCount += 1
-        if emptyLineCount <= 2, !result.isEmpty {
-          result.append("")
-        }
-      } else {
-        emptyLineCount = 0
-        result.append(line)
-      }
-    }
-    return result.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }

@@ -19,11 +19,20 @@ extension MacMarkdownComposerView {
   }
 
   func performTemplateLibraryAction(_ kind: AIPublishingActionKind) {
-    if isSelectionAIAction(kind) {
+    if kind.articleInfoFields != nil {
+      presentationState.pendingArticleInfoTemplate = kind
+    } else if isSelectionAIAction(kind) {
       performSelectionAIAction(kind)
     } else {
       performArticleAIAction(kind)
     }
+  }
+
+  func handleAITemplateLibraryDismiss() {
+    aiChatWorkspaceCommandAction?.sheetDidDismiss?()
+    guard let kind = presentationState.pendingArticleInfoTemplate else { return }
+    presentationState.pendingArticleInfoTemplate = nil
+    performArticleAIAction(kind)
   }
 
   func openTemplateLibraryPrompt(_ prompt: AIPublishingQuickPrompt) {

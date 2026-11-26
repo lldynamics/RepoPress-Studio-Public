@@ -343,6 +343,154 @@ final class MarkdownAdvancedEditingServiceTests: XCTestCase {
     )
   }
 
+  func testCalloutFormattingCreatesSwitchesAndUnwrapsCallouts() throws {
+    // 1. Empty line inserts header + quoted body line and positions caret inside body.
+    let emptyEdit = try formattingEdit(
+      "", range: NSRange(location: 0, length: 0), command: .callout(.note))
+    let fromEmpty = applying(emptyEdit, to: "")
+    XCTAssertEqual(fromEmpty, "> [!NOTE]\n> ")
+    XCTAssertEqual(
+      emptyEdit.selectedRange, NSRange(location: ("> [!NOTE]\n> " as NSString).length, length: 0))
+
+    // 2. Plain paragraph wraps into callout; calling another kind from body line switches header.
+    let plain = "重要提示内容\n\n后续段落"
+    let plainCaret = 2
+    let noteEdit = try formattingEdit(
+      plain,
+      range: NSRange(location: plainCaret, length: 0),
+      command: .callout(.tip)
+    )
+    let noted = applying(noteEdit, to: plain)
+    XCTAssertEqual(noted, "> [!TIP]\n> 重要提示内容\n\n后续段落")
+
+    let bodyCaret = (noted as NSString).range(of: "重要提示").location
+    let switchedEdit = try formattingEdit(
+      noted,
+      range: NSRange(location: bodyCaret, length: 0),
+      command: .callout(.warning)
+    )
+    let switched = applying(switchedEdit, to: noted)
+    XCTAssertEqual(switched, "> [!WARNING]\n> 重要提示内容\n\n后续段落")
+
+    // Switching from header line also updates header cleanly.
+    let headerCaret = 3
+    let cautionEdit = try formattingEdit(
+      switched,
+      range: NSRange(location: headerCaret, length: 0),
+      command: .callout(.caution)
+    )
+    let cautioned = applying(cautionEdit, to: switched)
+    XCTAssertEqual(cautioned, "> [!CAUTION]\n> 重要提示内容\n\n后续段落")
+
+    let importantEdit = try formattingEdit(
+      cautioned,
+      range: NSRange(location: headerCaret, length: 0),
+      command: .callout(.important)
+    )
+    let important = applying(importantEdit, to: cautioned)
+    XCTAssertEqual(important, "> [!IMPORTANT]\n> 重要提示内容\n\n后续段落")
+    XCTAssertEqual(importantEdit.selectedRange.length, 0)
+
+    // 3. Re-applying the same callout kind unwraps back to plain text.
+    let unwrapEdit = try formattingEdit(
+      important,
+      range: NSRange(location: (important as NSString).range(of: "重要提示").location, length: 0),
+      command: .callout(.important)
+    )
+    XCTAssertEqual(applying(unwrapEdit, to: important), plain)
+
+    // Header-only callout unwraps cleanly; multi-line selection with blank line wraps without doubling '>'.
+    let headerOnly = "> [!NOTE]\n"
+    let headerOnlyUnwrap = try formattingEdit(
+      headerOnly,
+      range: NSRange(location: 2, length: 0),
+      command: .callout(.note)
+    )
+    XCTAssertEqual(applying(headerOnlyUnwrap, to: headerOnly), "\n")
+
+    let multiQuote = "> line1\n\nline2"
+    let multiWrapped = try formattingEdit(
+      multiQuote,
+      range: NSRange(location: 0, length: (multiQuote as NSString).length),
+      command: .callout(.note)
+    )
+    XCTAssertEqual(applying(multiWrapped, to: multiQuote), "> [!NOTE]\n> line1\n>\n> line2")
+
+    // Inside fenced code block returns nil.
+    let fenced = "```\ntext\n```"
+    XCTAssertNil(
+      service.formattingEdit(
+        in: fenced,
+        selectedRange: NSRange(location: 5, length: 0),
+        command: .callout(.note)
+      )
+    )
+  }
+
+  func testDollarMathPairingAndBackspacePairDeletion() throws {
+    XCTAssertTrue(MarkdownAdvancedEditingService.isAutomaticPairingCandidate("$"))
+
+    // 1. Typing '$' inserts '$$' with caret inside; typing second '$' upgrades to '$$|$$'.
+    let firstDollar = try pairingEdit("公式 ", range: NSRange(location: 3, length: 0), typedText: "$")
+    let inlineMath = applying(firstDollar, to: "公式 ")
+    XCTAssertEqual(inlineMath, "公式 $$")
+    XCTAssertEqual(firstDollar.selectedRange, NSRange(location: 4, length: 0))
+
+    let secondDollar = try pairingEdit(inlineMath, range: firstDollar.selectedRange, typedText: "$")
+    let blockMath = applying(secondDollar, to: inlineMath)
+    XCTAssertEqual(blockMath, "公式 $$$$")
+    XCTAssertEqual(secondDollar.selectedRange, NSRange(location: 5, length: 0))
+
+    // 2. Selection wrapping and closing '$' skip.
+    let wrapped = try pairingEdit(
+      "设 x+1 成立", range: NSRange(location: 2, length: 3), typedText: "$")
+    let wrappedMath = applying(wrapped, to: "设 x+1 成立")
+    XCTAssertEqual(wrappedMath, "设 $x+1$ 成立")
+    let skipped = try pairingEdit(
+      wrappedMath, range: NSRange(location: 6, length: 0), typedText: "$")
+    XCTAssertEqual(applying(skipped, to: wrappedMath), wrappedMath)
+    XCTAssertEqual(skipped.selectedRange, NSRange(location: 7, length: 0))
+
+    // 3. Rejects escaped '\$', code blocks/spans, and currency/alphanumeric adjacency.
+    XCTAssertNil(
+      service.pairingEdit(in: #"\"#, selectedRange: NSRange(location: 1, length: 0), typedText: "$")
+    )
+    XCTAssertNil(
+      service.pairingEdit(
+        in: "`code`", selectedRange: NSRange(location: 2, length: 0), typedText: "$"))
+    XCTAssertNil(
+      service.pairingEdit(in: "100", selectedRange: NSRange(location: 3, length: 0), typedText: "$")
+    )
+    XCTAssertNil(
+      service.pairingEdit(in: "100", selectedRange: NSRange(location: 0, length: 0), typedText: "$")
+    )
+
+    // 4. Backspace pair deletion removes empty pairs and ignores escaped or non-pair characters.
+    let pairs = ["()", "[]", "{}", "（）", "【】", "《》", "\"\"", "''", "“”", "‘’", "``", "$$"]
+    for pair in pairs {
+      let del = try XCTUnwrap(
+        service.backspacePairEdit(in: pair, selectedRange: NSRange(location: 1, length: 0))
+      )
+      XCTAssertEqual(applying(del, to: pair), "")
+      XCTAssertEqual(del.selectedRange, NSRange(location: 0, length: 0))
+    }
+
+    XCTAssertNil(
+      service.backspacePairEdit(in: "()", selectedRange: NSRange(location: 0, length: 0)))
+    XCTAssertNil(
+      service.backspacePairEdit(in: "()", selectedRange: NSRange(location: 0, length: 2)))
+    XCTAssertNil(
+      service.backspacePairEdit(in: #"\()"#, selectedRange: NSRange(location: 2, length: 0)))
+    XCTAssertNil(
+      service.backspacePairEdit(in: "(a)", selectedRange: NSRange(location: 1, length: 0)))
+    XCTAssertNil(
+      service.backspacePairEdit(
+        in: "```sh\n$$\n```",
+        selectedRange: NSRange(location: 7, length: 0)
+      )
+    )
+  }
+
   private func formattingEdit(
     _ markdown: String,
     range: NSRange,

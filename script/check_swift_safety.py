@@ -22,6 +22,83 @@ DECLARATION_RE = re.compile(
 )
 FORCED_OPERATION_RE = re.compile(r"\b(?:try!|as!)")
 OPTIONAL_OPERATION_RE = re.compile(r"\btry\?")
+CONVERSION_CALL_RE = re.compile(r"(?<![\w.])(?:Foundation\.|Swift\.)?(URL|Range)\s*\(")
+
+
+def is_static_string_literal(expression: str) -> bool:
+    """Recognize a single literal, never concatenation or executable interpolation."""
+    value = expression.strip()
+    opening = re.match(r'(\#*)("""|")', value)
+    if opening is None:
+        return False
+    hashes, delimiter = opening.groups()
+    terminator = delimiter + hashes
+    if not value.endswith(terminator):
+        return False
+    body = value[opening.end():-len(terminator)]
+    if hashes:
+        return terminator not in body and ("\\" + hashes + "(") not in body
+    index = 0
+    while index < len(body):
+        if body.startswith(delimiter, index):
+            return False
+        if body[index] == "\\":
+            if index + 1 >= len(body) or body[index + 1] == "(":
+                return False
+            index += 2
+        else:
+            index += 1
+    return True
+
+
+def forced_conversion_offsets(source: str, masked: str) -> list[tuple[int, str]]:
+    """Narrow syntax guard, not a general Swift type/force-unwrap analyzer.
+
+    Inspect directly unwrapped URL(string:) and Range(_:in:) calls only.
+    Balanced masked parentheses retain nested calls without matching comments.
+    """
+    result: list[tuple[int, str]] = []
+    for match in CONVERSION_CALL_RE.finditer(masked):
+        depth = 1
+        end = match.end()
+        while end < len(masked) and depth:
+            if masked[end] == "(":
+                depth += 1
+            elif masked[end] == ")":
+                depth -= 1
+            end += 1
+        if depth:
+            continue
+        postfix = end
+        while postfix < len(masked) and masked[postfix].isspace():
+            postfix += 1
+        if not masked.startswith("!", postfix) or masked.startswith("!=", postfix):
+            continue
+        arguments = masked[match.end():end - 1]
+        if match.group(1) == "URL":
+            label = re.match(r"\s*string\s*:", arguments)
+            if label is None:
+                continue
+            expression = source[match.end() + label.end():end - 1]
+            if is_static_string_literal(expression):
+                continue
+            kind = "dynamic URL!"
+        else:
+            # Require the top-level in: label of the failable NSRange conversion.
+            level = 0
+            has_in = False
+            for index, character in enumerate(arguments):
+                if character in "([{":
+                    level += 1
+                elif character in ")]}":
+                    level -= 1
+                elif character == "," and level == 0 and re.match(r"\s*in\s*:", arguments[index + 1:]):
+                    has_in = True
+            if not has_in:
+                continue
+            kind = "Range conversion!"
+        result.append((match.start(), kind))
+    return result
 
 
 @dataclass(frozen=True)
@@ -31,6 +108,7 @@ class Finding:
     kind: str
     identity: str
     source: str
+    statement: str = ""
 
 
 def fail(message: str) -> None:
@@ -44,7 +122,7 @@ def swift_files(root: Path) -> list[Path]:
         directory = root / relative_root
         if directory.is_dir():
             paths.extend(directory.rglob("*.swift"))
-    return sorted(path for path in paths if ".build" not in path.parts)
+    return sorted(path for path in paths if ".build" not in path.relative_to(root).parts)
 
 
 def mask_comments_and_strings(source: str) -> str:
@@ -157,6 +235,35 @@ def line_number(source: str, offset: int) -> int:
     return source.count("\n", 0, offset) + 1
 
 
+def extract_optional_statement(
+    source_lines: list[str],
+    masked_lines: list[str],
+    start_line_index: int,
+    max_lines: int = 6,
+) -> str:
+    """Capture a multi-line try? call window so line wraps cannot hide risky markers."""
+    collected: list[str] = []
+    paren_depth = 0
+    end_index = min(len(source_lines), start_line_index + max_lines)
+    for idx in range(start_line_index, end_index):
+        raw_line = source_lines[idx].strip()
+        masked_line = masked_lines[idx]
+        if idx == start_line_index:
+            try_pos = masked_line.find("try?")
+            if try_pos != -1:
+                masked_line = masked_line[try_pos:]
+        collected.append(raw_line)
+        for ch in masked_line:
+            if ch in "([":
+                paren_depth += 1
+            elif ch in ")]":
+                paren_depth = max(0, paren_depth - 1)
+        stripped_masked = masked_line.strip()
+        if paren_depth == 0 and not stripped_masked.endswith(("try?", ".", ",", "(", "=", "??")):
+            break
+    return " ".join(collected)
+
+
 def scan(root: Path) -> list[Finding]:
     findings: list[Finding] = []
     for path in swift_files(root):
@@ -164,6 +271,14 @@ def scan(root: Path) -> list[Finding]:
         source = path.read_text(encoding="utf-8")
         masked = mask_comments_and_strings(source)
         source_lines = source.splitlines()
+        masked_lines = masked.splitlines()
+        # Keep the new conversion guard production-only. Synthetic test URLs
+        # remain outside this narrow rule; existing safety rules still scan tests.
+        conversions = forced_conversion_offsets(source, masked) if relative.startswith("Sources/") else []
+        for offset, kind in conversions:
+            finding_line = line_number(source, offset)
+            line_source = source_lines[finding_line - 1].strip()
+            findings.append(Finding(relative, finding_line, kind, line_source, line_source))
         for declaration in DECLARATION_RE.finditer(masked):
             unchecked_offset = masked.find("@unchecked", declaration.start(), declaration.end())
             finding_line = line_number(source, unchecked_offset)
@@ -186,8 +301,13 @@ def scan(root: Path) -> list[Finding]:
         for operation in OPTIONAL_OPERATION_RE.finditer(masked):
             finding_line = line_number(source, operation.start())
             line_source = source_lines[finding_line - 1].strip()
+            statement_source = extract_optional_statement(
+                source_lines,
+                masked_lines,
+                finding_line - 1,
+            )
             findings.append(
-                Finding(relative, finding_line, "try?", line_source, line_source)
+                Finding(relative, finding_line, "try?", line_source, line_source, statement_source)
             )
     return findings
 
@@ -320,7 +440,7 @@ def optional_rule_matches(rule: dict[str, str], finding: Finding) -> bool:
 def is_risky_optional_finding(finding: Finding) -> bool:
     if not finding.file.startswith("Sources/") or "/DebugSupport/" in finding.file:
         return False
-    source = finding.source.lower()
+    source = (finding.statement or finding.source).lower()
     return any(marker.lower() in source for marker in RISKY_OPTIONAL_MARKERS)
 
 
@@ -386,6 +506,8 @@ def main() -> int:
                 f"{finding.file}:{finding.line}: unreviewed {finding.kind}: {finding.source}",
                 file=sys.stderr,
             )
+        if any(finding.kind in {"dynamic URL!", "Range conversion!"} for finding in violations):
+            fail("replace production URL/Range forced conversions with explicit optional handling")
         fail(
             "new force operations or @unchecked Sendable declarations require a narrow, reviewed rationale "
             "in script/swift_safety_exceptions.json"

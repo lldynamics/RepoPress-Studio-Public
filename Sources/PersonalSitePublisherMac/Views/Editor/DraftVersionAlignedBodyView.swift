@@ -133,7 +133,7 @@ private struct DraftVersionAlignedLineView: View {
     switch line?.kind {
     case .removed: WorkbenchTheme.risk
     case .added: WorkbenchTheme.success
-    default: .secondary
+    default: WorkbenchTheme.secondaryText
     }
   }
 

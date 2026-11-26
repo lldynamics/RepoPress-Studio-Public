@@ -16,6 +16,11 @@ extension WorkbenchAIFeatureFacade {
     )
   }
 
+  @discardableResult
+  public func prepareGeneralChatWorkspace() -> UUID? {
+    store.prepareGeneralAIChatWorkspace()
+  }
+
   public func consumePendingQuickPrompt() -> AIPublishingQuickPrompt? {
     store.consumePendingAIQuickPrompt()
   }

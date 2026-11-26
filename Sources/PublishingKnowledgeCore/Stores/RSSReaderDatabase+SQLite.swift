@@ -18,31 +18,33 @@ extension RSSReaderDatabase {
   }
 
   func migrateLegacyFeedIssuesUnlocked() throws {
-    let selectStatement = try prepareUnlocked(
-      """
-      SELECT id, last_error, last_refresh_attempt_at
-      FROM rss_feeds
-      WHERE last_issue_json IS NULL AND last_error IS NOT NULL AND last_error != '';
-      """)
     var migratedValues: [(id: String, issueJSON: String)] = []
-    while sqlite3_step(selectStatement) == SQLITE_ROW {
-      guard let id = text(selectStatement, 0),
-        let message = text(selectStatement, 1)
-      else { continue }
-      let issue = RSSFeedIssue(
-        stage: .transport,
-        category: .unknown,
-        retryStrategy: .automatic,
-        userMessage: message,
-        technicalDetail: "由旧版 SQLite last_error 迁移",
-        occurredAt: optionalDate(selectStatement, 2) ?? Date()
-      )
-      if let issueJSON = try encodeIssue(issue) {
-        migratedValues.append((id, issueJSON))
+    do {
+      let selectStatement = try prepareUnlocked(
+        """
+        SELECT id, last_error, last_refresh_attempt_at
+        FROM rss_feeds
+        WHERE last_issue_json IS NULL AND last_error IS NOT NULL AND last_error != '';
+        """)
+      defer { sqlite3_finalize(selectStatement) }
+      while sqlite3_step(selectStatement) == SQLITE_ROW {
+        guard let id = text(selectStatement, 0),
+          let message = text(selectStatement, 1)
+        else { continue }
+        let issue = RSSFeedIssue(
+          stage: .transport,
+          category: .unknown,
+          retryStrategy: .automatic,
+          userMessage: message,
+          technicalDetail: "由旧版 SQLite last_error 迁移",
+          occurredAt: optionalDate(selectStatement, 2) ?? Date()
+        )
+        if let issueJSON = try encodeIssue(issue) {
+          migratedValues.append((id, issueJSON))
+        }
       }
+      try checkStatementCompletion(selectStatement)
     }
-    try checkStatementCompletion(selectStatement)
-    sqlite3_finalize(selectStatement)
 
     guard !migratedValues.isEmpty else { return }
     let updateStatement = try prepareUnlocked(

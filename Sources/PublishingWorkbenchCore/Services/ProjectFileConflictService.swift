@@ -10,11 +10,13 @@ struct ProjectFileConflictRootIdentity: Equatable, Sendable {
   init(root: URL) throws {
     canonicalPath = root.resolvingSymlinksInPath().standardizedFileURL.path
     let rootAttributes = try FileManager.default.attributesOfItem(atPath: root.path)
-    let gitAttributes = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(".git").path)
+    let gitAttributes = try FileManager.default.attributesOfItem(
+      atPath: root.appendingPathComponent(".git").path)
     guard let device = rootAttributes[.systemNumber] as? NSNumber,
       let inode = rootAttributes[.systemFileNumber] as? NSNumber,
       let gitDevice = gitAttributes[.systemNumber] as? NSNumber,
-      let gitInode = gitAttributes[.systemFileNumber] as? NSNumber else {
+      let gitInode = gitAttributes[.systemFileNumber] as? NSNumber
+    else {
       throw ProjectSaveRecoveryError.message(CoreL10n.text("无法确认项目目录身份，请重新选择目录。"))
     }
     self.device = device.uint64Value
@@ -37,9 +39,11 @@ struct ProjectFileConflictService: Sendable {
       document, repositoryPath: path, rootURL: root, profile: profile,
       preserveZolaLeafBundlePath: profile.preservedZolaLeafBundlePath(for: draft) == path)
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
-    guard let local = package.files.first(where: {
-      $0.kind == .markdown && $0.operation == .upsert && $0.repositoryPath == path
-    })?.content else {
+    guard
+      let local = package.files.first(where: {
+        $0.kind == .markdown && $0.operation == .upsert && $0.repositoryPath == path
+      })?.content
+    else {
       throw ProjectSaveRecoveryError.message(CoreL10n.text("草稿路径已变化，请重新检查项目文件。"))
     }
     guard try ProjectFileConflictRootIdentity(root: root) == rootIdentity else {
@@ -54,16 +58,21 @@ struct ProjectFileConflictService: Sendable {
 
   func validateRoot(_ review: ProjectFileConflictReview) throws {
     guard let root = review.profile.localRepositoryRootURL,
-      try ProjectFileConflictRootIdentity(root: root) == review.rootIdentity else {
+      try ProjectFileConflictRootIdentity(root: root) == review.rootIdentity
+    else {
       throw ProjectSaveRecoveryError.message(CoreL10n.text("项目目录已被替换，请重新载入差异。"))
     }
   }
 
-  func mergePreview(document: String, review: ProjectFileConflictReview) throws -> LocalPublishPreview {
+  func mergePreview(document: String, review: ProjectFileConflictReview) throws
+    -> LocalPublishPreview
+  {
     try validateRoot(review)
     var package = PublishPackageBuilder().build(draft: review.draft, profile: review.profile)
     package.markdownPath = review.repositoryPath
-    package.files = [PublishPackageFile(kind: .markdown, repositoryPath: review.repositoryPath, content: document)]
+    package.files = [
+      PublishPackageFile(kind: .markdown, repositoryPath: review.repositoryPath, content: document)
+    ]
     let preview = LocalPublishPreviewService().preview(package: package, profile: review.profile)
     guard preview.fileDiffs.count == 1,
       case .fileDigest(let digest) = preview.fileDiffs.first?.baselineState,
@@ -75,8 +84,10 @@ struct ProjectFileConflictService: Sendable {
   /// Preserve the exact source bytes as well as the complete original model;
   /// the Markdown importer may normalize formatting and unknown front matter.
   func archive(_ review: ProjectFileConflictReview, under dataRoot: URL) throws {
-    let root = dataRoot.appendingPathComponent("RecoveryArchives/ProjectFileConflicts", isDirectory: true)
-      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let root = dataRoot.appendingPathComponent(
+      "RecoveryArchives/ProjectFileConflicts", isDirectory: true
+    )
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let files = [
       "draft.json": try JSONEncoder.workbench.encode(review.draft),

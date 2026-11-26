@@ -23,6 +23,10 @@ public final class WorkbenchPersistenceFeatureFacade: ObservableObject {
     store.hasUnsavedChanges
   }
 
+  public var successfulSaveSequence: UInt64 {
+    store.persistenceStore.successfulSaveSequence
+  }
+
   public var lastSaveError: String? {
     store.persistenceStore.lastSaveError
   }

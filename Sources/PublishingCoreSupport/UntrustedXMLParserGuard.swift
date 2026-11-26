@@ -74,7 +74,8 @@ package enum UntrustedXMLParserGuard {
     }
 
     guard let encoding,
-          let document = String(data: data, encoding: encoding) else { return false }
+      let document = String(data: data, encoding: encoding)
+    else { return false }
     return containsForbiddenDeclaration(in: document)
   }
 
@@ -89,7 +90,8 @@ package enum UntrustedXMLParserGuard {
       for index in 0..<rawBuffer.count {
         guard bytes[index] == 0x3C else { continue }
         if matches(doctype, in: bytes, count: rawBuffer.count, at: index)
-          || matches(entity, in: bytes, count: rawBuffer.count, at: index) {
+          || matches(entity, in: bytes, count: rawBuffer.count, at: index)
+        {
           return true
         }
       }
@@ -144,10 +146,11 @@ package enum UntrustedXMLParserGuard {
         abort(parser, with: .elementDepthExceeded)
         return
       }
-      add(attributeDict.values.reduce(into: 0) { result, value in
-        let (next, overflow) = result.addingReportingOverflow(value.count)
-        result = overflow ? Int.max : next
-      }, to: parser, failure: .characterLimitExceeded)
+      add(
+        attributeDict.values.reduce(into: 0) { result, value in
+          let (next, overflow) = result.addingReportingOverflow(value.count)
+          result = overflow ? Int.max : next
+        }, to: parser, failure: .characterLimitExceeded)
     }
 
     func parser(

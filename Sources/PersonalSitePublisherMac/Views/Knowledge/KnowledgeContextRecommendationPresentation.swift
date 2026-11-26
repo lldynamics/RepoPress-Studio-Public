@@ -397,7 +397,8 @@ enum KnowledgeContextRecommendationPresentationPolicy {
   private static let genericEnglishTerms: Set<String> = [
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is",
     "it", "of", "on", "or", "that", "the", "this", "to", "with", "using", "guide", "tutorial",
-    "introduction", "overview", "update", "system", "article", "content", "document", "file", "data",
+    "introduction", "overview", "update", "system", "article", "content", "document", "file",
+    "data",
     "code", "application", "window", "view", "model", "service", "manager", "controller",
   ]
 
@@ -405,7 +406,8 @@ enum KnowledgeContextRecommendationPresentationPolicy {
   /// a semantic candidate, but it is not evidence of a shared writing topic.
   private static let codeSyntaxTerms: Set<String> = [
     "import", "foundation", "swift", "struct", "class", "func", "var", "let", "public", "private",
-    "internal", "protocol", "extension", "enum", "async", "await", "return", "throw", "throws", "try",
+    "internal", "protocol", "extension", "enum", "async", "await", "return", "throw", "throws",
+    "try",
     "self", "nil", "true", "false", "string", "uuid", "array", "int", "bool", "some", "body",
   ]
 

@@ -145,13 +145,14 @@ extension AIChatContextInspectorView {
     clearsComposerOnAccept: Bool
   ) {
     guard
-      isCodexConnectionReadyForSending,
+      connectionReadiness.isReady,
       AIChatSurfaceOperationOwnershipPolicy.canStartLocalOperation(
         localTaskExists: operationSession.hasActiveTask,
         globalOperationRunning: ai.isChatRunning
       )
     else { return }
     let ownerToken = UUID()
+    let submittedWindowID = workspaceWindowSession?.windowID
     let submittedSurfaceConversationID = inspectorSurfaceConversationID
     let submittedContextMode = ai.chatContextMode
     let submittedGeneralConversation =
@@ -227,7 +228,8 @@ extension AIChatContextInspectorView {
           contextReferences: requestedContextReferences,
           ownerToken: ownerToken,
           expectedContextMode: submittedContextMode,
-          expectedDraftConversation: submittedDraftConversation
+          expectedDraftConversation: submittedDraftConversation,
+          originatingWindowID: submittedWindowID
         )
       } else {
         return
@@ -416,6 +418,11 @@ extension AIChatContextInspectorView {
   }
 
   func append(_ message: AIPublishingChatMessage, to draft: ArticleDraft) {
+    guard !ai.isChatRunning, message.allowsDraftAppend else { return }
+    guard !message.isTruncated else {
+      ai.setChatMessage(AIPublishingTruncationNotice.blockedEdit)
+      return
+    }
     let appliedCitations = KnowledgeCitationMarkdownService.referencedCitations(
       in: message.content,
       candidates: message.knowledgeCitations
@@ -426,8 +433,9 @@ extension AIChatContextInspectorView {
       existingMarkdown: draft.bodyMarkdown
     )
     guard
-      let result = AIPublishingChatDraftApplicationService.applyAssistantContent(
-        content,
+      let result = AIPublishingChatDraftApplicationService.applyAssistantMessage(
+        message,
+        content: content,
         to: draft,
         mode: .appendToBody
       )
@@ -447,6 +455,7 @@ extension AIChatContextInspectorView {
   }
 
   func applyDraftDiffPreview(_ preview: AIChatDraftDiffPreview) {
+    guard !ai.isChatRunning else { return }
     guard let selected = inspectorDraft,
       selected.id == preview.originalDraft.id,
       let applied = AIChatDraftDiffApplicationPolicy.appliedDraft(

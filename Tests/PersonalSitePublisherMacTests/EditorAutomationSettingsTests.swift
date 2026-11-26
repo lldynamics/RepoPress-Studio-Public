@@ -8,7 +8,7 @@ final class EditorAutomationSettingsTests: XCTestCase {
     XCTAssertTrue(MarkdownEditorComfortConfiguration.defaultRealtimeAnalysisEnabled)
 
     let keys = [
-      MarkdownEditorComfortPreferences.realtimeAnalysisEnabledKey,
+      MarkdownEditorComfortPreferences.realtimeAnalysisEnabledKey
     ]
     XCTAssertEqual(Set(keys).count, keys.count)
   }

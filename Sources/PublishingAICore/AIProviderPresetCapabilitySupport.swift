@@ -22,16 +22,19 @@ extension AIProviderPreset {
   public func capabilitySupport(
     for capability: AIProviderCapability
   ) -> AIProviderCapabilitySupport {
+    guard self != .codexAppServer else { return .unsupported }
     switch capability {
     case .chat, .streamingResponse:
       switch self {
+      case .codexAppServer:
+        return .unsupported
       case .custom:
         // A custom endpoint/model pair is not a trusted provider contract.
         // The connection ping can prove chat for this exact pair, and the
         // selected streaming probe can prove streaming, but the preset alone
         // must not make the runtime send stream=true.
         return .unknown
-      case .codexAppServer, .openAICompatible, .deepSeek, .anthropic, .gemini, .siliconFlow,
+      case .openAICompatible, .deepSeek, .anthropic, .gemini, .siliconFlow,
         .moonshot, .zhipu, .openRouter, .local:
         // These presets retain the existing product contract that their
         // standard chat transport is statically trusted.
@@ -41,7 +44,6 @@ extension AIProviderPreset {
     case .visionInput:
       switch self {
       case .codexAppServer:
-        // The first App Server bridge deliberately transports text only.
         return .unsupported
       case .openAICompatible, .anthropic, .gemini, .siliconFlow, .moonshot, .zhipu:
         return .unknown
@@ -54,9 +56,7 @@ extension AIProviderPreset {
     case .reasoningControl:
       switch self {
       case .codexAppServer:
-        // App Server exposes the account's model-specific reasoning levels;
-        // the authenticated model list is the source of truth.
-        return .supported
+        return .unsupported
       case .deepSeek, .siliconFlow:
         return .supported
       case .gemini, .moonshot, .zhipu:
@@ -88,9 +88,7 @@ extension AIProviderPreset {
       case .local:
         return .supported
       case .codexAppServer:
-        // App Server discovers account-available models through its own RPC,
-        // not the OpenAI-compatible HTTP endpoint.
-        return .supported
+        return .unsupported
       case .openAICompatible, .deepSeek, .anthropic, .gemini, .siliconFlow, .moonshot, .zhipu,
         .openRouter:
         return .supported
@@ -106,16 +104,14 @@ extension AIProviderPreset {
   public func capabilitySupport(
     for capability: AIProviderProtocolCapability
   ) -> AIProviderCapabilitySupport {
+    guard self != .codexAppServer else { return .unsupported }
     switch capability {
     case .toolCalling:
       switch self {
       case .deepSeek, .siliconFlow, .anthropic, .gemini, .moonshot, .zhipu:
         return .supported
       case .codexAppServer:
-        // The supported app-server protocol exposes host-owned dynamic tools.
-        // RepoPress registers closed schemas and executes returned calls only
-        // after its own allow-list and confirmation policy validate them.
-        return .supported
+        return .unsupported
       case .openAICompatible, .openRouter, .local, .custom:
         // OpenAI-compatible/local endpoints and routing providers can expose
         // models with different tool support. A preset name is not a probe.

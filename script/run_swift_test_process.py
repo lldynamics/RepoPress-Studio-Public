@@ -17,6 +17,11 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
+if __package__:
+    from . import check_swift_coverage as coverage_tools
+else:
+    import check_swift_coverage as coverage_tools
+
 
 MAC_TARGET = "PersonalSitePublisherMacTests"
 CORE_TARGET = "PublishingWorkbenchCoreTests"
@@ -28,7 +33,6 @@ WEB_CONTENT_SECURITY_SUITE = "WebContentNetworkSecurityTests"
 # strand an entire multi-suite batch.
 CORE_CASE_ISOLATED_SUITES = (
     "AIModelDiscoveryServiceTests",
-    "CodexAppServerClientTests",
 )
 MAC_BATCH_MAX_SUITES = 4
 MAC_BATCH_MAX_TESTS = 60
@@ -988,6 +992,13 @@ def batch_suites(
     return batches
 
 
+def swift_test_configuration(environment: dict[str, str]) -> str:
+    configuration = environment.get("SWIFT_TEST_CONFIGURATION", "debug")
+    if configuration not in {"debug", "release"}:
+        fail("SWIFT_TEST_CONFIGURATION must be debug or release")
+    return configuration
+
+
 def swift_test_build_arguments(environment: dict[str, str]) -> list[str]:
     """Return flags for the one real SwiftPM build/inventory invocation.
 
@@ -1009,6 +1020,15 @@ def swift_test_build_arguments(environment: dict[str, str]) -> list[str]:
         "SWIFT_TEST_WARNINGS_AS_ERRORS must be a boolean value (1/0, true/false, "
         "yes/no, or on/off)"
     )
+
+
+def coverage_enabled(environment: dict[str, str]) -> bool:
+    value = environment.get("SWIFT_TEST_ENABLE_COVERAGE", "0").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("SWIFT_TEST_ENABLE_COVERAGE must be a boolean value")
 
 
 def swift_child_environment(root: Path, output_directory: Path) -> dict[str, str]:
@@ -1285,7 +1305,8 @@ def shard_payload(shard: Shard, output_directory: Path) -> dict[str, object]:
     }
 
 
-def run_all(root: Path) -> int:
+def run_all(root: Path, *, continue_on_failure: bool = False) -> int:
+    root = root.resolve()
     output_directory = root / ".build" / "swift-test-shards"
     try:
         ensure_swift_test_cache_workspace(root, output_directory)
@@ -1305,7 +1326,10 @@ def run_all(root: Path) -> int:
         "status": "running",
         "inventory": {},
         "shards": [],
+        "continueOnFailure": continue_on_failure,
+        "swiftTestConfiguration": None,
         "swiftTestBuildArguments": build_arguments,
+        "coverage": {"enabled": False, "status": "disabled"},
         "swiftCacheEnvironment": {
             key: child_environment[key] for key in SWIFT_CACHE_ENVIRONMENT_KEYS
         },
@@ -1313,6 +1337,13 @@ def run_all(root: Path) -> int:
     atomic_write_json(result_path, result)
 
     try:
+        configuration = swift_test_configuration(child_environment)
+        configuration_arguments = ["--configuration", configuration]
+        result["swiftTestConfiguration"] = configuration
+        collect_coverage = coverage_enabled(child_environment)
+        coverage_arguments = ["--enable-code-coverage"] if collect_coverage else []
+        if collect_coverage:
+            result["coverage"] = coverage_tools.prepare_sharded_coverage(root, output_directory)
         build_arguments = swift_test_build_arguments(child_environment)
         result["swiftTestBuildArguments"] = build_arguments
         atomic_write_json(result_path, result)
@@ -1322,21 +1353,75 @@ def run_all(root: Path) -> int:
         minimums = load_minimum_counts(
             root / "script" / "quality_baselines.json", manifest_targets
         )
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         result.update({"status": "failed", "error": str(error)})
         atomic_write_json(result_path, result)
         print(f"swift test shards: {error}", file=sys.stderr)
         return 2
 
+    coverage = result["coverage"]
+    assert isinstance(coverage, dict)
+
+    def coverage_failure(error: Exception) -> int:
+        coverage.update({"status": "failed", "error": str(error)})
+        result.update({"status": "failed", "returnCode": 2, "error": str(error)})
+        atomic_write_json(result_path, result)
+        print(f"swift test shards: coverage failed: {error}", file=sys.stderr)
+        return 2
+
+    if collect_coverage:
+        # SwiftPM's `test list` explicitly disables coverage during its build,
+        # even when --enable-code-coverage is passed to the parent command.
+        # Compile every production/test target once, then discover and execute
+        # the same instrumented product without rebuilding it.
+        coverage_build_command = [
+            swift_binary, "build", *SWIFT_TEST_DRIVER_ARGUMENTS,
+            *configuration_arguments,
+            *coverage_arguments, *build_arguments,
+            *(["-Xswiftc", "-enable-testing"] if configuration == "release" else []),
+            "--build-tests",
+        ]
+        result["coverageBuildCommand"] = coverage_build_command
+        atomic_write_json(result_path, result)
+        print("swift test shards: building the complete instrumented test product")
+        build_process = run_child(
+            coverage_build_command, cwd=root,
+            log_path=output_directory / "coverage-build.log",
+            timeout_seconds=list_timeout,
+            sample_path=output_directory / "coverage-build.sample.txt",
+            echo_stdout=False, environment=child_environment,
+        )
+        result["coverageBuildDurationSeconds"] = round(build_process.duration_seconds, 3)
+        if build_process.return_code != 0:
+            coverage.update({"status": "failed", "error": "instrumented test build failed"})
+            result.update({
+                "status": "timed_out" if build_process.timed_out else "failed",
+                "returnCode": build_process.return_code,
+                "error": "instrumented test build did not complete successfully",
+            })
+            atomic_write_json(result_path, result)
+            return build_process.return_code
+        try:
+            # List/skip-build may regenerate description.json with coverage
+            # disabled. Preserve the description of the build we actually ran.
+            coverage_tools.set_sharded_coverage_artifacts(
+                root, coverage, configuration=configuration
+            )
+        except (ValueError, OSError) as error:
+            return coverage_failure(error)
+        atomic_write_json(result_path, result)
+
     list_command = [
         swift_binary,
         "test",
         *SWIFT_TEST_DRIVER_ARGUMENTS,
-        "--disable-sandbox",
+        *configuration_arguments,
         *build_arguments,
+        *(["--skip-build"] if collect_coverage else []),
         "list",
     ]
-    print("swift test shards: building and reading the complete test inventory")
+    print("swift test shards: reading the complete test inventory" if collect_coverage
+          else "swift test shards: building and reading the complete test inventory")
     list_process = run_child(
         list_command,
         cwd=root,
@@ -1398,6 +1483,18 @@ def run_all(root: Path) -> int:
 
     shard_results = result["shards"]
     assert isinstance(shard_results, list)
+    failed_shards: list[str] = []
+    first_failure_code: int | None = None
+
+    def record_shard_failure(label: str, code: int, status: str) -> None:
+        nonlocal first_failure_code
+        failed_shards.append(label)
+        result["failedShards"] = failed_shards
+        if first_failure_code is None:
+            first_failure_code = code
+            result.update({"status": status, "returnCode": code, "failedShard": label})
+        atomic_write_json(result_path, result)
+
     for index, shard in enumerate(shards):
         entry = shard_results[index]
         assert isinstance(entry, dict)
@@ -1405,7 +1502,8 @@ def run_all(root: Path) -> int:
             swift_binary,
             "test",
             *SWIFT_TEST_DRIVER_ARGUMENTS,
-            "--disable-sandbox",
+            *configuration_arguments,
+            *coverage_arguments,
             "--skip-build",
             "--filter",
             shard.filter_pattern,
@@ -1446,6 +1544,11 @@ def run_all(root: Path) -> int:
                 }
             )
             atomic_write_json(result_path, result)
+            if collect_coverage:
+                try:
+                    coverage_tools.clear_sharded_coverage_profiles(coverage)
+                except OSError as error:
+                    return coverage_failure(error)
             process_result = run_child(
                 command,
                 cwd=root,
@@ -1484,14 +1587,9 @@ def run_all(root: Path) -> int:
         assert process_result is not None
         if process_result.return_code != 0:
             entry["status"] = "timed_out" if process_result.timed_out else "failed"
-            result.update(
-                {
-                    "status": entry["status"],
-                    "returnCode": process_result.return_code,
-                    "failedShard": shard.label,
-                }
-            )
-            atomic_write_json(result_path, result)
+            record_shard_failure(shard.label, process_result.return_code, str(entry["status"]))
+            if continue_on_failure:
+                continue
             return process_result.return_code
 
         log_text = log_path.read_text(encoding="utf-8")
@@ -1508,17 +1606,37 @@ def run_all(root: Path) -> int:
                     "error": "completed test counts did not match the inventory partition",
                 }
             )
-            result.update({"status": "failed", "returnCode": 2, "failedShard": shard.label})
-            atomic_write_json(result_path, result)
+            record_shard_failure(shard.label, 2, "failed")
             print(
                 "swift test shards: executed counts did not match inventory for "
                 f"{shard.label}",
                 file=sys.stderr,
             )
+            if continue_on_failure:
+                continue
             return 2
+        if collect_coverage:
+            try:
+                entry["coverageProfileCount"] = coverage_tools.capture_sharded_coverage(
+                    coverage, index + 1, attempt_number)
+            except (ValueError, OSError) as error:
+                return coverage_failure(error)
         entry["status"] = "passed"
         atomic_write_json(result_path, result)
 
+    if failed_shards:
+        if collect_coverage:
+            coverage.update({"status": "failed", "error": "one or more test shards failed"})
+        atomic_write_json(result_path, result)
+        print(f"swift test shards: {len(failed_shards)} isolated processes failed", file=sys.stderr)
+        assert first_failure_code is not None
+        return first_failure_code
+
+    if collect_coverage:
+        try:
+            coverage_tools.finish_sharded_coverage(root, coverage, child_environment)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return coverage_failure(error)
     result.update({"status": "passed", "returnCode": 0})
     atomic_write_json(result_path, result)
     print(f"swift test shards: all {len(shards)} isolated processes passed")
@@ -1528,6 +1646,10 @@ def run_all(root: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument(
+        "--continue-on-failure", action="store_true",
+        help="collect later shard failures without treating incomplete tests or coverage as passed",
+    )
     arguments = parser.parse_args()
 
     global TERMINATION_GRACE_SECONDS
@@ -1536,7 +1658,7 @@ def main() -> int:
     )
     signal.signal(signal.SIGTERM, forwarded_signal)
     signal.signal(signal.SIGINT, forwarded_signal)
-    return run_all(arguments.root.resolve())
+    return run_all(arguments.root.resolve(), continue_on_failure=arguments.continue_on_failure)
 
 
 if __name__ == "__main__":

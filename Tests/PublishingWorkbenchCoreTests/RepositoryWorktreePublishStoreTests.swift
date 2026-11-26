@@ -764,7 +764,8 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
       ),
       initialSnapshotSource: .preloaded(
         WorkbenchSnapshotLoadResult(snapshot: snapshot)
-      )
+      ), keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     return Fixture(
       baseURL: baseURL,

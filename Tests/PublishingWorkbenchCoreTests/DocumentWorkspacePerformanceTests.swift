@@ -15,7 +15,12 @@ final class DocumentWorkspacePerformanceTests: XCTestCase {
       .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let fileURL = directory.appendingPathComponent("workspace.json")
-    return (WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL)), directory)
+    return (
+      WorkbenchStore(
+        persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+        repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()),
+      directory
+    )
   }
 
   func testLongAIChatUpdatesStayIsolatedFromDraftListAndEditorContext() throws {

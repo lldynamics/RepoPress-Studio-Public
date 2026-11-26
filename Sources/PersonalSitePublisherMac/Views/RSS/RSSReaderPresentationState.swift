@@ -60,8 +60,10 @@ final class RSSReaderPresentationState: ObservableObject {
   static let articlePageSize = 120
 
   @Published var selectedScope: RSSArticleScope? = .all
+  @Published var selectedReaderText = ""
   @Published var selectedArticleID: String? {
     didSet {
+      if oldValue != selectedArticleID { selectedReaderText = "" }
       if selectedArticleID != contentSearchArticleID { contentSearchArticleID = nil }
     }
   }
@@ -85,7 +87,8 @@ final class RSSReaderPresentationState: ObservableObject {
   @Published private(set) var fullTextRecords: [String: RSSArticleFullTextRecord] = [:]
   @Published var showingFullTextIDs: Set<String> = []
   @Published var fetchingFullTextIDs: Set<String> = []
-  @Published var fullTextErrorByArticleID: [String: String] = [:]
+  @Published private(set) var fullTextErrorByArticleID: [String: RSSFullTextFailurePresentation] =
+    [:]
   let searchDraft = RSSArticleSearchDraft()
   let fullTextService = RSSArticleFullTextService()
   let fullTextRequestBroker = RSSArticleFullTextRequestBroker.shared
@@ -128,14 +131,11 @@ final class RSSReaderPresentationState: ObservableObject {
       searchText: debouncedSearchText,
       unreadOnly: unreadOnly
     )
-    let result = RSSArticlePresentationSupport.applyFiltersAndSort(
-      to: base,
-      sourceID: selectedSourceID,
-      author: selectedAuthor,
-      tag: selectedTag,
-      dateRange: dateRange,
-      sortOrder: sortOrder
+    let filtered = RSSArticlePresentationSupport.applyFiltersAndSort(
+      to: base, sourceID: selectedSourceID, author: selectedAuthor,
+      tag: selectedTag, dateRange: dateRange, sortOrder: sortOrder
     )
+    let result = deduplicatedMatchingArticles(filtered, in: store)
     matchingArticlesCache = (
       key,
       result,
@@ -273,7 +273,8 @@ final class RSSReaderPresentationState: ObservableObject {
     if let sidebarCountsCache, sidebarCountsCache.revision == store.mutationRevision {
       return sidebarCountsCache.counts
     }
-    let counts = RSSFeedSidebarCounts(articles: store.articleHeaders)
+    let mutedIDs = Set(store.feeds.filter(\.isMutedFromUnreadCounts).map(\.id))
+    let counts = RSSFeedSidebarCounts(articles: store.articleHeaders, mutedFeedIDs: mutedIDs)
     sidebarCountsCache = (store.mutationRevision, counts)
     return counts
   }
@@ -491,10 +492,6 @@ final class RSSReaderPresentationState: ObservableObject {
     fetchingFullTextIDs.contains(articleID)
   }
 
-  public func fullTextError(for articleID: String) -> String? {
-    fullTextErrorByArticleID[articleID]
-  }
-
   public func effectiveArticle(for article: RSSArticle) -> RSSArticle {
     if showingFullTextIDs.contains(article.id),
       let fullText = fullTextArticles[article.id],
@@ -686,7 +683,8 @@ final class RSSReaderPresentationState: ObservableObject {
       }
       guard isCurrentFullTextRequest(articleID: articleID, requestID: requestID) else { return }
       recordFullTextError(
-        record.failureMessage ?? String(localized: "提取结果未通过正文质量校验。"),
+        RSSFullTextFailurePresentation(
+          message: record.failureMessage ?? String(localized: "提取结果未通过正文质量校验。")),
         articleID: articleID
       )
     } catch {
@@ -720,7 +718,7 @@ final class RSSReaderPresentationState: ObservableObject {
         else { return }
       }
       guard isCurrentFullTextRequest(articleID: articleID, requestID: requestID) else { return }
-      recordFullTextError(error.localizedDescription, articleID: articleID)
+      recordFullTextError(RSSFullTextFailurePresentation(error: error), articleID: articleID)
     }
   }
 
@@ -802,8 +800,8 @@ final class RSSReaderPresentationState: ObservableObject {
     fullTextArticleLRU.removeAll { $0 == articleID }
   }
 
-  private func recordFullTextError(_ message: String, articleID: String) {
-    fullTextErrorByArticleID[articleID] = message
+  private func recordFullTextError(_ failure: RSSFullTextFailurePresentation, articleID: String) {
+    fullTextErrorByArticleID[articleID] = failure
     fullTextErrorLRU.removeAll { $0 == articleID }
     fullTextErrorLRU.append(articleID)
     while fullTextErrorLRU.count > 32, let evictedID = fullTextErrorLRU.first {
@@ -849,32 +847,5 @@ final class RSSReaderPresentationState: ObservableObject {
       retryAfter: attempt.retryAfter,
       failureMessage: attempt.failureMessage
     )
-  }
-}
-
-/// Keeps the high-frequency WebKit scroll callback from publishing duplicate
-/// state updates while preserving the initial value, the completion value, and
-/// the 1% progress granularity used by the list presentation.
-enum RSSReadingProgressPolicy {
-  static let minimumPersistDelta = 0.01
-
-  static func shouldRecord(
-    previousProgress: Double?,
-    progress: Double
-  ) -> Bool {
-    guard progress.isFinite else { return false }
-    let normalized = min(max(progress, 0), 1)
-    guard let previousProgress else { return true }
-    let previous = min(max(previousProgress, 0), 1)
-    guard normalized != previous else { return false }
-    if RSSReadingCompletionPolicy.didCrossCompletionThreshold(
-      previousProgress: previous,
-      progress: normalized
-    ) {
-      return true
-    }
-    return normalized == 0
-      || normalized == 1
-      || abs(normalized - previous) >= minimumPersistDelta
   }
 }

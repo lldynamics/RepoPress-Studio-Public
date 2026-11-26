@@ -119,7 +119,8 @@ final class MarkdownTextPresentationProjectionTests: XCTestCase {
       attachments: [later, zero, shorterOverlap, negative, invalid, longer]
     )
 
-    XCTAssertEqual(projection.acceptedAttachments.map(\.sourceRange), [longer.sourceRange, later.sourceRange])
+    XCTAssertEqual(
+      projection.acceptedAttachments.map(\.sourceRange), [longer.sourceRange, later.sourceRange])
     XCTAssertEqual(projection.rejectedAttachments.count, 4)
     XCTAssertEqual(
       projection.rejectedAttachments.map(\.reason),

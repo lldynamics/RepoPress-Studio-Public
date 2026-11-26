@@ -1,0 +1,34 @@
+{
+  "已停用的账户连接": {
+    "zh-Hans": "已停用的账户连接",
+    "en": "Retired account connection"
+  },
+  "ChatGPT 账户连接（已停用）": {
+    "zh-Hans": "ChatGPT 账户连接（已停用）",
+    "en": "ChatGPT account connection (retired)"
+  },
+  "ChatGPT 账户连接已停用。请选择 API 或本地模型连接。": {
+    "zh-Hans": "ChatGPT 账户连接已停用。请选择 API 或本地模型连接。",
+    "en": "ChatGPT account connections have been retired. Select an API or local model connection."
+  },
+  "原有配置已保留。请选择 API 或本地模型连接。": {
+    "zh-Hans": "原有配置已保留。请选择 API 或本地模型连接。",
+    "en": "Your saved configuration has been preserved. Select an API or local model connection."
+  },
+  "旧版账户连接（已停用）": {
+    "zh-Hans": "旧版账户连接（已停用）",
+    "en": "Legacy account connection (retired)"
+  },
+  "账户登录与 Codex 组件已移除。原配置与凭据保留，请新建 API Key 或本地连接后手动选择。": {
+    "zh-Hans": "账户登录与 Codex 组件已移除。原配置与凭据保留，请新建 API Key 或本地连接后手动选择。",
+    "en": "Account sign-in and Codex components have been removed. Your configuration and credentials are preserved. Create an API Key or local connection, then select it manually."
+  },
+  "当前数据发送授权已失效，请重新明确同意后再测试连接。": {
+    "zh-Hans": "当前数据发送授权已失效，请重新明确同意后再测试连接。",
+    "en": "The current data-sharing authorization is no longer valid. Explicitly grant consent again before testing the connection."
+  },
+  "display.ai-provider-preset.retired-account": {
+    "en": "Retired account connection",
+    "zh-Hans": "已停用的账户连接"
+  }
+}

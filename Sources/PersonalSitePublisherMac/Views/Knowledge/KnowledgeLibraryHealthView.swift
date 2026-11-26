@@ -3,11 +3,13 @@ import SwiftUI
 
 struct KnowledgeLibraryHealthView: View {
   @Environment(\.dismiss) private var dismiss
+  private let knowledgeStore: KnowledgeStore
   @StateObject private var state: KnowledgeLibraryHealthFeatureFacade
   @State private var repairPreviews: [KnowledgeSourceRefreshPreview] = []
   @State private var didAnalyzeRepairs = false
 
   init(knowledge: KnowledgeStore) {
+    self.knowledgeStore = knowledge
     _state = StateObject(
       wrappedValue: KnowledgeLibraryHealthFeatureFacade(store: knowledge)
     )
@@ -34,6 +36,10 @@ struct KnowledgeLibraryHealthView: View {
             healthSummary(health)
             repairSection(health)
             semanticSection(health)
+            KnowledgeLocalEmbeddingSection { config in
+              await knowledgeStore.applyLocalEmbeddingConfiguration(config)
+              await refresh()
+            }
           } else if state.isLoading {
             WorkbenchStateView(
               presentation: WorkbenchStatePresentation(
@@ -100,7 +106,7 @@ struct KnowledgeLibraryHealthView: View {
     }
     .padding(WorkbenchSpacing.content)
     .background(
-      Color.secondary.opacity(0.055),
+      WorkbenchBackgroundStyle.subtle,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
     )
     .accessibilityElement(children: .contain)

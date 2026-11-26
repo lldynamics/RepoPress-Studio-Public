@@ -98,7 +98,7 @@ final class AIProviderCapabilityTests: XCTestCase {
     XCTAssertEqual(config.capabilitySupport(for: .structuredOutput), .unknown)
   }
 
-  func testConfiguredCodexPresetUsesAppServerForModelDiscovery() {
+  func testRetiredAccountPresetDoesNotAdvertiseRuntimeCapabilities() {
     let config = AIProviderConfig(
       preset: .codexAppServer,
       baseURL: AIProviderPreset.codexAppServer.defaultBaseURL,
@@ -106,8 +106,8 @@ final class AIProviderCapabilityTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    XCTAssertEqual(config.capabilitySupport(for: .reasoningControl), .supported)
-    XCTAssertEqual(config.capabilitySupport(for: .modelDiscovery), .supported)
+    XCTAssertEqual(config.capabilitySupport(for: .reasoningControl), .unsupported)
+    XCTAssertEqual(config.capabilitySupport(for: .modelDiscovery), .unsupported)
   }
 
   func testCurrentProbeEvidenceOverridesUnknownAndExpiredEvidenceFailsClosed() {

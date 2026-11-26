@@ -16,6 +16,7 @@ extension KnowledgeDatabase {
     "knowledge_backlinks",
     "knowledge_note_attachments",
     "knowledge_note_metadata",
+    "knowledge_shared_import_receipts",
   ]
 
   private static let requiredSchemaIndexNames = [
@@ -197,6 +198,13 @@ extension KnowledgeDatabase {
 
         CREATE INDEX IF NOT EXISTS knowledge_note_attachments_document_idx
           ON knowledge_note_attachments(document_id, created_at ASC);
+
+        -- Deliberately retain receipts after a document is deleted: a replay
+        -- must fail safely rather than recreate or retarget the imported body.
+        CREATE TABLE IF NOT EXISTS knowledge_shared_import_receipts (
+          inbox_id TEXT PRIMARY KEY NOT NULL,
+          payload_json TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS knowledge_note_metadata (
           document_id TEXT PRIMARY KEY NOT NULL

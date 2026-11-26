@@ -41,7 +41,7 @@ struct RepositorySafeSyncConfirmationView: View {
           }
           feedbackCard
           Label(
-            "执行前会重新核对分支、远端提交和工作区快照。此操作不会暂存、提交、推送、stash、reset 或 clean。",
+            "仅快进更新当前分支。",
             systemImage: "lock.shield"
           )
           .font(.workbenchMetadata)
@@ -263,7 +263,7 @@ struct RepositoryRebaseSyncConfirmationView: View {
       Text(verbatim: "\(number)")
         .font(.workbenchMetadata.weight(.bold).monospacedDigit())
         .frame(width: 22, height: 22)
-        .background(Color.secondary.opacity(0.12), in: Circle())
+        .background(Color.primary.opacity(0.06), in: Circle())
       Text(title).font(.workbenchBody)
     }
     .accessibilityElement(children: .combine)

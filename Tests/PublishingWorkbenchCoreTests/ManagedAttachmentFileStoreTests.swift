@@ -66,7 +66,7 @@ final class ManagedAttachmentFileStoreTests: XCTestCase {
 
     var storedURLs = [URL]()
     try await withThrowingTaskGroup(of: URL.self) { group in
-      for _ in 0 ..< 8 {
+      for _ in 0..<8 {
         group.addTask {
           try store.storeFile(at: sourceURL, attachmentID: attachmentID)
         }

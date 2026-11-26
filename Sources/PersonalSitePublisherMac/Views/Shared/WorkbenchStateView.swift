@@ -45,7 +45,13 @@ enum WorkbenchStatusTagKind: Hashable {
   var title: String {
     switch self {
     case .draft:
-      return String(localized: "草稿")
+      return NSLocalizedString(
+        "display.draft-status.draft",
+        tableName: nil,
+        bundle: .main,
+        value: "草稿",
+        comment: "Single article draft status tag"
+      )
     case .ready:
       return String(localized: "待发布")
     case .published:
@@ -430,7 +436,7 @@ extension WorkbenchStateTone {
   fileprivate var color: Color {
     switch self {
     case .neutral:
-      return .secondary
+      return WorkbenchTheme.neutral
     case .progress:
       return WorkbenchTheme.progress
     case .success:

@@ -1,5 +1,5 @@
-import PublishingCoreSupport
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -139,7 +139,35 @@ extension RSSArticleList {
       }
 
       clearFiltersButton(showTitle: true)
+      searchSyntaxHelpButton
       Spacer(minLength: 0)
+    }
+  }
+
+  private var searchSyntaxHelpButton: some View {
+    Button {
+      showsSearchSyntaxHelp.toggle()
+    } label: {
+      Image(systemName: "questionmark.circle")
+    }
+    .buttonStyle(.borderless)
+    .controlSize(.small)
+    .help("查看布尔搜索语法")
+    .accessibilityLabel("查看布尔搜索语法")
+    .accessibilityIdentifier("rss-search-syntax-help")
+    .popover(isPresented: $showsSearchSyntaxHelp, arrowEdge: .bottom) {
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        Text("布尔搜索语法")
+          .font(.workbenchMetadata.weight(.semibold))
+        Text("• 空格 / AND：同时匹配多个词（如 SwiftUI macOS）")
+        Text("• OR：匹配任意一个词（如 Swift OR Rust）")
+        Text("• -排除词：排除特定词（如 AI -广告）")
+        Text("• \"精确短语\"：按完整短语匹配（如 \"Apple Silicon\"）")
+      }
+      .font(.workbenchMetadata)
+      .foregroundStyle(.workbenchSecondary)
+      .padding(WorkbenchSpacing.card)
+      .frame(width: 300, alignment: .leading)
     }
   }
 

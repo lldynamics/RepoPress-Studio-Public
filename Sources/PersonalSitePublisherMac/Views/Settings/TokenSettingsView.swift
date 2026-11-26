@@ -138,6 +138,7 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
       shouldFocusInput: shouldFocusRepositoryToken,
       navigationRequestID: repositoryTokenFocusRequestID,
       tokenAvailability: repositoryTokenAvailability,
+      publishActionMessage: publishActionMessage,
       onSaveToken: {
         guard saveRepositoryAccessToken(credentialDrafts.repository) else { return false }
         credentialDrafts.repository = ""
@@ -147,30 +148,12 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
         deleteRepositoryAccessToken()
         credentialDrafts.repository = ""
       },
-      onRefreshTokenState: refreshRepositoryTokenAvailability
+      onRefreshTokenState: refreshRepositoryTokenAvailability,
+      onOpenDiagnostics: {
+        isRepositoryPermissionPresented = true
+      }
     )
     .id(activeProfile.id)
-
-    Section("连接诊断与最近结果") {
-      Button {
-        isRepositoryPermissionPresented = true
-      } label: {
-        Label("连接诊断", systemImage: "lock.shield")
-      }
-      .accessibilityLabel("打开仓库连接诊断")
-
-      Text("连接诊断只会在你点击后运行；正常发布会在需要时自动验证当前仓库连接。")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-
-      if let publishActionMessage {
-        LabeledContent("最近结果") {
-          Text(publishActionMessage)
-            .foregroundStyle(.workbenchSecondary)
-            .multilineTextAlignment(.trailing)
-        }
-      }
-    }
 
     TokenRepositoryAutomationSection(automationSettings: automationSettings)
   }
@@ -186,8 +169,10 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
     )
 
     TokenDeploymentDefaultsSection(
+      deploymentProvider: activeDeploymentProvider,
       deploymentProviderBinding: deploymentProviderBinding,
       deploymentProviderDisplayName: activeDeploymentProvider.localizedDisplayName,
+      deploymentProviderDetail: activeDeploymentProvider.integrationDepth.detail,
       deploymentSiteURL: optionalProfileStringBinding(\.deploymentSiteURL),
       deploymentSiteURLDisplayValue: activeProfile.deploymentSiteURL?.nilIfEmpty ?? "未填写",
       deploymentStatusEndpointURL: optionalProfileStringBinding(\.deploymentStatusEndpointURL),
@@ -217,38 +202,8 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
     )
     .id(activeProfile.id)
 
-    Section("验证与最近结果") {
-      Label(
-        readiness.statusTitle,
-        systemImage: readiness.isAPIReady
-          ? "checkmark.seal"
-          : readiness.canCheckAnyStatus ? "exclamationmark.triangle" : "xmark.octagon"
-      )
-      .foregroundStyle(
-        readiness.isAPIReady
-          ? WorkbenchTheme.success
-          : readiness.canCheckAnyStatus ? WorkbenchTheme.warning : WorkbenchTheme.risk
-      )
-
-      Text(readiness.nextStep)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-
-      if !readiness.missingRequirements.isEmpty {
-        Text("待补齐：\(readiness.missingRequirements.joined(separator: "、"))")
-          .font(.workbenchMetadata)
-          .foregroundStyle(WorkbenchTheme.warning)
-      }
-
-      Text(readiness.fallbackMessage)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-
-      Text("这里仅显示配置就绪状态，不会自动发起线上部署测试。实际结果来自已有的发布后校验。")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-
-      if let deploymentStatusMessage {
+    if let deploymentStatusMessage {
+      Section {
         LabeledContent("最近结果") {
           Text(deploymentStatusMessage)
             .foregroundStyle(.workbenchSecondary)

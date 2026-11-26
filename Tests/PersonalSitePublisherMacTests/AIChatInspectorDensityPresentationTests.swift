@@ -12,10 +12,10 @@ final class AIChatInspectorDensityPresentationTests: XCTestCase {
       agentTitle: ""
     )
 
-    XCTAssertEqual(summary, "当前文章：发布方案 · 资料库：仅固定资料")
+    XCTAssertEqual(summary, "写作草稿：发布方案 · 资料库：仅固定资料")
   }
 
-  func testContextControlSummaryDoesNotInventArticleWhenNoneIsSelected() {
+  func testContextControlSummaryNamesUntitledWritingDraft() {
     let summary = AIChatInspectorDensityPresentation.compactContextSummary(
       mode: .site,
       draftTitle: " \n ",
@@ -24,7 +24,15 @@ final class AIChatInspectorDensityPresentationTests: XCTestCase {
       agentTitle: ""
     )
 
-    XCTAssertEqual(summary, "当前文章：未选择文章 · 资料库：关闭资料库")
+    XCTAssertEqual(summary, "写作草稿：未命名草稿 · 资料库：关闭资料库")
+  }
+
+  func testContextControlSummaryDoesNotInventDraftWhenNoneIsSelected() {
+    let summary = AIChatInspectorDensityPresentation.compactContextSummary(
+      mode: .site, draftTitle: nil, explicitReferenceCount: 0,
+      knowledgeTitle: "关闭资料库", agentTitle: ""
+    )
+    XCTAssertEqual(summary, "未选择写作草稿 · 资料库：关闭资料库")
   }
 
   func testCompactSummaryKeepsGeneralChatArticleBoundaryAndManualReferenceCount() {

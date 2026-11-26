@@ -84,3 +84,29 @@ extension WorkbenchAIFeatureFacade {
   }
 
 }
+
+extension WorkbenchAIFeatureFacade {
+  @discardableResult
+  public func sendChatMessage(
+    _ text: String,
+    draft: ArticleDraft? = nil,
+    imageAttachments: [AIChatImageAttachment] = [],
+    contextReferences: [AIContextReference] = [],
+    ownerToken: UUID? = nil,
+    expectedContextMode: AIPublishingChatContextMode? = nil,
+    expectedDraftConversation: AIChatDraftConversationExpectation? = nil,
+    originatingWindowID: UUID? = nil
+  ) async -> AIPublishingChatMessage? {
+    await store.sendAIChatMessage(
+      text,
+      draft: draft,
+      imageAttachments: imageAttachments,
+      contextReferences: contextReferences,
+      ownerToken: ownerToken,
+      expectedContextMode: expectedContextMode,
+      expectedDraftConversation: expectedDraftConversation,
+      originatingWindowID: originatingWindowID
+    )
+  }
+
+}

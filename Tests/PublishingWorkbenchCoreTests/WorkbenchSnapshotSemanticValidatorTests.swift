@@ -42,7 +42,8 @@ final class WorkbenchSnapshotSemanticValidatorTests: XCTestCase {
     snapshot.recycledDrafts = [RecycledDraft(draft: snapshot.drafts[0])]
 
     XCTAssertThrowsError(try WorkbenchSnapshotSemanticValidator.validate(snapshot)) { error in
-      guard case WorkbenchSnapshotSemanticValidationError.activeAndRecycledDraftOverlap = error else {
+      guard case WorkbenchSnapshotSemanticValidationError.activeAndRecycledDraftOverlap = error
+      else {
         return XCTFail("Unexpected error: \(error)")
       }
     }

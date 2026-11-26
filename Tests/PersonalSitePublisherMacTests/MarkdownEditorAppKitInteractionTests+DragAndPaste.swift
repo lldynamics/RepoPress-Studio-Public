@@ -13,7 +13,8 @@ final class MarkdownEditorAppKitInteractionDragAndPasteTests:
   func testDragAcceptsSupportedImagesAndDeliversOnlyFilteredFileURLs() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let pasteboard = NSPasteboard.general
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
 
     let textView = DroppableMarkdownTextView(
       frame: NSRect(x: 0, y: 0, width: 320, height: 180),
@@ -32,14 +33,15 @@ final class MarkdownEditorAppKitInteractionDragAndPasteTests:
     XCTAssertEqual(textView.draggingEntered(draggingInfo), .copy)
     XCTAssertTrue(textView.prepareForDragOperation(draggingInfo))
     XCTAssertTrue(textView.performDragOperation(draggingInfo))
-    XCTAssertEqual(droppedURLs, [fixture.imageURL.standardizedFileURL])
+    XCTAssertEqual(droppedURLs, [fixture.imageURL])
     XCTAssertEqual(targetedStates, [true, false])
   }
 
   func testDragRejectsUnsupportedFilesWithoutCallingDropHandler() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let pasteboard = NSPasteboard.general
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
 
     let textView = DroppableMarkdownTextView(
       frame: NSRect(x: 0, y: 0, width: 320, height: 180),
@@ -65,7 +67,8 @@ final class MarkdownEditorAppKitInteractionDragAndPasteTests:
       locator: "第二章",
       excerpt: "用于写作的资料片段"
     )
-    let pasteboard = NSPasteboard.general
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
 
     let textView = DroppableMarkdownTextView(
       frame: NSRect(x: 0, y: 0, width: 320, height: 180),

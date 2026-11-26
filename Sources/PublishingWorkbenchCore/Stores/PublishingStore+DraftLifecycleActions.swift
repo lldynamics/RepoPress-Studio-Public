@@ -2,6 +2,11 @@ import CryptoKit
 import Foundation
 
 extension PublishingStore {
+  func validateEditingActivityForAppending(_ incomingDrafts: [ArticleDraft]) throws {
+    try DraftEditingActivityTransport.validateCompatibility(
+      drafts + recycledDrafts.map(\.draft) + draftVersions.map(\.draft) + incomingDrafts)
+  }
+
   public func versions(for draftID: UUID) -> [DraftVersionSnapshot] {
     draftVersions
       .filter { $0.draftID == draftID }
@@ -66,6 +71,15 @@ extension PublishingStore {
     }
 
     let currentDraft = drafts[currentIndex]
+    guard
+      DraftVersionComparisonService.canRestoreExchangeMetadata(
+        from: version.draft, into: currentDraft)
+    else {
+      store.setPublishActionMessage(
+        CoreL10n.text("旧版本未记录跨设备文章头和自定义字段，无法安全恢复。请先保留当前副本并审阅原文。"),
+        status: .warning)
+      return false
+    }
     draftVersions = draftLifecycleService.recordingVersion(
       of: currentDraft,
       reason: .beforeRestore,
@@ -81,6 +95,7 @@ extension PublishingStore {
       restored.assignToGeneralDraft(editingProfileID: activeProfileID)
     }
     restored.markUpdated(replacing: currentDraft)
+    restored.recordLocalBodySave(replacing: currentDraft)
     drafts[currentIndex] = restored
     selectedDraftID = restored.id
     if restored.isGeneralDraft {

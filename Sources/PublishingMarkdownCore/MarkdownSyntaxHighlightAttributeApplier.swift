@@ -26,11 +26,13 @@ public enum MarkdownSyntaxHighlightAttributeApplier {
     styleAttributes: [MarkdownSyntaxHighlightStyle: [NSAttributedString.Key: Any]]
   ) -> Int {
     guard isValid(snapshot.range, length: textStorage.length) else { return 0 }
-    guard isValid(
-      applicationRange,
-      within: snapshot.range,
-      storageLength: textStorage.length
-    ) else {
+    guard
+      isValid(
+        applicationRange,
+        within: snapshot.range,
+        storageLength: textStorage.length
+      )
+    else {
       return 0
     }
 
@@ -38,7 +40,8 @@ public enum MarkdownSyntaxHighlightAttributeApplier {
     var appliedRunCount = 0
     for run in snapshot.runs {
       guard let attributes = styleAttributes[run.style],
-            isValid(run.range, within: snapshot.range, storageLength: textStorage.length) else {
+        isValid(run.range, within: snapshot.range, storageLength: textStorage.length)
+      else {
         continue
       }
       let intersection = NSIntersectionRange(run.range, applicationRange)

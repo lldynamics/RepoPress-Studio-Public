@@ -9,12 +9,13 @@ struct AISettingsView<SiteSections: View>: View {
   let activeConnectionProfileID: UUID
   let selectedConnectionProfileID: Binding<UUID>
   let updateConnectionProfile: (AIConnectionProfile) -> Bool
+  let renameConnectionProfile: (UUID, String) -> Bool
   let reconfigureConnectionProfile:
     (UUID, AIProviderConfig, AIProviderConfig, [UUID: String]) -> Bool
-  let createConnectionProfile: (String, AIProviderPreset) -> AIConnectionProfile
-  let duplicateConnectionProfile: (UUID) -> AIConnectionProfile?
+  let createConnectionProfile: (String, AIProviderPreset) -> AIConnectionProfile?
+  let connectionConfigurationStates: () -> [UUID: AIConnectionConfigurationState]
   let currentActionMessage: () -> String?
-  let deleteConnectionProfile: (UUID) -> Void
+  let deleteConnectionProfile: (UUID) -> Bool
   let deletableConnectionProfiles: [AIConnectionProfile]
   let credentialStorageMode: AICredentialStorageMode
   let tokenAvailability: KeychainTokenAvailability
@@ -35,9 +36,8 @@ struct AISettingsView<SiteSections: View>: View {
   let setRemoteAIEnabled: (Bool) -> Void
   let grantDataSharingConsent: () -> Void
   let revokeDataSharingConsent: () -> Void
-  let isCodexDataSharingConsentGranted: (CodexAppServerAccountStatus?) -> Bool
-  let grantCodexDataSharingConsent: (CodexAppServerAccountStatus) -> Void
   let siteSections: SiteSections
+  var connectionDeletionRestriction: String? = nil
 
   @State private var isAdvancedExpanded = false
   @State private var aiAPIKeyInput = ""
@@ -48,40 +48,30 @@ struct AISettingsView<SiteSections: View>: View {
   @State private var hasAttemptedConnectionTest = false
   @State private var selectedCapabilityProbes: Set<AIProviderCapabilityProbeKind> = []
   @State private var connectionUpdateFailed = false
-  @State private var modelDiscoveryTrigger = UUID()
-  @State private var setupFocusAPIKey = false
-  @State private var setupFocusRequestID = UUID()
   @State private var reconfiguration = AIConnectionReconfigurationState()
   @State private var reconfigurationExpired = false
-  @State private var modelDiscoveryInvalidation = UUID()
+  @State private var consentPromptRequestID: UUID?
+  @State private var credentialFeedback: AIConnectionScopedFeedback?
+  @State private var modelDiscoveryIntent: AIAutomaticModelDiscoveryIntent?
+  @State private var pendingConnectionSwitch: AIConnectionDraftSwitch?
 
   var body: some View {
-    ScrollViewReader { scrollProxy in
+    Group {
       Form {
         AIConnectionProfilesSection(
           profiles: connectionProfiles,
           referencingSiteProfiles: referencingSiteProfiles,
-          selectedProfileID: selectedConnectionProfileID,
-          updateProfile: { profile in
-            _ = commitConnectionUpdate(profile)
-          },
+          selectedProfileID: connectionSelectionBinding,
           createProfile: createConnectionProfile,
-          duplicateProfileForCurrentSite: duplicateConnectionProfile,
-          currentActionMessage: currentActionMessage,
           deleteProfile: deleteConnectionProfile,
           deletableProfiles: deletableConnectionProfiles,
           presentation: .sharedEditor,
           currentSiteName: activeProfile.name,
-          subsectionAnchor: .aiConnection
+          subsectionAnchor: .aiConnection,
+          credentialStorageMode: credentialStorageMode,
+          deletionRestriction: connectionDeletionRestriction,
+          configurationStates: connectionConfigurationStates()
         )
-
-        AIConnectionSetupSection(
-          config: activeConnection.config,
-          presentation: setupPresentation,
-          isAIActionRunning: isActionRunning
-        ) {
-          continueSetup(using: scrollProxy)
-        }
 
         AIProviderSection(
           presetBinding: aiPresetBinding,
@@ -96,13 +86,15 @@ struct AISettingsView<SiteSections: View>: View {
             : String(localized: "关闭"),
           connectionProfileID: activeConnection.id,
           discoverModels: discoverModels,
-          modelDiscoveryTrigger: modelDiscoveryTrigger,
           modelDiscoveryAuthorizationMessage: modelDiscoveryAuthorizationMessage,
-          modelDiscoveryInvalidation: modelDiscoveryInvalidation,
+          modelDiscoveryAccessState: modelDiscoveryAccessState,
+          automaticDiscoveryIntent: modelDiscoveryIntent,
           restorePresetDefaults: stagePresetDefaults,
-          onContinueToVerification: {
-            scrollProxy.scrollTo("ai-setup-test", anchor: .top)
-          }
+          credentials: {
+            AIConnectionAliasField(connection: activeConnection, save: renameConnectionProfile)
+            inlineCredentials
+          },
+          authorization: { inlineAuthorization }
         )
         .id("ai-setup-provider")
 
@@ -122,75 +114,13 @@ struct AISettingsView<SiteSections: View>: View {
           .accessibilityIdentifier("settings-ai-reconfigure-expired")
         }
 
-        AIDataSharingConsentSection(
-          presentation: dataSharingConsent,
-          isCodexAppServer: activeConnection.config.usesCodexAppServer,
-          setRemoteAIEnabled: { enabled in
-            setRemoteAIEnabled(enabled)
-            invalidateConnectionReport()
-          },
-          grantConsent: {
-            grantDataSharingConsent()
-            invalidateConnectionReport()
-            scrollProxy.scrollTo("ai-setup-provider", anchor: .top)
-          },
-          revokeConsent: {
-            revokeDataSharingConsent()
-            invalidateConnectionReport()
-          }
-        )
-        .id("ai-setup-consent")
-
-        if activeConnection.config.usesCodexAppServer {
-          codexAccountSection.id("ai-setup-codex")
-        } else {
+        if !activeConnection.config.isRetiredAccountConnection {
           if activeConnection.config.preset == .local {
             LocalAIEngineDiscoverySection { baseURL, model in
               applyLocalAIConfiguration(baseURL: baseURL, model: model)
             }
             .id("ai-setup-local")
-          } else {
-            AIKeychainSection(
-              aiAPIKeyInput: $aiAPIKeyInput,
-              shouldFocusInput: shouldFocusAPIKey || setupFocusAPIKey,
-              navigationRequestID: setupFocusAPIKey
-                ? setupFocusRequestID : healthNavigationRequestID,
-              config: activeConnection.config,
-              storageMode: credentialStorageMode,
-              tokenAvailability: tokenAvailability,
-              actionMessage: actionMessage,
-              onSaveAPIKey: {
-                connectionUpdateFailed = false
-                guard saveAPIKey(aiAPIKeyInput) else { return false }
-                aiAPIKeyInput = ""
-                invalidateConnectionReport()
-                return true
-              },
-              onContinueAfterSave: {
-                scrollProxy.scrollTo(
-                  AIConnectionSetupContinuation.afterSavingKey(
-                    dataSharingConsent: dataSharingConsent)
-                    == .consent ? "ai-setup-consent" : "ai-setup-provider",
-                  anchor: .top
-                )
-              },
-              onDeleteAPIKey: {
-                connectionUpdateFailed = false
-                deleteAPIKey()
-                aiAPIKeyInput = ""
-                invalidateConnectionReport()
-              },
-              onRefreshState: refreshKeyAvailability,
-              onChangeStorageMode: { mode in
-                connectionUpdateFailed = false
-                setCredentialStorageMode(mode)
-                aiAPIKeyInput = ""
-                invalidateConnectionReport()
-              }
-            )
-            .id("ai-setup-credentials")
           }
-
           AIConnectionTestSection(
             config: activeConnection.config,
             tokenAvailability: tokenAvailability,
@@ -205,16 +135,14 @@ struct AISettingsView<SiteSections: View>: View {
             onTestConnection: startConnectionTest
           )
           .id("ai-setup-test")
-        }
 
-        AIAdvancedSettingsSection(
-          settings: aiAdvancedSettingsBinding,
-          reasoningSupport: activeConnection.config.capabilitySupport(for: .reasoningControl),
-          usesCodexAppServer: activeConnection.config.usesCodexAppServer,
-          subsectionAnchor: .aiAdvanced,
-          isExpanded: $isAdvancedExpanded
-        )
-        AIProviderCapabilitiesSection(config: activeConnection.config)
+          AIAdvancedSettingsSection(
+            settings: aiAdvancedSettingsBinding,
+            reasoningSupport: activeConnection.config.capabilitySupport(for: .reasoningControl),
+            subsectionAnchor: .aiAdvanced,
+            isExpanded: $isAdvancedExpanded
+          )
+        }
         siteSections
       }
       .formStyle(.grouped)
@@ -234,21 +162,20 @@ struct AISettingsView<SiteSections: View>: View {
       .onChange(of: activeConnectionProfileID) { _, _ in
         expireReconfigurationIfNeeded()
         aiAPIKeyInput = ""
+        credentialFeedback = nil
+        modelDiscoveryIntent = nil
         connectionUpdateFailed = false
         selectedCapabilityProbes = []
         invalidateConnectionReport()
       }
       .onChange(of: tokenAvailability) { _, _ in
         invalidateConnectionReport()
-        modelDiscoveryInvalidation = UUID()
       }
       .onChange(of: dataSharingConsent) { _, _ in
         invalidateConnectionReport()
-        modelDiscoveryInvalidation = UUID()
       }
       .onChange(of: credentialStorageMode) { _, _ in
         invalidateConnectionReport()
-        modelDiscoveryInvalidation = UUID()
       }
       .onChange(of: currentReferencingSites) { _, _ in
         expireReconfigurationIfNeeded()
@@ -263,8 +190,22 @@ struct AISettingsView<SiteSections: View>: View {
       }
       .onDisappear {
         reconfiguration.cancel()
+        pendingConnectionSwitch = nil
+        modelDiscoveryIntent = nil
         aiAPIKeyInput = ""
         invalidateConnectionReport()
+      }
+      .confirmationDialog(
+        "未保存的 API Key",
+        isPresented: Binding(
+          get: { pendingConnectionSwitch != nil },
+          set: { if !$0 { pendingConnectionSwitch = nil } }), titleVisibility: .visible
+      ) {
+        Button("保存后切换") { finishConnectionSwitch(saving: true) }
+        Button("不保存并切换", role: .destructive) { finishConnectionSwitch(saving: false) }
+        Button("取消", role: .cancel) { pendingConnectionSwitch = nil }
+      } message: {
+        Text("当前连接的 Key 尚未保存。切换前可先保存，或保留当前页面继续填写。")
       }
       .sheet(item: $reconfiguration.pending) { request in
         AIConnectionReconfigurationConfirmation(
@@ -278,81 +219,135 @@ struct AISettingsView<SiteSections: View>: View {
     }
   }
 
-  private var setupPresentation: AIConnectionSetupPresentation {
-    AIConnectionSetupPresentation.make(
-      config: activeConnection.config,
-      tokenAvailability: tokenAvailability,
-      dataSharingConsent: dataSharingConsent,
-      report: isConnectionReportStale ? nil : aiConnectionReport,
-      isTesting: connectionTestTask != nil
+  @ViewBuilder
+  private var inlineCredentials: some View {
+    if AIConnectionSetupPresentation.showsCredentials(for: activeConnection.config) {
+      AIKeychainSection(
+        aiAPIKeyInput: $aiAPIKeyInput,
+        shouldFocusInput: shouldFocusAPIKey,
+        navigationRequestID: healthNavigationRequestID,
+        config: activeConnection.config,
+        storageMode: credentialStorageMode,
+        tokenAvailability: tokenAvailability,
+        actionMessage: credentialFeedback?.message(
+          for: AIConnectionConsentRequest.contextIdentity(for: activeConnection)),
+        onSaveAPIKey: saveEnteredKey,
+        onContinueAfterSave: {
+          // Queue once after successful storage; the provider waits for explicit authorization.
+          queueModelDiscovery()
+          if AIConnectionConsentRequest.needsReview(dataSharingConsent) {
+            consentPromptRequestID = UUID()
+          }
+        },
+        onDeleteAPIKey: {
+          connectionUpdateFailed = false
+          deleteAPIKey()
+          credentialFeedback = AIConnectionScopedFeedback(
+            identity: AIConnectionConsentRequest.contextIdentity(for: activeConnection),
+            message: currentActionMessage())
+          aiAPIKeyInput = ""
+          invalidateConnectionReport()
+        },
+        onRefreshState: refreshKeyAvailability,
+        onChangeStorageMode: { mode in
+          connectionUpdateFailed = false
+          setCredentialStorageMode(mode)
+          credentialFeedback = nil
+          aiAPIKeyInput = ""
+          invalidateConnectionReport()
+        }
+      )
+      .id(activeConnection.id)
+    }
+  }
+
+  private var inlineAuthorization: some View {
+    AIDataSharingConsentSection(
+      presentation: dataSharingConsent,
+      setRemoteAIEnabled: { enabled in
+        setRemoteAIEnabled(enabled)
+        invalidateConnectionReport()
+      },
+      grantConsent: {
+        grantDataSharingConsent()
+        invalidateConnectionReport()
+        queueModelDiscovery()
+      },
+      revokeConsent: {
+        revokeDataSharingConsent()
+        invalidateConnectionReport()
+      },
+      connectionIdentity: AIConnectionConsentRequest.contextIdentity(for: activeConnection),
+      promptRequestID: consentPromptRequestID
     )
   }
 
+  private func saveEnteredKey() -> Bool {
+    connectionUpdateFailed = false
+    let didSave = saveAPIKey(aiAPIKeyInput)
+    credentialFeedback = AIConnectionScopedFeedback(
+      identity: AIConnectionConsentRequest.contextIdentity(for: activeConnection),
+      message: didSave ? nil : currentActionMessage())
+    guard didSave else { return false }
+    aiAPIKeyInput = ""
+    invalidateConnectionReport()
+    return true
+  }
+
+  private var modelDiscoveryAccessState: AIModelDiscoveryAccessState {
+    .init(
+      hasCredential: tokenAvailability.hasToken,
+      hasCredentialFailure: tokenAvailability.accessFailureMessage != nil,
+      isAuthorized: dataSharingConsent.isGranted, storageMode: credentialStorageMode.rawValue)
+  }
+
+  private var connectionSelectionBinding: Binding<UUID> {
+    Binding(
+      get: { selectedConnectionProfileID.wrappedValue },
+      set: { id in
+        guard id != activeConnectionProfileID else { return }
+        if aiAPIKeyInput.trimmedForPublishing.isEmpty {
+          selectedConnectionProfileID.wrappedValue = id
+        } else {
+          pendingConnectionSwitch = .init(
+            sourceIdentity: AIConnectionConsentRequest.contextIdentity(for: activeConnection),
+            targetID: id)
+        }
+      })
+  }
+
+  private func finishConnectionSwitch(saving: Bool) {
+    guard let request = pendingConnectionSwitch,
+      request.matches(
+        sourceIdentity: AIConnectionConsentRequest.contextIdentity(for: activeConnection),
+        availableIDs: connectionProfiles.map(\.id))
+    else { return }
+    if saving,
+      !AIAPIKeySaveAction.perform(
+        input: $aiAPIKeyInput, save: saveEnteredKey, continueSetup: nil)
+    {
+      return
+    }
+    aiAPIKeyInput = ""
+    pendingConnectionSwitch = nil
+    selectedConnectionProfileID.wrappedValue = request.targetID
+  }
+
+  private func queueModelDiscovery() {
+    modelDiscoveryIntent = AIAutomaticModelDiscoveryIntent(
+      connectionID: activeConnection.id, config: activeConnection.config)
+  }
+
   private var modelDiscoveryAuthorizationMessage: String? {
-    if activeConnection.config.usesCodexAppServer { return String(localized: "请在账户连接中刷新模型。") }
+    if activeConnection.config.isRetiredAccountConnection {
+      return AIConnectionEntryPresentation.legacyMessage
+    }
     if activeConnection.config.requiresAPIKey {
       if let message = tokenAvailability.accessFailureMessage { return message }
       if !tokenAvailability.hasToken { return String(localized: "先保存 API Key，再获取可用模型。") }
     }
-    if !dataSharingConsent.isGranted { return String(localized: "先完成下方数据发送授权，再获取模型列表。") }
+    if !dataSharingConsent.isGranted { return String(localized: "先启用此服务的数据发送授权，再获取模型列表。") }
     return nil
-  }
-
-  private func continueSetup(using proxy: ScrollViewProxy) {
-    if activeConnection.config.usesCodexAppServer {
-      proxy.scrollTo("ai-setup-codex", anchor: .top)
-      return
-    }
-    if activeConnection.config.preset == .local {
-      proxy.scrollTo("ai-setup-local", anchor: .top)
-      return
-    }
-    switch setupPresentation.nextStep {
-    case .missingBaseURL, .invalidEndpoint:
-      proxy.scrollTo("ai-setup-provider", anchor: .top)
-    case .missingAPIKey, .credentialAccessFailed:
-      setupFocusAPIKey = true
-      setupFocusRequestID = UUID()
-      proxy.scrollTo("ai-setup-credentials", anchor: .top)
-    case .consentRequired:
-      proxy.scrollTo("ai-setup-consent", anchor: .top)
-    case .missingModel:
-      modelDiscoveryTrigger = UUID()
-      proxy.scrollTo("ai-setup-provider", anchor: .top)
-    case .ready, .changedGateway, .success:
-      startConnectionTest()
-      proxy.scrollTo("ai-setup-test", anchor: .top)
-    case .testing: break
-    }
-  }
-
-  private var codexAccountSection: some View {
-    CodexAppServerAccountSection(
-      connectionID: activeConnectionProfileID,
-      model: aiProviderStringBinding(\.model),
-      reasoningEffortOverride: aiReasoningEffortOverrideBinding,
-      isCodexDataSharingConsentGranted: isCodexDataSharingConsentGranted,
-      grantConsentForConnection: {
-        grantCodexDataSharingConsent($0)
-        invalidateConnectionReport()
-      },
-      testConnection: { isContextCurrent in
-        let requestID = UUID()
-        let connectionID = activeConnection.id
-        let config = activeConnection.config
-        connectionTestRequestID = requestID
-        let report = await testConnection([])
-        guard isContextCurrent(), connectionTestRequestID == requestID,
-          activeConnection.id == connectionID,
-          configurationWithoutProbeEvidence(activeConnection.config)
-            == configurationWithoutProbeEvidence(config)
-        else { return nil }
-        hasAttemptedConnectionTest = true
-        aiConnectionReport = report
-        isConnectionReportStale = false
-        return report
-      }
-    )
   }
 
   private var activeProfile: SiteProfile {
@@ -372,7 +367,10 @@ struct AISettingsView<SiteSections: View>: View {
     Binding(
       get: { activeConnection.config.preset },
       set: { preset in
-        guard preset != activeConnection.config.preset else { return }
+        guard !activeConnection.config.isRetiredAccountConnection,
+          preset != .codexAppServer,
+          preset != activeConnection.config.preset
+        else { return }
         var config = activeConnection.config
         config.preset = preset
         config.applyPresetDefaults()
@@ -387,6 +385,7 @@ struct AISettingsView<SiteSections: View>: View {
     Binding(
       get: { activeConnection.config[keyPath: keyPath] },
       set: { value in
+        guard !activeConnection.config.isRetiredAccountConnection else { return }
         var connection = activeConnection
         connection.config[keyPath: keyPath] = value
         if keyPath == \.baseURL {
@@ -405,6 +404,7 @@ struct AISettingsView<SiteSections: View>: View {
     Binding(
       get: { activeConnection.config[keyPath: keyPath] },
       set: { value in
+        guard !activeConnection.config.isRetiredAccountConnection else { return }
         var config = activeConnection.config
         config[keyPath: keyPath] = value
         stageReconfiguration(config)
@@ -416,6 +416,7 @@ struct AISettingsView<SiteSections: View>: View {
     Binding(
       get: { activeConnection.config.resolvedAdvancedSettings },
       set: { settings in
+        guard !activeConnection.config.isRetiredAccountConnection else { return }
         invalidateConnectionReport()
         var connection = activeConnection
         connection.config.advancedSettings = settings.isDefault ? nil : settings
@@ -424,21 +425,10 @@ struct AISettingsView<SiteSections: View>: View {
     )
   }
 
-  private var aiReasoningEffortOverrideBinding: Binding<String?> {
-    Binding(
-      get: { activeConnection.config.resolvedAdvancedSettings.reasoningEffortOverride },
-      set: { value in
-        var settings = activeConnection.config.resolvedAdvancedSettings
-        settings.reasoningEffortOverride = value
-        aiAdvancedSettingsBinding.wrappedValue = settings
-      }
-    )
-  }
-
   private func applyLocalAIConfiguration(baseURL: String, model: String)
     -> LocalAIConfigurationApplicationResult
   {
-    guard
+    guard !activeConnection.config.isRetiredAccountConnection,
       let localConfig = activeConnection.config.applyingDetectedLocalEngine(
         baseURL: baseURL,
         model: model
@@ -462,6 +452,8 @@ struct AISettingsView<SiteSections: View>: View {
   }
 
   private func stageReconfiguration(_ config: AIProviderConfig) {
+    guard !activeConnection.config.isRetiredAccountConnection, !config.isRetiredAccountConnection
+    else { return }
     connectionUpdateFailed = false
     reconfigurationExpired = false
     reconfiguration.stage(
@@ -490,7 +482,6 @@ struct AISettingsView<SiteSections: View>: View {
     if result == .applied {
       aiAPIKeyInput = ""
       invalidateConnectionReport()
-      modelDiscoveryInvalidation = UUID()
     }
   }
 
@@ -529,7 +520,7 @@ struct AISettingsView<SiteSections: View>: View {
   }
 
   private func startConnectionTest() {
-    guard !isActionRunning else { return }
+    guard !activeConnection.config.isRetiredAccountConnection, !isActionRunning else { return }
     connectionTestTask?.cancel()
     let requestID = UUID()
     let connectionID = activeConnection.id

@@ -10,22 +10,18 @@ final class SettingsApplicationSubsectionPresentationTests: XCTestCase {
     )
     XCTAssertEqual(
       SettingsSubsection.sections(for: .appearance),
-      [.appearanceBehavior, .appearanceTheme, .appearanceModules]
+      [.appearanceBehavior, .appearanceTheme, .appearanceModules, .privacyMasking]
     )
     XCTAssertEqual(
       SettingsSubsection.sections(for: .editor),
       [
-        .editorPreview, .editorTypography, .editorAssistance, .editorAutomation,
+        .editorTypography, .editorAssistance, .editorAutomation,
         .appearanceDefaults,
       ]
     )
     XCTAssertEqual(
       SettingsSubsection.sections(for: .rss),
       [.rssRefresh, .rssReading, .rssOfflineNetwork, .rssMigration, .rssCleanup]
-    )
-    XCTAssertEqual(
-      SettingsSubsection.sections(for: .privacy),
-      [.privacyMasking, .privacyStatus]
     )
   }
 }

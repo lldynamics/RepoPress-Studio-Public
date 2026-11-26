@@ -220,6 +220,184 @@ final class RSSReaderMaintenanceTests: XCTestCase {
     XCTAssertEqual(persisted.tags, ["用户标签"])
   }
 
+  func testParsedRefreshKeepsFeedSettingsSavedOnEitherSideOfCommit() async throws {
+    try await assertRefreshKeepsFeedSettings(notModified: false, editAfterCommit: false)
+    try await assertRefreshKeepsFeedSettings(notModified: false, editAfterCommit: true)
+  }
+
+  func testNotModifiedRefreshKeepsFeedSettingsSavedOnEitherSideOfCommit() async throws {
+    try await assertRefreshKeepsFeedSettings(notModified: true, editAfterCommit: false)
+    try await assertRefreshKeepsFeedSettings(notModified: true, editAfterCommit: true)
+  }
+
+  private func assertRefreshKeepsFeedSettings(
+    notModified: Bool, editAfterCommit: Bool
+  ) async throws {
+    let rootURL = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let fileURL = rootURL.appendingPathComponent("reader.sqlite")
+    let defaultsSuite = "RSSRefreshSettings-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+    defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+    let feedURL = try XCTUnwrap(URL(string: "https://example.com/settings.xml"))
+    let gate = RSSRefreshGate()
+    let feed = RSSFeed(
+      title: "Original", url: feedURL, etag: "old", lastError: "Old error",
+      refreshFailureCount: 2, customTitle: "Before"
+    )
+    let database = try RSSReaderDatabase(fileURL: fileURL)
+    try database.upsertFeed(feed)
+    let store = RSSReaderStore(
+      fileURL: fileURL,
+      fetchOperation: { url, _, _ in
+        RSSFeedFetchResult(
+          parsedFeed: notModified ? nil : RSSParsedFeed(title: "Remote title", articles: []),
+          responseURL: url, etag: "new", lastModified: "new modified", notModified: notModified
+        )
+      }, userDefaults: defaults)
+    store.setMediaDownloadOperationForTesting { _, _, _ in throw URLError(.cancelled) }
+    let hook: @Sendable () async -> Void = {
+      await gate.markStarted()
+      await gate.waitForRelease()
+    }
+    if editAfterCommit {
+      store.refreshWorkerAfterPersistenceHook = hook
+    } else {
+      store.refreshWorkerBeforePersistenceHook = hook
+    }
+    let refreshTask = Task { await store.refresh(feedID: feed.id) }
+    await gate.waitForStart()
+    XCTAssertNoThrow(
+      try store.updateFeedMetadata(
+        feedID: feed.id, customTitle: "After", folder: "Reading", isPinned: true, isPaused: true,
+        isMutedFromUnreadCounts: true, isVIP: true, autoFullTextOverride: true,
+        autoTranslateOverride: false, customRefreshIntervalMinutes: 25
+      ))
+    await gate.release()
+    await refreshTask.value
+
+    let reopened = RSSReaderStore(fileURL: fileURL, userDefaults: defaults)
+    XCTAssertEqual(store.lastRefreshSummary, RSSRefreshSummary(successCount: 1))
+    for saved in [try XCTUnwrap(store.feeds.first), try XCTUnwrap(reopened.feeds.first)] {
+      XCTAssertEqual(saved.customTitle, "After")
+      XCTAssertEqual(saved.folder, "Reading")
+      XCTAssertTrue(saved.isPinned)
+      XCTAssertTrue(saved.isPaused)
+      XCTAssertTrue(saved.isMutedFromUnreadCounts)
+      XCTAssertTrue(saved.isVIP)
+      XCTAssertEqual(saved.autoFullTextOverride, true)
+      XCTAssertEqual(saved.autoTranslateOverride, false)
+      XCTAssertEqual(saved.customRefreshIntervalMinutes, 25)
+      XCTAssertEqual(saved.title, notModified ? "Original" : "Remote title")
+      XCTAssertEqual(saved.etag, "new")
+      XCTAssertEqual(saved.lastModified, "new modified")
+      XCTAssertNil(saved.lastError)
+      XCTAssertEqual(saved.refreshFailureCount, 0)
+      XCTAssertNotNil(saved.lastUpdatedAt)
+    }
+  }
+
+  func testPruningBeforeRefreshCommitKeepsDeletedBodiesAndHeadersOutOfTheArchive() async throws {
+    try await assertPruningWinsOverRefresh(pruneAfterCommit: false)
+  }
+
+  func testPruningAfterRefreshCommitKeepsUnpublishedDeletedRowsOutOfTheList() async throws {
+    try await assertPruningWinsOverRefresh(pruneAfterCommit: true)
+  }
+
+  private func assertPruningWinsOverRefresh(pruneAfterCommit: Bool) async throws {
+    let rootURL = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let fileURL = rootURL.appendingPathComponent("reader.sqlite")
+    let defaultsSuite = "RSSRefreshPrune-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+    defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+    let feedURL = try XCTUnwrap(URL(string: "https://example.com/prune.xml"))
+    let feed = RSSFeed(title: "Prune race", url: feedURL)
+    let oldDate = Date().addingTimeInterval(-100 * 86_400)
+    let removedKeys = ["changed", "unchanged", "absent"]
+    let removedArticles = removedKeys.map { key in
+      RSSArticle(
+        id: "\(feed.id.uuidString):\(key)", feedID: feed.id, title: key,
+        publishedAt: oldDate, contentHTML: "Original body",
+        fetchedAt: oldDate, readAt: oldDate
+      )
+    }
+    let database = try RSSReaderDatabase(fileURL: fileURL)
+    try database.upsertFeed(feed)
+    try database.upsertArticles(removedArticles)
+    let store = RSSReaderStore(
+      fileURL: fileURL,
+      fetchOperation: { url, _, _ in
+        var articles = [
+          RSSParsedArticle(
+            id: "changed", title: "Updated title", publishedAt: oldDate, contentHTML: "Updated body"
+          ),
+          RSSParsedArticle(
+            id: "unchanged", title: "unchanged", publishedAt: oldDate, contentHTML: "Original body"),
+          RSSParsedArticle(id: "current", title: "Current", contentHTML: "Current body"),
+        ]
+        if pruneAfterCommit {
+          articles.append(
+            RSSParsedArticle(id: "new-old", title: "Read on arrival", publishedAt: oldDate)
+          )
+        }
+        return RSSFeedFetchResult(
+          parsedFeed: RSSParsedFeed(title: "Prune race", articles: articles),
+          responseURL: url, etag: nil, lastModified: nil, notModified: false
+        )
+      },
+      userDefaults: defaults
+    )
+    store.setMediaDownloadOperationForTesting { _, _, _ in throw URLError(.cancelled) }
+    try store.upsertAutomationRule(
+      RSSAutomationRule(
+        name: "Auto-read", matchMode: .equals, pattern: "Read on arrival", actionKind: .markRead
+      )
+    )
+    let gate = RSSRefreshGate()
+    let hook: @Sendable () async -> Void = {
+      await gate.markStarted()
+      await gate.waitForRelease()
+    }
+    if pruneAfterCommit {
+      store.refreshWorkerAfterPersistenceHook = hook
+    } else {
+      store.refreshWorkerBeforePersistenceHook = hook
+    }
+    let refreshTask = Task { await store.refresh(feedID: feed.id) }
+    await gate.waitForStart()
+    let newlyReadID = "\(feed.id.uuidString):new-old"
+    if pruneAfterCommit {
+      XCTAssertNil(store.articleHeader(id: newlyReadID))
+      XCTAssertNotNil(try database.article(id: newlyReadID)?.readAt)
+    }
+    let summary = store.pruneReadArticles(olderThanDays: 60)
+    XCTAssertEqual(summary.removedArticleCount, pruneAfterCommit ? 4 : 3)
+    await gate.release()
+    await refreshTask.value
+
+    let currentID = "\(feed.id.uuidString):current"
+    XCTAssertEqual(store.lastRefreshSummary, RSSRefreshSummary(successCount: 1))
+    XCTAssertEqual(store.articleHeaders.map(\.id), [currentID])
+    XCTAssertEqual(try database.articles(feedID: feed.id).map(\.id), [currentID])
+    for id in removedArticles.map(\.id) + [newlyReadID] {
+      let payload = try await store.loadArticle(id: id)
+      XCTAssertNil(payload, id)
+    }
+    let reopened = RSSReaderStore(fileURL: fileURL, userDefaults: defaults)
+    XCTAssertEqual(reopened.articleHeaders.map(\.id), [currentID])
+    XCTAssertEqual(try database.article(id: currentID)?.contentHTML, "Current body")
+
+    // An independent future fetch can still ingest articles listed by the source.
+    store.refreshWorkerBeforePersistenceHook = nil
+    store.refreshWorkerAfterPersistenceHook = nil
+    await store.refresh(feedID: feed.id)
+    let changedID = "\(feed.id.uuidString):changed"
+    XCTAssertEqual(store.articleHeader(id: changedID)?.title, "Updated title")
+    XCTAssertEqual(try database.article(id: changedID)?.contentHTML, "Updated body")
+  }
+
   func testCancelledRefreshDoesNotCommitAfterDetachedMergeGate() async throws {
     let rootURL = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -305,6 +483,107 @@ final class RSSReaderMaintenanceTests: XCTestCase {
     let reopened = RSSReaderStore(fileURL: rootURL.appendingPathComponent("reader.sqlite"))
     XCTAssertEqual(reopened.feeds.first(where: { $0.id == feedID })?.url, newURL)
     XCTAssertFalse(reopened.articleHeaders.contains { $0.title == "旧地址响应" })
+  }
+
+  func testMainRefreshInvalidatesInFlightPaginationEvenWhenCursorRepeats() async throws {
+    for cursorRepeats in [false, true] {
+      let rootURL = temporaryRoot()
+      defer { try? FileManager.default.removeItem(at: rootURL) }
+      let fileURL = rootURL.appendingPathComponent("reader.sqlite")
+      let feedURL = try XCTUnwrap(URL(string: "https://paging.example/feed.xml"))
+      let oldCursor = try XCTUnwrap(URL(string: "https://paging.example/old-page.xml"))
+      let newCursor =
+        cursorRepeats
+        ? oldCursor : try XCTUnwrap(URL(string: "https://paging.example/new-page.xml"))
+      let originalPage = RSSRefreshGate()
+      let attempts = RSSRefreshCallCounter()
+      let database = try RSSReaderDatabase(fileURL: fileURL)
+      let feed = RSSFeed(title: "Paginated feed", url: feedURL, nextPageURL: oldCursor)
+      try database.upsertFeed(feed)
+      let store = RSSReaderStore(
+        fileURL: fileURL,
+        fetchOperation: { url, _, _ in
+          let parsed: RSSParsedFeed
+          if url == feedURL {
+            parsed = RSSParsedFeed(title: "Refreshed", nextPageURL: newCursor)
+          } else {
+            let attempt = await attempts.next()
+            if attempt == 1 {
+              await originalPage.markStarted()
+              await originalPage.waitForRelease()
+            }
+            let id = attempt == 1 ? "obsolete-page" : "current-page"
+            parsed = RSSParsedFeed(title: "Page", articles: [RSSParsedArticle(id: id, title: id)])
+          }
+          return RSSFeedFetchResult(
+            parsedFeed: parsed, responseURL: url, etag: nil, lastModified: nil, notModified: false
+          )
+        }
+      )
+      let obsoletePage = Task { try await store.loadNextFeedPage(feedID: feed.id) }
+      await originalPage.waitForStart()
+      await store.refresh(feedID: feed.id)
+      await originalPage.release()
+      let obsoleteCount = try await obsoletePage.value
+      XCTAssertEqual(obsoleteCount, 0)
+      XCTAssertEqual(store.feeds.first?.nextPageURL, newCursor)
+      XCTAssertEqual(try database.feed(id: feed.id)?.nextPageURL, newCursor)
+      XCTAssertTrue(store.articleHeaders.isEmpty)
+
+      let newCount = try await store.loadNextFeedPage(feedID: feed.id)
+      XCTAssertEqual(newCount, 1)
+      XCTAssertEqual(try database.articleHeaders().map(\.title), ["current-page"])
+      XCTAssertNil(try database.feed(id: feed.id)?.nextPageURL)
+    }
+  }
+
+  func testOfflinePrefetchFailurePreservesNewlySavedReadyFullTextAndSearchIndex() async throws {
+    let rootURL = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let fileURL = rootURL.appendingPathComponent("reader.sqlite")
+    let gate = RSSRefreshGate()
+    let host = UUID().uuidString.lowercased() + ".example"
+    let feedURL = try XCTUnwrap(URL(string: "https://\(host)/feed.xml"))
+    let feed = RSSFeed(title: "Truncated entries", url: feedURL)
+    let articles = try ["first", "second", "target"].map { id in
+      let link = try XCTUnwrap(URL(string: "https://\(host)/\(id)"))
+      return RSSArticle(
+        id: id, feedID: feed.id, title: "Teaser", link: link, summaryHTML: "<p>Teaser</p>"
+      )
+    }
+    let target = articles[2]
+    let service = RSSArticleFullTextService(
+      pageClient: RSSArticlePageClient(downloadOperation: { request, _, _ in
+        if request.url != target.link {
+          await gate.markStarted()
+          await gate.waitForRelease()
+        }
+        throw URLError(.cannotConnectToHost)
+      })
+    )
+    let database = try RSSReaderDatabase(fileURL: fileURL)
+    try database.upsertFeed(feed)
+    try database.upsertArticles(articles)
+    let store = RSSReaderStore(fileURL: fileURL, fullTextService: service)
+    let prefetch = Task {
+      await store.prefetchFullTextForOfflineCache(articleIDs: articles.map(\.id))
+    }
+    await gate.waitForStart()
+    let successful = RSSArticleFullTextRecord.ready(
+      articleID: target.id, contentHTML: "<p>verdantsearchtoken</p>",
+      plainText: "verdantsearchtoken", sourceURL: target.link, confidence: 0.9,
+      attemptedAt: Date(timeIntervalSince1970: 2_000_000_000)
+    )
+    let written = try await store.saveFullTextRecordIfCurrentSourceAsync(successful)
+    await gate.release()
+    let prefetchCount = await prefetch.value
+
+    XCTAssertTrue(written)
+    XCTAssertEqual(prefetchCount, 0)
+    let reopened = try RSSReaderReadAccess(databaseURL: fileURL)
+    XCTAssertEqual(try reopened.fullText(articleID: target.id), successful)
+    XCTAssertEqual(try reopened.articles(search: "verdantsearchtoken").map(\.id), [target.id])
+    XCTAssertEqual(try database.fullTextRecord(articleID: articles[0].id)?.status, .failed)
   }
 
   private func temporaryRoot() -> URL {

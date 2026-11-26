@@ -2,24 +2,6 @@ import Combine
 import Foundation
 import PublishingCoreSupport
 
-public enum KnowledgeBacklinkRecordingResult: Equatable, Sendable {
-  case recorded
-  case failed(message: String)
-
-  public var isRecorded: Bool {
-    if case .recorded = self { return true }
-    return false
-  }
-}
-
-/// The note editor uses this result to distinguish a stale revision from an
-/// ordinary save failure without inspecting localized error text.
-public enum KnowledgeNoteEditorSaveResult: Sendable {
-  case saved(KnowledgeNote)
-  case staleRevision
-  case failure(String)
-}
-
 @MainActor
 extension KnowledgeStore {
   /// Creates a local-only blank note and selects it for immediate writing.
@@ -104,32 +86,6 @@ extension KnowledgeStore {
         return .staleRevision
       }
       return .failure(message)
-    }
-  }
-
-  public func noteEditRevision(_ note: KnowledgeNote) -> String {
-    service.noteEditRevision(note)
-  }
-
-  public func note(documentID: UUID) async -> KnowledgeNote? {
-    do {
-      return try await service.noteAsync(documentID: documentID)
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "读取笔记失败：\(error.localizedDescription)"
-      return nil
-    }
-  }
-
-  /// Provides the distinct note archive without involving the document
-  /// recycle bin. Archive entries can be restored or exported from the UI.
-  public func archivedNotes() async -> [KnowledgeNote] {
-    do {
-      return try await service.notesAsync(includeArchived: true).filter(\.isArchived)
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "读取归档笔记失败：\(error.localizedDescription)"
-      return []
     }
   }
 
@@ -356,13 +312,22 @@ extension KnowledgeStore {
 
   public func makeImportPreview(
     sourceURL: URL,
-    options: KnowledgeImportOptions = KnowledgeImportOptions()
+    options: KnowledgeImportOptions = KnowledgeImportOptions(),
+    progress: (@Sendable (KnowledgeImportProgress) -> Void)? = nil
   ) async throws -> KnowledgeImportPreview {
     statusMessage = "正在分析资料…"
     do {
-      let preview = try await service.makeImportPreview(sourceURL: sourceURL, options: options)
+      let preview = try await service.makeImportPreview(
+        sourceURL: sourceURL, options: options, progress: progress
+      )
+      try Task.checkCancellation()
+      lastError = nil
       statusMessage = "资料预览已生成。"
       return preview
+    } catch is CancellationError {
+      lastError = nil
+      statusMessage = CoreL10n.text("资料分析已取消。")
+      throw CancellationError()
     } catch {
       lastError = error.localizedDescription
       statusMessage = "资料分析失败：\(error.localizedDescription)"
@@ -372,16 +337,24 @@ extension KnowledgeStore {
 
   public func makeImportPreview(
     sourceURLs: [URL],
-    options: KnowledgeImportOptions = KnowledgeImportOptions()
+    options: KnowledgeImportOptions = KnowledgeImportOptions(),
+    progress: (@Sendable (KnowledgeImportProgress) -> Void)? = nil
   ) async throws -> KnowledgeImportPreview {
     statusMessage = "正在分析拖入的资料…"
     do {
       let preview = try await service.makeImportPreview(
         sourceURLs: sourceURLs,
-        options: options
+        options: options,
+        progress: progress
       )
+      try Task.checkCancellation()
+      lastError = nil
       statusMessage = "拖放资料预览已生成。"
       return preview
+    } catch is CancellationError {
+      lastError = nil
+      statusMessage = CoreL10n.text("资料分析已取消。")
+      throw CancellationError()
     } catch {
       lastError = error.localizedDescription
       statusMessage = "拖放资料分析失败：\(error.localizedDescription)"
@@ -419,44 +392,7 @@ extension KnowledgeStore {
     _ preview: KnowledgeImportPreview,
     destination: KnowledgeImportDestination = .preserveExisting
   ) async throws -> KnowledgeImportResult {
-    beginImport(title: "保存并建立索引") { [weak self] in
-      guard let self else { return }
-      do {
-        _ = try await self.commit(preview, destination: destination)
-      } catch {
-        // `commit` records the failure on the store; the retry task must not
-        // silently turn a failed save into a successful-looking background job.
-      }
-    }
-    let busyOperationID = beginBusyOperation()
-    statusMessage = "正在保存并建立索引…"
-    defer { finishBusyOperation(busyOperationID) }
-    do {
-      importProgress = 0.35
-      let result = try await performQueuedKnowledgeMutation { [service] in
-        try await service.commit(preview, destination: destination)
-      }
-      importProgress = 0.72
-      await waitAfterAcceptedMutationBeforeProjection()
-      await reloadAfterAcceptedMutation()
-      finishImport()
-      statusMessage =
-        "资料导入完成：新增 \(result.insertedCount)，更新 \(result.updatedCount)，跳过 \(result.skippedCount)。"
-      lastError = nil
-      recordKnowledgeImportEvent(
-        outcome: knowledgeImportOutcome(for: result),
-        result: result
-      )
-      return result
-    } catch {
-      finishImport(failure: error.localizedDescription)
-      lastError = error.localizedDescription
-      statusMessage = "资料导入失败：\(error.localizedDescription)"
-      recordKnowledgeImportEvent(
-        outcome: error is CancellationError ? .cancelled : .failed
-      )
-      throw error
-    }
+    try await commit(preview, destination: destination, sharedIdentity: nil)
   }
 
   public func setAllowsLocalSemanticIndex(_ allowsLocalSemanticIndex: Bool, documentID: UUID) async
@@ -888,42 +824,6 @@ extension KnowledgeStore {
     } catch {
       lastError = error.localizedDescription
       statusMessage = "标注删除失败：\(error.localizedDescription)"
-    }
-  }
-
-  @discardableResult
-  public func recordBacklinks(
-    citations: [KnowledgeCitation],
-    target: KnowledgeBacklinkTarget
-  ) async -> KnowledgeBacklinkRecordingResult {
-    guard !citations.isEmpty else { return .recorded }
-    let busyOperationID = beginBusyOperation()
-    defer { finishBusyOperation(busyOperationID) }
-    do {
-      try await performQueuedKnowledgeMutation { [service] in
-        try await service.recordBacklinksAsync(citations: citations, target: target)
-      }
-      if let selectedDocumentID,
-        citations.contains(where: { $0.documentID == selectedDocumentID })
-      {
-        let loadedBacklinks = try await service.backlinksAsync(documentID: selectedDocumentID)
-        // The selection can change while the backlinks query is suspended.
-        // Publish only to the same inspector that requested this projection.
-        if self.selectedDocumentID == selectedDocumentID {
-          backlinks = loadedBacklinks
-        }
-      }
-      if target.kind == .articleDraft,
-        articleBacklinksTargetID == target.id
-      {
-        loadArticleBacklinks(for: UUID(uuidString: target.id))
-      }
-      return .recorded
-    } catch {
-      let message = error.localizedDescription
-      lastError = message
-      statusMessage = CoreL10n.format("资料引用记录未保存：%@", message)
-      return .failed(message: message)
     }
   }
 

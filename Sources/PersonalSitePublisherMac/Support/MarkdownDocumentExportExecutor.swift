@@ -13,13 +13,13 @@ enum MarkdownDocumentExportExecutionResult: Equatable {
   var userMessage: String {
     switch self {
     case .saved(let url):
-      "已导出：\(url.lastPathComponent)"
+      String(format: String(localized: "已导出：%@"), url.lastPathComponent)
     case .printed:
-      "文稿已发送到打印系统。"
+      String(localized: "文稿已发送到打印系统。")
     case .shared:
-      "已打开系统分享菜单。"
+      String(localized: "已打开系统分享菜单。")
     case .cancelled:
-      "已取消导出。"
+      String(localized: "已取消导出。")
     }
   }
 }
@@ -33,13 +33,13 @@ enum MarkdownDocumentExportExecutionError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .invalidPayload:
-      "导出计划中的内容格式不正确。"
+      String(localized: "导出计划中的内容格式不正确。")
     case .noPresentationView:
-      "当前没有可用于显示分享菜单的窗口。"
+      String(localized: "当前没有可用于显示分享菜单的窗口。")
     case .printFailed:
-      "打印任务未能提交。"
+      String(localized: "打印任务未能提交。")
     case .webContentPolicyUnavailable:
-      "无法建立导出页面的网络隔离策略。"
+      String(localized: "无法建立导出页面的网络隔离策略。")
     }
   }
 }

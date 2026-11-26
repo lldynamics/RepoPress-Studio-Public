@@ -40,7 +40,9 @@ final class MarkdownTextKit2ReadOnlyPresentationFactoryTests: XCTestCase {
     XCTAssertEqual(output.imageLoads[0].sourceURL.path, "/tmp/repo/assets/a.png")
     XCTAssertEqual(output.document.source, source)
     XCTAssertFalse(output.document.source.contains("\u{FFFC}"))
-    XCTAssertEqual(output.document.attributedString.string, "---\ncover: ![前言](front.png)\n---\n🙂中文\n\u{FFFC}\n尾")
+    XCTAssertEqual(
+      output.document.attributedString.string, "---\ncover: ![前言](front.png)\n---\n🙂中文\n\u{FFFC}\n尾"
+    )
   }
 
   func testFormulaEntriesUseCompactInlineAndAvailableBlockBounds() throws {

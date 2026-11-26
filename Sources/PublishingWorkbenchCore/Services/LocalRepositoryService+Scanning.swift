@@ -212,6 +212,10 @@ extension LocalRepositoryService {
   }
 
   func siteKindDetection(rootURL: URL) -> (kind: SiteKind?, evidence: [String]) {
+    if JinfangSiteRepository.matches(rootURL: rootURL) {
+      return (.jinfang, ["package.json (jinfang-site) + engine/build.mjs / engine/dev.mjs"])
+    }
+
     if directoryExists(rootURL.appendingPathComponent("docs/.vitepress", isDirectory: true))
       || directoryExists(rootURL.appendingPathComponent(".vitepress", isDirectory: true))
     {
@@ -341,7 +345,7 @@ extension LocalRepositoryService {
       candidates = ["src/content/blog", "src/content/docs", "src/content/posts", "src/content"]
     case .docusaurus, .mkDocs:
       candidates = ["docs"]
-    case .hugo, .zola:
+    case .hugo, .zola, .jinfang:
       candidates = ["content/posts", "content/post", "content/blog", "content/articles", "content"]
     case .hexo:
       candidates = ["source/_posts", "source/posts", "source"]
@@ -364,7 +368,7 @@ extension LocalRepositoryService {
       // Astro imports `src/assets` through its build pipeline. Publishing
       // defaults use public URLs, so direct attachments must stay in `public`.
       candidates = ["public"]
-    case .hugo, .zola:
+    case .hugo, .zola, .jinfang:
       candidates = ["static", "assets"]
     case .hexo:
       candidates = ["source", "source/images"]
@@ -578,8 +582,8 @@ extension LocalRepositoryService {
     let normalizedRoot = contentRoot.normalizedRelativePath()
 
     switch siteKind {
-    case .zola:
-      if normalizedRoot == SiteProfile.defaultPublishingDefaults(for: .zola).contentRoot,
+    case .zola, .jinfang:
+      if normalizedRoot == SiteProfile.defaultPublishingDefaults(for: siteKind).contentRoot,
         markdownFiles.isEmpty
       {
         return defaultPattern
@@ -642,73 +646,4 @@ extension LocalRepositoryService {
     }
     return count
   }
-
-  func branchSyncIssues(_ branchStatus: RepositoryBranchStatus?) -> [PreflightIssue] {
-    guard let branchStatus else {
-      return [
-        .init(
-          severity: .warning,
-          title: CoreL10n.text("未识别 Git 分支"),
-          message: CoreL10n.text("无法读取当前分支同步状态；发布前建议在终端确认 git status。"),
-          field: "repository"
-        )
-      ]
-    }
-
-    if branchStatus.isDetached {
-      return [
-        .init(
-          severity: .error,
-          title: CoreL10n.text("当前是 Detached HEAD"),
-          message: CoreL10n.text("请切回可发布分支后再写入、提交或创建 PR/MR。"),
-          field: "repository"
-        )
-      ]
-    }
-
-    guard branchStatus.upstreamName != nil else {
-      return [
-        .init(
-          severity: .info,
-          title: CoreL10n.text("未设置上游分支"),
-          message: CoreL10n.text("可以继续本地写入；创建 PR/MR 或判断远端差异前建议设置 upstream。"),
-          field: "repository"
-        )
-      ]
-    }
-
-    if branchStatus.aheadCount > 0 && branchStatus.behindCount > 0 {
-      return [
-        .init(
-          severity: .warning,
-          title: CoreL10n.text("本地分支与远端分叉"),
-          message: CoreL10n.format(
-            "%@ 本地领先 %d，落后 %d；发布前建议先同步远端变更。",
-            branchStatus.displayName,
-            branchStatus.aheadCount,
-            branchStatus.behindCount
-          ),
-          field: "repository"
-        )
-      ]
-    }
-
-    if branchStatus.behindCount > 0 {
-      return [
-        .init(
-          severity: .warning,
-          title: CoreL10n.text("本地分支落后远端"),
-          message: CoreL10n.format(
-            "%@ 落后远端 %d 个提交；发布前建议先拉取最新站点内容。",
-            branchStatus.displayName,
-            branchStatus.behindCount
-          ),
-          field: "repository"
-        )
-      ]
-    }
-
-    return []
-  }
-
 }

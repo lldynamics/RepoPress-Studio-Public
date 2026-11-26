@@ -2,15 +2,85 @@ import Foundation
 import PublishingCoreSupport
 
 extension KnowledgeLibraryService {
+  public func makeSourceRefreshPreview(
+    documentID: UUID
+  ) async throws -> KnowledgeSourceRefreshPreview {
+    guard let document = try document(id: documentID),
+      let currentRevision = try database().currentRevision(documentID: documentID),
+      let sourceURL = document.sourceURL
+    else {
+      throw KnowledgeLibraryError.sourceRefreshUnavailable
+    }
+
+    var importPreview: KnowledgeImportPreview
+    if sourceURL.isFileURL {
+      importPreview = try await makeImportPreview(sourceURL: sourceURL)
+    } else if ["http", "https"].contains(sourceURL.scheme?.lowercased() ?? "") {
+      importPreview = try await makeWebImportPreview(url: sourceURL)
+    } else {
+      throw KnowledgeLibraryError.sourceRefreshUnavailable
+    }
+    guard importPreview.candidates.count == 1 else {
+      throw KnowledgeLibraryError.sourceRefreshUnavailable
+    }
+
+    var candidate = importPreview.candidates[0]
+    candidate.existingDocumentID = documentID
+    candidate.expectedCurrentRevisionID = currentRevision.id
+    candidate.disposition =
+      candidate.normalizedContentHash == currentRevision.normalizedContentHash
+      ? .duplicate
+      : .update
+    candidate.kind = document.kind
+    candidate.title = document.title
+    candidate.authors = document.authors
+    candidate.language = document.language
+    candidate.summary = document.summary
+    candidate.tags = document.tags
+    importPreview.candidates = [candidate]
+    let previousText = try normalizedText(revisionID: currentRevision.id)
+    return KnowledgeSourceRefreshPreview(
+      documentID: documentID,
+      currentRevision: currentRevision,
+      importPreview: importPreview,
+      difference: revisionDifferenceService.difference(
+        previousText: previousText,
+        currentText: candidate.normalizedText
+      )
+    )
+  }
+
+  public func applySourceRefresh(
+    _ preview: KnowledgeSourceRefreshPreview
+  ) async throws -> KnowledgeImportResult {
+    guard
+      preview.importPreview.candidates.allSatisfy({ candidate in
+        candidate.existingDocumentID == preview.documentID
+      })
+    else {
+      throw KnowledgeLibraryError.sourceRefreshUnavailable
+    }
+    return try await commit(preview.importPreview, destination: .preserveExisting)
+  }
+
   public func commit(
     _ preview: KnowledgeImportPreview,
     destination: KnowledgeImportDestination = .preserveExisting
+  ) async throws -> KnowledgeImportResult {
+    try await commit(preview, destination: destination, sharedIdentity: nil)
+  }
+
+  func commit(
+    _ preview: KnowledgeImportPreview,
+    destination: KnowledgeImportDestination,
+    sharedIdentity: KnowledgeSharedImportIdentity?
   ) async throws -> KnowledgeImportResult {
     try Task.checkCancellation()
     let service = self
     let task = Task.detached(priority: .userInitiated) {
       try Task.checkCancellation()
-      return try service.commitSynchronously(preview, destination: destination)
+      return try service.commitSynchronously(
+        preview, destination: destination, sharedIdentity: sharedIdentity)
     }
     return try await withTaskCancellationHandler {
       try await task.value
@@ -21,12 +91,18 @@ extension KnowledgeLibraryService {
 
   func commitSynchronously(
     _ preview: KnowledgeImportPreview,
-    destination: KnowledgeImportDestination
+    destination: KnowledgeImportDestination,
+    sharedIdentity: KnowledgeSharedImportIdentity? = nil
   ) throws -> KnowledgeImportResult {
     storageMutationLock.lock()
     defer { storageMutationLock.unlock() }
     try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
     let database = try database()
+    if let sharedIdentity,
+      let receipt = try validatedSharedImportReceipt(sharedIdentity, database: database)
+    {
+      return receipt.result
+    }
     if case .folder(let folderID) = destination,
       try !database.folders().contains(where: { $0.id == folderID })
     {
@@ -40,6 +116,8 @@ extension KnowledgeLibraryService {
     var capturedTextAssignments: [KnowledgeDatabaseCapturedTextAssignment] = []
     var folderAssignments: [KnowledgeDatabaseFolderAssignment] = []
     var storageArtifacts: [String: Data] = [:]
+    var plannedCandidates: [KnowledgeImportCandidate] = []
+    var sharedTargets: [KnowledgeSharedImportReceipt.Target] = []
 
     func registerStorageArtifact(reference: String?, data: Data?) throws {
       guard let reference, let data else { return }
@@ -52,8 +130,80 @@ extension KnowledgeLibraryService {
       storageArtifacts[reference] = data
     }
 
-    for candidate in preview.candidates {
+    for previewCandidate in preview.candidates {
       try Task.checkCancellation()
+      var candidate = previewCandidate
+      let existingDocument: KnowledgeDocument?
+      // This is the single preview/commit decision boundary. Keep it inside
+      // storageMutationLock and before staging or installing any content files.
+      switch candidate.disposition {
+      case .new:
+        guard candidate.existingDocumentID == nil else {
+          throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+        }
+        let match = try database.existingDocument(
+          sourceURL: candidate.sourceURL,
+          originalHash: candidate.originalContentHash,
+          normalizedHash: candidate.normalizedContentHash,
+          parserVersion: Self.parserVersion,
+          kind: candidate.kind
+        )
+        existingDocument = match?.document
+        if let match {
+          guard match.identical else {
+            throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+          }
+          candidate.existingDocumentID = match.document.id
+          candidate.disposition = .duplicate
+        }
+      case .update, .duplicate:
+        guard let documentID = candidate.existingDocumentID,
+          let document = try database.document(id: documentID)
+        else {
+          throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+        }
+        existingDocument = document
+        if let expectedRevisionID = candidate.expectedCurrentRevisionID {
+          guard document.currentRevisionID == expectedRevisionID else {
+            throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+          }
+        } else {
+          // Legacy updates cannot safely infer the version the caller observed.
+          // Legacy duplicates only repair bytes when current content still matches.
+          guard candidate.disposition == .duplicate,
+            let revision = try database.currentRevision(documentID: documentID),
+            revision.parserVersion == Self.parserVersion,
+            revision.originalContentHash == candidate.originalContentHash
+              || (candidate.kind != .image
+                && revision.normalizedContentHash == candidate.normalizedContentHash)
+          else {
+            throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+          }
+        }
+      }
+
+      // SQLite cannot see this batch's pending records yet. Collapse identical
+      // selections, including duplicate repairs, and reject competing versions.
+      if let prior = plannedCandidates.first(where: { prior in
+        if let id = candidate.existingDocumentID, let priorID = prior.existingDocumentID {
+          return id == priorID
+        }
+        return candidate.originalContentHash == prior.originalContentHash
+          || (candidate.kind != .image && prior.kind != .image
+            && ((candidate.sourceURL != nil && candidate.sourceURL == prior.sourceURL)
+              || candidate.normalizedContentHash == prior.normalizedContentHash))
+      }) {
+        guard
+          candidate.originalContentHash == prior.originalContentHash
+            || (candidate.kind != .image && prior.kind != .image
+              && candidate.normalizedContentHash == prior.normalizedContentHash)
+        else {
+          throw KnowledgeLibraryError.staleImportPreview(candidate.sourceName)
+        }
+        skippedCount += 1
+        continue
+      }
+      plannedCandidates.append(candidate)
       guard candidate.disposition != .duplicate else {
         // A duplicate import is also a cheap integrity opportunity. Rewriting
         // only when bytes differ repairs truncated or externally damaged
@@ -68,6 +218,8 @@ extension KnowledgeLibraryService {
         )
         if let documentID = candidate.existingDocumentID {
           if let revision = try database.currentRevision(documentID: documentID) {
+            sharedTargets.append(
+              .init(documentID: documentID, revisionID: revision.id))
             if let existingReference = revision.capturedTextStorageReference?.nilIfEmpty {
               if existingReference == capturedTextStorageReference(for: candidate) {
                 try registerStorageArtifact(
@@ -110,14 +262,13 @@ extension KnowledgeLibraryService {
         continue
       }
 
-      let existingDocument = try candidate.existingDocumentID.flatMap {
-        try database.document(id: $0)
-      }
       let documentID = existingDocument?.id ?? UUID()
       if !documentIDs.contains(documentID) {
         documentIDs.append(documentID)
       }
       let revisionID = UUID()
+      sharedTargets.append(
+        .init(documentID: documentID, revisionID: revisionID))
       let now = Date()
       let originalReference = originalStorageReference(for: candidate)
       let capturedTextReference = capturedTextStorageReference(for: candidate)
@@ -215,6 +366,9 @@ extension KnowledgeLibraryService {
       }
     }
 
+    if sharedIdentity != nil, sharedTargets.isEmpty {
+      throw KnowledgeLibraryError.emptyContent(preview.sourceName)
+    }
     let stagingRootURL = rootURL.appendingPathComponent(
       ".import-staging-\(UUID().uuidString)",
       isDirectory: true
@@ -232,7 +386,12 @@ extension KnowledgeLibraryService {
       try database.commitImportBatch(
         records: records,
         capturedTextAssignments: capturedTextAssignments,
-        folderAssignments: folderAssignments
+        folderAssignments: folderAssignments,
+        sharedReceipt: sharedIdentity.map {
+          KnowledgeSharedImportReceipt(
+            identity: $0, targets: sharedTargets, insertedCount: insertedCount,
+            updatedCount: updatedCount, skippedCount: skippedCount)
+        }
       )
     } catch {
       try throwAfterRollingBackImportArtifacts(
@@ -277,7 +436,7 @@ extension KnowledgeLibraryService {
       guard safeStorageFileURL(for: reference) != nil,
         let data = artifacts[reference]
       else {
-        throw KnowledgeLibraryError.database("非法的内容存储路径：\(reference)")
+        throw KnowledgeLibraryError.unsafeStorageReference(reference)
       }
       let stagedURL = stagingRootURL.appendingPathComponent(reference)
       try fileManager.createDirectory(
@@ -299,7 +458,7 @@ extension KnowledgeLibraryService {
         guard let data = artifacts[reference],
           let destinationURL = safeStorageFileURL(for: reference)
         else {
-          throw KnowledgeLibraryError.database("非法的内容存储路径：\(reference)")
+          throw KnowledgeLibraryError.unsafeStorageReference(reference)
         }
         if fileManager.fileExists(atPath: destinationURL.path),
           (try? BoundedFileReader.data(

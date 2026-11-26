@@ -3,20 +3,16 @@ import XCTest
 @testable import PersonalSitePublisherMac
 
 final class SettingsSubsectionNavigationTests: XCTestCase {
-  func testOverviewOpensAtReadinessWhichHealthSearchAlsoTargets() {
-    XCTAssertEqual(
-      SettingsSubsection.sections(for: .configurationStatus),
-      [.configurationReadiness]
-    )
-    XCTAssertEqual(SettingsRoute.tab(.configurationStatus).subsection, .configurationReadiness)
+  func testPublishingConfigurationOpensAtRepositoryAndLegacyHealthTargetsRepository() {
+    XCTAssertEqual(SettingsRoute.tab(.token).subsection, .tokenRepository)
     XCTAssertEqual(
       SettingsSubsection.section(forSearchItemID: "status.health"),
-      .configurationReadiness
+      .tokenRepository
     )
   }
 
   func testEverySettingsTabHasAtLeastOneFocusedSubsection() {
-    for tab in SettingsTab.allCases {
+    for tab in SettingsTab.visibleTabs {
       let sections = SettingsSubsection.sections(for: tab)
       XCTAssertFalse(sections.isEmpty, "Missing subsection for \(tab.id)")
       XCTAssertTrue(sections.allSatisfy { $0.tab == tab })
@@ -51,6 +47,7 @@ final class SettingsSubsectionNavigationTests: XCTestCase {
 
   func testStructuredDestinationsCoverEveryDeepLinkRoute() {
     let routes: [(SettingsDestination, SettingsSubsection)] = [
+      (.articleDefaults, .appearanceDefaults),
       (.rules(.paths), .rulesPaths),
       (.token(.repository), .tokenRepository),
       (.token(.deployment), .tokenDeployment),
@@ -65,6 +62,7 @@ final class SettingsSubsectionNavigationTests: XCTestCase {
     for (destination, subsection) in routes {
       XCTAssertEqual(SettingsSubsection.section(for: destination), subsection)
       XCTAssertEqual(subsection.tab, destination.tab)
+      XCTAssertEqual(SettingsDestination(requestedID: destination.id), destination)
     }
   }
 
@@ -73,20 +71,18 @@ final class SettingsSubsectionNavigationTests: XCTestCase {
     XCTAssertEqual(SettingsRoute.requestedID("storage"), .subsection(.dataStorage))
     XCTAssertEqual(SettingsRoute.requestedID("data"), .tab(.dataManagement))
     XCTAssertEqual(
-      SettingsRoute.restored(lastViewedID: "language"), .tab(.configurationStatus))
+      SettingsRoute.restored(lastViewedID: "language"), .tab(.token))
     XCTAssertEqual(SettingsRoute.restored(lastViewedID: "storage"), .subsection(.dataStorage))
   }
 
   func testRestoredRouteFallsBackToOverviewForMissingOrUnknownIDs() {
-    XCTAssertEqual(SettingsRoute.restored(lastViewedID: nil), .tab(.configurationStatus))
-    XCTAssertEqual(SettingsRoute.restored(lastViewedID: ""), .tab(.configurationStatus))
-    XCTAssertEqual(SettingsRoute.restored(lastViewedID: "removed-tab"), .tab(.configurationStatus))
+    XCTAssertEqual(SettingsRoute.restored(lastViewedID: nil), .tab(.token))
+    XCTAssertEqual(SettingsRoute.restored(lastViewedID: ""), .tab(.token))
+    XCTAssertEqual(SettingsRoute.restored(lastViewedID: "removed-tab"), .tab(.token))
   }
 
   func testGlobalSearchRoutesToFocusedSubsections() {
     let routes: [String: SettingsSubsection] = [
-      "status.repo": .configurationReadiness,
-      "status.health": .configurationReadiness,
       "rules.site": .rulesBasics,
       "rules.discovery": .rulesDiscovery,
       "rules.frontMatter": .rulesFrontMatter,
@@ -104,19 +100,32 @@ final class SettingsSubsectionNavigationTests: XCTestCase {
       "data.migration": .dataMigration,
       "appearance.launch": .appearanceBehavior,
       "appearance.theme": .appearanceTheme,
+      "appearance.interfaceTextScale": .appearanceTheme,
+      "appearance.mode": .appearanceTheme,
+      "appearance.accent": .appearanceTheme,
       "appearance.modules": .appearanceModules,
       "appearance.defaults": .appearanceDefaults,
-      "editor.preview": .editorPreview,
       "editor.typography": .editorTypography,
+      "editor.bodyFont": .editorTypography,
+      "editor.fontSize": .editorTypography,
+      "editor.lineSpacing": .editorTypography,
+      "editor.bodyWidth": .editorTypography,
       "editor.comfort": .editorAssistance,
+      "editor.spellCheck": .editorAssistance,
+      "editor.warmPaperBackground": .editorAssistance,
+      "editor.automaticPairing": .editorAssistance,
       "editor.tools": .editorAutomation,
+      "editor.liveBlockPreviews": .editorAutomation,
+      "editor.realtimeAnalysis": .editorAutomation,
       "rss.refresh": .rssRefresh,
+      "rss.backgroundRefresh": .rssRefresh,
+      "rss.automaticPruning": .rssCleanup,
       "rss.translation": .rssReading,
+      "rss.governance": .rssReading,
       "rss.storage": .rssOfflineNetwork,
       "rss.opml": .rssMigration,
       "rss.maintenance": .rssCleanup,
-      "privacy.masking": .privacyMasking,
-      "privacy.status": .privacyStatus,
+      "privacy.maskingToggle": .privacyMasking,
     ]
 
     for (itemID, subsection) in routes {
@@ -129,7 +138,15 @@ final class SettingsSubsectionNavigationTests: XCTestCase {
       XCTAssertNotNil(subsection, "Missing subsection for search item \(item.id)")
       XCTAssertEqual(subsection?.tab, item.tab)
     }
-    XCTAssertEqual(
-      SettingsSubsection.section(forSearchItemID: "privacy.quickHide"), .privacyMasking)
+    for alias in [
+      "status.repo", "status.health",
+    ] {
+      XCTAssertEqual(SettingsSubsection.section(forSearchItemID: alias), .tokenRepository)
+    }
+    for alias in [
+      "privacy.quickHide", "privacy.masking", "privacy.status", "privacyStatus", "privacyMasking",
+    ] {
+      XCTAssertEqual(SettingsSubsection.section(forSearchItemID: alias), .privacyMasking)
+    }
   }
 }

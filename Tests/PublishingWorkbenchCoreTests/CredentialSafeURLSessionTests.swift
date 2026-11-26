@@ -223,26 +223,24 @@ final class CredentialSafeURLSessionTests: XCTestCase {
     }
   }
 
-  func testValidatedEndpointAllowsProxySyntheticDNSAnswersForHostname() throws {
-    let proxyResolver: RSSNetworkURLPolicy.Resolver = { _ in
-      [
-        try XCTUnwrap(KnowledgeResolvedAddress(presentation: "198.18.0.42")),
-        try XCTUnwrap(KnowledgeResolvedAddress(presentation: "::ffff:198.18.0.42")),
-      ]
+  func testBenchmarkDNSAnswersRequireExplicitPrivateNetworkOptIn() throws {
+    for value in ["198.18.0.1", "198.19.255.254", "::ffff:198.18.0.1", "::ffff:c613:fffe"] {
+      let address = try XCTUnwrap(KnowledgeResolvedAddress(presentation: value))
+      let resolver: RSSNetworkURLPolicy.Resolver = { _ in [address] }
+      let url = try XCTUnwrap(URL(string: "http://feed.example/feed.xml"))
+      XCTAssertThrowsError(
+        try RSSNetworkURLPolicy.validatedEndpoint(
+          url, resolver: resolver)
+      ) { error in
+        XCTAssertEqual(error as? RSSReaderError, .privateNetworkAccessDenied, value)
+      }
+      let allowed = try RSSNetworkURLPolicy.validatedEndpoint(
+        url, allowsPrivateNetworkAccess: true, resolver: resolver)
+      XCTAssertEqual(allowed.addresses, [address])
     }
-    let url = try XCTUnwrap(URL(string: "https://public.example/feed.xml"))
-
-    let endpoint = try RSSNetworkURLPolicy.validatedEndpoint(
-      url,
-      resolver: proxyResolver,
-      proxySyntheticNetworkIsActive: true
-    )
-
-    XCTAssertEqual(endpoint.url, url)
-    XCTAssertEqual(endpoint.addresses.count, 2)
   }
 
-  func testProxySyntheticDNSAnswerIsRejectedWithoutActiveTunnelMapping() throws {
+  func testProxySyntheticDNSAnswerIsRejectedByDefault() throws {
     let proxyResolver: RSSNetworkURLPolicy.Resolver = { _ in
       [try XCTUnwrap(KnowledgeResolvedAddress(presentation: "198.18.0.42"))]
     }
@@ -251,12 +249,11 @@ final class CredentialSafeURLSessionTests: XCTestCase {
     XCTAssertThrowsError(
       try RSSNetworkURLPolicy.validatedEndpoint(
         url,
-        resolver: proxyResolver,
-        proxySyntheticNetworkIsActive: false
+        resolver: proxyResolver
       )
     ) { error in
       guard case RSSReaderError.privateNetworkAccessDenied = error else {
-        return XCTFail("Expected inactive synthetic mapping rejection, got \(error)")
+        return XCTFail("Expected synthetic mapping rejection, got \(error)")
       }
     }
   }
@@ -283,8 +280,7 @@ final class CredentialSafeURLSessionTests: XCTestCase {
     XCTAssertThrowsError(
       try RSSNetworkURLPolicy.validatedEndpoint(
         url,
-        resolver: mixedResolver,
-        proxySyntheticNetworkIsActive: true
+        resolver: mixedResolver
       )
     ) { error in
       guard case RSSReaderError.privateNetworkAccessDenied = error else {

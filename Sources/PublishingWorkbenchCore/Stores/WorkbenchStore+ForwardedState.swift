@@ -1,8 +1,8 @@
 import Foundation
-import PublishingPreviewCore
-import PublishingSyncCore
 import PublishingDomainContracts
 import PublishingGitCore
+import PublishingPreviewCore
+import PublishingSyncCore
 
 extension WorkbenchStore {
   /// Cheap identity for derived repository observations such as theme defaults.
@@ -40,6 +40,21 @@ extension WorkbenchStore {
   public var selectedDraftID: UUID? { publishingStore.selectedDraftID }
   public var draftListContentScope: DraftListContentScope { publishingStore.draftListContentScope }
   public var customMarkdownSnippets: [MarkdownSnippet] { publishingStore.customMarkdownSnippets }
+
+  public var activeProfile: SiteProfile { publishingStore.activeProfile }
+  public var selectedDraft: ArticleDraft? { publishingStore.selectedDraft }
+  public var visibleDrafts: [ArticleDraft] { publishingStore.visibleDrafts }
+  public var writingDrafts: [ArticleDraft] { publishingStore.writingDrafts }
+
+  public func profile(for draft: ArticleDraft) -> SiteProfile {
+    publishingStore.profile(for: draft)
+  }
+
+  func profile(for package: PublishPackage) -> SiteProfile { publishingStore.profile(for: package) }
+
+  public func draft(for draftID: UUID) -> ArticleDraft? {
+    publishingStore.draft(for: draftID)
+  }
 
   public var publishPackage: PublishPackage? { publishingStore.publishPackage }
   public var localPublishPreview: LocalPublishPreview? { publishingStore.localPublishPreview }

@@ -17,22 +17,33 @@ struct SettingsNavigationSession {
   }
 
   private(set) var selectedRoute: SettingsRoute
+  /// Distinguishes replacement pages even for A → B → A navigation.
+  private(set) var detailPageID = UUID()
   private(set) var navigationDestination: SettingsDestination?
   private(set) var navigationRequestID: UUID
   private(set) var healthDestination: SettingsConfigurationHealthDestination?
   private(set) var healthNavigationRequestID: UUID
   private(set) var detailScrollRequest: SettingsSubsectionScrollRequest?
+  private(set) var applyingDetailScrollRequestID: UUID?
+  private(set) var appliedDetailScrollRequestID: UUID?
+  private(set) var revealedDetailSubsectionRequestID: UUID?
+
+  var needsDetailScroll: Bool {
+    guard let request = detailScrollRequest else { return false }
+    return request.id != applyingDetailScrollRequestID && request.id != appliedDetailScrollRequestID
+  }
 
   init(
     selectedRoute: SettingsRoute,
     navigationDestination: SettingsDestination? = nil
   ) {
-    self.selectedRoute = selectedRoute
+    self.selectedRoute = selectedRoute.canonical
     self.navigationDestination = navigationDestination
     navigationRequestID = UUID()
     healthDestination = nil
     healthNavigationRequestID = UUID()
-    detailScrollRequest = SettingsSubsectionScrollRequest(subsection: selectedRoute.subsection)
+    detailScrollRequest = SettingsSubsectionScrollRequest(
+      subsection: selectedRoute.canonical.subsection)
   }
 
   mutating func selectSidebarRoute(_ route: SettingsRoute) -> RouteSelection {
@@ -62,8 +73,44 @@ struct SettingsNavigationSession {
     navigationRequestID = UUID()
   }
 
-  mutating func requestDetailScroll(to subsection: SettingsSubsection) {
-    detailScrollRequest = SettingsSubsectionScrollRequest(subsection: subsection)
+  mutating func requestDetailScroll(
+    to subsection: SettingsSubsection,
+    control: SettingsControl? = nil,
+    id: UUID = UUID()
+  ) {
+    let subsection = subsection.canonical
+    guard subsection.tab == selectedRoute.tab else { return }
+    detailScrollRequest = SettingsSubsectionScrollRequest(
+      subsection: subsection, control: control, id: id
+    )
+    revealedDetailSubsectionRequestID = nil
+    applyingDetailScrollRequestID = nil
+    appliedDetailScrollRequestID = nil
+  }
+
+  /// Keep the requested selection while scrollTo is in flight. Intermediate
+  /// anchor frames describe the previous viewport, especially during animation.
+  mutating func beginDetailScroll(_ request: SettingsSubsectionScrollRequest) -> Bool {
+    guard detailScrollRequest?.id == request.id, needsDetailScroll else { return false }
+    applyingDetailScrollRequestID = request.id
+    return true
+  }
+
+  @discardableResult
+  mutating func completeDetailScroll(
+    _ request: SettingsSubsectionScrollRequest,
+    revealedSubsectionOnly: Bool = false
+  ) -> Bool {
+    guard detailScrollRequest?.id == request.id,
+      applyingDetailScrollRequestID == request.id
+    else { return false }
+    applyingDetailScrollRequestID = nil
+    if revealedSubsectionOnly && request.control != nil {
+      revealedDetailSubsectionRequestID = request.id
+    } else {
+      appliedDetailScrollRequestID = request.id
+    }
+    return true
   }
 
   /// Records a native scroll observation without scheduling a compensating
@@ -72,7 +119,9 @@ struct SettingsNavigationSession {
   mutating func synchronizeManuallyScrolledSubsection(
     _ subsection: SettingsSubsection
   ) -> Bool {
-    guard subsection.tab == selectedRoute.tab, subsection != selectedRoute.subsection else {
+    guard detailScrollRequest?.id == appliedDetailScrollRequestID,
+      subsection.tab == selectedRoute.tab, subsection != selectedRoute.subsection
+    else {
       return false
     }
     selectedRoute = .subsection(subsection)
@@ -80,7 +129,9 @@ struct SettingsNavigationSession {
   }
 
   private mutating func selectRoute(_ route: SettingsRoute) -> RouteSelection {
+    let route = route.canonical
     let clearsSubsectionAnchors = selectedRoute.tab != route.tab
+    if clearsSubsectionAnchors { detailPageID = UUID() }
     selectedRoute = route
     requestDetailScroll(to: route.subsection)
     return RouteSelection(

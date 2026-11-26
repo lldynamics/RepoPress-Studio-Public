@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import PublishingMarkdownCore
 
 @MainActor
 enum MarkdownEditorDocumentGeometry {
@@ -51,6 +52,47 @@ enum MarkdownEditorDocumentGeometry {
 
   static func height(in textView: NSTextView) -> CGFloat? {
     guard let layoutManager = textView.textLayoutManager else { return nil }
+    let source = textView.string as NSString
+    let hasFoldedBodySections =
+      !((textView as? DroppableMarkdownTextView)?.markdownFoldedSectionDrawings.isEmpty ?? true)
+    if source.length >= MarkdownColdStartHeightEstimator.thresholdUTF16Length,
+      !hasFoldedBodySections
+    {
+      let visibleMaxY = textView.enclosingScrollView?.documentVisibleRect.maxY ?? 0
+      let usageMaxY = layoutManager.usageBoundsForTextContainer.maxY
+      // Defer synchronous full-document tail layout on cold start of ultra-long manuscripts
+      // until the viewport scrolls near the lower region of the document.
+      let sampleLen = min(
+        source.length, MarkdownColdStartHeightEstimator.calibrationSampleUTF16Length)
+      let sampleRange = NSRange(location: 0, length: sampleLen)
+      var sampleHeight: CGFloat?
+      if sampleLen > 0 {
+        let sampleTailRange = source.rangeOfComposedCharacterSequence(at: sampleLen - 1)
+        if let rect = MarkdownTextKit2RangeAdapter.rect(for: sampleTailRange, in: textView) {
+          let measured = rect.maxY - textView.textContainerInset.height
+          if measured > 0 { sampleHeight = measured }
+        }
+      }
+      let containerWidth =
+        textView.textContainer?.containerSize.width ?? max(textView.bounds.width, 320)
+      let fontSize = textView.font?.pointSize ?? 16
+      let lineSpacing =
+        (textView.defaultParagraphStyle?.lineSpacing)
+        ?? ((textView.typingAttributes[.paragraphStyle] as? NSParagraphStyle)?.lineSpacing ?? 6)
+      let estimated = MarkdownColdStartHeightEstimator.estimatedDocumentHeight(
+        in: source,
+        containerWidth: containerWidth,
+        fontSize: fontSize,
+        lineSpacing: lineSpacing,
+        verticalInset: textView.textContainerInset.height,
+        calibratedSampleRange: sampleRange,
+        calibratedSampleHeight: sampleHeight
+      )
+      if visibleMaxY < estimated * 0.82 {
+        let combined = max(usageMaxY + textView.textContainerInset.height * 2, estimated)
+        return combined.isFinite ? max(0, combined) : nil
+      }
+    }
     let verticalInsets = textView.textContainerOrigin.y + textView.textContainerInset.height
     var terminalHeight: CGFloat?
     // Usage bounds can retain the old document extent after deleting text.

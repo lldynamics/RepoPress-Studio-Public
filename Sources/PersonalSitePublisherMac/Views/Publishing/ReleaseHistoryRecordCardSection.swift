@@ -345,7 +345,7 @@ extension ReleaseHistoryDetailView {
     case .warning:
       return WorkbenchTheme.warning
     case .info:
-      return .secondary
+      return WorkbenchTheme.secondaryText
     }
   }
 

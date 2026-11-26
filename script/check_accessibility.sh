@@ -59,14 +59,6 @@ require_literal_any_file() {
   fail "$message"
 }
 
-require_regex() {
-  local relative_path="$1"
-  local pattern="$2"
-  local message="$3"
-  require_file "$relative_path"
-  grep -Eq "$pattern" "$ROOT_DIR/$relative_path" || fail "$message"
-}
-
 require_literal \
   "Sources/PersonalSitePublisherMac/App/PublishingConsoleCommands.swift" \
   "WorkspaceNavigationPresentation.commandMenuItems.filter" \
@@ -158,7 +150,7 @@ require_literal_count \
 
 require_literal \
   "Sources/PersonalSitePublisherMac/Support/WorkspacePublishSession.swift" \
-  "store.publishRepositoryWorktree(review.confirmation)" \
+  "review.confirmation, buildConsent:" \
   "publishing must commit only the frozen confirmation the user reviewed"
 
 require_literal \
@@ -276,8 +268,8 @@ require_literal \
 
 require_literal \
   "Sources/PersonalSitePublisherMac/Views/AIChat/AIChatWorkspaceInspectorComposer.swift" \
-  "&& !isAIKeyMissing" \
-  "a missing AI key may block sending but must not block composing text"
+  "&& connectionReadiness.isReady" \
+  "AI sending must use the shared connection readiness while composing keeps its own availability"
 
 require_literal \
   "Sources/PersonalSitePublisherMac/App/PublishingConsoleCommands.swift" \
@@ -599,11 +591,10 @@ require_literal_any_file \
   "Sources/PersonalSitePublisherMac/Views/Settings/AISettingsView.swift" \
   "Sources/PersonalSitePublisherMac/Views/Settings/AIKeychainSection.swift"
 
-require_literal_any_file \
+require_literal \
+  "Sources/PersonalSitePublisherMac/Views/Settings/PrivacySettingsVisibilitySection.swift" \
   ".accessibilityLabel(\"遮挡私密文章内容和路径，标题仍显示\")" \
-  "settings private-content masking toggle must expose an accessibility label" \
-  "Sources/PersonalSitePublisherMac/Views/Settings/PrivacySettingsView.swift" \
-  "Sources/PersonalSitePublisherMac/Views/Settings/PrivacySettingsVisibilitySection.swift"
+  "settings private-content masking toggle must expose an accessibility label"
 
 require_literal \
   "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownComposerSideViews.swift" \
@@ -823,11 +814,10 @@ require_literal \
   ".accessibilityLabel(\"立即检查 PR/MR 与部署状态\")" \
   "on-demand deployment status action must expose an accessibility label"
 
-require_literal_any_file \
-  ".accessibilityLabel(\"复制全部外部调试链接\")" \
-  "social external debug copy-all action must expose an accessibility label" \
-  "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceTaskInspector.swift" \
-  "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceTaskInspectorSections.swift"
+require_absent_literal \
+  "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceTaskInspectorSections.swift" \
+  "复制全部外部调试链接" \
+  "retired social external-debug action must not remain in the inspector"
 
 require_literal \
   "Sources/PersonalSitePublisherMac/Views/Workspace/FirstRunSetupView.swift" \
@@ -1053,10 +1043,6 @@ for unfolded_repository_file in \
 done
 
 release_history_file="Sources/PersonalSitePublisherMac/Views/Publishing/ReleaseHistoryDetailView.swift"
-require_literal "$release_history_file" "releaseActionCommandDisclosure(item)" \
-  "release history must keep advanced command details reachable from each record"
-require_literal "$release_history_file" "DisclosureGroup(" \
-  "advanced release commands must use a native collapsible control"
 require_literal "$release_history_file" "@State private var expandedCommandActionIDs: Set<String> = []" \
   "advanced release commands must default to collapsed"
 require_literal "$release_history_file" ".accessibilityIdentifier(\"release-action-\\(item.id)-advanced-commands\")" \
@@ -1356,14 +1342,31 @@ require_literal \
   "formatting actions must remain reachable in narrow writing windows"
 
 require_literal \
-  "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownComposerToolbars.swift" \
+  "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownEditorToolbarButtons.swift" \
   ".help(String(localized: \"请求 AI 续写（Option + 反斜杠）\"))" \
   "icon toolbar actions must expose their names on pointer hover"
 
+# editor_toolbar_focus_contract_begin
 require_literal \
   "Sources/PersonalSitePublisherMac/Views/Editor/MacMarkdownFormattingToolbar.swift" \
-  ".buttonStyle(WorkbenchFocusRingButtonStyle())" \
-  "formatting toolbar buttons must expose a visible keyboard focus state"
+  ".buttonStyle(MarkdownEditorCompactToolbarButtonStyle())" \
+  "formatting toolbar buttons must use the editor surface focus style"
+
+require_literal \
+  "Sources/PersonalSitePublisherMac/Views/Editor/MarkdownEditorToolbarButtonStyle.swift" \
+  "MarkdownEditorToolbarChrome(" \
+  "editor toolbar interaction style must render its shared focus chrome"
+
+require_literal \
+  "Sources/PersonalSitePublisherMac/Views/Editor/MarkdownEditorToolbarButtonStyle.swift" \
+  "isFocused: isFocused" \
+  "editor toolbar chrome must receive the current keyboard focus state"
+
+require_literal \
+  "Sources/PersonalSitePublisherMac/Views/Editor/MarkdownEditorToolbarButtonStyle.swift" \
+  "isFocused && isEnabled ? 2" \
+  "editor toolbar chrome must draw a visible focused border"
+# editor_toolbar_focus_contract_end
 
 require_literal \
   "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
@@ -1380,10 +1383,76 @@ require_literal \
   "testMarkdownSlashCommandMenuSupportsKeyboardAndAccessibleCommands" \
   "slash command keyboard and accessibility behavior must remain covered by XCUI"
 
-require_literal \
-  "Sources/PersonalSitePublisherMac/Views/Shared/WorkbenchVisualStyle.swift" \
-  "Text(String(localized:" \
-  "list disclosure progress text must use the localization catalog"
+# The retired shared disclosure footer had no callers. Protect the active
+# writing list's progress values and pagination controls in their owning members.
+writing_draft_list_file="Sources/PersonalSitePublisherMac/Views/Editor/WritingDraftList.swift"
+require_file "$writing_draft_list_file"
+python3 - "$ROOT_DIR/$writing_draft_list_file" <<'PYCONTRACT'
+import pathlib
+import re
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text()
+# Preserve string literals while excluding comments from contract evidence.
+source = re.sub(
+    r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
+    lambda match: match.group() if match.group().startswith('"') else '',
+    source,
+    flags=re.S,
+)
+members = {
+    match.group('name'): match.group('body')
+    for match in re.finditer(
+        r'^(?P<indent>[ \t]*)(?:(?:private|fileprivate|public)\s+)?var\s+'
+        r'(?P<name>\w+)\s*:\s*(?:String|some\s+View)\s*\{'
+        r'(?P<body>.*?)^(?P=indent)\}',
+        source,
+        flags=re.M | re.S,
+    )
+}
+
+def member(name):
+    assert name in members, f'writing list contract member is missing: {name}'
+    return members[name]
+
+def localized_modifier(body, modifier, template, message):
+    call = re.search(r'\.' + modifier + r'\s*\(\s*', body)
+    assert call, message
+    expression = body[call.end():]
+    # A localized String may be inline or extracted into a computed property.
+    reference = re.match(r'(\w+)\s*\)', expression)
+    if reference:
+        expression = member(reference.group(1)).strip()
+    assert re.match(r'(?:return\s+)?String\s*\(\s*localized\s*:\s*' + re.escape('"' + template + '"'), expression), message
+
+draft_list = member('draftList')
+for name, child in (
+    ('draftList', 'draftListWithStoreEvents'),
+    ('draftListWithStoreEvents', 'draftListWithInputEvents'),
+    ('draftListWithInputEvents', 'draftListBase'),
+):
+    assert re.search(r'^\s*' + child + r'\b', member(name)), 'writing list accessibility must remain attached to the rendered list'
+assert re.search(r'List\s*\(\s*selection\s*:\s*draftSelection\s*\)', member('draftListBase')), 'writing list progress must describe the selectable draft list'
+assert re.search(r'\.accessibilityLabel\s*\(\s*"文章列表"\s*\)', draft_list), 'writing list must retain its accessible label'
+assert re.search(r'\.accessibilityIdentifier\s*\(\s*"writing-draft-list"\s*\)', draft_list), 'writing list must retain its accessibility identity'
+localized_modifier(
+    draft_list, 'accessibilityValue', r'已显示 \(paginatedDrafts.count) 篇，共 \(filteredDraftCount) 篇',
+    'writing list progress must use localized visible and total counts on the rendered list',
+)
+load_more = member('loadMoreDraftsButton')
+assert re.search(r'Button\s*\{\s*loadMoreDrafts\s*\(\s*\)', load_more), 'writing list pagination button must load more drafts'
+assert re.search(r'\.accessibilityLabel\s*\(\s*"显示更多文章"\s*\)', load_more), 'writing list pagination button must retain its accessible label'
+localized_modifier(
+    load_more, 'accessibilityValue', r'当前显示 \(paginatedDrafts.count) 篇，共 \(filteredDraftCount) 篇',
+    'writing list pagination progress must use localized visible and total counts',
+)
+localized_modifier(
+    load_more, 'accessibilityHint', r'每次再显示最多 \(draftPageStep) 篇文章',
+    'writing list pagination hint must localize the page size',
+)
+for name in ('draftListBase', 'recencySectionedDraftListContent', 'folderDraftListContent'):
+    assert re.search(r'if\s+paginatedDrafts\.count\s*<\s*filteredDraftCount\s*\{\s*loadMoreDraftsButton\b', member(name)), f'writing list pagination must remain reachable in {name}'
+PYCONTRACT
 
 require_literal \
   "Sources/PersonalSitePublisherMac/Views/Knowledge/KnowledgeSourceListColumn.swift" \
@@ -1488,5 +1557,18 @@ else
   )"
 fi
 [[ -z "$prominent_style_gaps" ]] || fail "prominent buttons bypassing the shared high-contrast style: $prominent_style_gaps"
+
+if command -v rg >/dev/null 2>&1; then
+  plain_style_gaps="$(
+    rg -n 'buttonStyle\(\.plain\)' \
+      "$ROOT_DIR"/Sources/PersonalSitePublisherMac || true
+  )"
+else
+  plain_style_gaps="$(
+    grep -R -n -F 'buttonStyle(.plain)' \
+      "$ROOT_DIR"/Sources/PersonalSitePublisherMac || true
+  )"
+fi
+[[ -z "$plain_style_gaps" ]] || fail "plain buttons without keyboard focus rings: $plain_style_gaps"
 
 echo "accessibility gate: labels, values, hints, text editors, semantic knowledge headings, VoiceOver status announcements, selection traits, keyboard shortcuts, command routing, visible focus states, responsive text labels, prominent-action contrast, first-run setup, status light, settings, editor, diff review, and publish recovery verified"

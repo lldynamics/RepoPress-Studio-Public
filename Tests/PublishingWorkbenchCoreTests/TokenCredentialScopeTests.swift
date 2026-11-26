@@ -1,5 +1,6 @@
 import Security
 import XCTest
+import os
 
 @testable import PublishingWorkbenchCore
 
@@ -84,7 +85,8 @@ final class TokenCredentialScopeTests: XCTestCase {
   func testPassiveAvailabilityQueryNeverRequestsSecretData() {
     let tokenStore = KeychainTokenStore(
       service: "PersonalSitePublisherMac.Tests.PassiveAvailability",
-      accountPrefix: "passive-availability"
+      accountPrefix: "passive-availability",
+      inMemory: true
     )
 
     let query = tokenStore.availabilityQuery(account: "passive-availability-test")
@@ -310,6 +312,245 @@ final class TokenCredentialScopeTests: XCTestCase {
       ), "vercel-token")
   }
 
+  func testCustomDeploymentPathAndQuerySubstitutionsRequireExplicitTokenSave() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentEndpoint",
+      accountPrefix: "custom-deployment-endpoint",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    let endpoint = "https://status.example.test/trusted/status?project=trusted&view=deploy"
+    try tokenStore.saveToken(
+      "trusted-token", for: profile, scope: .deployment(.custom), originURLText: endpoint)
+
+    for replacement in [
+      "https://status.example.test/untrusted/status?project=trusted&view=deploy",
+      "https://status.example.test/trusted/status?project=attacker&view=deploy",
+    ] {
+      XCTAssertNil(
+        try tokenStore.token(
+          for: profile, scope: .deployment(.custom), originURLText: replacement), replacement)
+      XCTAssertFalse(
+        try tokenStore.availability(
+          for: profile, scope: .deployment(.custom), originURLText: replacement
+        ).hasToken,
+        replacement)
+    }
+    XCTAssertEqual(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint), "trusted-token")
+  }
+
+  func testCustomDeploymentSavingAndDeletingOneEndpointPreservesOtherEndpoints() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentMutations",
+      accountPrefix: "custom-deployment-mutations",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    let endpoints = [
+      "https://status.example.test/status?project=one",
+      "https://status.example.test/status?project=two",
+      "https://status.example.test/other-status?project=one",
+    ]
+    for (index, endpoint) in endpoints.enumerated() {
+      try tokenStore.saveToken(
+        "token-\(index)", for: profile, scope: .deployment(.custom), originURLText: endpoint)
+    }
+    for (index, endpoint) in endpoints.enumerated() {
+      XCTAssertEqual(
+        try tokenStore.token(
+          for: profile, scope: .deployment(.custom), originURLText: endpoint), "token-\(index)")
+      XCTAssertTrue(
+        try tokenStore.availability(
+          for: profile, scope: .deployment(.custom), originURLText: endpoint
+        ).hasToken)
+    }
+
+    try tokenStore.deleteToken(
+      for: profile, scope: .deployment(.custom), originURLText: endpoints[1])
+
+    for (index, endpoint) in endpoints.enumerated() {
+      XCTAssertEqual(
+        try tokenStore.token(
+          for: profile, scope: .deployment(.custom), originURLText: endpoint),
+        index == 1 ? nil : "token-\(index)")
+      XCTAssertEqual(
+        try tokenStore.availability(
+          for: profile, scope: .deployment(.custom), originURLText: endpoint
+        ).hasToken,
+        index != 1)
+    }
+  }
+
+  func testCustomDeploymentCanonicalAliasesPreserveEscapedPathAndExactQuery() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentCanonicalization",
+      accountPrefix: "custom-deployment-canonicalization",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    let endpoint = "https://STATUS.example.test:443/api/Ready%2Fcheck?a=1&b=2#saved"
+    try tokenStore.saveToken(
+      "endpoint-token", for: profile, scope: .deployment(.custom), originURLText: endpoint)
+
+    for alias in [
+      "https://status.example.test/api/Ready%2Fcheck?a=1&b=2",
+      "HTTPS://STATUS.EXAMPLE.TEST:443/api/Ready%2Fcheck?a=1&b=2#different",
+    ] {
+      XCTAssertEqual(
+        try tokenStore.token(
+          for: profile, scope: .deployment(.custom), originURLText: alias), "endpoint-token", alias)
+      XCTAssertTrue(
+        try tokenStore.availability(
+          for: profile, scope: .deployment(.custom), originURLText: alias
+        ).hasToken, alias)
+    }
+    for distinctEndpoint in [
+      "https://status.example.test/api/ready%2Fcheck?a=1&b=2",
+      "https://status.example.test/api/Ready%2Fcheck/?a=1&b=2",
+      "https://status.example.test/api/Ready/check?a=1&b=2",
+      "https://status.example.test/api/Ready%2fcheck?a=1&b=2",
+      "https://status.example.test/api/%52eady%2Fcheck?a=1&b=2",
+      "https://status.example.test/api/Ready%2Fcheck?b=2&a=1",
+      "https://status.example.test/api/Ready%2Fcheck?a=1&b=%32",
+      "https://status.example.test:444/api/Ready%2Fcheck?a=1&b=2",
+    ] {
+      XCTAssertNil(
+        try tokenStore.token(
+          for: profile, scope: .deployment(.custom), originURLText: distinctEndpoint),
+        distinctEndpoint)
+      XCTAssertFalse(
+        try tokenStore.availability(
+          for: profile, scope: .deployment(.custom), originURLText: distinctEndpoint
+        ).hasToken,
+        distinctEndpoint)
+    }
+
+    try tokenStore.deleteToken(
+      for: profile, scope: .deployment(.custom),
+      originURLText: "https://status.example.test/api/Ready%2Fcheck?a=1&b=2#delete")
+    XCTAssertNil(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint))
+  }
+
+  func testCustomDeploymentEmptyPathAliasesRootButEmptyQueryRemainsDistinct() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentRoot",
+      accountPrefix: "custom-deployment-root",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    try tokenStore.saveToken(
+      "root-token", for: profile, scope: .deployment(.custom),
+      originURLText: "https://STATUS.example.test:443#saved")
+
+    XCTAssertEqual(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://status.example.test/"), "root-token")
+    XCTAssertTrue(
+      try tokenStore.availability(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://status.example.test/#other"
+      ).hasToken)
+    XCTAssertNil(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://status.example.test/?"))
+    XCTAssertFalse(
+      try tokenStore.availability(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://status.example.test/?"
+      ).hasToken)
+  }
+
+  func testCustomDeploymentLegacyCredentialsDoNotReviveAnEndpointToken() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentLegacy",
+      accountPrefix: "custom-deployment-legacy",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    let endpoint = "https://status.example.test/private"
+    try tokenStore.saveToken("legacy-unscoped", for: profile)
+    try tokenStore.saveToken("legacy-scoped", for: profile, scope: .deployment(.custom))
+
+    XCTAssertNil(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint))
+    XCTAssertFalse(
+      try tokenStore.availability(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint
+      ).hasToken)
+
+    try tokenStore.saveToken(
+      "explicitly-saved", for: profile, scope: .deployment(.custom), originURLText: endpoint)
+    XCTAssertEqual(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint), "explicitly-saved")
+    try tokenStore.deleteToken(
+      for: profile, scope: .deployment(.custom), originURLText: endpoint)
+
+    XCTAssertNil(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint))
+    XCTAssertFalse(
+      try tokenStore.availability(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint
+      ).hasToken)
+    XCTAssertEqual(try tokenStore.token(for: profile), "legacy-unscoped")
+    XCTAssertEqual(
+      try tokenStore.token(for: profile, scope: .deployment(.custom)), "legacy-scoped")
+  }
+
+  func testCustomDeploymentEndpointRetainsProfileProviderAndOriginSeparation() throws {
+    let tokenStore = KeychainTokenStore(
+      service: "PersonalSitePublisherMac.Tests.CustomDeploymentIsolation",
+      accountPrefix: "custom-deployment-isolation",
+      inMemory: true
+    )
+    let profile = SiteProfile.defaultProfile
+    let endpoint = "https://status.example.test/private"
+    try tokenStore.saveToken(
+      "custom-token", for: profile, scope: .deployment(.custom), originURLText: endpoint)
+    var otherProfile = profile
+    otherProfile.id = UUID()
+
+    XCTAssertNil(
+      try tokenStore.token(
+        for: otherProfile, scope: .deployment(.custom), originURLText: endpoint))
+    XCTAssertFalse(
+      try tokenStore.availability(
+        for: otherProfile, scope: .deployment(.custom), originURLText: endpoint
+      ).hasToken)
+    for otherScope in [KeychainTokenScope.deployment(.vercel), .repository(.github)] {
+      XCTAssertNil(
+        try tokenStore.token(for: profile, scope: otherScope, originURLText: endpoint))
+      XCTAssertFalse(
+        try tokenStore.availability(
+          for: profile, scope: otherScope, originURLText: endpoint
+        ).hasToken)
+    }
+    XCTAssertNil(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://other.example.test/private"))
+    XCTAssertFalse(
+      try tokenStore.availability(
+        for: profile, scope: .deployment(.custom),
+        originURLText: "https://other.example.test/private"
+      ).hasToken)
+    XCTAssertThrowsError(
+      try tokenStore.saveToken(
+        "must-not-save", for: profile, scope: .deployment(.custom),
+        originURLText: "status.example.test/private"))
+    XCTAssertEqual(
+      try tokenStore.token(
+        for: profile, scope: .deployment(.custom), originURLText: endpoint), "custom-token")
+  }
+
   func testInMemoryBackendSupportsConcurrentMultiScopeReadWriteAndDelete() throws {
     let tokenStore = KeychainTokenStore(
       service: "PersonalSitePublisherMac.Tests.ConcurrentTokenScope",
@@ -413,6 +654,7 @@ final class TokenCredentialScopeTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(),
       repositoryTokenStore: repositoryTokenStore,
       deploymentTokenStore: deploymentTokenStore
     )
@@ -474,21 +716,18 @@ private struct ConcurrentTokenCredential: Sendable {
   }
 }
 
-private final class ConcurrentTokenFailureRecorder: @unchecked Sendable {
-  private let lock = NSLock()
-  private var recordedMessages: [String] = []
+private final class ConcurrentTokenFailureRecorder: Sendable {
+  private let recordedMessages = OSAllocatedUnfairLock<[String]>(initialState: [])
 
   var messages: [String] {
-    lock.lock()
-    defer { lock.unlock() }
-    return recordedMessages
+    recordedMessages.withLock { $0 }
   }
 
   func record(_ message: String) {
-    lock.lock()
-    defer { lock.unlock() }
-    if recordedMessages.count < 20 {
-      recordedMessages.append(message)
+    recordedMessages.withLock { messages in
+      if messages.count < 20 {
+        messages.append(message)
+      }
     }
   }
 }

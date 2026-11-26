@@ -7,7 +7,8 @@ extension DeploymentStatusService {
     releaseRecord: ReleaseRecord? = nil,
     token: String? = nil,
     articleDraftID: UUID? = nil,
-    previousSnapshot: DeploymentStatusSnapshot? = nil
+    previousSnapshot: DeploymentStatusSnapshot? = nil,
+    repositoryTokenStore: KeychainTokenStore? = nil
   ) async -> DeploymentStatusSnapshot {
     let provider = profile.deploymentProvider ?? defaultProvider(for: profile)
     let siteURLText =
@@ -39,6 +40,13 @@ extension DeploymentStatusService {
         contentsOf: await vercelSignals(
           profile: profile, releaseRecord: releaseRecord, token: token))
     case .cloudflarePages:
+      if token?.trimmedForPublishing.nilIfEmpty == nil,
+        let check = await cloudflareGitHubCheckSignal(
+          profile: profile, record: releaseRecord, repositoryTokenStore: repositoryTokenStore)
+      {
+        signals.append(check)
+        break
+      }
       signals.append(
         contentsOf: await cloudflarePagesSignals(
           profile: profile, releaseRecord: releaseRecord, token: token))
@@ -125,7 +133,8 @@ extension DeploymentStatusService {
         let result: DeploymentArticleVerificationResult
         if platformLevel == .running {
           result = DeploymentArticleVerificationResult(
-            target: target, signals: [
+            target: target,
+            signals: [
               DeploymentStatusSignal(
                 level: .running, title: CoreL10n.text("等待部署完成"),
                 message: CoreL10n.text("平台仍在构建；完成后再检查文章页面与正文版本。"))
@@ -137,7 +146,11 @@ extension DeploymentStatusService {
         } else if articleDraftID == nil || articleDraftID == target.draftID {
           let articleSignals = await articlePageSignals(
             siteURLText: siteURLText, profile: profile,
-            releaseRecord: releaseRecord.projectingArticle(target))
+            releaseRecord: releaseRecord.projectingArticle(target),
+            allowsLegacyBodyEvidence: platformLevel == .success
+              && signals.contains(where: {
+                Self.hasExactLegacyDeploymentAttribution($0, record: releaseRecord)
+              }))
           result = DeploymentArticleVerificationResult(target: target, signals: articleSignals)
         } else {
           result = DeploymentArticleVerificationResult(
@@ -395,7 +408,8 @@ extension DeploymentStatusService {
   public func normalizedURLText(_ value: String?) -> String? {
     let trimmed = value?.trimmedForPublishing ?? ""
     guard !trimmed.isEmpty else { return nil }
-    if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+    let lowercase = trimmed.lowercased()
+    if lowercase.hasPrefix("http://") || lowercase.hasPrefix("https://") {
       return trimmed
     }
     return "https://\(trimmed)"

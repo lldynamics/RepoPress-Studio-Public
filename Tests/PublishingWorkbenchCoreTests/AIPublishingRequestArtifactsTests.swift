@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 @MainActor
@@ -8,7 +9,10 @@ final class AIPublishingRequestArtifactsTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: repositoryURL) }
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: repositoryURL.appendingPathComponent("snapshot.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: repositoryURL.appendingPathComponent("snapshot.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.rememberLocalRepositoryRoot(repositoryURL)
@@ -24,13 +28,15 @@ final class AIPublishingRequestArtifactsTests: XCTestCase {
     XCTAssertEqual(preview.package.id, artifacts.publishPackage.id)
     XCTAssertEqual(preview.package.files, artifacts.publishPackage.files)
     XCTAssertEqual(preview.generatedAt, cachedPreviewDate)
-    XCTAssertEqual(artifacts.remoteReviewDraft.branchName, artifacts.publishPackage.reviewBranchName)
+    XCTAssertEqual(
+      artifacts.remoteReviewDraft.branchName, artifacts.publishPackage.reviewBranchName)
     XCTAssertEqual(artifacts.workflowContext.imageReport?.draftID, draft.id)
   }
 
   private func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("AIPublishingRequestArtifactsTests-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "AIPublishingRequestArtifactsTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
   }

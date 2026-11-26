@@ -9,7 +9,7 @@ import SwiftUI
 /// the system hierarchy on emphasized backgrounds, such as focused list
 /// selections, where the label must turn light.
 struct WorkbenchSecondaryTextStyle: ShapeStyle {
-  private static let color = Color(
+  static let color = Color(
     nsColor: NSColor(name: nil) { appearance in
       switch appearance.bestMatch(from: [
         .accessibilityHighContrastAqua,

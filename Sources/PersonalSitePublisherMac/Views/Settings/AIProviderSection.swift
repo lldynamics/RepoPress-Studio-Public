@@ -1,9 +1,8 @@
-import AppKit
 import PublishingAICore
 import PublishingCoreSupport
 import SwiftUI
 
-struct AIProviderSection: View {
+struct AIProviderSection<Credentials: View, Authorization: View>: View {
   let presetBinding: Binding<AIProviderPreset>
   let presetDisplayName: String
   let baseURL: Binding<String>
@@ -14,11 +13,12 @@ struct AIProviderSection: View {
   let requiresAPIKeyDisplayValue: String
   let connectionProfileID: UUID
   let discoverModels: (UUID, AIProviderConfig) async throws -> [AIModelDescriptor]
-  let modelDiscoveryTrigger: UUID?
   let modelDiscoveryAuthorizationMessage: String?
-  let modelDiscoveryInvalidation: UUID?
+  let modelDiscoveryAccessState: AIModelDiscoveryAccessState?
+  let automaticDiscoveryIntent: AIAutomaticModelDiscoveryIntent?
   let restorePresetDefaults: () -> Void
-  let onContinueToVerification: () -> Void
+  let credentials: Credentials
+  let authorization: Authorization
   @State private var baseURLDraft: String
   @State private var discoveredModels: [AIModelDescriptor] = []
   @State private var isDiscoveringModels = false
@@ -28,6 +28,7 @@ struct AIProviderSection: View {
   @State private var isSearchPopoverPresented = false
   @State private var hasLoadedModels = false
   @State private var isConnectionFieldsExpanded = false
+  @State private var automaticDiscovery = AIAutomaticModelDiscoveryState()
 
   init(
     presetBinding: Binding<AIProviderPreset>,
@@ -40,11 +41,12 @@ struct AIProviderSection: View {
     requiresAPIKeyDisplayValue: String,
     connectionProfileID: UUID,
     discoverModels: @escaping (UUID, AIProviderConfig) async throws -> [AIModelDescriptor],
-    modelDiscoveryTrigger: UUID? = nil,
     modelDiscoveryAuthorizationMessage: String? = nil,
-    modelDiscoveryInvalidation: UUID? = nil,
+    modelDiscoveryAccessState: AIModelDiscoveryAccessState? = nil,
+    automaticDiscoveryIntent: AIAutomaticModelDiscoveryIntent? = nil,
     restorePresetDefaults: @escaping () -> Void,
-    onContinueToVerification: @escaping () -> Void
+    @ViewBuilder credentials: () -> Credentials,
+    @ViewBuilder authorization: () -> Authorization
   ) {
     self.presetBinding = presetBinding
     self.presetDisplayName = presetDisplayName
@@ -56,110 +58,78 @@ struct AIProviderSection: View {
     self.requiresAPIKeyDisplayValue = requiresAPIKeyDisplayValue
     self.connectionProfileID = connectionProfileID
     self.discoverModels = discoverModels
-    self.modelDiscoveryTrigger = modelDiscoveryTrigger
     self.modelDiscoveryAuthorizationMessage = modelDiscoveryAuthorizationMessage
-    self.modelDiscoveryInvalidation = modelDiscoveryInvalidation
+    self.modelDiscoveryAccessState = modelDiscoveryAccessState
+    self.automaticDiscoveryIntent = automaticDiscoveryIntent
     self.restorePresetDefaults = restorePresetDefaults
-    self.onContinueToVerification = onContinueToVerification
+    self.credentials = credentials()
+    self.authorization = authorization()
     _baseURLDraft = State(initialValue: baseURL.wrappedValue)
   }
 
   var body: some View {
-    Section {
-      Picker(String(localized: "连接方式"), selection: connectionKindBinding) {
-        ForEach(AIConnectionKind.allCases) { kind in
-          Label(kind.title, systemImage: kind.systemImage).tag(kind)
-        }
-      }
-      .pickerStyle(.segmented)
-      .accessibilityLabel(String(localized: "AI 连接方式"))
-      .accessibilityValue(AIConnectionKind(preset: presetBinding.wrappedValue).title)
-      .accessibilityIdentifier("settings-ai-connection-kind")
-
-      if AIConnectionKind(preset: presetBinding.wrappedValue) == .apiKey {
-        Picker(String(localized: "API 服务"), selection: presetBinding) {
-          ForEach(apiKeyPresets) { preset in
-            Text(preset.localizedDisplayName).tag(preset)
-          }
-        }
-        .accessibilityLabel(String(localized: "API 服务预设"))
-        .accessibilityValue(presetDisplayName)
-        .accessibilityIdentifier("settings-ai-provider-preset")
-      }
-
-      if presetBinding.wrappedValue == .codexAppServer {
-        LabeledContent(
-          "连接方式",
-          value: String(localized: "ChatGPT 套餐")
-        )
-        LabeledContent("模型", value: codexModelDisplayValue)
-        Label("无需 API Key", systemImage: "person.crop.circle.badge.checkmark")
-          .foregroundStyle(WorkbenchTheme.success)
-      } else {
-        if fieldPresentation.showsConnectionFieldsByDefault {
-          connectionFields
+    Group {
+      Section {
+        if currentProviderConfig.isRetiredAccountConnection {
+          LabeledContent("连接方式", value: AIConnectionEntryPresentation.legacyTitle)
+          LabeledContent("服务", value: presetDisplayName)
+          LabeledContent("模型", value: modelDisplayValue).textSelection(.enabled)
         } else {
-          DisclosureGroup("高级与自定义地址", isExpanded: $isConnectionFieldsExpanded) {
+          AIConnectionKindPicker(selection: connectionKindBinding)
+          if AIConnectionKind(preset: presetBinding.wrappedValue) == .apiKey {
+            AIProviderPresetPicker(
+              selection: presetBinding, presets: apiKeyPresets, config: currentProviderConfig)
+          }
+          if fieldPresentation.showsConnectionFieldsByDefault {
             connectionFields
+          } else {
+            DisclosureGroup("地址与连接选项", isExpanded: $isConnectionFieldsExpanded) {
+              connectionFields
+            }
+            .disclosureGroupStyle(
+              WorkbenchDisclosureGroupStyle(toggleIdentifier: "settings-ai-provider-advanced"))
           }
-          .disclosureGroupStyle(
-            WorkbenchDisclosureGroupStyle(toggleIdentifier: "settings-ai-provider-advanced")
-          )
+          credentials
+          authorization
         }
-
-        modelField
-      }
-
-      if isPresetModifiedFromDefault {
-        HStack {
-          Spacer()
-          Button(String(localized: "恢复为预设默认值")) {
-            restorePresetDefaults()
-          }
-          .font(.workbenchMetadata)
-          .buttonStyle(.borderless)
+      } header: {
+        Text("服务与凭据")
+      } footer: {
+        if currentProviderConfig.isRetiredAccountConnection {
+          Text(AIConnectionEntryPresentation.legacyMessage)
         }
       }
-    } header: {
-      Text(String(localized: "选择 AI 连接方式"))
-    } footer: {
-      if presetBinding.wrappedValue == .codexAppServer {
-        Text("使用自己的 ChatGPT 套餐，不需要 API Key；RepoPress 不读取或保存账户令牌。")
-      } else if presetBinding.wrappedValue == .local {
-        Text("内容只发送到这台 Mac 上配置的本地模型服务。")
-      } else if presetBinding.wrappedValue == .custom {
-        Text(String(localized: "自定义模式下，基础地址与模型默认为空。基础地址会在点击“应用地址”后生效，避免编辑过程中提前替换当前 AI 凭据。"))
+      if !currentProviderConfig.isRetiredAccountConnection {
+        Section("模型") { modelField }
       }
     }
-    .onChange(of: baseURL.wrappedValue) { _, newValue in
-      baseURLDraft = newValue
-      invalidateModelDiscovery()
-    }
-    .onChange(of: modelDiscoveryTrigger) { _, _ in
-      if canDiscoverModels { fetchModelsFromAPI() }
-    }
-    .onChange(of: modelDiscoveryInvalidation) { _, _ in
-      invalidateModelDiscovery()
-    }
-    .onChange(of: modelDiscoveryAuthorizationMessage) { _, message in
-      if message != nil { invalidateModelDiscovery() }
-    }
-    .onChange(of: requiresAPIKeyBinding.wrappedValue) { _, _ in
-      invalidateModelDiscovery()
-    }
-    .onChange(of: model.wrappedValue) { _, _ in
-      if isDiscoveringModels { invalidateModelDiscovery() }
-    }
-    .onChange(of: presetBinding.wrappedValue) { _, _ in
-      invalidateModelDiscovery()
-    }
-    .onChange(of: connectionProfileID) { _, _ in
-      baseURLDraft = baseURL.wrappedValue
-      invalidateModelDiscovery()
+    .onChange(of: automaticDiscoverySchedule, initial: true) { old, new in
+      // One observation handles readiness and invalidation atomically. A later parent
+      // invalidation tick cannot cancel a newly started configuration continuation.
+      if old.identity != new.identity || old.baseURL != new.baseURL {
+        baseURLDraft = baseURL.wrappedValue
+      }
+      if old.identity != new.identity || old.accessState != new.accessState
+        || old.requiresAPIKey != new.requiresAPIKey || old.intent != new.intent
+        || (old.isReady && !new.isReady) || (old.model != new.model && isDiscoveringModels)
+      {
+        invalidateModelDiscovery()
+      }
+      if automaticDiscovery.consume(
+        new.intent, identity: new.identity, isReady: new.isReady)
+      {
+        fetchModelsFromAPI(openPicker: false)
+      }
     }
     .onDisappear {
       invalidateModelDiscovery()
     }
+  }
+
+  private var currentProviderConfig: AIProviderConfig {
+    AIProviderConfig(
+      preset: presetBinding.wrappedValue, baseURL: baseURL.wrappedValue,
+      model: model.wrappedValue, requiresAPIKey: requiresAPIKeyBinding.wrappedValue)
   }
 
   private var fieldPresentation: AIProviderFieldPresentation {
@@ -175,6 +145,10 @@ struct AIProviderSection: View {
       Toggle(String(localized: "需要 API 密钥"), isOn: requiresAPIKeyBinding)
         .accessibilityLabel(String(localized: "AI 需要 API Key"))
         .accessibilityValue(requiresAPIKeyDisplayValue)
+      if isPresetModifiedFromDefault {
+        Button("恢复为预设默认值", action: restorePresetDefaults)
+          .buttonStyle(.borderless)
+      }
     }
   }
 
@@ -182,9 +156,10 @@ struct AIProviderSection: View {
     Binding(
       get: { AIConnectionKind(preset: presetBinding.wrappedValue) },
       set: { kind in
+        guard !currentProviderConfig.isRetiredAccountConnection else { return }
         switch kind {
-        case .chatGPT:
-          presetBinding.wrappedValue = .codexAppServer
+        case .legacyAccount:
+          return
         case .local:
           presetBinding.wrappedValue = .local
         case .apiKey:
@@ -210,13 +185,6 @@ struct AIProviderSection: View {
     ]
   }
 
-  private var codexModelDisplayValue: String {
-    let value = model.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return value.isEmpty || value == AIProviderPreset.codexDefaultModel
-      ? String(localized: "跟随账户默认")
-      : value
-  }
-
   private var isPresetModifiedFromDefault: Bool {
     let preset = presetBinding.wrappedValue
     guard preset != .custom, preset != .codexAppServer else { return false }
@@ -237,6 +205,7 @@ struct AIProviderSection: View {
           text: $baseURLDraft
         )
         .padding(.trailing, WorkbenchSpacing.spacious)
+        .textFieldStyle(.roundedBorder)
         .textContentType(.URL)
         .accessibilityLabel(String(localized: "AI Base URL"))
         .accessibilityValue(baseURLDraft.nilIfEmpty ?? String(localized: "未填写"))
@@ -249,30 +218,16 @@ struct AIProviderSection: View {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(.workbenchSecondary)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .help(String(localized: "清空 API 基础地址"))
           .accessibilityLabel(String(localized: "清空 AI Base URL"))
           .accessibilityIdentifier("ai-base-url-clear")
         }
       }
 
-      HStack(spacing: 10) {
-        Button(String(localized: "粘贴剪贴板地址")) {
-          pasteBaseURLFromClipboard()
-        }
-        .font(.workbenchMetadata)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("ai-base-url-paste")
-
-        Button(String(localized: "恢复默认占位")) {
-          restoreBaseURLPlaceholder()
-        }
-        .font(.workbenchMetadata)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("ai-base-url-restore-default")
-      }
-
-      if let message = baseURLValidation.message {
+      if let message = AIProviderEndpointPresentation.visibleBaseURLValidationMessage(
+        draft: baseURLDraft, validation: baseURLValidation)
+      {
         Label(message, systemImage: "exclamationmark.triangle")
           .font(.workbenchMetadata)
           .foregroundStyle(WorkbenchTheme.warning)
@@ -304,183 +259,80 @@ struct AIProviderSection: View {
     }
   }
 
+  private var modelCandidates: [AIModelDescriptor] {
+    AIModelSelectionPresentation.candidates(from: discoveredModels)
+  }
+
   private var modelField: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      ZStack(alignment: .trailing) {
-        TextField(
-          String(localized: "模型"),
-          text: model
-        )
-        .padding(.trailing, WorkbenchSpacing.spacious)
-        .accessibilityLabel(String(localized: "AI 模型"))
-        .accessibilityValue(modelDisplayValue)
-        .accessibilityIdentifier("settings-ai-model")
-
-        if !model.wrappedValue.trimmedForPublishing.isEmpty {
-          Button {
-            model.wrappedValue = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-              .foregroundStyle(.workbenchSecondary)
-          }
-          .buttonStyle(.plain)
-          .help(String(localized: "清空模型名称"))
-          .accessibilityLabel(String(localized: "清空 AI 模型"))
-          .accessibilityIdentifier("ai-model-clear")
-        }
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      LabeledContent("当前模型") {
+        Text(model.wrappedValue.trimmedForPublishing.nilIfEmpty ?? String(localized: "尚未选择模型"))
+          .textSelection(.enabled)
+          .accessibilityIdentifier("settings-ai-selected-model")
       }
 
-      if !suggestedModels.isEmpty {
-        HStack(spacing: 6) {
-          Text("可用候选:")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-          ForEach(suggestedModels, id: \.self) { candidate in
-            Button {
-              model.wrappedValue = candidate
-            } label: {
-              Text(candidate)
-                .font(.workbenchMetadata)
-                .padding(.horizontal, WorkbenchSpacing.icon)
-                .padding(.vertical, 2)
-                .background(
-                  model.wrappedValue == candidate
-                    ? WorkbenchTheme.brand.opacity(0.15) : Color.primary.opacity(0.06),
-                  in: Capsule()
-                )
-                .foregroundStyle(
-                  model.wrappedValue == candidate ? WorkbenchTheme.brand : Color.primary)
-            }
-            .buttonStyle(.plain)
-          }
-        }
-
-      }
-      if !discoveredModels.isEmpty {
-        HStack(spacing: 8) {
-          Button {
-            isSearchPopoverPresented = true
-          } label: {
-            HStack(spacing: 5) {
-              Image(systemName: "magnifyingglass")
-              Text("搜索与选择已拉取模型 (\(discoveredModels.count))")
-              Image(systemName: "chevron.right").font(.workbenchMetadata)
-            }
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-          }
-          .buttonStyle(.borderless)
+      HStack(spacing: WorkbenchSpacing.control) {
+        Button("选择模型") { isSearchPopoverPresented = true }
+          .disabled(modelCandidates.isEmpty)
+          .accessibilityIdentifier("settings-ai-model-select")
           .popover(isPresented: $isSearchPopoverPresented) {
             AIModelSearchPopoverView(
-              models: discoveredModels,
-              selectedModel: model.wrappedValue,
+              models: modelCandidates, selectedModel: model.wrappedValue,
               onSelect: { selected in
                 model.wrappedValue = selected
                 isSearchPopoverPresented = false
               }
             )
           }
-
-          Spacer()
-        }
-      }
-
-      HStack(spacing: 10) {
-        Button(String(localized: "拉取可用模型")) {
-          fetchModelsFromAPI()
-        }
-        .font(.workbenchMetadata)
-        .buttonStyle(.borderless)
-        .disabled(isDiscoveringModels || !canDiscoverModels)
-        .accessibilityLabel(String(localized: "拉取可用模型"))
-        .accessibilityValue(
-          isDiscoveringModels
-            ? String(localized: "正在加载")
-            : (hasUnappliedBaseURL
-              ? String(localized: "请先应用地址")
-              : String(localized: "可用"))
-        )
-
+        Button("刷新模型列表") { fetchModelsFromAPI(openPicker: true) }
+          .disabled(isDiscoveringModels || !canDiscoverModels)
+          .accessibilityIdentifier("settings-ai-model-refresh")
         if isDiscoveringModels {
-          ProgressView()
-            .controlSize(.small)
-            .accessibilityLabel(String(localized: "正在拉取可用模型"))
+          ProgressView().controlSize(.small)
+          Text("正在获取模型…").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
         }
-
-        Button(String(localized: "粘贴剪贴板模型")) {
-          pasteModelFromClipboard()
-        }
-        .font(.workbenchMetadata)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("ai-model-paste")
-
-        Button(String(localized: "恢复默认占位")) {
-          restoreModelPlaceholder()
-        }
-        .font(.workbenchMetadata)
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("ai-model-restore-default")
       }
-
+      if hasLoadedModels, !modelCandidates.isEmpty {
+        Text("已获取 \(modelCandidates.count) 个可选模型")
+          .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
+          .accessibilityIdentifier("settings-ai-model-count")
+      }
+      if model.wrappedValue.trimmedForPublishing.isEmpty {
+        Label("尚未选择模型。请选择列表中的模型或手动填写；留空不会自动使用默认模型。", systemImage: "exclamationmark.triangle")
+          .font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.warning)
+          .accessibilityIdentifier("settings-ai-model-required")
+      }
+      DisclosureGroup("手动填写模型 ID") {
+        TextField(String(localized: "模型"), text: model)
+          .textFieldStyle(.roundedBorder)
+          .accessibilityLabel(String(localized: "AI 模型"))
+          .accessibilityIdentifier("settings-ai-model")
+        if !presetBinding.wrappedValue.defaultModel.isEmpty {
+          Button("使用预设模型") { model.wrappedValue = presetBinding.wrappedValue.defaultModel }
+        }
+      }
       if let modelDiscoveryAuthorizationMessage {
         Text(modelDiscoveryAuthorizationMessage)
           .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
       }
-      if hasLoadedModels, !model.wrappedValue.isEmpty,
-        !discoveredModels.contains(where: { $0.id == model.wrappedValue })
+      if hasLoadedModels, !model.wrappedValue.trimmedForPublishing.isEmpty,
+        !modelCandidates.contains(where: { $0.id == model.wrappedValue })
       {
-        Text("当前模型未出现在本次返回列表中，原选择已保留。可检查账户权限或选择列表中的模型；列表缺失不代表模型已下线。")
+        Text("当前模型未出现在本次候选列表中，原选择已保留。请核对账户权限与文本接口支持；列表缺失不代表模型已下线。")
           .font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.warning)
           .accessibilityIdentifier("settings-ai-model-not-listed")
       }
-      if let selected = discoveredModels.first(where: { $0.id == model.wrappedValue }) {
-        AIModelMetadataView(model: selected)
+      if let selected = modelCandidates.first(where: { $0.id == model.wrappedValue }) {
+        DisclosureGroup("模型详情") { AIModelMetadataView(model: selected) }
       }
+      Text("保存 API Key 并完成授权后，会自动获取模型列表。获取列表不会更换当前模型或发送生成请求。")
+        .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
       if let discoveryErrorMessage {
         Text(discoveryErrorMessage)
-          .font(.workbenchMetadata)
-          .foregroundStyle(WorkbenchTheme.warning)
+          .font(.workbenchMetadata).foregroundStyle(WorkbenchTheme.warning)
           .accessibilityLabel(String(localized: "模型发现失败"))
-          .accessibilityValue(discoveryErrorMessage)
-      }
-      if modelDiscoveryAuthorizationMessage == nil, !model.wrappedValue.trimmedForPublishing.isEmpty
-      {
-        Button("继续验证连接", action: onContinueToVerification)
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("settings-ai-model-continue")
       }
     }
-  }
-
-  private var suggestedModels: [String] {
-    Array(discoveredModels.prefix(4).map(\.id))
-  }
-
-  private func pasteBaseURLFromClipboard() {
-    let value =
-      NSPasteboard.general.string(forType: .URL)
-      ?? NSPasteboard.general.string(forType: .string)
-    guard let value, !value.trimmedForPublishing.isEmpty else { return }
-    baseURLDraft = value.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  private func pasteModelFromClipboard() {
-    guard let value = NSPasteboard.general.string(forType: .string) else { return }
-    let normalized =
-      value
-      .components(separatedBy: .newlines)
-      .joined(separator: " ")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !normalized.isEmpty else { return }
-    model.wrappedValue = normalized
-  }
-
-  private func restoreBaseURLPlaceholder() {
-    baseURLDraft = presetBinding.wrappedValue.defaultBaseURL
-  }
-
-  private func restoreModelPlaceholder() {
-    model.wrappedValue = presetBinding.wrappedValue.defaultModel
   }
 
   private func applyBaseURLDraft() {
@@ -488,8 +340,19 @@ struct AIProviderSection: View {
     baseURLDraft = baseURL.wrappedValue
   }
 
+  private var automaticDiscoverySchedule: AIAutomaticModelDiscoverySchedule {
+    .init(
+      intent: automaticDiscoveryIntent,
+      identity: connectionProfileID.uuidString + "|"
+        + currentProviderConfig.dataSharingConsentIdentifier,
+      isReady: canDiscoverModels, accessState: modelDiscoveryAccessState,
+      baseURL: baseURL.wrappedValue, model: model.wrappedValue,
+      requiresAPIKey: requiresAPIKeyBinding.wrappedValue)
+  }
+
   private var canDiscoverModels: Bool {
-    modelDiscoveryAuthorizationMessage == nil
+    !currentProviderConfig.isRetiredAccountConnection
+      && modelDiscoveryAuthorizationMessage == nil
       && !baseURL.wrappedValue.trimmedForPublishing.isEmpty
       && !hasUnappliedBaseURL
       && appliedBaseURLValidation.isUsable
@@ -517,7 +380,7 @@ struct AIProviderSection: View {
     )
   }
 
-  private func fetchModelsFromAPI() {
+  private func fetchModelsFromAPI(openPicker: Bool) {
     guard canDiscoverModels else {
       discoveryErrorMessage =
         hasUnappliedBaseURL
@@ -551,7 +414,7 @@ struct AIProviderSection: View {
           else { return }
           self.discoveredModels = models
           self.hasLoadedModels = true
-          self.isSearchPopoverPresented = !models.isEmpty
+          self.isSearchPopoverPresented = openPicker && !models.isEmpty
           self.isDiscoveringModels = false
           self.modelDiscoveryTask = nil
           if models.isEmpty {
@@ -584,5 +447,14 @@ struct AIProviderSection: View {
     hasLoadedModels = false
     isSearchPopoverPresented = false
     discoveryErrorMessage = nil
+  }
+}
+
+enum AIProviderEndpointPresentation {
+  static func visibleBaseURLValidationMessage(
+    draft: String, validation: AIConnectionEndpointValidation
+  ) -> String? {
+    guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return validation.message
   }
 }

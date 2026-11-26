@@ -16,18 +16,14 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
         service: "PersonalSitePublisherMac.Tests.Consent.\(UUID().uuidString)",
         accountPrefix: "consent-tests",
         inMemory: true
-      ),
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment(),
       aiDataSharingConsentStore: consentStore
     )
-    var confirmedConfig = AIProviderConfig(preset: .codexAppServer)
-    confirmedConfig.applyPresetDefaults()
-    // Codex grants are account-bound and cannot be created by the legacy
-    // status-less consent API. This test explicitly models the live account
-    // that the user confirmed before checking the remote-gate behavior.
-    let confirmedAccount = CodexAppServerAccountStatus(
-      isAuthenticated: true,
-      accountID: "acct-first-send-consent-test",
-      accountType: "chatgpt"
+    let confirmedConfig = AIProviderConfig(
+      preset: .custom,
+      baseURL: "https://confirmed.example.test/v1",
+      model: "confirmed-model",
+      requiresAPIKey: false
     )
     let otherConfig = AIProviderConfig(
       preset: .custom,
@@ -38,8 +34,7 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
 
     store.aiStore.grantAIDataSharingConsent(
       for: confirmedConfig,
-      enablingRemoteAI: true,
-      codexAccountStatus: confirmedAccount
+      enablingRemoteAI: true
     )
 
     XCTAssertTrue(consentStore.presentation(for: confirmedConfig).isGranted)
@@ -54,7 +49,7 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
         service: "PersonalSitePublisherMac.Tests.EmptyAIBaseURL.\(UUID().uuidString)",
         accountPrefix: "empty-ai-base-url-tests",
         inMemory: true
-      )
+      ), repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
 
     store.updateActiveProfile { profile in
@@ -101,7 +96,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
             releaseRecords: []
           )
         )),
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     restoredStore.refreshAIKeyAvailability()
 
@@ -118,7 +114,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
 
     store.updateActiveProfile { profile in
@@ -145,7 +142,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.aiProviderConfig = AIProviderConfig(
@@ -174,7 +172,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     store.updateActiveProfile { profile in
       profile.aiProviderConfig = AIProviderConfig(
@@ -205,7 +204,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      keychainTokenStore: tokenStore
+      keychainTokenStore: tokenStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let originalProfileID = store.activeProfileID
     store.updateActiveProfile { profile in
@@ -250,7 +250,8 @@ final class WorkbenchStoreAIKeyStorageTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
       keychainTokenStore: tokenStore,
-      aiCredentialStore: credentialStore,
+      aiCredentialStore: credentialStore, repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment(),
       aiConnectionTestService: AIConnectionTestService(
         client: AIChatCompletionClient(transport: transport)
       )

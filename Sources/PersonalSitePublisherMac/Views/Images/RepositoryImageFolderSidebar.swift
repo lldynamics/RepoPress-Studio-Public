@@ -57,7 +57,7 @@ struct RepositoryImageFolderSidebar: View {
         } label: {
           Image(systemName: "xmark.circle.fill")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .foregroundStyle(.workbenchSecondary)
         .accessibilityLabel(String(localized: "清除文件夹搜索"))
       }
@@ -129,7 +129,7 @@ struct RepositoryImageFolderSidebar: View {
             .frame(width: 18, height: 24)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .disabled(node.children.isEmpty)
         .opacity(node.children.isEmpty ? 0 : 1)
         .accessibilityHidden(node.children.isEmpty)
@@ -161,7 +161,7 @@ struct RepositoryImageFolderSidebar: View {
             in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
           )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .foregroundStyle(.primary)
         .accessibilityLabel(
           node.name + "，" + countLabel(node.recursiveImageCount) + String(localized: " 张图片")
@@ -185,12 +185,12 @@ struct RepositoryImageFolderSidebar: View {
           Label(String(localized: "资源维护"), systemImage: "wrench.and.screwdriver")
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .accessibilityLabel(String(localized: "打开资源维护"))
         Button(action: onRefresh) {
           Image(systemName: "arrow.clockwise")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .accessibilityLabel(String(localized: "刷新图片目录"))
       }
       .padding(.horizontal, WorkbenchSpacing.card)
@@ -208,7 +208,7 @@ struct RepositoryImageFolderSidebar: View {
       Label(title, systemImage: systemImage)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
     .foregroundStyle(selected ? workbenchAccentColor : Color.primary)
     .listRowInsets(
       EdgeInsets(

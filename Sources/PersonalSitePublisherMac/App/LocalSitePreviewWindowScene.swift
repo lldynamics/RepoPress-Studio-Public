@@ -8,7 +8,6 @@ struct LocalSitePreviewWindowScene: Scene {
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
   let accentPalette: WorkbenchAccentPalette
   let appearanceMode: WorkbenchAppearanceMode
-  let interfaceDensity: WorkbenchInterfaceDensity
 
   var body: some Scene {
     Window("本地站点预览", id: Self.id) {
@@ -23,8 +22,8 @@ struct LocalSitePreviewWindowScene: Scene {
       .frame(minWidth: 700, minHeight: 460)
       .tint(accentPalette.tint)
       .environment(\.workbenchAccentColor, accentPalette.color)
+      .environment(\.workbenchProminentActionFill, accentPalette.prominentActionFill)
       .preferredColorScheme(appearanceMode.colorScheme)
-      .controlSize(interfaceDensity.controlSize)
       .task { await coordinator.start() }
     }
     .defaultSize(width: 900, height: 680)

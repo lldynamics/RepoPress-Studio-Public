@@ -153,7 +153,8 @@ extension WorkbenchStore {
     contextReferences: [AIContextReference] = [],
     ownerToken: UUID? = nil,
     expectedContextMode: AIPublishingChatContextMode? = nil,
-    expectedDraftConversation: AIChatDraftConversationExpectation? = nil
+    expectedDraftConversation: AIChatDraftConversationExpectation? = nil,
+    originatingWindowID: UUID? = nil
   ) async -> AIPublishingChatMessage? {
     await aiStore.sendAIChatMessage(
       text,
@@ -162,7 +163,8 @@ extension WorkbenchStore {
       contextReferences: contextReferences,
       ownerToken: ownerToken,
       expectedContextMode: expectedContextMode,
-      expectedDraftConversation: expectedDraftConversation
+      expectedDraftConversation: expectedDraftConversation,
+      originatingWindowID: originatingWindowID
     )
   }
 
@@ -194,6 +196,11 @@ extension WorkbenchStore {
     aiStore.openAIChatWorkspace(
       for: draftID, quickPrompt: quickPrompt, ownerWindowID: ownerWindowID
     )
+  }
+
+  @discardableResult
+  public func prepareGeneralAIChatWorkspace() -> UUID? {
+    aiStore.prepareGeneralAIChatWorkspace()
   }
 
   @discardableResult

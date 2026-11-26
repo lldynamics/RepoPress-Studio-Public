@@ -1,4 +1,7 @@
+import AppKit
 import Combine
+import PublishingKnowledgeCore
+import PublishingTestSupport
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -6,6 +9,65 @@ import XCTest
 
 @MainActor
 final class WorkspacePublishSessionTests: XCTestCase {
+  func testPublishChecklistOpensBrokenLinkReviewForTheCurrentDraft() async throws {
+    try XCTSkipUnless(AXIsProcessTrusted(), "Hosted review requires Accessibility authorization")
+    let root = TestTemporaryDirectory.rootURL.appendingPathComponent("BrokenLinks-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workspace.json")),
+      safeMode: true,
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: root.appendingPathComponent("notes")),
+      knowledgeStartsAutomaticServices: false,
+      rssReaderFileURL: root.appendingPathComponent("rss.sqlite"),
+      workspaceBackupDirectoryURL: root.appendingPathComponent("backups"),
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Review links", bodyMarkdown: "Plain text")
+    store.setDrafts([draft])
+    let ui = EditorAccessibilityFixture(
+      PublishChecklistView(publishingFacade: store.publishing, store: store, draftID: draft.id))
+    defer { ui.tearDown() }
+    try await ui.wait { ui.element(identifier: "publish-checklist-broken-link-review") != nil }
+    try ui.press(identifier: "publish-checklist-broken-link-review")
+    try await ui.wait {
+      ui.elements(includePopovers: true).contains {
+        $0.accessibilityLabel() == "当前没有可修复的失效内链。"
+          || $0.accessibilityValue() as? String == "当前没有可修复的失效内链。"
+      }
+    }
+    await store.waitForPendingSave()
+  }
+
+  func testPreparationFailureDoesNotOfferPushRetry() {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("publish-preparation-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workspace.json")),
+      safeMode: true,
+      knowledgeLibraryService: KnowledgeLibraryService(
+        rootURL: directory.appendingPathComponent("knowledge")),
+      knowledgeStartsAutomaticServices: false,
+      rssReaderFileURL: directory.appendingPathComponent("rss.sqlite"),
+      workspaceBackupDirectoryURL: directory.appendingPathComponent("backups"),
+      keychainTokenStore: KeychainTokenStore(
+        service: "publish-preparation-\(UUID().uuidString)", accountPrefix: "test", inMemory: true),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let message = "Remote is unavailable before any push"
+    store.setPublishActionMessage(message, status: .failure, source: .gitOperation)
+
+    let result = WorkspacePublishSession.result(
+      .unavailable(message: message), target: .all, title: "Site", clearedDraftFlag: false,
+      store: store)
+    guard case .outcome(let outcome) = result else { return XCTFail("Expected an outcome") }
+    XCTAssertEqual(outcome.status, .failure)
+    XCTAssertFalse(outcome.offersPushRetry)
+  }
+
   func testReviewIsDeliveredAndDiscardingItReturnsToIdle() async {
     let session = WorkspacePublishSession()
     let context = context(draftID: UUID())
@@ -174,12 +236,122 @@ final class WorkspacePublishSessionTests: XCTestCase {
       session.refreshChecks(
         context: context, repairID: repairID, currentContext: { context },
         currentRepairID: { repairID },
-        operation: { operations += 1 }, onResult: { XCTFail("Cancelled repair") }))
+        operation: { _ in
+          operations += 1
+          return true
+        }, onResult: { XCTFail("Cancelled repair") }))
     session.cancel()
     for _ in 0..<20 { await Task.yield() }
     XCTAssertEqual(operations, 0)
     XCTAssertFalse(session.isBusy)
     XCTAssertFalse(session.isRefreshingChecks)
+  }
+
+  func testRepairReplacementDuringPreflightSkipsPreviewAndCompletion() async {
+    let session = WorkspacePublishSession()
+    let context = context(draftID: UUID())
+    let repairID = UUID()
+    var currentRepairID = repairID
+    let preflight = SuspendedOperation()
+    var previewStarted = false
+    XCTAssertTrue(
+      session.refreshChecks(
+        context: context, repairID: repairID, currentContext: { context },
+        currentRepairID: { currentRepairID },
+        operation: { isCurrent in
+          await preflight.run()
+          guard isCurrent() else { return false }
+          previewStarted = true
+          return true
+        },
+        onResult: { XCTFail("Replaced repair cannot reopen the checklist") }))
+    await preflight.waitUntilStarted()
+    currentRepairID = UUID()
+    preflight.resume()
+    await session.waitUntilIdle()
+    XCTAssertFalse(previewStarted)
+    XCTAssertFalse(session.isRefreshingChecks)
+  }
+
+  func testFailedRepairRefreshDoesNotDeliverSuccess() async {
+    let session = WorkspacePublishSession()
+    let context = context(draftID: UUID())
+    let repairID = UUID()
+    XCTAssertTrue(
+      session.refreshChecks(
+        context: context, repairID: repairID, currentContext: { context },
+        currentRepairID: { repairID }, operation: { _ in false },
+        onResult: { XCTFail("Failed refresh cannot reopen the checklist as refreshed") }))
+    await session.waitUntilIdle()
+    XCTAssertFalse(session.isRefreshingChecks)
+  }
+
+  func testArticleSwitchCancelsConsentBeforeFinalPublicationBuild() async throws {
+    let draftID = UUID()
+    let window = WorkspaceWindowSession(
+      windowID: UUID(), selectedSection: .writing, selectedDraftID: draftID)
+    let session = WorkspacePublishSession()
+    session.observeWindow(window)
+    let context = WorkspacePublishSession.Context(
+      windowID: window.windowID, profileID: UUID(), draftID: draftID)
+    session.prepare(
+      .article(draftID), context: context, currentContext: { context },
+      operation: {
+        .review(self.review(.article(draftID)))
+      })
+    await session.waitUntilIdle()
+    let review = try XCTUnwrap(session.pendingReview)
+    let request = RepositoryPublishBuildAuthorizationRequest(
+      id: UUID(), profileID: context.profileID,
+      repositoryPath: "/synthetic/site", siteKind: .quartz, commands: ["synthetic build"],
+      fingerprint: "synthetic")
+    var granted = false
+    session.publish(review: review) {
+      granted = await session.requestBuildAuthorization(request) != nil
+      return .init(
+        message: "Cancelled", status: .information, recordID: nil, offersPushRetry: false)
+    }
+    for _ in 0..<20 where session.pendingBuildAuthorization == nil { await Task.yield() }
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    XCTAssertTrue(session.isPublishing)
+    window.selectDraft(UUID()) { _ in }
+    session.finishBuildAuthorization(request, allow: true)
+    for _ in 0..<20 { await Task.yield() }
+    XCTAssertFalse(granted)
+    XCTAssertNil(session.pendingBuildAuthorization)
+    XCTAssertNil(session.pendingReview)
+    XCTAssertFalse(session.isBusy)
+  }
+
+  func testProfileRoundTripRejectsPendingPreparationConsent() async {
+    let window = WorkspaceWindowSession(windowID: UUID(), selectedSection: .writing)
+    let original = UUID()
+    let profiles = CurrentValueSubject<UUID, Never>(original)
+    let session = WorkspacePublishSession()
+    session.observeWindow(window, profileChanges: profiles.eraseToAnyPublisher())
+    let context = WorkspacePublishSession.Context(
+      windowID: window.windowID, profileID: original, draftID: nil)
+    let request = RepositoryPublishBuildAuthorizationRequest(
+      id: UUID(), profileID: original,
+      repositoryPath: "/synthetic/site", siteKind: .quartz, commands: ["synthetic build"],
+      fingerprint: "synthetic")
+    var granted = false
+    session.prepare(
+      .all, context: context, currentContext: { context },
+      operation: {
+        granted = await session.requestBuildAuthorization(request) != nil
+        return .review(self.review(.all))
+      })
+    for _ in 0..<20 where session.pendingBuildAuthorization == nil { await Task.yield() }
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    profiles.send(UUID())
+    profiles.send(original)
+    session.finishBuildAuthorization(request, allow: true)
+    for _ in 0..<20 { await Task.yield() }
+    XCTAssertFalse(granted)
+    XCTAssertNil(session.pendingBuildAuthorization)
+    XCTAssertNil(session.pendingReview)
+    XCTAssertFalse(session.isBusy)
   }
 
   private func context(draftID: UUID?) -> WorkspacePublishSession.Context {
@@ -225,5 +397,79 @@ private final class SuspendedOperation {
   func resume() {
     continuation?.resume()
     continuation = nil
+  }
+}
+
+@MainActor
+final class RepositoryPublishBuildConsentTests: XCTestCase {
+  func testExplicitApprovalCompletesOnlyTheDisplayedRequest() async {
+    let session = WorkspacePublishSession()
+    let request = makeRequest()
+    let task = Task { await session.requestBuildAuthorization(request) }
+    await Task.yield()
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    XCTAssertTrue(session.presentsSheet)
+    session.finishBuildAuthorization(makeRequest(), allow: true)
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    session.finishBuildAuthorization(request, allow: true)
+    let grant = await task.value
+    XCTAssertNotNil(grant)
+    XCTAssertNil(session.pendingBuildAuthorization)
+    session.finishBuildAuthorization(request, allow: true)
+    XCTAssertNil(session.pendingBuildAuthorization)
+  }
+
+  func testCancellationAndLateApprovalCannotAuthorizeNewGeneration() async {
+    let session = WorkspacePublishSession()
+    let old = makeRequest()
+    let oldTask = Task { await session.requestBuildAuthorization(old) }
+    await Task.yield()
+    XCTAssertEqual(session.pendingBuildAuthorization, old)
+    session.cancel()
+    session.finishBuildAuthorization(old, allow: true)
+    let cancelled = await oldTask.value
+    XCTAssertNil(cancelled)
+    let current = makeRequest()
+    let currentTask = Task { await session.requestBuildAuthorization(current) }
+    await Task.yield()
+    session.finishBuildAuthorization(old, allow: true)
+    XCTAssertEqual(session.pendingBuildAuthorization, current)
+    session.finishBuildAuthorization(current, allow: false)
+    let declined = await currentTask.value
+    XCTAssertNil(declined)
+  }
+
+  func testTaskCancellationRejectsEvenAnApprovalRacingTheCancelHandler() async {
+    let session = WorkspacePublishSession()
+    let request = makeRequest()
+    let task = Task { await session.requestBuildAuthorization(request) }
+    await Task.yield()
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    task.cancel()
+    session.finishBuildAuthorization(request, allow: true)
+    let result = await task.value
+    XCTAssertNil(result)
+    XCTAssertNil(session.pendingBuildAuthorization)
+  }
+
+  func testConcurrentRequestCannotReplacePendingContinuation() async {
+    let session = WorkspacePublishSession()
+    let request = makeRequest()
+    let first = Task { await session.requestBuildAuthorization(request) }
+    await Task.yield()
+    let rejected = await session.requestBuildAuthorization(makeRequest())
+    XCTAssertNil(rejected)
+    XCTAssertEqual(session.pendingBuildAuthorization, request)
+    session.finishBuildAuthorization(request, allow: false)
+    let result = await first.value
+    XCTAssertNil(result)
+  }
+
+  private func makeRequest() -> RepositoryPublishBuildAuthorizationRequest {
+    RepositoryPublishBuildAuthorizationRequest(
+      id: UUID(), profileID: UUID(),
+      repositoryPath: "/synthetic/site", siteKind: .quartz,
+      commands: ["/synthetic/node <source>/quartz/bootstrap-cli.mjs build"],
+      fingerprint: "synthetic")
   }
 }

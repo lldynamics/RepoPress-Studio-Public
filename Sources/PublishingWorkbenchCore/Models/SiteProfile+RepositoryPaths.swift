@@ -4,7 +4,9 @@ import PublishingDomainContracts
 extension SiteProfile {
   public func markdownPath(for draft: ArticleDraft) -> String {
     let publicPath: String
-    if let path = preservedZolaLeafBundlePath(for: draft) {
+    if let path = preservedJinfangSourcePath(for: draft) {
+      publicPath = path
+    } else if let path = preservedZolaLeafBundlePath(for: draft) {
       publicPath = path
     } else if let link = draft.translationLink, link.translatedDraftID == draft.id,
       let rawSourcePath = link.sourceMarkdownPath,
@@ -64,6 +66,40 @@ extension SiteProfile {
       + String(publicPath.dropFirst(normalizedContentRoot.count + 1))
   }
 
+  func preservedJinfangSourcePath(for draft: ArticleDraft) -> String? {
+    guard draft.importedFrontMatter != nil, draft.belongs(toSiteProfileID: id),
+      let path = draft.repositoryPath,
+      draft.repositoryBinding?.repositoryPath == path,
+      draft.repositoryBinding?.identity == DraftRepositoryIdentity(profile: self),
+      draft.repositoryBinding?.projectFileContentDigest != nil
+        || draft.repositoryBinding?.verification == .verified,
+      usesJinfangRepositoryPaths,
+      !path.hasPrefix("/"), !path.contains("\\"), !path.contains(":"),
+      !path.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+        $0.isEmpty || $0 == "." || $0 == ".."
+      })
+    else { return nil }
+
+    if isPrivateContentPath(path) {
+      if draft.isPrivate {
+        return Self.isSupportedJinfangPrivateArticlePath(path)
+          || (siteKind == .jinfang && ArticleRepositoryPathPolicy(profile: self).accepts(path))
+          ? path : nil
+      }
+      let privatePrefix = Self.privateContentRoot + "/"
+      guard path.hasPrefix(privatePrefix) else { return nil }
+      let promotedPath = "content/" + String(path.dropFirst(privatePrefix.count))
+      return Self.isSupportedJinfangArticlePath(promotedPath) ? promotedPath : nil
+    }
+
+    guard
+      (contentRoot == "content" && markdownPathPattern == "content/posts/{year}/{slug}.md"
+        && Self.isSupportedJinfangArticlePath(path))
+        || (siteKind == .jinfang && ArticleRepositoryPathPolicy(profile: self).accepts(path))
+    else { return nil }
+    return path
+  }
+
   func preservedZolaLeafBundlePath(for draft: ArticleDraft) -> String? {
     guard draft.preservesZolaLeafBundlePath == true, siteKind == .zola,
       draft.importedFrontMatter != nil,
@@ -104,23 +140,29 @@ extension SiteProfile {
   }
 
   public func imageRepositoryPath(filename: String, draft: ArticleDraft? = nil) -> String {
-    renderPath(pattern: imagePathPattern, draft: draft, filename: filename)
+    if let draft, let paths = jinfangDefaultImagePaths(filename: filename, draft: draft) {
+      return paths.repositoryPath
+    }
+    return renderPath(pattern: imagePathPattern, draft: draft, filename: filename)
   }
 
   public func publicImagePath(filename: String, draft: ArticleDraft? = nil) -> String {
+    if let draft, let paths = jinfangDefaultImagePaths(filename: filename, draft: draft) {
+      return paths.publicPath
+    }
     let path = renderPath(pattern: publicImagePathPattern, draft: draft, filename: filename)
     return path.hasPrefix("/") ? path : "/" + path
   }
 
   public func videoRepositoryPath(filename: String, draft: ArticleDraft? = nil) -> String {
     replacingImageDirectoryWithVideos(
-      in: imageRepositoryPath(filename: filename, draft: draft)
+      in: renderPath(pattern: imagePathPattern, draft: draft, filename: filename)
     )
   }
 
   public func publicVideoPath(filename: String, draft: ArticleDraft? = nil) -> String {
     let path = replacingImageDirectoryWithVideos(
-      in: publicImagePath(filename: filename, draft: draft)
+      in: renderPath(pattern: publicImagePathPattern, draft: draft, filename: filename)
     )
     return path.hasPrefix("/") ? path : "/" + path
   }

@@ -119,3 +119,19 @@ struct MarkdownContextualPopoverPlacement: Equatable {
       frame: CGRect(x: x, y: y, width: width, height: contentSize.height), edge: edge)
   }
 }
+
+extension MacMarkdownComposerView {
+  func contextualPopoverPlacement(
+    contentSize: CGSize,
+    preferredEdge: MarkdownContextualPopoverPreferredEdge
+  ) -> MarkdownContextualPopoverPlacement? {
+    guard let contextualPopoverAnchor,
+      contextualPopoverAnchor.selection == editorSessionState.selectedRange
+    else { return nil }
+    return MarkdownContextualPopoverPlacement.resolve(
+      anchor: contextualPopoverAnchor,
+      contentSize: contentSize,
+      preferredEdge: preferredEdge
+    )
+  }
+}

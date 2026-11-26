@@ -1,5 +1,4 @@
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 @MainActor
@@ -24,9 +23,6 @@ struct RSSMaintenanceSettingsView: View {
   @AppStorage(RSSReaderUserPreferences.automaticTranslationEnabledKey)
   private var automaticTranslationEnabled = RSSReaderUserPreferences
     .defaultAutomaticTranslationEnabled
-  @AppStorage(RSSReaderUserPreferences.automaticTitleTranslationEnabledKey)
-  private var automaticTitleTranslationEnabled = RSSReaderUserPreferences
-    .defaultAutomaticTitleTranslationEnabled
   @AppStorage(RSSReaderUserPreferences.translationBackendKey)
   private var translationBackendRawValue =
     RSSReaderUserPreferences.defaultTranslationBackend.rawValue
@@ -51,7 +47,7 @@ struct RSSMaintenanceSettingsView: View {
           LabeledContent("订阅数量", value: store.feeds.count.formatted())
           LabeledContent("本机文章", value: store.articleHeaders.count.formatted())
           Text(
-            "RSS 默认保存 Feed 返回的摘要和正文。启用全文提取或离线缓存全文后，还会访问原网站并保存净化后的正文；关闭这些选项后不会新增原网页全文。历史网页快照和媒体缓存仍可读取。"
+            "默认保存 Feed 摘要与正文；启用全文提取或离线缓存后，会自动获取并保存原网页净化正文。"
           )
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
@@ -71,6 +67,17 @@ struct RSSMaintenanceSettingsView: View {
             }
             .buttonStyle(.bordered)
             .disabled(isOfflineCachingAll || store.articleHeaders.isEmpty)
+
+            if store.articleHeaders.isEmpty && !isOfflineCachingAll {
+              Text(
+                store.feeds.isEmpty
+                  ? String(localized: "尚无文章可缓存。请先在 RSS 阅读中添加订阅并刷新。")
+                  : String(localized: "尚无文章可缓存。请先刷新订阅。")
+              )
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let offlineCacheFeedback {
               Text(offlineCacheFeedback)
@@ -102,6 +109,7 @@ struct RSSMaintenanceSettingsView: View {
           )
           .accessibilityIdentifier("rss-background-refresh-enabled")
           .disabled(!allowsBackgroundRefresh)
+          .settingsControlAnchor(.rssBackgroundRefresh)
 
           if !allowsBackgroundRefresh {
             Text("安全模式下后台刷新保持暂停；退出安全模式后会按此设置恢复。")
@@ -110,32 +118,24 @@ struct RSSMaintenanceSettingsView: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          Picker(
-            String(localized: "自动刷新间隔"),
-            selection: backgroundRefreshIntervalBinding
-          ) {
-            ForEach(RSSReaderUserPreferences.backgroundRefreshIntervalOptions, id: \.self) {
-              minutes in
-              Text("\(minutes) 分钟").tag(minutes)
-            }
+          LabeledContent(String(localized: "自动刷新间隔")) {
+            WorkbenchScaledMenuPicker(
+              title: String(localized: "RSS 自动刷新间隔"),
+              selection: backgroundRefreshIntervalStringBinding,
+              options: RSSReaderUserPreferences.backgroundRefreshIntervalOptions.map { minutes in
+                .init(
+                  value: String(minutes),
+                  title: String(format: String(localized: "%lld 分钟"), Int64(minutes)))
+              },
+              accessibilityIdentifier: "rss-background-refresh-interval"
+            )
+            .accessibilityHint(String(localized: "修改后会立即替换正在运行的自动刷新计时器。"))
+            .disabled(!allowsBackgroundRefresh || !backgroundRefreshEnabled)
           }
-          .pickerStyle(.menu)
-          .disabled(!allowsBackgroundRefresh || !backgroundRefreshEnabled)
-          .accessibilityLabel(String(localized: "RSS 自动刷新间隔"))
-          .accessibilityValue(
-            "\(RSSReaderUserPreferences.normalizedBackgroundRefreshIntervalMinutes(backgroundRefreshIntervalMinutes)) 分钟"
-          )
-          .accessibilityHint(String(localized: "修改后会立即替换正在运行的自动刷新计时器。"))
-          .accessibilityIdentifier("rss-background-refresh-interval")
 
-          Text("自动刷新只检查已到刷新时间的订阅；关闭后台自动刷新不会影响手动刷新。")
-            .font(.workbenchSupporting)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-
-          settingsToggle(
+          RSSMaintenanceSettingsToggle(
             title: String(localized: "刷新时自动离线缓存全文"),
-            detail: String(localized: "刷新订阅源时，自动在后台从原网站抓取截断文章的完整正文并持久化存储，无需网络即可离线阅读。"),
+            detail: String(localized: "刷新订阅源时，在后台抓取截断文章的完整正文并保存到本地，支持离线阅读。"),
             isOn: Binding(
               get: { offlineCacheFullTextOnRefreshEnabled },
               set: { newValue in
@@ -156,7 +156,7 @@ struct RSSMaintenanceSettingsView: View {
             String(localized: "读到文章末尾时自动标记为已读"),
             isOn: $automaticMarkReadAtEndEnabled
           )
-          .toggleStyle(.checkbox)
+          .toggleStyle(.switch)
           .accessibilityLabel(String(localized: "读到文章末尾时自动标记为已读"))
           .accessibilityValue(
             automaticMarkReadAtEndEnabled
@@ -168,7 +168,7 @@ struct RSSMaintenanceSettingsView: View {
           )
           .accessibilityIdentifier("rss-automatic-mark-read-at-end")
 
-          settingsToggle(
+          RSSMaintenanceSettingsToggle(
             title: String(localized: "默认加载远程图片"),
             detail: String(localized: "打开或切换文章时使用此默认值；会连接文章中的第三方图片地址。文章内的“加载远程图片”开关仍可临时覆盖。"),
             isOn: $defaultRemoteImagesEnabled,
@@ -195,26 +195,21 @@ struct RSSMaintenanceSettingsView: View {
             .foregroundStyle(.workbenchSecondary)
             .fixedSize(horizontal: false, vertical: true)
 
-          settingsToggle(
+          RSSMaintenanceSettingsToggle(
             title: String(localized: "打开文章时自动翻译"),
             detail: automaticTranslationDescription,
             isOn: $automaticTranslationEnabled,
             accessibilityIdentifier: "rss-automatic-translation"
           )
 
-          settingsToggle(
-            title: String(localized: "自动翻译列表标题"),
-            detail: automaticTitleTranslationDescription,
-            isOn: $automaticTitleTranslationEnabled,
-            accessibilityIdentifier: "rss-automatic-title-translation"
-          )
-
-          settingsToggle(
+          RSSMaintenanceSettingsToggle(
             title: String(localized: "打开截断文章时自动提取全文"),
             detail: String(localized: "遇到仅含摘要的订阅源时，自动从原网站安全下载并净化展开完整正文；文章内仍可手动恢复原始摘要。"),
             isOn: $automaticFullTextExtractionEnabled,
             accessibilityIdentifier: "rss-automatic-full-text-extraction"
           )
+
+          RSSGovernanceSettingsSection(store: store)
         } header: {
           Text(String(localized: "阅读默认值"))
             .settingsSubsectionAnchor(.rssReading)
@@ -223,41 +218,28 @@ struct RSSMaintenanceSettingsView: View {
 
       Group {
         Section {
-          settingsToggle(
-            title: String(localized: "Feed 正文"),
-            detail: String(localized: "只保存 RSS 或 Atom 实际返回的摘要和正文 HTML；不会抓取原网页缺失的全文。"),
-            isOn: Binding(
-              get: { store.feedBodyOfflineCacheEnabled },
-              set: { store.updateFeedBodyOfflineCacheSettings(enabled: $0) }
-            ),
-            accessibilityIdentifier: "rss-feed-body-offline-cache"
-          )
-
-          Text("只有启用全文提取或离线缓存全文时，才会从原网站新增净化后的正文；媒体归档已停止新增，历史数据仅作兼容读取。")
-            .font(.workbenchSupporting)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-        } header: {
-          Text(String(localized: "离线保存范围"))
-            .settingsSubsectionAnchor(.rssOfflineNetwork)
-        }
-
-        Section(String(localized: "网络安全")) {
-          settingsToggle(
+          RSSMaintenanceSettingsToggle(
             title: String(localized: "允许访问内网 RSS"),
-            detail: String(localized: "默认只允许访问公网地址，并会在每次重定向时重新检查 DNS/IP。只有订阅明确位于局域网或本机时才开启此选项。"),
+            detail: String(localized: "默认只允许公网地址，仅在订阅位于本机或局域网时开启。"),
             isOn: Binding(
               get: { store.privateNetworkAccessEnabled },
               set: { store.updatePrivateNetworkAccessSettings(enabled: $0) }
             ),
             accessibilityIdentifier: "rss-private-network-access"
           )
+        } header: {
+          Text(String(localized: "网络安全"))
+            .settingsSubsectionAnchor(.rssOfflineNetwork)
         }
       }
 
       Group {
+        RSSExternalSyncSettingsSection(store: store)
+      }
+
+      Group {
         Section {
-          Text(String(localized: "低频的 OPML 导入和导出放在这里；文件只包含订阅名称与地址，不包含文章缓存或阅读状态。"))
+          Text(String(localized: "文件只包含订阅名称与地址，不包含文章缓存或阅读状态。"))
             .font(.workbenchBody)
             .foregroundStyle(.workbenchSecondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -294,6 +276,7 @@ struct RSSMaintenanceSettingsView: View {
               store.updateRetentionSettings(enabled: enabled, days: retentionDays)
             }
             .accessibilityIdentifier("rss-automatic-pruning")
+            .settingsControlAnchor(.rssAutomaticPruning)
 
           Picker("保留最近", selection: $retentionDays) {
             ForEach([30, 60, 90, 180, 365, 730], id: \.self) { days in
@@ -314,12 +297,12 @@ struct RSSMaintenanceSettingsView: View {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: WorkbenchSpacing.control) {
               pruneButton
-              pruneStatus
+              RSSMaintenancePruneStatus(message: pruneFeedback, isError: pruneFeedbackIsError)
             }
 
             VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
               pruneButton
-              pruneStatus
+              RSSMaintenancePruneStatus(message: pruneFeedback, isError: pruneFeedbackIsError)
             }
           }
         } header: {
@@ -330,6 +313,13 @@ struct RSSMaintenanceSettingsView: View {
     }
     .formStyle(.grouped)
     .padding(WorkbenchSpacing.content)
+    .reportSettingsPreferenceChanges([
+      String(automaticPruningEnabled), String(retentionDays), String(backgroundRefreshEnabled),
+      String(backgroundRefreshIntervalMinutes), String(automaticMarkReadAtEndEnabled),
+      String(defaultRemoteImagesEnabled), String(automaticTranslationEnabled),
+      translationBackendRawValue,
+      String(offlineCacheFullTextOnRefreshEnabled), String(automaticFullTextExtractionEnabled),
+    ])
     .onAppear {
       normalizeBackgroundRefreshInterval()
       normalizeTranslationBackend()
@@ -365,37 +355,6 @@ struct RSSMaintenanceSettingsView: View {
     .buttonStyle(.bordered)
   }
 
-  @ViewBuilder
-  private var pruneStatus: some View {
-    if let pruneFeedback {
-      AccessibleStatusMessage(
-        message: pruneFeedback,
-        severity: pruneFeedbackIsError ? .error : .success,
-        announcesNonUrgentStatus: true
-      )
-      .fixedSize(horizontal: false, vertical: true)
-    }
-  }
-
-  private func settingsToggle(
-    title: String,
-    detail: String,
-    isOn: Binding<Bool>,
-    accessibilityIdentifier: String
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Toggle(title, isOn: isOn)
-        .accessibilityHint(detail)
-        .accessibilityIdentifier(accessibilityIdentifier)
-
-      Text(detail)
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityHidden(true)
-    }
-  }
-
   private var backgroundRefreshEnabledBinding: Binding<Bool> {
     Binding(
       get: { backgroundRefreshEnabled },
@@ -417,6 +376,16 @@ struct RSSMaintenanceSettingsView: View {
         backgroundRefreshIntervalMinutes =
           RSSReaderUserPreferences.normalizedBackgroundRefreshIntervalMinutes(minutes)
         synchronizeBackgroundRefresh()
+      }
+    )
+  }
+
+  private var backgroundRefreshIntervalStringBinding: Binding<String> {
+    Binding(
+      get: { String(backgroundRefreshIntervalBinding.wrappedValue) },
+      set: { value in
+        guard let minutes = Int(value) else { return }
+        backgroundRefreshIntervalBinding.wrappedValue = minutes
       }
     )
   }
@@ -459,29 +428,20 @@ struct RSSMaintenanceSettingsView: View {
   private var translationBackendDescription: String {
     switch selectedTranslationBackend {
     case .apple where isAppleTranslationAvailable:
-      return String(localized: "标题和正文在设备端处理，不会发送给 AI；首次使用某种语言时，Apple 可能要求下载语言包。")
+      return String(localized: "标题和正文仅在本机处理，不发送给 AI（首次使用需下载系统语言包）。")
     case .apple:
       return String(localized: "Apple 本机翻译在 macOS 14 不可用，请选择当前 AI 服务。")
     case .ai:
-      return String(localized: "当前 AI 服务会发送文章标题和正文，并受 AI 远程总闸与目的地授权约束。")
+      return String(localized: "使用当前 AI 服务翻译文章标题与正文，受 AI 发送授权约束。")
     }
   }
 
   private var automaticTranslationDescription: String {
     switch selectedTranslationBackend {
     case .apple:
-      return String(localized: "Apple 本机翻译只会在目标语言包已安装时自动翻译；未安装时不会自动下载或弹出提示，标题和正文在本机设备端处理。")
+      return String(localized: "仅在目标语言包已安装时自动翻译，不会自动触发下载。")
     case .ai:
-      return String(localized: "会把当前文章标题和正文发送给当前 AI 服务，并受 AI 远程总闸与目的地授权约束；文章内仍可手动关闭或重新翻译。")
-    }
-  }
-
-  private var automaticTitleTranslationDescription: String {
-    switch selectedTranslationBackend {
-    case .apple:
-      return String(localized: "只翻译当前已加载列表中的标题；需要已安装对应语言包，不会自动下载。")
-    case .ai:
-      return String(localized: "只翻译当前已加载列表中的标题；仅在已允许 AI 发送权限时使用，不会发送正文。")
+      return String(localized: "打开外语文章时自动使用当前 AI 服务翻译；可在阅读页内手动关闭。")
     }
   }
 
@@ -538,13 +498,13 @@ struct RSSMaintenanceSettingsView: View {
           result.feedIDs.count.formatted()
         )
         Task { @MainActor in
-        for feedID in result.feedIDs {
-          await store.refresh(feedID: feedID)
+          for feedID in result.feedIDs {
+            await store.refresh(feedID: feedID)
+          }
         }
-      }
       } catch {
-      opmlFeedback = error.localizedDescription
-      opmlFeedbackIsError = true
+        opmlFeedback = error.localizedDescription
+        opmlFeedbackIsError = true
       }
     }
   }
@@ -558,13 +518,13 @@ struct RSSMaintenanceSettingsView: View {
           return
         }
         let excludedSuffix =
-        result.excludedSubscriptionCount > 0
+          result.excludedSubscriptionCount > 0
           ? String(
             format: String(localized: "，已排除 %@ 个风险订阅"),
             result.excludedSubscriptionCount.formatted()
           )
           : ""
-      opmlFeedback =
+        opmlFeedback =
           String(
             format: String(localized: "已导出 %@ 个订阅到 %@%@。"),
             result.exportedSubscriptionCount.formatted(),

@@ -104,7 +104,7 @@ struct KnowledgeNoteEditorView: View {
         if let sourceURLErrorMessage {
           Label(sourceURLErrorMessage, systemImage: "exclamationmark.triangle.fill")
             .font(.workbenchSupporting)
-            .foregroundStyle(.red)
+            .foregroundStyle(WorkbenchTheme.risk)
             .accessibilityIdentifier("knowledge-note-source-url-error")
         }
         Toggle("归档", isOn: $isArchived)
@@ -117,7 +117,7 @@ struct KnowledgeNoteEditorView: View {
             .frame(minHeight: 300)
             .overlay {
               RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(WorkbenchBorderStyle.stroke, lineWidth: 1)
             }
         }
         Section("附件") {
@@ -157,7 +157,7 @@ struct KnowledgeNoteEditorView: View {
       Divider()
       if isUnprotectedConflict {
         Label("原笔记已更新；你的输入尚未写入副本。请重试保存副本后再关闭。", systemImage: "exclamationmark.triangle.fill")
-          .foregroundStyle(.orange)
+          .foregroundStyle(WorkbenchTheme.warning)
           .padding(.horizontal, WorkbenchSpacing.content)
         Button("重试保存为冲突副本") { persistConflictCopy() }
           .padding(.horizontal, WorkbenchSpacing.content)
@@ -398,10 +398,10 @@ struct KnowledgeNoteEditorView: View {
     }
     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
     guard values.isRegularFile == true else {
-      throw KnowledgeLibraryError.invalidMetadata("附件必须是一个普通文件。")
+      throw KnowledgeLibraryError.invalidMetadata(String(localized: "附件必须是一个普通文件。"))
     }
     guard (values.fileSize ?? 0) <= 128 * 1_024 * 1_024 else {
-      throw KnowledgeLibraryError.sourceLimitExceeded("笔记附件超过 128 MB。")
+      throw KnowledgeLibraryError.sourceLimitExceeded(String(localized: "笔记附件超过 128 MB。"))
     }
     let data = try Data(contentsOf: url, options: .mappedIfSafe)
     let mimeType =

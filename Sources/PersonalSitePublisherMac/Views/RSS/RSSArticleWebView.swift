@@ -1,11 +1,11 @@
 import AppKit
-import CryptoKit
 import Foundation
 import PublishingKnowledgeCore
 import SwiftUI
 import WebKit
 
 struct RSSArticleWebView: NSViewRepresentable {
+  @Environment(\.locale) private var locale
   let article: RSSArticle
   let feedTitle: String?
   let readingMinutes: Int
@@ -23,9 +23,18 @@ struct RSSArticleWebView: NSViewRepresentable {
   let initialReadingProgress: Double
   let renderRevision: String
   let speechHighlight: RSSArticleSpeechHighlight?
+  let findQuery: String
+  let findStepDirection: Int
+  let findStepTrigger: Int
+  let scrollToHeadingIndex: Int?
+  let scrollToHeadingTrigger: Int
+  let scrollToHighlightID: UUID?
+  let scrollToHighlightTrigger: Int
   let onSelectionChanged: (String) -> Void
   let onReadingProgress: (Double) -> Void
   let onNavigationError: (String) -> Void
+  let onFindMatchChanged: (Int, Int) -> Void
+  let onImageTapped: (RSSArticleTappedImage) -> Void
 
   init(
     article: RSSArticle,
@@ -46,9 +55,18 @@ struct RSSArticleWebView: NSViewRepresentable {
     initialReadingProgress: Double = 0,
     renderRevision: String,
     speechHighlight: RSSArticleSpeechHighlight? = nil,
+    findQuery: String = "",
+    findStepDirection: Int = 0,
+    findStepTrigger: Int = 0,
+    scrollToHeadingIndex: Int? = nil,
+    scrollToHeadingTrigger: Int = 0,
+    scrollToHighlightID: UUID? = nil,
+    scrollToHighlightTrigger: Int = 0,
     onSelectionChanged: @escaping (String) -> Void,
     onReadingProgress: @escaping (Double) -> Void = { _ in },
-    onNavigationError: @escaping (String) -> Void
+    onNavigationError: @escaping (String) -> Void,
+    onFindMatchChanged: @escaping (Int, Int) -> Void = { _, _ in },
+    onImageTapped: @escaping (RSSArticleTappedImage) -> Void = { _ in }
   ) {
     self.article = article
     self.feedTitle = feedTitle
@@ -67,9 +85,18 @@ struct RSSArticleWebView: NSViewRepresentable {
     self.initialReadingProgress = initialReadingProgress
     self.renderRevision = renderRevision
     self.speechHighlight = speechHighlight
+    self.findQuery = findQuery
+    self.findStepDirection = findStepDirection
+    self.findStepTrigger = findStepTrigger
+    self.scrollToHeadingIndex = scrollToHeadingIndex
+    self.scrollToHeadingTrigger = scrollToHeadingTrigger
+    self.scrollToHighlightID = scrollToHighlightID
+    self.scrollToHighlightTrigger = scrollToHighlightTrigger
     self.onSelectionChanged = onSelectionChanged
     self.onReadingProgress = onReadingProgress
     self.onNavigationError = onNavigationError
+    self.onFindMatchChanged = onFindMatchChanged
+    self.onImageTapped = onImageTapped
   }
 
   @MainActor
@@ -78,11 +105,18 @@ struct RSSArticleWebView: NSViewRepresentable {
     private var renderGeneration: UInt64 = 0
     private var renderTask: Task<Void, Never>?
     private var pendingNavigation: WKNavigation?
+    private var activeRenderedHTMLURL: URL?
     private var callbacksEnabled = false
     var lastAppliedSpeechHighlight: RSSArticleSpeechHighlight?
     var lastAppliedReadingPreferencesToken: String?
+    var lastAppliedFindQuery: String = ""
+    var lastHandledFindStepTrigger = 0
+    var lastHandledHeadingTrigger = 0
+    var lastHandledHighlightScrollTrigger = 0
     var pendingHighlights: [RSSArticleHighlight] = []
     var pendingSpeechHighlight: RSSArticleSpeechHighlight?
+    var pendingMediaCacheDirectoryURL: URL?
+    var pendingFindQuery: String = ""
     var pendingReadingProgress = 0.0
     var pendingFontSize = RSSReadingComfortConfiguration.defaultFontSize
     var pendingLineSpacing = RSSReadingComfortConfiguration.defaultLineSpacing
@@ -94,26 +128,56 @@ struct RSSArticleWebView: NSViewRepresentable {
     var onSelectionChanged: (String) -> Void
     var onReadingProgress: (Double) -> Void
     var onNavigationError: (String) -> Void
+    var onFindMatchChanged: (Int, Int) -> Void
+    var onImageTapped: (RSSArticleTappedImage) -> Void
 
     init(
       onSelectionChanged: @escaping (String) -> Void,
       onReadingProgress: @escaping (Double) -> Void,
-      onNavigationError: @escaping (String) -> Void
+      onNavigationError: @escaping (String) -> Void,
+      onFindMatchChanged: @escaping (Int, Int) -> Void,
+      onImageTapped: @escaping (RSSArticleTappedImage) -> Void
     ) {
       self.onSelectionChanged = onSelectionChanged
       self.onReadingProgress = onReadingProgress
       self.onNavigationError = onNavigationError
+      self.onFindMatchChanged = onFindMatchChanged
+      self.onImageTapped = onImageTapped
       super.init()
+    }
+    deinit {
+      renderTask?.cancel()
+      guard let renderedURL = activeRenderedHTMLURL else { return }
+      do {
+        try FileManager.default.removeItem(at: renderedURL)
+      } catch {}
+    }
+
+    func tearDown() {
+      callbacksEnabled = false
+      renderTask?.cancel()
+      renderTask = nil
+      pendingNavigation = nil
+      if let renderedURL = activeRenderedHTMLURL {
+        activeRenderedHTMLURL = nil
+        do {
+          try FileManager.default.removeItem(at: renderedURL)
+        } catch {}
+      }
     }
 
     func updateCallbacks(
       onSelectionChanged: @escaping (String) -> Void,
       onReadingProgress: @escaping (Double) -> Void,
-      onNavigationError: @escaping (String) -> Void
+      onNavigationError: @escaping (String) -> Void,
+      onFindMatchChanged: @escaping (Int, Int) -> Void,
+      onImageTapped: @escaping (RSSArticleTappedImage) -> Void
     ) {
       self.onSelectionChanged = onSelectionChanged
       self.onReadingProgress = onReadingProgress
       self.onNavigationError = onNavigationError
+      self.onFindMatchChanged = onFindMatchChanged
+      self.onImageTapped = onImageTapped
     }
 
     func scheduleRender(
@@ -131,6 +195,7 @@ struct RSSArticleWebView: NSViewRepresentable {
       codeHighlightTheme: ReaderCodeHighlightTheme,
       theme: RSSReadingTheme,
       initialReadingProgress: Double,
+      locale: Locale,
       token: String,
       in webView: WKWebView
     ) {
@@ -139,9 +204,10 @@ struct RSSArticleWebView: NSViewRepresentable {
       renderTask?.cancel()
       callbacksEnabled = false
       pendingNavigation = nil
+      pendingMediaCacheDirectoryURL = mediaCacheDirectoryURL
 
       let detachedTask = Task.detached(priority: .userInitiated) {
-        RSSArticleHTMLRenderer.render(
+        let html = RSSArticleHTMLRenderer.render(
           article: article,
           feedTitle: feedTitle,
           readingMinutes: readingMinutes,
@@ -155,29 +221,47 @@ struct RSSArticleWebView: NSViewRepresentable {
           textAlignment: textAlignment,
           codeHighlightTheme: codeHighlightTheme,
           theme: theme,
-          initialReadingProgress: initialReadingProgress
+          initialReadingProgress: initialReadingProgress,
+          locale: locale
         )
+        let staged = try RSSArticleWebViewRenderSupport.stageHTMLDocument(
+          html,
+          mediaCacheDirectoryURL: mediaCacheDirectoryURL
+        )
+        return (html, staged)
       }
 
       renderTask = Task { @MainActor [weak self, weak webView] in
-        let html = await withTaskCancellationHandler(
-          operation: { await detachedTask.value },
-          onCancel: { detachedTask.cancel() }
-        )
-        guard !Task.isCancelled,
-          let self,
-          let webView,
-          self.renderGeneration == generation,
-          self.lastRenderToken == token
-        else { return }
-        self.renderTask = nil
-        self.pendingNavigation = webView.loadHTMLString(
-          html,
-          // The renderer has already resolved permitted relative links and
-          // image URLs. Keeping this document on about:blank prevents the
-          // navigation delegate from mistaking it for an external page.
-          baseURL: nil
-        )
+        do {
+          let (_, staged) = try await withTaskCancellationHandler(
+            operation: { try await detachedTask.value },
+            onCancel: { detachedTask.cancel() }
+          )
+          guard !Task.isCancelled,
+            let self,
+            let webView,
+            self.renderGeneration == generation,
+            self.lastRenderToken == token
+          else {
+            try? FileManager.default.removeItem(at: staged.htmlURL)
+            return
+          }
+          self.renderTask = nil
+          if let previousURL = self.activeRenderedHTMLURL, previousURL != staged.htmlURL {
+            try? FileManager.default.removeItem(at: previousURL)
+          }
+          self.activeRenderedHTMLURL = staged.htmlURL
+          self.pendingNavigation = webView.loadFileURL(
+            staged.htmlURL,
+            allowingReadAccessTo: staged.readAccessURL
+          )
+        } catch is CancellationError {
+          return
+        } catch {
+          if !Task.isCancelled {
+            self?.onNavigationError(error.localizedDescription)
+          }
+        }
       }
     }
 
@@ -185,11 +269,28 @@ struct RSSArticleWebView: NSViewRepresentable {
       _ userContentController: WKUserContentController,
       didReceive message: WKScriptMessage
     ) {
-      guard callbacksEnabled else { return }
+      guard callbacksEnabled,
+        message.frameInfo.isMainFrame,
+        message.world == RSSArticleWebViewScripts.contentWorld,
+        let activeRenderedHTMLURL,
+        message.frameInfo.request.url?.standardizedFileURL
+          == activeRenderedHTMLURL.standardizedFileURL
+      else { return }
       if message.name == "rssSelection", let value = message.body as? String {
         onSelectionChanged(value.trimmingCharacters(in: .whitespacesAndNewlines))
       } else if message.name == "rssProgress", let value = message.body as? NSNumber {
         onReadingProgress(min(max(value.doubleValue, 0), 1))
+      } else if message.name == "rssFind",
+        let status = RSSArticleWebViewRenderSupport.parsedFindStatus(from: message.body)
+      {
+        onFindMatchChanged(status.total, status.current)
+      } else if message.name == "rssImageTap",
+        let tapped = RSSArticleWebViewRenderSupport.parsedTappedImage(
+          from: message.body,
+          mediaCacheDirectoryURL: pendingMediaCacheDirectoryURL
+        )
+      {
+        onImageTapped(tapped)
       }
     }
 
@@ -202,7 +303,13 @@ struct RSSArticleWebView: NSViewRepresentable {
         decisionHandler(.cancel)
         return
       }
-      if destination.scheme == "about" {
+      if destination.scheme == "about"
+        || RSSArticleWebViewRenderSupport.isPermittedNavigationFileURL(
+          destination,
+          navigationType: navigationAction.navigationType,
+          activeHTMLURL: activeRenderedHTMLURL
+        )
+      {
         decisionHandler(.allow)
         return
       }
@@ -230,37 +337,19 @@ struct RSSArticleWebView: NSViewRepresentable {
       applyReadingPreferences(to: webView)
       applyHighlights(to: webView)
       let progress = min(max(pendingReadingProgress, 0), 1)
-      webView.evaluateJavaScript(
+      evaluateReaderJavaScript(
+        in: webView,
         "window.rssApplyReadingProgress && window.rssApplyReadingProgress(\(progress));"
       )
       applySpeechHighlight(to: webView)
+      applyFindQuery(pendingFindQuery, to: webView, force: true)
     }
 
     func hideHorizontalScrollers(in webView: WKWebView, allowDeferredRetry: Bool = true) {
-      let scrollViews = descendantScrollViews(in: webView)
-      for scrollView in scrollViews {
-        scrollView.hasHorizontalScroller = false
-        scrollView.horizontalScrollElasticity = .none
-      }
-
-      guard allowDeferredRetry else { return }
-      for delay in [0.0, 0.08, 0.25] {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak webView] in
-          guard let self, let webView else { return }
-          self.hideHorizontalScrollers(in: webView, allowDeferredRetry: false)
-        }
-      }
-    }
-
-    private func descendantScrollViews(in view: NSView) -> [NSScrollView] {
-      var scrollViews: [NSScrollView] = []
-      if let scrollView = view as? NSScrollView {
-        scrollViews.append(scrollView)
-      }
-      for subview in view.subviews {
-        scrollViews.append(contentsOf: descendantScrollViews(in: subview))
-      }
-      return scrollViews
+      RSSArticleWebViewRenderSupport.hideHorizontalScrollers(
+        in: webView,
+        allowDeferredRetry: allowDeferredRetry
+      )
     }
 
     func webView(
@@ -273,9 +362,6 @@ struct RSSArticleWebView: NSViewRepresentable {
     }
 
     func applyReadingPreferences(to webView: WKWebView) {
-      // During a replacement render, JavaScript would target the previous
-      // document (or about:blank). Do not cache that as applied: didFinish
-      // must apply the latest preferences to the newly loaded article.
       guard callbacksEnabled else { return }
       let fontSize = ReaderTypographyConfiguration.normalizedFontSize(pendingFontSize)
       let lineSpacing = ReaderTypographyConfiguration.normalizedLineSpacing(pendingLineSpacing)
@@ -301,7 +387,7 @@ struct RSSArticleWebView: NSViewRepresentable {
           \(json(pendingTheme.cssColorScheme))
         );
         """
-      webView.evaluateJavaScript(script)
+      evaluateReaderJavaScript(in: webView, script)
       lastAppliedReadingPreferencesToken = token
     }
 
@@ -309,16 +395,68 @@ struct RSSArticleWebView: NSViewRepresentable {
       for highlight in pendingHighlights.sorted(by: Self.highlightRestoreOrder) {
         let text = json(highlight.text)
         let id = json(highlight.id.uuidString)
-        webView.evaluateJavaScript("window.rssApplyHighlight(\(text), \(id));")
+        let color = json(highlight.color.rawValue)
+        evaluateReaderJavaScript(in: webView, "window.rssApplyHighlight(\(text), \(id), \(color));")
       }
+    }
+
+    func scrollToHighlight(id: UUID, to webView: WKWebView) {
+      guard callbacksEnabled else { return }
+      let match = pendingHighlights.first { $0.id == id }
+      let idJSON = json(id.uuidString)
+      let textJSON = json(match?.text ?? "")
+      let colorJSON = json((match?.color ?? .amber).rawValue)
+      evaluateReaderJavaScript(
+        in: webView,
+        "window.rssScrollToHighlight && window.rssScrollToHighlight(\(idJSON), \(textJSON), \(colorJSON));"
+      )
     }
 
     func applySpeechHighlight(to webView: WKWebView) {
       let text = json(pendingSpeechHighlight?.text ?? "")
-      webView.evaluateJavaScript(
+      evaluateReaderJavaScript(
+        in: webView,
         "window.rssApplySpeechHighlight && window.rssApplySpeechHighlight(\(text));"
       )
       lastAppliedSpeechHighlight = pendingSpeechHighlight
+    }
+
+    func applyFindQuery(_ query: String, to webView: WKWebView, force: Bool = false) {
+      guard callbacksEnabled else { return }
+      let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard force || lastAppliedFindQuery != trimmed else { return }
+      lastAppliedFindQuery = trimmed
+      if trimmed.isEmpty {
+        evaluateReaderJavaScript(
+          in: webView,
+          "window.rssClearFindMatches && window.rssClearFindMatches();"
+        )
+      } else {
+        evaluateReaderJavaScript(
+          in: webView,
+          "window.rssFindInPage && window.rssFindInPage(\(json(trimmed)));"
+        )
+      }
+    }
+
+    func stepFind(direction: Int, to webView: WKWebView) {
+      guard callbacksEnabled, direction != 0 else { return }
+      evaluateReaderJavaScript(
+        in: webView,
+        "window.rssStepFindMatch && window.rssStepFindMatch(\(direction));"
+      )
+    }
+
+    func scrollToHeading(index: Int, to webView: WKWebView) {
+      guard callbacksEnabled else { return }
+      evaluateReaderJavaScript(
+        in: webView,
+        "window.rssScrollToHeading && window.rssScrollToHeading(\(index));"
+      )
+    }
+
+    private func evaluateReaderJavaScript(in webView: WKWebView, _ script: String) {
+      webView.evaluateJavaScript(script, in: nil, in: RSSArticleWebViewScripts.contentWorld)
     }
 
     private static func highlightRestoreOrder(
@@ -344,359 +482,21 @@ struct RSSArticleWebView: NSViewRepresentable {
     Coordinator(
       onSelectionChanged: onSelectionChanged,
       onReadingProgress: onReadingProgress,
-      onNavigationError: onNavigationError
+      onNavigationError: onNavigationError,
+      onFindMatchChanged: onFindMatchChanged,
+      onImageTapped: onImageTapped
     )
   }
 
+  static func makeConfiguration(
+    messageHandler: any WKScriptMessageHandler
+  ) -> WKWebViewConfiguration {
+    RSSArticleWebViewScripts.makeConfiguration(messageHandler: messageHandler)
+  }
+
   func makeNSView(context: Context) -> WKWebView {
-    let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .nonPersistent()
-    configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-    configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-    let selectionScript = WKUserScript(
-      source: """
-        (() => {
-          const report = () => {
-            const value = (window.getSelection()?.toString() || '').trim();
-            window.webkit.messageHandlers.rssSelection.postMessage(value);
-          };
-          document.addEventListener('selectionchange', report);
-          document.addEventListener('mouseup', report);
-          window.rssApplyHighlight = (text, id) => {
-            if (!text || !id) return;
-            const root = document.getElementById('rss-article-container') || document.body;
-            if ([...root.querySelectorAll('mark.rss-highlight')].some(mark => mark.dataset.highlightId === id)) {
-              return;
-            }
-            const normalizedNeedle = String(text).replace(/\\s+/g, ' ').trim();
-            if (!normalizedNeedle) return;
-
-            const blockSelector = 'address,article,aside,blockquote,div,dl,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,li,main,nav,ol,p,pre,section,table,td,th,ul';
-            const blockElement = node => node.parentElement?.closest(blockSelector) || null;
-            const characters = [];
-            const positions = [];
-            let previousBlock = null;
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) {
-              const node = walker.currentNode;
-              if (!node.nodeValue || node.parentElement?.closest('mark.rss-highlight,script,style,noscript')) {
-                continue;
-              }
-              const currentBlock = blockElement(node);
-              if (
-                previousBlock &&
-                currentBlock &&
-                previousBlock !== currentBlock &&
-                characters.length > 0 &&
-                characters[characters.length - 1] !== ' '
-              ) {
-                characters.push(' ');
-                positions.push({ node, offset: 0 });
-              }
-              for (let offset = 0; offset < node.nodeValue.length; offset += 1) {
-                const character = node.nodeValue[offset];
-                if (/\\s/.test(character)) {
-                  if (characters.length > 0 && characters[characters.length - 1] !== ' ') {
-                    characters.push(' ');
-                    positions.push({ node, offset });
-                  }
-                } else {
-                  characters.push(character);
-                  positions.push({ node, offset });
-                }
-              }
-              previousBlock = currentBlock;
-            }
-            while (characters[0] === ' ') {
-              characters.shift();
-              positions.shift();
-            }
-            while (characters[characters.length - 1] === ' ') {
-              characters.pop();
-              positions.pop();
-            }
-
-            const normalizedText = characters.join('');
-            const matchStart = normalizedText.indexOf(normalizedNeedle);
-            if (matchStart < 0) return;
-            const startPosition = positions[matchStart];
-            const endPosition = positions[matchStart + normalizedNeedle.length - 1];
-            if (!startPosition || !endPosition) return;
-
-            const range = document.createRange();
-            range.setStart(startPosition.node, startPosition.offset);
-            range.setEnd(endPosition.node, endPosition.offset + 1);
-            const mark = document.createElement('mark');
-            mark.className = 'rss-highlight';
-            mark.dataset.highlightId = id;
-            mark.appendChild(range.extractContents());
-            range.insertNode(mark);
-          };
-        })();
-        """,
-      injectionTime: .atDocumentEnd,
-      forMainFrameOnly: true
-    )
-    let speechHighlightScript = WKUserScript(
-      source: """
-        (() => {
-          const speechBlockSelector = 'address,article,aside,blockquote,div,dl,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,li,main,nav,ol,p,pre,section,table,td,th,ul';
-          const removeSpeechMarks = () => {
-            document.querySelectorAll('mark.rss-speech-highlight').forEach(mark => {
-              const parent = mark.parentNode;
-              if (!parent) return;
-              while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-              parent.removeChild(mark);
-              parent.normalize();
-            });
-          };
-          const normalizedWhitespace = value => String(value || '').replace(/\\s+/g, ' ');
-          window.rssApplySpeechHighlight = text => {
-            removeSpeechMarks();
-            const normalizedNeedle = normalizedWhitespace(text).trim();
-            if (!normalizedNeedle) return;
-
-            const root = document.getElementById('rss-article-body') || document.body;
-            const characters = [];
-            const positions = [];
-            let previousBlock = null;
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) {
-              const node = walker.currentNode;
-              if (!node.nodeValue || node.parentElement?.closest('script,style,noscript')) {
-                continue;
-              }
-              const currentBlock = node.parentElement?.closest(speechBlockSelector) || null;
-              if (
-                previousBlock &&
-                currentBlock &&
-                previousBlock !== currentBlock &&
-                characters.length > 0 &&
-                characters[characters.length - 1] !== ' '
-              ) {
-                characters.push(' ');
-                positions.push({ node, offset: 0 });
-              }
-              for (let offset = 0; offset < node.nodeValue.length; offset += 1) {
-                const character = node.nodeValue[offset];
-                if (/\\s/.test(character)) {
-                  if (characters.length > 0 && characters[characters.length - 1] !== ' ') {
-                    characters.push(' ');
-                    positions.push({ node, offset });
-                  }
-                } else {
-                  characters.push(character);
-                  positions.push({ node, offset });
-                }
-              }
-              previousBlock = currentBlock;
-            }
-            while (characters[0] === ' ') {
-              characters.shift();
-              positions.shift();
-            }
-            while (characters[characters.length - 1] === ' ') {
-              characters.pop();
-              positions.pop();
-            }
-
-            const normalizedText = characters.join('');
-            const matchStart = normalizedText.indexOf(normalizedNeedle);
-            if (matchStart < 0) return;
-            const startPosition = positions[matchStart];
-            const endPosition = positions[matchStart + normalizedNeedle.length - 1];
-            if (!startPosition || !endPosition) return;
-
-            const range = document.createRange();
-            range.setStart(startPosition.node, startPosition.offset);
-            range.setEnd(endPosition.node, endPosition.offset + 1);
-            const mark = document.createElement('mark');
-            mark.className = 'rss-speech-highlight';
-            mark.appendChild(range.extractContents());
-            range.insertNode(mark);
-            const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-            const markRect = mark.getBoundingClientRect();
-            if (markRect.top < 0 || markRect.bottom > viewportHeight) {
-              mark.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
-            }
-          };
-        })();
-        """,
-      injectionTime: .atDocumentEnd,
-      forMainFrameOnly: true
-    )
-    let readingPreferencesScript = WKUserScript(
-      source: """
-        (() => {
-          window.rssApplyReadingPreferences = (
-            fontSize,
-            lineSpacing,
-            paragraphSpacing,
-            fontFamily,
-            textAlignment,
-            codeHighlightTheme,
-            readingTheme,
-            background,
-            foreground,
-            secondaryForeground,
-            link,
-            colorScheme
-          ) => {
-            const root = document.documentElement;
-            const normalizedFontSize = Math.min(24, Math.max(13, Number(fontSize) || 17));
-            const normalizedLineSpacing = Math.min(2.10, Math.max(1.35, Number(lineSpacing) || 1.65));
-            const normalizedParagraphSpacing = Math.min(1.40, Math.max(0.45, Number(paragraphSpacing) || 0.82));
-            root.style.setProperty('--rss-font-size', String(normalizedFontSize) + 'px');
-            root.style.setProperty('--rss-line-spacing', String(normalizedLineSpacing));
-            root.style.setProperty('--rss-paragraph-spacing', String(normalizedParagraphSpacing) + 'em');
-            root.style.setProperty('--rss-font-family', String(fontFamily || '-apple-system, sans-serif'));
-            root.style.setProperty('--rss-text-align', textAlignment === 'justify' ? 'justify' : 'start');
-            root.style.setProperty('--rss-background', String(background || 'transparent'));
-            root.style.setProperty('--rss-foreground', String(foreground || '-apple-system-label'));
-            root.style.setProperty('--rss-secondary-foreground', String(secondaryForeground || '-apple-system-secondary-label'));
-            root.style.setProperty('--rss-link', String(link || '-apple-system-link'));
-            root.style.colorScheme = String(colorScheme || 'light dark');
-            root.dataset.codeTheme = String(codeHighlightTheme || 'adaptive');
-            root.dataset.readingTheme = String(readingTheme || 'system');
-          };
-        })();
-        """,
-      injectionTime: .atDocumentEnd,
-      forMainFrameOnly: true
-    )
-    let codeHighlightScript = WKUserScript(
-      source: """
-        (() => {
-          const escapeHTML = value => String(value)
-            .replaceAll('&', '&amp;')
-            .replaceAll('<', '&lt;')
-            .replaceAll('>', '&gt;');
-          const commonKeywords = new Set(`as async await break case catch class const continue default defer do else enum export extends false final for from func function guard if import in init interface internal let nil null override private protocol public repeat return self static struct super switch throws true try typealias var where while`.split(' '));
-          const languageKeywords = {
-            python: new Set(`and def del elif except finally global is lambda nonlocal not or pass raise with yield`.split(' ')),
-            ruby: new Set(`alias begin defined elsif end ensure module next redo rescue retry then undef unless until when`.split(' ')),
-            sql: new Set(`alter create delete distinct drop group having insert join limit order select table union update values`.split(' '))
-          };
-          const hashCommentLanguages = new Set(['python', 'py', 'ruby', 'rb', 'shell', 'sh', 'bash', 'yaml', 'yml']);
-          const dashCommentLanguages = new Set(['sql', 'lua', 'haskell', 'hs']);
-          const span = (kind, value) => `<span class="rss-code-${kind}">${escapeHTML(value)}</span>`;
-
-          const highlight = (source, rawLanguage) => {
-            const language = String(rawLanguage || '').toLowerCase();
-            const extraKeywords = languageKeywords[language] || new Set();
-            let output = '';
-            let index = 0;
-            while (index < source.length) {
-              const character = source[index];
-              const next = source[index + 1];
-              if (character === '/' && next === '/') {
-                const end = source.indexOf('\\n', index + 2);
-                const boundary = end < 0 ? source.length : end;
-                output += span('comment', source.slice(index, boundary));
-                index = boundary;
-                continue;
-              }
-              if (character === '/' && next === '*') {
-                const close = source.indexOf('*/', index + 2);
-                const boundary = close < 0 ? source.length : close + 2;
-                output += span('comment', source.slice(index, boundary));
-                index = boundary;
-                continue;
-              }
-              if ((hashCommentLanguages.has(language) && character === '#') ||
-                  (dashCommentLanguages.has(language) && character === '-' && next === '-')) {
-                const end = source.indexOf('\\n', index + 1);
-                const boundary = end < 0 ? source.length : end;
-                output += span('comment', source.slice(index, boundary));
-                index = boundary;
-                continue;
-              }
-              if (character === '"' || character === "'" || character === '`') {
-                const quote = character;
-                let boundary = index + 1;
-                let escaped = false;
-                while (boundary < source.length) {
-                  const current = source[boundary++];
-                  if (escaped) escaped = false;
-                  else if (current === '\\\\') escaped = true;
-                  else if (current === quote) break;
-                }
-                output += span('string', source.slice(index, boundary));
-                index = boundary;
-                continue;
-              }
-              if (/[0-9]/.test(character)) {
-                let boundary = index + 1;
-                while (boundary < source.length && /[0-9.xXabcdefABCDEF_]/.test(source[boundary])) boundary++;
-                output += span('number', source.slice(index, boundary));
-                index = boundary;
-                continue;
-              }
-              if (/[A-Za-z_$]/.test(character)) {
-                let boundary = index + 1;
-                while (boundary < source.length && /[A-Za-z0-9_$]/.test(source[boundary])) boundary++;
-                const value = source.slice(index, boundary);
-                const normalized = value.toLowerCase();
-                if (commonKeywords.has(normalized) || extraKeywords.has(normalized)) {
-                  output += span('keyword', value);
-                } else if (/^[A-Z]/.test(value)) {
-                  output += span('type', value);
-                } else {
-                  output += escapeHTML(value);
-                }
-                index = boundary;
-                continue;
-              }
-              output += escapeHTML(character);
-              index++;
-            }
-            return output;
-          };
-
-          let highlightedUnits = 0;
-          document.querySelectorAll('pre > code').forEach(code => {
-            const source = code.textContent || '';
-            if (!source || source.length > 200000 || highlightedUnits + source.length > 400000) return;
-            highlightedUnits += source.length;
-            code.innerHTML = highlight(source, code.dataset.language);
-            code.dataset.rssHighlighted = 'true';
-          });
-        })();
-        """,
-      injectionTime: .atDocumentEnd,
-      forMainFrameOnly: true
-    )
-    let progressScript = WKUserScript(
-      source: """
-        (() => {
-          const report = () => {
-            const documentHeight = Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
-            const maximum = Math.max(0, documentHeight - window.innerHeight);
-            const progress = maximum > 0 ? window.scrollY / maximum : 0;
-            window.webkit.messageHandlers.rssProgress.postMessage(progress);
-          };
-          window.rssApplyReadingProgress = (value) => {
-            const documentHeight = Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
-            const maximum = Math.max(0, documentHeight - window.innerHeight);
-            window.scrollTo(0, maximum * Math.min(1, Math.max(0, Number(value) || 0)));
-            report();
-          };
-          window.addEventListener('scroll', report, { passive: true });
-          window.addEventListener('resize', report);
-          report();
-        })();
-        """,
-      injectionTime: .atDocumentEnd,
-      forMainFrameOnly: true
-    )
-    configuration.userContentController.addUserScript(selectionScript)
-    configuration.userContentController.addUserScript(speechHighlightScript)
-    configuration.userContentController.addUserScript(readingPreferencesScript)
-    configuration.userContentController.addUserScript(codeHighlightScript)
-    configuration.userContentController.addUserScript(progressScript)
-    configuration.userContentController.add(context.coordinator, name: "rssSelection")
-    configuration.userContentController.add(context.coordinator, name: "rssProgress")
-    let webView = WKWebView(frame: .zero, configuration: configuration)
+    let webView = WKWebView(
+      frame: .zero, configuration: Self.makeConfiguration(messageHandler: context.coordinator))
     webView.navigationDelegate = context.coordinator
     webView.allowsMagnification = true
     context.coordinator.hideHorizontalScrollers(in: webView)
@@ -704,19 +504,33 @@ struct RSSArticleWebView: NSViewRepresentable {
     return webView
   }
 
+  static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+    nsView.stopLoading()
+    nsView.navigationDelegate = nil
+    for channel in RSSArticleWebViewScripts.scriptMessageChannels {
+      nsView.configuration.userContentController.removeScriptMessageHandler(
+        forName: channel, contentWorld: RSSArticleWebViewScripts.contentWorld)
+    }
+    coordinator.tearDown()
+  }
+
   func updateNSView(_ nsView: WKWebView, context: Context) {
     let highlightsToken = highlights.map {
-      "\($0.id.uuidString):\($0.updatedAt.timeIntervalSince1970)"
+      "\($0.id.uuidString):\($0.color.rawValue):\($0.updatedAt.timeIntervalSince1970)"
     }.joined(separator: ",")
     let mediaToken = mediaAssets.map(\.id).joined(separator: ",")
     context.coordinator.updateCallbacks(
       onSelectionChanged: onSelectionChanged,
       onReadingProgress: onReadingProgress,
-      onNavigationError: onNavigationError
+      onNavigationError: onNavigationError,
+      onFindMatchChanged: onFindMatchChanged,
+      onImageTapped: onImageTapped
     )
     context.coordinator.pendingHighlights = highlights
     let speechHighlightChanged = context.coordinator.lastAppliedSpeechHighlight != speechHighlight
     context.coordinator.pendingSpeechHighlight = speechHighlight
+    context.coordinator.pendingMediaCacheDirectoryURL = mediaCacheDirectoryURL
+    context.coordinator.pendingFindQuery = findQuery
     context.coordinator.pendingReadingProgress = initialReadingProgress
     context.coordinator.pendingFontSize = fontSize
     context.coordinator.pendingLineSpacing = lineSpacing
@@ -725,21 +539,36 @@ struct RSSArticleWebView: NSViewRepresentable {
     context.coordinator.pendingTextAlignment = textAlignment
     context.coordinator.pendingCodeHighlightTheme = codeHighlightTheme
     context.coordinator.pendingTheme = theme
-    // Reading progress is applied by the page's scroll handler. Including it
-    // in this identity would rebuild/sanitize the entire document for every
-    // 1% scroll update, which is both unnecessary and visibly janky.
     let token =
-      "\(article.id)|\(renderRevision)|\(allowRemoteImages)|\(highlightsToken)|\(mediaToken)"
+      "\(article.id)|\(renderRevision)|\(allowRemoteImages)|\(highlightsToken)|\(mediaToken)|\(locale.identifier)"
     guard context.coordinator.lastRenderToken != token else {
       context.coordinator.applyReadingPreferences(to: nsView)
       if speechHighlightChanged {
         context.coordinator.applySpeechHighlight(to: nsView)
+      }
+      context.coordinator.applyFindQuery(findQuery, to: nsView)
+      if context.coordinator.lastHandledFindStepTrigger != findStepTrigger {
+        context.coordinator.lastHandledFindStepTrigger = findStepTrigger
+        context.coordinator.stepFind(direction: findStepDirection, to: nsView)
+      }
+      if context.coordinator.lastHandledHeadingTrigger != scrollToHeadingTrigger {
+        context.coordinator.lastHandledHeadingTrigger = scrollToHeadingTrigger
+        if let scrollToHeadingIndex {
+          context.coordinator.scrollToHeading(index: scrollToHeadingIndex, to: nsView)
+        }
+      }
+      if context.coordinator.lastHandledHighlightScrollTrigger != scrollToHighlightTrigger {
+        context.coordinator.lastHandledHighlightScrollTrigger = scrollToHighlightTrigger
+        if let scrollToHighlightID {
+          context.coordinator.scrollToHighlight(id: scrollToHighlightID, to: nsView)
+        }
       }
       return
     }
     context.coordinator.lastRenderToken = token
     context.coordinator.lastAppliedReadingPreferencesToken = nil
     context.coordinator.lastAppliedSpeechHighlight = nil
+    context.coordinator.lastAppliedFindQuery = ""
     context.coordinator.scheduleRender(
       article: article,
       feedTitle: feedTitle,
@@ -755,6 +584,7 @@ struct RSSArticleWebView: NSViewRepresentable {
       codeHighlightTheme: codeHighlightTheme,
       theme: theme,
       initialReadingProgress: initialReadingProgress,
+      locale: locale,
       token: token,
       in: nsView
     )

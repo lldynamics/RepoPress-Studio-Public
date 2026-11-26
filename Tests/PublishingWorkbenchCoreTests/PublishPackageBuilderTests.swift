@@ -173,7 +173,8 @@ final class PublishPackageBuilderTests: XCTestCase {
   }
 
   func testDraftAttachmentDecodesLegacyPayloadWithoutRepositorySHA() throws {
-    let data = #"{"id":"00000000-0000-0000-0000-000000000001","originalFilename":"legacy.png","relativePublishPath":"/images/legacy.png","repositoryPath":"static/images/legacy.png","altText":"","caption":"","byteSize":4}"#
+    let data =
+      #"{"id":"00000000-0000-0000-0000-000000000001","originalFilename":"legacy.png","relativePublishPath":"/images/legacy.png","repositoryPath":"static/images/legacy.png","altText":"","caption":"","byteSize":4}"#
       .data(using: .utf8)!
 
     let attachment = try JSONDecoder().decode(DraftAttachment.self, from: data)
@@ -182,7 +183,8 @@ final class PublishPackageBuilderTests: XCTestCase {
   }
 
   func testPublishPackageFileDecodesLegacyPayloadAsUpsert() throws {
-    let data = #"{"kind":"markdown","repositoryPath":"content/posts/legacy.md","content":"legacy","byteSize":0}"#
+    let data =
+      #"{"kind":"markdown","repositoryPath":"content/posts/legacy.md","content":"legacy","byteSize":0}"#
       .data(using: .utf8)!
 
     let file = try JSONDecoder().decode(PublishPackageFile.self, from: data)

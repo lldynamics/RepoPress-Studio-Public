@@ -58,4 +58,55 @@ final class TokenSettingsFlowPresentationTests: XCTestCase {
     XCTAssertTrue(presentation.detail.contains("填写 Site ID"))
     XCTAssertFalse(presentation.detail.contains("在线测试通过"))
   }
+
+  func testDeploymentDefaultsFieldVisibilityFiltersIrrelevantInputsPerProvider() {
+    let github = TokenDeploymentDefaultsFieldVisibility(
+      provider: .githubPages, statusEndpointURL: ""
+    )
+    XCTAssertFalse(github.showsProjectID)
+    XCTAssertFalse(github.showsAccountID)
+    XCTAssertFalse(github.showsStatusEndpointURL)
+    XCTAssertFalse(github.showsStatusEndpointUsesToken)
+
+    let gitlab = TokenDeploymentDefaultsFieldVisibility(
+      provider: .gitlabPages, statusEndpointURL: ""
+    )
+    XCTAssertFalse(gitlab.showsProjectID)
+    XCTAssertFalse(gitlab.showsAccountID)
+    XCTAssertFalse(gitlab.showsStatusEndpointURL)
+    XCTAssertFalse(gitlab.showsStatusEndpointUsesToken)
+
+    let netlify = TokenDeploymentDefaultsFieldVisibility(
+      provider: .netlify, statusEndpointURL: ""
+    )
+    XCTAssertTrue(netlify.showsProjectID)
+    XCTAssertFalse(netlify.showsAccountID)
+    XCTAssertFalse(netlify.showsStatusEndpointURL)
+    XCTAssertFalse(netlify.showsStatusEndpointUsesToken)
+
+    let vercel = TokenDeploymentDefaultsFieldVisibility(
+      provider: .vercel, statusEndpointURL: ""
+    )
+    XCTAssertTrue(vercel.showsProjectID)
+    XCTAssertTrue(vercel.showsAccountID)
+    XCTAssertFalse(vercel.showsStatusEndpointURL)
+    XCTAssertFalse(vercel.showsStatusEndpointUsesToken)
+
+    let cloudflareWithSavedEndpoint = TokenDeploymentDefaultsFieldVisibility(
+      provider: .cloudflarePages,
+      statusEndpointURL: "https://status.example.com"
+    )
+    XCTAssertTrue(cloudflareWithSavedEndpoint.showsProjectID)
+    XCTAssertTrue(cloudflareWithSavedEndpoint.showsAccountID)
+    XCTAssertTrue(cloudflareWithSavedEndpoint.showsStatusEndpointURL)
+    XCTAssertFalse(cloudflareWithSavedEndpoint.showsStatusEndpointUsesToken)
+
+    let custom = TokenDeploymentDefaultsFieldVisibility(
+      provider: .custom, statusEndpointURL: ""
+    )
+    XCTAssertFalse(custom.showsProjectID)
+    XCTAssertFalse(custom.showsAccountID)
+    XCTAssertTrue(custom.showsStatusEndpointURL)
+    XCTAssertTrue(custom.showsStatusEndpointUsesToken)
+  }
 }

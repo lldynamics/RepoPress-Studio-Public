@@ -4,7 +4,6 @@ enum StorageManagementPresentation {
 }
 
 enum StorageManagementScope {
-  case all
   case storageAndCleanup
   case backupAndRestore
 }

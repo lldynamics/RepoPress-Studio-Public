@@ -11,18 +11,21 @@ public struct MarkdownSmartPasteService: Sendable {
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
     guard selectedRange.length > 0,
-          selectedRange.location >= 0,
-          NSMaxRange(selectedRange) <= source.length,
-          let normalizedURL = normalizedWebURL(from: pastedText) else {
+      selectedRange.location >= 0,
+      NSMaxRange(selectedRange) <= source.length,
+      let normalizedURL = normalizedWebURL(from: pastedText)
+    else {
       return nil
     }
 
     let selectedText = source.substring(with: selectedRange)
     guard !selectedText.trimmedForPublishing.isEmpty else { return nil }
-    let label = selectedText
+    let label =
+      selectedText
       .replacingOccurrences(of: #"\"#, with: #"\\"#)
       .replacingOccurrences(of: "]", with: #"\]"#)
-    let destination = normalizedURL.contains("(") || normalizedURL.contains(")")
+    let destination =
+      normalizedURL.contains("(") || normalizedURL.contains(")")
       ? "<\(normalizedURL)>"
       : normalizedURL
     let replacement = "[\(label)](\(destination))"
@@ -60,11 +63,13 @@ public struct PastedImageFileStore: Sendable {
     if let rootDirectoryURL {
       self.rootDirectoryURL = rootDirectoryURL
     } else {
-      let supportURL = FileManager.default.urls(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask
-      ).first ?? FileManager.default.temporaryDirectory
-      self.rootDirectoryURL = supportURL
+      let supportURL =
+        FileManager.default.urls(
+          for: .applicationSupportDirectory,
+          in: .userDomainMask
+        ).first ?? FileManager.default.temporaryDirectory
+      self.rootDirectoryURL =
+        supportURL
         .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
         .appendingPathComponent("PastedImages", isDirectory: true)
     }

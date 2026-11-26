@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class ContentMigrationServiceTests: XCTestCase {
@@ -12,18 +13,18 @@ final class ContentMigrationServiceTests: XCTestCase {
 
   func testConvertsWordPressWXRFrontMatterImagesAndRedirects() throws {
     let xml = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:wp="http://wordpress.org/export/1.2/"><channel>
-      <wp:wxr_version>1.2</wp:wxr_version>
-      <item>
-        <title>迁移文章</title><link>https://old.example.com/old-post/</link>
-        <wp:post_type>post</wp:post_type><wp:post_name>new-post</wp:post_name><wp:post_date>2026-07-01 10:20:00</wp:post_date><wp:status>publish</wp:status>
-        <content:encoded><![CDATA[<p>正文</p><img src="https://cdn.example.com/media/photo.jpg">]]></content:encoded>
-        <category domain="post_tag"><![CDATA[Swift]]></category><category><![CDATA[开发]]></category>
-      </item>
-      <item><title>附件</title><wp:post_type>attachment</wp:post_type></item>
-    </channel></rss>
-    """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:wp="http://wordpress.org/export/1.2/"><channel>
+        <wp:wxr_version>1.2</wp:wxr_version>
+        <item>
+          <title>迁移文章</title><link>https://old.example.com/old-post/</link>
+          <wp:post_type>post</wp:post_type><wp:post_name>new-post</wp:post_name><wp:post_date>2026-07-01 10:20:00</wp:post_date><wp:status>publish</wp:status>
+          <content:encoded><![CDATA[<p>正文</p><img src="https://cdn.example.com/media/photo.jpg">]]></content:encoded>
+          <category domain="post_tag"><![CDATA[Swift]]></category><category><![CDATA[开发]]></category>
+        </item>
+        <item><title>附件</title><wp:post_type>attachment</wp:post_type></item>
+      </channel></rss>
+      """
 
     let plan = try makePlan(contents: xml, extension: "xml")
 
@@ -35,17 +36,20 @@ final class ContentMigrationServiceTests: XCTestCase {
     XCTAssertEqual(draft.repositoryPath, "content/posts/new-post.md")
     XCTAssertEqual(draft.tags, ["Swift"])
     XCTAssertEqual(draft.categories, ["开发"])
-    XCTAssertTrue(draft.bodyMarkdown.contains("![](/assets/imported/cdn.example.com/media/photo.jpg)"))
-    XCTAssertEqual(plan.redirects, [ContentMigrationRedirect(sourcePath: "/old-post/", targetPath: "/new-post/")])
+    XCTAssertTrue(
+      draft.bodyMarkdown.contains("![](/assets/imported/cdn.example.com/media/photo.jpg)"))
+    XCTAssertEqual(
+      plan.redirects, [ContentMigrationRedirect(sourcePath: "/old-post/", targetPath: "/new-post/")]
+    )
   }
 
   func testConvertsRSSItem() throws {
     let xml = """
-    <rss version="2.0"><channel><item>
-      <title>RSS 文章</title><link>https://old.example.com/rss-entry</link>
-      <pubDate>Wed, 01 Jul 2026 10:20:00 +0000</pubDate><description>摘要</description>
-    </item></channel></rss>
-    """
+      <rss version="2.0"><channel><item>
+        <title>RSS 文章</title><link>https://old.example.com/rss-entry</link>
+        <pubDate>Wed, 01 Jul 2026 10:20:00 +0000</pubDate><description>摘要</description>
+      </item></channel></rss>
+      """
 
     let plan = try makePlan(contents: xml, extension: "rss")
 
@@ -58,11 +62,11 @@ final class ContentMigrationServiceTests: XCTestCase {
 
   func testConvertsAtomHrefLink() throws {
     let atom = """
-    <feed xmlns="http://www.w3.org/2005/Atom"><entry>
-      <title>Atom 文章</title><link href="https://old.example.com/atom-entry" />
-      <published>2026-07-01T10:20:00Z</published><content>正文</content>
-    </entry></feed>
-    """
+      <feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <title>Atom 文章</title><link href="https://old.example.com/atom-entry" />
+        <published>2026-07-01T10:20:00Z</published><content>正文</content>
+      </entry></feed>
+      """
 
     let plan = try makePlan(contents: atom, extension: "atom")
 
@@ -71,21 +75,23 @@ final class ContentMigrationServiceTests: XCTestCase {
   }
 
   func testConvertsMarkdownFolderAndRewritesRelativeImages() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let markdown = """
-    ---
-    title: Markdown 文章
-    slug: markdown-post
-    tags: [Swift, macOS]
-    categories: [开发]
-    draft: true
-    permalink: /old-markdown/
-    ---
-    ![封面](images/cover.png)
-    """
-    try markdown.write(to: directory.appendingPathComponent("post.md"), atomically: true, encoding: .utf8)
+      ---
+      title: Markdown 文章
+      slug: markdown-post
+      tags: [Swift, macOS]
+      categories: [开发]
+      draft: true
+      permalink: /old-markdown/
+      ---
+      ![封面](images/cover.png)
+      """
+    try markdown.write(
+      to: directory.appendingPathComponent("post.md"), atomically: true, encoding: .utf8)
 
     let plan = try service.makePlan(sourceURL: directory, profile: profile)
 
@@ -102,7 +108,8 @@ final class ContentMigrationServiceTests: XCTestCase {
       .appendingPathComponent("ContentMigrationSelected-\(UUID().uuidString)", isDirectory: true)
     let outsideDirectory = FileManager.default.temporaryDirectory
       .appendingPathComponent("ContentMigrationOutside-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: selectedDirectory, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: selectedDirectory, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: outsideDirectory, withIntermediateDirectories: true)
     defer {
       try? FileManager.default.removeItem(at: selectedDirectory)
@@ -120,7 +127,8 @@ final class ContentMigrationServiceTests: XCTestCase {
       withDestinationURL: outsideFile
     )
 
-    XCTAssertThrowsError(try service.makePlan(sourceURL: selectedDirectory, profile: profile)) { error in
+    XCTAssertThrowsError(try service.makePlan(sourceURL: selectedDirectory, profile: profile)) {
+      error in
       guard case ContentMigrationError.sourceOutsideSelectedDirectory = error else {
         XCTFail("Expected sourceOutsideSelectedDirectory, got \(error)")
         return
@@ -144,7 +152,9 @@ final class ContentMigrationServiceTests: XCTestCase {
       encoding: .utf8
     )
 
-    let store = WorkbenchStore(persistence: WorkbenchPersistence(fileURL: persistenceURL))
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: persistenceURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
     var configuredProfile = store.activeProfile
     configuredProfile.markdownPathPattern = "content/old/{slug}.md"
     store.updateActiveProfile(configuredProfile)
@@ -195,7 +205,10 @@ final class ContentMigrationServiceTests: XCTestCase {
     )
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var configuredProfile = store.activeProfile
     configuredProfile.markdownPathPattern = "content/posts/{slug}.md"
@@ -211,9 +224,10 @@ final class ContentMigrationServiceTests: XCTestCase {
     store.updateDraft(existingUnchanged)
 
     let plan = try await store.makeContentMigrationPlan(sourceURL: sourceDirectory)
-    let dispositions = Dictionary(uniqueKeysWithValues: plan.reviewItems.map {
-      ($0.importedDraft.slug, $0.disposition)
-    })
+    let dispositions = Dictionary(
+      uniqueKeysWithValues: plan.reviewItems.map {
+        ($0.importedDraft.slug, $0.disposition)
+      })
     XCTAssertEqual(dispositions[updateSlug], .update)
     XCTAssertEqual(dispositions[unchangedSlug], .unchanged)
     XCTAssertEqual(dispositions[insertSlug], .insert)
@@ -227,13 +241,15 @@ final class ContentMigrationServiceTests: XCTestCase {
     XCTAssertEqual(summary.insertedCount, 1)
     XCTAssertEqual(summary.updatedCount, 0)
     XCTAssertEqual(summary.skippedCount, 2)
-    XCTAssertEqual(store.drafts.first { $0.slug == updateSlug }?.bodyMarkdown, "Local body before migration")
+    XCTAssertEqual(
+      store.drafts.first { $0.slug == updateSlug }?.bodyMarkdown, "Local body before migration")
     XCTAssertEqual(store.drafts.first { $0.slug == insertSlug }?.bodyMarkdown, "New body")
   }
 
   @MainActor
   func testApplyRejectsSelectedDraftChangedAfterPreview() async throws {
-    let directory = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "ContentMigrationConflict")
+    let directory = try TestWorkbenchFactory.temporaryDirectoryURL(
+      prefix: "ContentMigrationConflict")
     defer { try? FileManager.default.removeItem(at: directory) }
     let sourceURL = directory.appendingPathComponent("article.md")
     let slug = "conflict-\(UUID().uuidString.lowercased())"
@@ -244,7 +260,10 @@ final class ContentMigrationServiceTests: XCTestCase {
     )
 
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: directory.appendingPathComponent("workbench.json"))
+      persistence: WorkbenchPersistence(
+        fileURL: directory.appendingPathComponent("workbench.json")),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var configuredProfile = store.activeProfile
     configuredProfile.markdownPathPattern = "content/posts/{slug}.md"
@@ -271,23 +290,27 @@ final class ContentMigrationServiceTests: XCTestCase {
     } catch {
       XCTFail("Expected draftsChanged, got \(error)")
     }
-    XCTAssertEqual(store.drafts.first { $0.id == existingDraft.id }?.bodyMarkdown, "Edited locally after preview")
+    XCTAssertEqual(
+      store.drafts.first { $0.id == existingDraft.id }?.bodyMarkdown, "Edited locally after preview"
+    )
   }
 
   func testConvertsTOMLFrontMatterFromMarkdownFolder() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let markdown = """
-    +++
-    title = "TOML 文章"
-    slug = "toml-post"
-    draft = true
-    permalink = "/old-toml/"
-    +++
-    TOML 正文
-    """
-    try markdown.write(to: directory.appendingPathComponent("toml.md"), atomically: true, encoding: .utf8)
+      +++
+      title = "TOML 文章"
+      slug = "toml-post"
+      draft = true
+      permalink = "/old-toml/"
+      +++
+      TOML 正文
+      """
+    try markdown.write(
+      to: directory.appendingPathComponent("toml.md"), atomically: true, encoding: .utf8)
 
     let plan = try service.makePlan(sourceURL: directory, profile: profile)
 
@@ -301,11 +324,11 @@ final class ContentMigrationServiceTests: XCTestCase {
 
   func testConvertsGenericJSONAndEnsuresUniqueSlugs() throws {
     let json = """
-    {"posts":[
-      {"title":"第一篇","slug":"same","url":"https://old.example.com/a","content":"正文"},
-      {"title":"第二篇","slug":"same","url":"https://old.example.com/b","content":"正文"}
-    ]}
-    """
+      {"posts":[
+        {"title":"第一篇","slug":"same","url":"https://old.example.com/a","content":"正文"},
+        {"title":"第二篇","slug":"same","url":"https://old.example.com/b","content":"正文"}
+      ]}
+      """
 
     let plan = try makePlan(contents: json, extension: "json")
 
@@ -316,13 +339,14 @@ final class ContentMigrationServiceTests: XCTestCase {
 
   func testBuildsMigrationPlanAsynchronously() async throws {
     let markdown = """
-    ---
-    title: Async Migration
-    slug: async-migration
-    ---
-    Async body
-    """
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("migration-\(UUID().uuidString).md")
+      ---
+      title: Async Migration
+      slug: async-migration
+      ---
+      Async body
+      """
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "migration-\(UUID().uuidString).md")
     defer { try? FileManager.default.removeItem(at: url) }
     try markdown.write(to: url, atomically: true, encoding: .utf8)
 
@@ -333,7 +357,8 @@ final class ContentMigrationServiceTests: XCTestCase {
   }
 
   func testAsyncMigrationPropagatesCancellation() async throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("migration-\(UUID().uuidString).json")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "migration-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: url) }
     let items = (0..<1_000).map { index in
       ["title": "Article \(index)", "content": String(repeating: "Body ", count: 64)]
@@ -358,15 +383,18 @@ final class ContentMigrationServiceTests: XCTestCase {
   }
 
   func testRejectsJSONAndXMLRecordsBeyondConfiguredLimit() throws {
-    let limitedService = ContentMigrationService(limits: ContentMigrationLimits(
-      maximumSourceFileBytes: 10_000,
-      maximumRecordCount: 1,
-      maximumMarkdownFileCount: 10,
-      maximumMarkdownFileBytes: 1_000,
-      maximumMarkdownFolderBytes: 2_000
-    ))
-    let jsonURL = FileManager.default.temporaryDirectory.appendingPathComponent("migration-\(UUID().uuidString).json")
-    let xmlURL = FileManager.default.temporaryDirectory.appendingPathComponent("migration-\(UUID().uuidString).xml")
+    let limitedService = ContentMigrationService(
+      limits: ContentMigrationLimits(
+        maximumSourceFileBytes: 10_000,
+        maximumRecordCount: 1,
+        maximumMarkdownFileCount: 10,
+        maximumMarkdownFileBytes: 1_000,
+        maximumMarkdownFolderBytes: 2_000
+      ))
+    let jsonURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "migration-\(UUID().uuidString).json")
+    let xmlURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "migration-\(UUID().uuidString).xml")
     defer {
       try? FileManager.default.removeItem(at: jsonURL)
       try? FileManager.default.removeItem(at: xmlURL)
@@ -381,7 +409,8 @@ final class ContentMigrationServiceTests: XCTestCase {
     """.write(to: xmlURL, atomically: true, encoding: .utf8)
 
     for sourceURL in [jsonURL, xmlURL] {
-      XCTAssertThrowsError(try limitedService.makePlan(sourceURL: sourceURL, profile: profile)) { error in
+      XCTAssertThrowsError(try limitedService.makePlan(sourceURL: sourceURL, profile: profile)) {
+        error in
         guard case ContentMigrationError.sourceLimitExceeded = error else {
           XCTFail("Expected sourceLimitExceeded, got \(error)")
           return
@@ -400,7 +429,7 @@ final class ContentMigrationServiceTests: XCTestCase {
       """
 
     XCTAssertThrowsError(try makePlan(contents: xml, extension: "xml")) { error in
-      guard case let ContentMigrationError.invalidExport(message) = error else {
+      guard case ContentMigrationError.invalidExport(let message) = error else {
         return XCTFail("Expected invalidExport, got \(error)")
       }
       XCTAssertTrue(message.contains("DTD") || message.contains("实体"))
@@ -408,16 +437,18 @@ final class ContentMigrationServiceTests: XCTestCase {
   }
 
   func testXMLMigrationEnforcesExpandedCharactersAndElementDepthLimits() throws {
-    let limitedService = ContentMigrationService(limits: ContentMigrationLimits(
-      maximumSourceFileBytes: 100_000,
-      maximumRecordCount: 10,
-      maximumMarkdownFileCount: 10,
-      maximumMarkdownFileBytes: 10_000,
-      maximumMarkdownFolderBytes: 20_000,
-      maximumXMLCharacterCount: 64,
-      maximumXMLElementDepth: 4
-    ))
-    let deepXML = "<rss><channel><nested><nested><nested><nested><item><title>Deep</title></item></nested></nested></nested></nested></channel></rss>"
+    let limitedService = ContentMigrationService(
+      limits: ContentMigrationLimits(
+        maximumSourceFileBytes: 100_000,
+        maximumRecordCount: 10,
+        maximumMarkdownFileCount: 10,
+        maximumMarkdownFileBytes: 10_000,
+        maximumMarkdownFolderBytes: 20_000,
+        maximumXMLCharacterCount: 64,
+        maximumXMLElementDepth: 4
+      ))
+    let deepXML =
+      "<rss><channel><nested><nested><nested><nested><item><title>Deep</title></item></nested></nested></nested></nested></channel></rss>"
     let largeTitle = String(repeating: "x", count: 128)
     let largeXML = "<rss><channel><item><title>\(largeTitle)</title></item></channel></rss>"
 
@@ -438,35 +469,43 @@ final class ContentMigrationServiceTests: XCTestCase {
   }
 
   func testRejectsOversizedMarkdownFileAndFolderTotal() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let document = "---\ntitle: Article\n---\n" + String(repeating: "x", count: 80)
-    try document.write(to: directory.appendingPathComponent("one.md"), atomically: true, encoding: .utf8)
-    try document.write(to: directory.appendingPathComponent("two.md"), atomically: true, encoding: .utf8)
+    try document.write(
+      to: directory.appendingPathComponent("one.md"), atomically: true, encoding: .utf8)
+    try document.write(
+      to: directory.appendingPathComponent("two.md"), atomically: true, encoding: .utf8)
 
-    let oversizedFileService = ContentMigrationService(limits: ContentMigrationLimits(
-      maximumSourceFileBytes: 10_000,
-      maximumRecordCount: 10,
-      maximumMarkdownFileCount: 10,
-      maximumMarkdownFileBytes: 64,
-      maximumMarkdownFolderBytes: 10_000
-    ))
-    XCTAssertThrowsError(try oversizedFileService.makePlan(sourceURL: directory, profile: profile)) { error in
+    let oversizedFileService = ContentMigrationService(
+      limits: ContentMigrationLimits(
+        maximumSourceFileBytes: 10_000,
+        maximumRecordCount: 10,
+        maximumMarkdownFileCount: 10,
+        maximumMarkdownFileBytes: 64,
+        maximumMarkdownFolderBytes: 10_000
+      ))
+    XCTAssertThrowsError(try oversizedFileService.makePlan(sourceURL: directory, profile: profile))
+    { error in
       guard case ContentMigrationError.sourceLimitExceeded = error else {
         XCTFail("Expected per-file sourceLimitExceeded, got \(error)")
         return
       }
     }
 
-    let oversizedFolderService = ContentMigrationService(limits: ContentMigrationLimits(
-      maximumSourceFileBytes: 10_000,
-      maximumRecordCount: 10,
-      maximumMarkdownFileCount: 10,
-      maximumMarkdownFileBytes: 1_000,
-      maximumMarkdownFolderBytes: document.utf8.count + 10
-    ))
-    XCTAssertThrowsError(try oversizedFolderService.makePlan(sourceURL: directory, profile: profile)) { error in
+    let oversizedFolderService = ContentMigrationService(
+      limits: ContentMigrationLimits(
+        maximumSourceFileBytes: 10_000,
+        maximumRecordCount: 10,
+        maximumMarkdownFileCount: 10,
+        maximumMarkdownFileBytes: 1_000,
+        maximumMarkdownFolderBytes: document.utf8.count + 10
+      ))
+    XCTAssertThrowsError(
+      try oversizedFolderService.makePlan(sourceURL: directory, profile: profile)
+    ) { error in
       guard case ContentMigrationError.sourceLimitExceeded = error else {
         XCTFail("Expected folder-total sourceLimitExceeded, got \(error)")
         return
@@ -474,8 +513,11 @@ final class ContentMigrationServiceTests: XCTestCase {
     }
   }
 
-  private func makePlan(contents: String, extension fileExtension: String) throws -> ContentMigrationPlan {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("migration-\(UUID().uuidString).\(fileExtension)")
+  private func makePlan(contents: String, extension fileExtension: String) throws
+    -> ContentMigrationPlan
+  {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "migration-\(UUID().uuidString).\(fileExtension)")
     defer { try? FileManager.default.removeItem(at: url) }
     try contents.write(to: url, atomically: true, encoding: .utf8)
     return try service.makePlan(sourceURL: url, profile: profile)

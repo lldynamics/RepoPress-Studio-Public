@@ -17,6 +17,7 @@ struct PublishChecklistView: View {
   private let onNavigateIssue: ((UUID, PublishReadinessTarget) -> Void)?
   private let onRequestAIFix: ((UUID, PublishReadinessTarget) -> Void)?
   @State private var selectedIssueID: String?
+  @State private var reviewingBrokenLinks = false
 
   init(
     publishingFacade: WorkbenchPublishingFeatureFacade,
@@ -63,9 +64,24 @@ struct PublishChecklistView: View {
     .onAppear(perform: refreshChecks)
     .onChange(of: draftID) {
       selectedIssueID = nil
+      reviewingBrokenLinks = false
       refreshChecks()
     }
-    .onChange(of: isActive) { refreshChecks() }
+    .onChange(of: isActive) {
+      reviewingBrokenLinks = false
+      refreshChecks()
+    }
+    .onChange(of: store.activeProfileID) { reviewingBrokenLinks = false }
+    .sheet(isPresented: $reviewingBrokenLinks) {
+      if let draft = currentDraft {
+        BrokenLinkReviewSheet(
+          store: store, sourceID: draft.id, profileID: draft.siteProfileID,
+          ownsContext: {
+            isActive && currentDraft?.id == draft.id
+              && store.activeProfileID == draft.siteProfileID
+          })
+      }
+    }
     .articlePreflightRefresh(store: store, draftID: currentDraft?.id, isEnabled: isActive)
   }
 
@@ -145,6 +161,9 @@ struct PublishChecklistView: View {
         isReady: !readiness.isAwaitingPreflight && !readiness.isLoading
           && isRepositoryConfigured)
     }
+    Button("审阅失效内链") { reviewingBrokenLinks = true }
+      .disabled(!isActive)
+      .accessibilityIdentifier("publish-checklist-broken-link-review")
     PublishDrawerReadinessChecklist(
       presentation: readiness, selectedIssueID: $selectedIssueID,
       onNavigate: onNavigateIssue.map { callback in
@@ -161,11 +180,6 @@ struct PublishChecklistView: View {
       },
       store: store
     )
-    if draft.draft {
-      Label("这是草稿。发布这篇时会先取消草稿标记，正式上线。", systemImage: "info.circle")
-        .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
   }
 
   private var footer: some View {
@@ -198,9 +212,6 @@ struct PublishChecklistView: View {
       .disabled(!isRepositoryConfigured || publishCommandAction?.canPublishAll != true)
       .help("提交并推送仓库里的全部改动")
       .accessibilityIdentifier("publish-drawer-action-publish-all")
-      Text("两种发布都会先打开确认页，确认后才会提交并推送。")
-        .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
-        .fixedSize(horizontal: false, vertical: true)
     }
     .padding(WorkbenchSpacing.control)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,5 +226,95 @@ struct PublishChecklistView: View {
       destination: .token(.repository),
       workspaceAction: settingsWorkspaceCommandAction
     ) { openSettings() }
+  }
+}
+
+struct BrokenLinkReviewSelection {
+  var targets: [String] = []
+  var target = ""
+  var replacementID: UUID?
+
+  mutating func reset(targets: [String]) {
+    self.targets = targets
+    target = targets.first ?? ""
+    replacementID = nil
+  }
+}
+
+private struct BrokenLinkReviewSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let store: WorkbenchStore
+  let sourceID: UUID
+  let profileID: UUID
+  let ownsContext: () -> Bool
+  @State private var selection = BrokenLinkReviewSelection()
+  @State private var review: SiteBrokenLinkReview?
+  @State private var feedback = ""
+
+  private var candidates: [ArticleDraft] {
+    store.drafts.filter {
+      $0.id != sourceID && $0.belongs(toSiteProfileID: profileID)
+        && !$0.isPrivate && !$0.isGeneralDraft
+    }
+    .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("审阅失效内链").font(.workbenchHeadline)
+      if selection.targets.isEmpty {
+        Text("当前没有可修复的失效内链。")
+      } else {
+        Picker("失效链接", selection: $selection.target) {
+          ForEach(selection.targets, id: \.self) { Text($0).tag($0) }
+        }
+        Picker("替代文章", selection: $selection.replacementID) {
+          Text("请选择").tag(Optional<UUID>.none)
+          ForEach(candidates) { Text($0.title).tag(Optional($0.id)) }
+        }
+        Button("生成修复预览") {
+          guard ownsContext(), let replacementID = selection.replacementID else {
+            review = nil
+            return
+          }
+          review = store.prepareBrokenLinkReview(
+            sourceID: sourceID, replacementID: replacementID, brokenTarget: selection.target)
+          feedback = review == nil ? String(localized: "内容已变化或目标不可用，请重新审阅。") : ""
+        }
+        .disabled(selection.replacementID == nil)
+        if let review {
+          Text(review.replacementRoute).textSelection(.enabled)
+          ScrollView {
+            Text(review.proposedBody).textSelection(.enabled).frame(
+              maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 240)
+          Button("确认替换链接") {
+            guard ownsContext() else {
+              self.review = nil
+              feedback = String(localized: "内容已变化或目标不可用，请重新审阅。")
+              return
+            }
+            let saved = store.applyBrokenLinkReview(review)
+            self.review = nil
+            feedback =
+              saved
+              ? String(localized: "已保存到本地工作台，未提交或发布。")
+              : String(localized: "未保存修复，请检查保存状态并重新审阅。")
+            if saved { selection.reset(targets: store.brokenLinkTargets(for: sourceID)) }
+          }
+          .accessibilityIdentifier("broken-link-review-confirm")
+        }
+      }
+      if !feedback.isEmpty { Text(feedback).accessibilityIdentifier("broken-link-review-feedback") }
+      Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+    }
+    .padding(WorkbenchSpacing.page)
+    .frame(width: 620)
+    .onAppear {
+      selection.reset(targets: store.brokenLinkTargets(for: sourceID))
+    }
+    .onChange(of: selection.target) { review = nil }
+    .onChange(of: selection.replacementID) { review = nil }
   }
 }

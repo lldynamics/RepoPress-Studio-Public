@@ -22,11 +22,9 @@ public final class WorkbenchCommandPresentationFeatureFacade: ObservableObject {
     observe(store.aiWorkspaceStore.publisher(for: \.isAIPublishingAssistantPresented))
   }
 
-
   public var isInspectorPresented: Bool {
     store.isInspectorPresented
   }
-
 
   public var selectedDraftID: UUID? {
     store.selectedDraftID

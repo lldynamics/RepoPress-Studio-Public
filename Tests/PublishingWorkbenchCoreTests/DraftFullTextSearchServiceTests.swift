@@ -1,5 +1,6 @@
 import PublishingDomainContracts
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class DraftFullTextSearchServiceTests: XCTestCase {
@@ -20,7 +21,8 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
     XCTAssertEqual(service.search(query: "完整流程", drafts: [draft]).first?.field, .summary)
     XCTAssertEqual(service.search(query: "构建检查", drafts: [draft]).first?.field, .body)
     XCTAssertEqual(service.search(query: "macOS", drafts: [draft]).first?.field, .tags)
-    XCTAssertEqual(service.search(query: "content/posts", drafts: [draft]).first?.field, .repositoryPath)
+    XCTAssertEqual(
+      service.search(query: "content/posts", drafts: [draft]).first?.field, .repositoryPath)
   }
 
   func testMultiTermSearchRequiresEveryTermButCanMatchAcrossFields() {
@@ -130,7 +132,8 @@ final class DraftFullTextSearchServiceTests: XCTestCase {
 
   func testParsesQuotedStructuredFilters() {
     let query = service.parse(
-      query: "发布 title:\"Swift 指南\" tag:mac status:ready before:2026-03-01 after:2026-01-01 is:private"
+      query:
+        "发布 title:\"Swift 指南\" tag:mac status:ready before:2026-03-01 after:2026-01-01 is:private"
     )
 
     XCTAssertEqual(query.textTerms, ["发布"])

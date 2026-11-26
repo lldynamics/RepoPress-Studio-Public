@@ -13,15 +13,18 @@ public struct GitRepositoryOutputParser: Sendable {
       return nil
     }
 
-    let parts = trimmed
+    let parts =
+      trimmed
       .split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
       .map(String.init)
-    guard let name = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+    guard let name = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
+    else {
       return nil
     }
 
     let head = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-    let upstream = parts.count > 2
+    let upstream =
+      parts.count > 2
       ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
       : nil
     return RepositoryBranch(name: name, isCurrent: head == "*", upstreamName: upstream)
@@ -31,7 +34,8 @@ public struct GitRepositoryOutputParser: Sendable {
     _ line: String,
     fallbackDate: Date
   ) -> RepositoryCommitInfo? {
-    let parts = line
+    let parts =
+      line
       .split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
       .map(String.init)
     guard parts.count == 4 else {
@@ -62,7 +66,8 @@ public struct GitRepositoryOutputParser: Sendable {
     }
 
     if let legacyGitDate = normalizedLegacyGitDate(trimmedText),
-       let date = parseISO8601Date(legacyGitDate) {
+      let date = parseISO8601Date(legacyGitDate)
+    {
       return date
     }
 
@@ -75,7 +80,7 @@ public struct GitRepositoryOutputParser: Sendable {
 
   private func parseISO8601Date(_ text: String) -> Date? {
     guard hasValidISO8601DateTimeComponents(in: text),
-          hasValidISO8601TimeZone(in: text)
+      hasValidISO8601TimeZone(in: text)
     else {
       return nil
     }
@@ -93,15 +98,15 @@ public struct GitRepositoryOutputParser: Sendable {
   private func hasValidISO8601DateTimeComponents(in text: String) -> Bool {
     let bytes = Array(text.utf8)
     guard bytes.count >= 19,
-          [4, 7].allSatisfy({ bytes[$0] == 0x2D }),
-          bytes[10] == 0x54,
-          [13, 16].allSatisfy({ bytes[$0] == 0x3A }),
-          bytes[0..<4].allSatisfy(isASCIIDigit),
-          bytes[5..<7].allSatisfy(isASCIIDigit),
-          bytes[8..<10].allSatisfy(isASCIIDigit),
-          bytes[11..<13].allSatisfy(isASCIIDigit),
-          bytes[14..<16].allSatisfy(isASCIIDigit),
-          bytes[17..<19].allSatisfy(isASCIIDigit)
+      [4, 7].allSatisfy({ bytes[$0] == 0x2D }),
+      bytes[10] == 0x54,
+      [13, 16].allSatisfy({ bytes[$0] == 0x3A }),
+      bytes[0..<4].allSatisfy(isASCIIDigit),
+      bytes[5..<7].allSatisfy(isASCIIDigit),
+      bytes[8..<10].allSatisfy(isASCIIDigit),
+      bytes[11..<13].allSatisfy(isASCIIDigit),
+      bytes[14..<16].allSatisfy(isASCIIDigit),
+      bytes[17..<19].allSatisfy(isASCIIDigit)
     else {
       return false
     }
@@ -112,11 +117,12 @@ public struct GitRepositoryOutputParser: Sendable {
     let minute = Int(String(decoding: bytes[14..<16], as: UTF8.self)) ?? -1
     let second = Int(String(decoding: bytes[17..<19], as: UTF8.self)) ?? -1
     guard month >= 1, month <= 12,
-          day >= 1,
-          day <= daysInMonth(month: month, year: Int(String(decoding: bytes[0..<4], as: UTF8.self)) ?? 0),
-          hour <= 23,
-          minute <= 59,
-          second <= 59
+      day >= 1,
+      day
+        <= daysInMonth(month: month, year: Int(String(decoding: bytes[0..<4], as: UTF8.self)) ?? 0),
+      hour <= 23,
+      minute <= 59,
+      second <= 59
     else {
       return false
     }
@@ -127,7 +133,8 @@ public struct GitRepositoryOutputParser: Sendable {
   private func daysInMonth(month: Int, year: Int) -> Int {
     switch month {
     case 2:
-      let isLeapYear = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+      let isLeapYear =
+        year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
       return isLeapYear ? 29 : 28
     case 4, 6, 9, 11:
       return 30
@@ -139,22 +146,22 @@ public struct GitRepositoryOutputParser: Sendable {
   private func normalizedLegacyGitDate(_ text: String) -> String? {
     let bytes = Array(text.utf8)
     guard bytes.count == 25,
-          bytes[10] == 0x20,
-          bytes[19] == 0x20,
-          bytes[20] == 0x2B || bytes[20] == 0x2D,
-          [4, 7].allSatisfy({ bytes[$0] == 0x2D }),
-          [13, 16].allSatisfy({ bytes[$0] == 0x3A }),
-          bytes[21...24].allSatisfy(isASCIIDigit)
+      bytes[10] == 0x20,
+      bytes[19] == 0x20,
+      bytes[20] == 0x2B || bytes[20] == 0x2D,
+      [4, 7].allSatisfy({ bytes[$0] == 0x2D }),
+      [13, 16].allSatisfy({ bytes[$0] == 0x3A }),
+      bytes[21...24].allSatisfy(isASCIIDigit)
     else {
       return nil
     }
 
     guard bytes[0..<4].allSatisfy(isASCIIDigit),
-          bytes[5..<7].allSatisfy(isASCIIDigit),
-          bytes[8..<10].allSatisfy(isASCIIDigit),
-          bytes[11..<13].allSatisfy(isASCIIDigit),
-          bytes[14..<16].allSatisfy(isASCIIDigit),
-          bytes[17..<19].allSatisfy(isASCIIDigit)
+      bytes[5..<7].allSatisfy(isASCIIDigit),
+      bytes[8..<10].allSatisfy(isASCIIDigit),
+      bytes[11..<13].allSatisfy(isASCIIDigit),
+      bytes[14..<16].allSatisfy(isASCIIDigit),
+      bytes[17..<19].allSatisfy(isASCIIDigit)
     else {
       return nil
     }
@@ -183,17 +190,17 @@ public struct GitRepositoryOutputParser: Sendable {
     }
 
     guard let timezoneStart = text.lastIndex(where: { $0 == "+" || $0 == "-" }),
-          timezoneStart > timeSeparator
+      timezoneStart > timeSeparator
     else {
       return false
     }
 
     let timezone = Array(text[timezoneStart...].utf8)
     guard timezone.count == 6,
-          timezone[0] == 0x2B || timezone[0] == 0x2D,
-          timezone[3] == 0x3A,
-          timezone[1...2].allSatisfy(isASCIIDigit),
-          timezone[4...5].allSatisfy(isASCIIDigit)
+      timezone[0] == 0x2B || timezone[0] == 0x2D,
+      timezone[3] == 0x3A,
+      timezone[1...2].allSatisfy(isASCIIDigit),
+      timezone[4...5].allSatisfy(isASCIIDigit)
     else {
       return false
     }

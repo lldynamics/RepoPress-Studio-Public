@@ -5,7 +5,9 @@ public enum AIPublishingFixQueuePriority: Int, Codable, Comparable, Sendable {
   case medium = 1
   case low = 2
 
-  public static func < (lhs: AIPublishingFixQueuePriority, rhs: AIPublishingFixQueuePriority) -> Bool {
+  public static func < (lhs: AIPublishingFixQueuePriority, rhs: AIPublishingFixQueuePriority)
+    -> Bool
+  {
     lhs.rawValue < rhs.rawValue
   }
 
@@ -114,9 +116,11 @@ public struct AIPublishingFixQueueService: Sendable {
 
     let issues = summary?.blockingIssues ?? []
     let metadataIssues = issues.filter(Self.isAIFixableMetadataIssue)
-    let needsSummary = draft.summary.trimmedForPublishing.isEmpty
+    let needsSummary =
+      draft.summary.trimmedForPublishing.isEmpty
       || metadataIssues.contains { $0.structuredField == .summary }
-    let needsTags = draft.tags.isEmpty
+    let needsTags =
+      draft.tags.isEmpty
       || metadataIssues.contains { $0.structuredField == .tags }
 
     guard needsSummary || needsTags || !metadataIssues.isEmpty else {

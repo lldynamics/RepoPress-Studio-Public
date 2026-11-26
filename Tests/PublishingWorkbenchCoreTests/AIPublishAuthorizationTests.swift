@@ -301,7 +301,8 @@ final class AIPublishAuthorizationTests: XCTestCase {
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "AIPublishAuth-\(prefix)"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.name = "Authorized Site"

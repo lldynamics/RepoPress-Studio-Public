@@ -20,24 +20,19 @@ package enum KnowledgeWebDownloadError: LocalizedError, Hashable, Sendable {
 
   package var errorDescription: String? {
     switch self {
-    case .invalidURL:
-      "请输入不含账号信息的有效 HTTPS 网页地址。"
-    case .blockedAddress(let host):
-      "已阻止访问本机、私网或不可公开路由的地址：\(host)。"
-    case .addressResolutionFailed(let host):
-      "无法安全解析网页地址：\(host)。"
-    case .redirectBlocked(let value):
-      "网页重定向到不安全地址，已停止下载：\(value)。"
-    case .invalidResponse:
-      "服务器响应无效。"
-    case .httpStatus(let status):
-      "HTTP \(status)"
-    case .unsupportedContentType(let value):
-      "服务器返回了不支持的内容类型：\(value)。"
-    case .unsupportedContentEncoding(let value):
-      "服务器返回了不支持的压缩格式：\(value)。"
+    case .invalidURL: CoreL10n.text("请输入不含账号信息的有效 HTTPS 网页地址。")
+    case .blockedAddress(let host): CoreL10n.format("已阻止访问本机、私网或不可公开路由的地址：%@。", host)
+    case .addressResolutionFailed(let host): CoreL10n.format("无法安全解析网页地址：%@。", host)
+    case .redirectBlocked(let value): CoreL10n.format("网页重定向到不安全地址，已停止下载：%@。", value)
+    case .invalidResponse: CoreL10n.text("服务器响应无效。")
+    case .httpStatus(let status): "HTTP \(status)"
+    case .unsupportedContentType(let value): CoreL10n.format("服务器返回了不支持的内容类型：%@。", value)
+    case .unsupportedContentEncoding(let value): CoreL10n.format("服务器返回了不支持的压缩格式：%@。", value)
     case .byteLimitExceeded(let maximumByteCount):
-      "网页内容超过 \(ByteCountFormatter.string(fromByteCount: Int64(maximumByteCount), countStyle: .file))，已停止下载。"
+      CoreL10n.format(
+        "网页内容超过 %@，已停止下载。",
+        ByteCountFormatter.string(fromByteCount: Int64(maximumByteCount), countStyle: .file)
+      )
     }
   }
 }
@@ -84,14 +79,19 @@ package enum KnowledgeResolvedAddress: Hashable, Sendable {
     case .ipv6(let bytes):
       guard bytes.count == 16 else { return false }
       // Public IPv6 global-unicast addresses currently live in 2000::/3.
-      // This intentionally excludes loopback, link-local, unique-local,
-      // multicast, documentation and IPv4-mapped destinations.
+      // Exclude loopback, link-local, unique-local, multicast, documentation,
+      // IPv4-mapped, and transition/special-purpose ranges (6to4, Teredo, ORCHID,
+      // benchmarking).
       guard bytes[0] & 0xe0 == 0x20 else { return false }
-      if bytes[0] == 0x20,
-         bytes[1] == 0x01,
-         bytes[2] == 0x0d,
-         bytes[3] == 0xb8 {
-        return false
+      if bytes[0] == 0x20, bytes[1] == 0x02 { return false }
+      if bytes[0] == 0x20, bytes[1] == 0x01 {
+        if bytes[2] == 0x00,
+          bytes[3] == 0x00 || (bytes[3] & 0xf0) == 0x10 || (bytes[3] & 0xf0) == 0x20
+        {
+          return false
+        }
+        if bytes[2] == 0x00, bytes[3] == 0x02, bytes[4] == 0x00, bytes[5] == 0x00 { return false }
+        if bytes[2] == 0x0d, bytes[3] == 0xb8 { return false }
       }
       return true
     }
@@ -258,180 +258,6 @@ package struct KnowledgePinnedHTTPResponse: Sendable {
   }
 }
 
-package enum KnowledgeHTTP1ResponseParser {
-  private static let headerDelimiter = Data("\r\n\r\n".utf8)
-  private static let lineDelimiter = Data("\r\n".utf8)
-  private static let maximumHeaderByteCount = 64 * 1_024
-
-  package static func response(
-    from wireData: Data,
-    maximumBodyByteCount: Int,
-    connectionIsComplete: Bool
-  ) throws -> KnowledgePinnedHTTPResponse? {
-    guard let headerRange = wireData.range(of: headerDelimiter) else {
-      if wireData.count > maximumHeaderByteCount || connectionIsComplete {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      return nil
-    }
-    guard headerRange.lowerBound <= maximumHeaderByteCount,
-          let headerText = String(
-            data: wireData[..<headerRange.lowerBound],
-            encoding: .isoLatin1
-          ) else {
-      throw KnowledgeWebDownloadError.invalidResponse
-    }
-    let lines = headerText.components(separatedBy: "\r\n")
-    guard let statusLine = lines.first else {
-      throw KnowledgeWebDownloadError.invalidResponse
-    }
-    let statusParts = statusLine.split(separator: " ", maxSplits: 2)
-    guard statusParts.count >= 2,
-          statusParts[0].hasPrefix("HTTP/1."),
-          let statusCode = Int(statusParts[1]),
-          (100...599).contains(statusCode) else {
-      throw KnowledgeWebDownloadError.invalidResponse
-    }
-
-    var headers: [String: String] = [:]
-    for line in lines.dropFirst() {
-      guard !line.hasPrefix(" "), !line.hasPrefix("\t"),
-            let separator = line.firstIndex(of: ":") else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      let name = line[..<separator]
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .lowercased()
-      let value = line[line.index(after: separator)...]
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !name.isEmpty,
-            name.unicodeScalars.allSatisfy({ scalar in
-              scalar.value > 0x20 && scalar.value < 0x7f && scalar.value != 0x3a
-            }),
-            !value.contains("\0") else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      headers[name] = headers[name].map { "\($0), \(value)" } ?? value
-    }
-
-    if [301, 302, 303, 307, 308].contains(statusCode) || !(200..<300).contains(statusCode) {
-      return KnowledgePinnedHTTPResponse(
-        data: Data(),
-        statusCode: statusCode,
-        headerFields: headers
-      )
-    }
-
-    let body = Data(wireData[headerRange.upperBound...])
-    if let transferEncoding = headers["transfer-encoding"]?.lowercased() {
-      guard transferEncoding
-        .split(separator: ",")
-        .map({ $0.trimmingCharacters(in: .whitespaces) }) == ["chunked"] else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      guard let decodedBody = try decodeChunkedBody(
-        body,
-        maximumByteCount: maximumBodyByteCount,
-        connectionIsComplete: connectionIsComplete
-      ) else {
-        return nil
-      }
-      return KnowledgePinnedHTTPResponse(
-        data: decodedBody,
-        statusCode: statusCode,
-        headerFields: headers
-      )
-    }
-
-    if let rawLength = headers["content-length"] {
-      guard rawLength.allSatisfy(\.isNumber),
-            let contentLength = Int(rawLength),
-            contentLength >= 0 else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      guard contentLength <= maximumBodyByteCount else {
-        throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
-      }
-      guard body.count >= contentLength else {
-        if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
-        return nil
-      }
-      return KnowledgePinnedHTTPResponse(
-        data: Data(body.prefix(contentLength)),
-        statusCode: statusCode,
-        headerFields: headers
-      )
-    }
-
-    guard body.count <= maximumBodyByteCount else {
-      throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
-    }
-    guard connectionIsComplete else { return nil }
-    return KnowledgePinnedHTTPResponse(
-      data: body,
-      statusCode: statusCode,
-      headerFields: headers
-    )
-  }
-
-  private static func decodeChunkedBody(
-    _ body: Data,
-    maximumByteCount: Int,
-    connectionIsComplete: Bool
-  ) throws -> Data? {
-    var cursor = body.startIndex
-    var decoded = Data()
-    while true {
-      guard let lineRange = body.range(of: lineDelimiter, in: cursor..<body.endIndex) else {
-        if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
-        return nil
-      }
-      guard let sizeLine = String(
-        data: body[cursor..<lineRange.lowerBound],
-        encoding: .ascii
-      ),
-      let sizeToken = sizeLine.split(separator: ";", maxSplits: 1).first,
-      !sizeToken.isEmpty,
-      sizeToken.allSatisfy({ $0.isHexDigit }),
-      let chunkSize = Int(sizeToken, radix: 16),
-      chunkSize >= 0 else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      cursor = lineRange.upperBound
-
-      if chunkSize == 0 {
-        if body.distance(from: cursor, to: body.endIndex) >= 2,
-           body[cursor] == 0x0d,
-           body[body.index(after: cursor)] == 0x0a {
-          return decoded
-        }
-        guard body.range(of: headerDelimiter, in: cursor..<body.endIndex) != nil else {
-          if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
-          return nil
-        }
-        return decoded
-      }
-
-      let addition = decoded.count.addingReportingOverflow(chunkSize)
-      guard !addition.overflow, addition.partialValue <= maximumByteCount else {
-        throw KnowledgeWebDownloadError.byteLimitExceeded(maximumByteCount)
-      }
-      guard body.distance(from: cursor, to: body.endIndex) >= chunkSize + 2 else {
-        if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
-        return nil
-      }
-      let chunkEnd = body.index(cursor, offsetBy: chunkSize)
-      let suffixEnd = body.index(chunkEnd, offsetBy: 2)
-      guard body[chunkEnd] == 0x0d,
-            body[body.index(after: chunkEnd)] == 0x0a else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      decoded.append(body[cursor..<chunkEnd])
-      cursor = suffixEnd
-    }
-  }
-}
-
 private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
   private let connection: NWConnection
   private let queue = DispatchQueue(label: "com.jinfang.knowledge-web-download.pinned")
@@ -440,7 +266,7 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
   private let maximumWireByteCount: Int
   private let timeout: TimeInterval
   private let testingBeforeStart: (@Sendable () -> Void)?
-  private var wireData = Data()
+  private var responseParser: KnowledgeHTTP1IncrementalResponseParser
   private var continuation: CheckedContinuation<KnowledgePinnedHTTPResponse, Error>?
   private var didSendRequest = false
   private var didFinish = false
@@ -491,6 +317,9 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     )
     self.requestData = requestData
     self.maximumBodyByteCount = maximumBodyByteCount
+    self.responseParser = KnowledgeHTTP1IncrementalResponseParser(
+      maximumBodyByteCount: maximumBodyByteCount
+    )
     let wireLimit = maximumBodyByteCount.addingReportingOverflow(512 * 1_024)
     guard !wireLimit.overflow else {
       throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
@@ -577,21 +406,18 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
           finish(.failure(error))
           return
         }
-        if let data { wireData.append(data) }
-        guard wireData.count <= maximumWireByteCount else {
+        let chunk = data ?? Data()
+        let nextWireCount = responseParser.receivedWireByteCount.addingReportingOverflow(
+          chunk.count)
+        guard !nextWireCount.overflow, nextWireCount.partialValue <= maximumWireByteCount else {
           finish(.failure(KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)))
           return
         }
         do {
-          if let response = try KnowledgeHTTP1ResponseParser.response(
-            from: wireData,
-            maximumBodyByteCount: maximumBodyByteCount,
-            connectionIsComplete: isComplete
-          ) {
+          if let response = try responseParser.append(chunk, connectionIsComplete: isComplete) {
             finish(.success(response))
-          } else if isComplete {
-            finish(.failure(KnowledgeWebDownloadError.invalidResponse))
           } else {
+            if isComplete { return finish(.failure(KnowledgeWebDownloadError.invalidResponse)) }
             receive()
           }
         } catch {

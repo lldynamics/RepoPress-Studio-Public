@@ -19,21 +19,15 @@ extension AIChatContextInspectorView {
     return ai.chatConnectionProfiles.first { $0.id == connectionProfileID }
   }
 
-  func refreshDisplayedGeneralKeyAvailability() {
-    guard ai.chatContextMode == .general,
-      let connection = selectedGeneralConnectionProfile
-    else { return }
-    generalKeyAvailabilityByConnectionID[connection.id] = ai.keyAvailability(
-      forConnectionProfileID: connection.id
-    )
+  var currentChatConnectionProfile: AIConnectionProfile? {
+    ai.chatContextMode == .general
+      ? selectedGeneralConnectionProfile
+      : inspectorDraft.map { ai.chatConnectionProfile(for: $0) }
   }
 
-  var generalKeyAvailabilityRefreshKey: AIChatGeneralKeyAvailabilityRefreshKey {
-    AIChatGeneralKeyAvailabilityRefreshKey(
-      connectionProfileID: displayedGeneralConversation?.connectionProfileID,
-      providerConfig: selectedGeneralConnectionProfile?.config,
-      activeTokenAvailability: ai.tokenAvailability
-    )
+  func refreshCurrentChatKeyAvailability() {
+    guard let connection = currentChatConnectionProfile else { return }
+    ai.refreshKeyAvailability(forConnectionProfileID: connection.id)
   }
 
   var currentAIProviderConfig: AIProviderConfig {

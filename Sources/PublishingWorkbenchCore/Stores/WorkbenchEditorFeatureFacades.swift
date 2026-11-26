@@ -227,7 +227,8 @@ public final class WorkbenchMarkdownEditorFeatureFacade: ObservableObject {
 
   private func trackedProfileProjection(in profiles: [SiteProfile]) -> SiteProfile? {
     let trackedDraft = store.drafts.first(where: { $0.id == trackedDraftID })
-    let profileID = trackedDraft?.isGeneralDraft == true
+    let profileID =
+      trackedDraft?.isGeneralDraft == true
       ? store.activeProfileID
       : trackedDraft?.siteProfileID ?? store.activeProfileID
     return profiles.first(where: { $0.id == profileID })

@@ -71,6 +71,12 @@ extension WorkbenchStore {
       ["jpg", "jpeg", "png", "heic", "tif", "tiff", "avif"].contains(extensionName),
       let sourcePath = imported.sourceFilePath
     else {
+      do {
+        try validateImportedImageAttachments([imported], for: draft)
+      } catch {
+        Self.discardManagedPartialAttachment(at: originalURL, fileStore: resolvedFileStore)
+        throw error
+      }
       return AutomaticWebPAttachmentImportResult(
         attachment: imported,
         wasConvertedToWebP: false,
@@ -96,10 +102,12 @@ extension WorkbenchStore {
         bodyMarkdown: draft.bodyMarkdown
       )
       conversionDraft.attachments = [imported]
+      let pathReservations = imagePathReservationDrafts(for: [draft]) + [draft]
       conversionResult = try await Task.detached(priority: .userInitiated) {
         try resolvedImageService.convertAttachmentsToWebP(
           draft: conversionDraft,
-          destinationDirectory: destinationDirectory
+          destinationDirectory: destinationDirectory,
+          reservingPathsIn: pathReservations
         )
       }.value
       try Task.checkCancellation()
@@ -118,6 +126,7 @@ extension WorkbenchStore {
 
       let finalURL = URL(fileURLWithPath: finalPath)
       let finalByteSize = Self.fileByteSize(at: finalURL) ?? finalAttachment.byteSize
+      try validateImportedImageAttachments([finalAttachment], for: draft)
       // The imported original is superseded only after the WebP is complete.
       try resolvedFileStore.discardStoredFile(at: sourceURL)
       return AutomaticWebPAttachmentImportResult(
@@ -148,6 +157,21 @@ extension WorkbenchStore {
       }
       throw error
     }
+  }
+
+  /// Call again at editor admission: another window may claim a destination
+  /// after an import returns but before its Markdown is inserted.
+  public func validateImportedImageAttachments(
+    _ attachments: [DraftAttachment], for draft: ArticleDraft
+  ) throws {
+    try WebPConversionPathPlanner.validateInsertion(
+      attachments: attachments, reservingPathsIn: imagePathReservationDrafts(for: [draft]) + [draft]
+    )
+  }
+
+  func imagePathReservationDrafts(for selectedDrafts: [ArticleDraft]) -> [ArticleDraft] {
+    WebPConversionPathPlanner.reservationDrafts(
+      for: selectedDrafts, among: drafts, profiles: profiles)
   }
 
   /// Retains the conversion failure as the user-visible error while recording

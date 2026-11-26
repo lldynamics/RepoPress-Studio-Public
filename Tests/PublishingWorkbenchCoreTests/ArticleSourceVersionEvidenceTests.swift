@@ -173,7 +173,8 @@ private actor VersionEvidenceTransport: RemoteRepositoryHTTPTransport {
   var status: String
   let pageStatus: Int
   let headPrefix: String
-  init(digest: String?, status: String = "success", pageStatus: Int = 200, headPrefix: String = "") {
+  init(digest: String?, status: String = "success", pageStatus: Int = 200, headPrefix: String = "")
+  {
     self.digest = digest
     self.status = status
     self.pageStatus = pageStatus

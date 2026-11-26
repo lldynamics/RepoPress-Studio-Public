@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import PublishingWorkbenchCore
 
 final class LocalRepositoryReleaseHistoryTests: XCTestCase {
@@ -16,11 +17,12 @@ final class LocalRepositoryReleaseHistoryTests: XCTestCase {
     try git(["commit", "-m", "Publish release history"], rootURL: rootURL)
     let commitSHA = try git(["rev-parse", "HEAD"], rootURL: rootURL)
     try git(["tag", "v1.0.0"], rootURL: rootURL)
-    try git([
-      "notes", "--ref", "refs/notes/repopress/releases", "add", "-m",
-      "{\"schema\":1,\"channel\":\"production\",\"title\":\"Release note title\"}",
-      commitSHA,
-    ], rootURL: rootURL)
+    try git(
+      [
+        "notes", "--ref", "refs/notes/repopress/releases", "add", "-m",
+        "{\"schema\":1,\"channel\":\"production\",\"title\":\"Release note title\"}",
+        commitSHA,
+      ], rootURL: rootURL)
 
     var profile = SiteProfile.defaultProfile
     profile.rememberLocalRepositoryRoot(rootURL)
@@ -39,7 +41,8 @@ final class LocalRepositoryReleaseHistoryTests: XCTestCase {
 
   func testReleaseHistoryDoesNotDiscoverParentRepository() throws {
     let parentURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("RepoPressReleaseHistoryParent-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "RepoPressReleaseHistoryParent-\(UUID().uuidString)", isDirectory: true)
     let childURL = parentURL.appendingPathComponent("child", isDirectory: true)
     try FileManager.default.createDirectory(at: childURL, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: parentURL) }
@@ -57,7 +60,8 @@ final class LocalRepositoryReleaseHistoryTests: XCTestCase {
 
   func testReleaseHistoryCursorDoesNotRepeatPreviousPageBoundary() throws {
     let rootURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("RepoPressReleaseHistoryPaging-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "RepoPressReleaseHistoryPaging-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: rootURL) }
 
@@ -99,14 +103,16 @@ final class LocalRepositoryReleaseHistoryTests: XCTestCase {
     process.standardError = errors
     try process.run()
     process.waitUntilExit()
-    let stdout = String(
-      data: output.fileHandleForReading.readDataToEndOfFile(),
-      encoding: .utf8
-    ) ?? ""
-    let stderr = String(
-      data: errors.fileHandleForReading.readDataToEndOfFile(),
-      encoding: .utf8
-    ) ?? ""
+    let stdout =
+      String(
+        data: output.fileHandleForReading.readDataToEndOfFile(),
+        encoding: .utf8
+      ) ?? ""
+    let stderr =
+      String(
+        data: errors.fileHandleForReading.readDataToEndOfFile(),
+        encoding: .utf8
+      ) ?? ""
     guard process.terminationStatus == 0 else {
       throw NSError(
         domain: "LocalRepositoryReleaseHistoryTests",

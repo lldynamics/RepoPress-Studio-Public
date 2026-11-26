@@ -61,8 +61,8 @@ extension WorkbenchAIFeatureFacade {
     let reply = await sendChatMessage(
       command, draft: source, ownerToken: ownerToken, expectedContextMode: .site
     )
-    guard !Task.isCancelled else { return nil }
-    return reply?.translationDraftPlan
+    guard !Task.isCancelled, let reply, !reply.isTruncated else { return nil }
+    return reply.translationDraftPlan
   }
 
   @discardableResult

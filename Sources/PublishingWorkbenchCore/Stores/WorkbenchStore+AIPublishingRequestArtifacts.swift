@@ -11,6 +11,9 @@ struct AIPublishingRequestArtifacts: Sendable {
 
 extension WorkbenchStore {
   func aiPublishingRequestArtifacts(for draft: ArticleDraft) async -> AIPublishingRequestArtifacts {
+    #if DEBUG
+      aiStore.aiPublishingRequestArtifactsBuildCount += 1
+    #endif
     flushDraftBodyEditorBuffer(for: draft.id)
     var currentDraft = drafts.first(where: { $0.id == draft.id }) ?? draft
     var requestProfile = profile(for: currentDraft)
@@ -24,7 +27,8 @@ extension WorkbenchStore {
       currentDraft = latestDraft
       await imageStore.refreshImageWorkbenchReportInBackground(for: currentDraft)
     }
-    let imageReport = imageStore.cachedImageWorkbenchReport(for: currentDraft)
+    let imageReport =
+      imageStore.cachedImageWorkbenchReport(for: currentDraft)
       ?? imageStore.imageWorkbenchReport(for: currentDraft)
 
     return await publishingStore.aiPublishingRequestArtifacts(
@@ -65,7 +69,8 @@ extension PublishingStore {
       preview = await localPublishPreviewService.previewAsync(package: package, profile: profile)
     }
 
-    let reviewDraft = canReuseCachedArtifacts
+    let reviewDraft =
+      canReuseCachedArtifacts
       ? (cachedSnapshot?.remoteReviewDraft
         ?? remoteReviewDraftBuilder.build(package: package, profile: profile))
       : remoteReviewDraftBuilder.build(package: package, profile: profile)
@@ -85,8 +90,8 @@ extension PublishingStore {
   }
 }
 
-private extension PublishPackage {
-  func hasSamePublishingPayload(as other: PublishPackage) -> Bool {
+extension PublishPackage {
+  fileprivate func hasSamePublishingPayload(as other: PublishPackage) -> Bool {
     draftID == other.draftID
       && title == other.title
       && draftSummary == other.draftSummary

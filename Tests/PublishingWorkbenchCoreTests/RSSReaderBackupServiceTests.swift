@@ -106,8 +106,10 @@ final class RSSReaderBackupServiceTests: XCTestCase {
     removeSidecars(at: databaseURL)
 
     XCTAssertThrowsError(try RSSReaderBackupService().inspectBackup(at: databaseURL)) { error in
-      guard case .unsupportedDatabaseVersion(let found, let supported)? =
-        error as? RSSReaderBackupError else {
+      guard
+        case .unsupportedDatabaseVersion(let found, let supported)? =
+          error as? RSSReaderBackupError
+      else {
         return XCTFail("应拒绝未知 RSS 数据库版本，实际为：\(error)")
       }
       XCTAssertEqual(found, unknownVersion)
@@ -214,21 +216,26 @@ final class RSSReaderBackupServiceTests: XCTestCase {
     guard openResult == SQLITE_OK, let handle else {
       let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
       if let handle { sqlite3_close(handle) }
-      throw NSError(domain: "RSSReaderBackupServiceTests", code: 1, userInfo: [
-        NSLocalizedDescriptionKey: message
-      ])
+      throw NSError(
+        domain: "RSSReaderBackupServiceTests", code: 1,
+        userInfo: [
+          NSLocalizedDescriptionKey: message
+        ])
     }
     defer { sqlite3_close(handle) }
 
     var errorMessage: UnsafeMutablePointer<CChar>?
     let result = sqlite3_exec(handle, sql, nil, nil, &errorMessage)
     guard result == SQLITE_OK else {
-      let message = errorMessage.map { String(cString: $0) }
+      let message =
+        errorMessage.map { String(cString: $0) }
         ?? String(cString: sqlite3_errmsg(handle))
       sqlite3_free(errorMessage)
-      throw NSError(domain: "RSSReaderBackupServiceTests", code: 2, userInfo: [
-        NSLocalizedDescriptionKey: message
-      ])
+      throw NSError(
+        domain: "RSSReaderBackupServiceTests", code: 2,
+        userInfo: [
+          NSLocalizedDescriptionKey: message
+        ])
     }
   }
 
@@ -248,7 +255,8 @@ final class RSSReaderBackupServiceTests: XCTestCase {
 
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
-          let statement else {
+      let statement
+    else {
       throw NSError(domain: "RSSReaderBackupServiceTests", code: 4)
     }
     defer { sqlite3_finalize(statement) }

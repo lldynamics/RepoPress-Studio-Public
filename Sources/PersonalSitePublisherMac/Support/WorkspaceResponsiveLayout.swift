@@ -9,6 +9,7 @@ struct WorkspaceResponsiveLayoutSnapshot: Equatable, Sendable {
   }
 
   let band: Band
+  let canManuallyRevealInspector: Bool
 
   static let initial = WorkspaceResponsiveLayoutSnapshot(
     // The native inspector must wait for the first measured window width;
@@ -17,9 +18,10 @@ struct WorkspaceResponsiveLayoutSnapshot: Equatable, Sendable {
   )
 
   init(width: CGFloat) {
+    canManuallyRevealInspector = WorkbenchLayoutMode.canManuallyRevealInspector(width: width)
     if WorkbenchLayoutMode.allowsInspector(width: width) {
       band = .standardInspector
-    } else if WorkbenchLayoutMode.canManuallyRevealInspector(width: width) {
+    } else if width >= WorkbenchLayoutMode.minimumCompactInspectorWorkspaceWidth {
       band = .compactInspector
     } else {
       band = .constrained
@@ -37,8 +39,6 @@ struct WorkspaceResponsiveLayoutSnapshot: Equatable, Sendable {
   var allowsStandardInspector: Bool {
     band == .standardInspector
   }
-
-  var canManuallyRevealInspector: Bool { band == .compactInspector }
 
   func canManuallyRevealInspector(for section: WorkspaceSection) -> Bool {
     canManuallyRevealInspector

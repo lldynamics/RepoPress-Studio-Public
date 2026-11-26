@@ -3,8 +3,9 @@ import Foundation
 import PublishingWorkbenchCore
 import SwiftUI
 import UniformTypeIdentifiers
+
 #if canImport(Darwin)
-import Darwin
+  import Darwin
 #endif
 struct SelectionActionBar: View {
   let isSelectionAIActionRunning: Bool
@@ -19,7 +20,8 @@ struct SelectionActionBar: View {
   let onInsertImages: () -> Void
   let onCheckSelectedPublicRisk: () -> Void
   let onOpenAITemplateLibrary: () -> Void
-  let availabilityForSelectionAction: (AIPublishingActionKind) -> AIPublishingActionAvailabilityPresentation
+  let availabilityForSelectionAction:
+    (AIPublishingActionKind) -> AIPublishingActionAvailabilityPresentation
 
   var body: some View {
     HStack(spacing: 8) {

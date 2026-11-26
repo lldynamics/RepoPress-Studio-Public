@@ -1,10 +1,18 @@
+import PublishingCoreSupport
 import PublishingGitCore
-import PublishingWorkbenchCore
 import SwiftUI
 
 extension RepositoryWorkspaceView {
   var hasSelectedRepository: Bool {
     !store.activeProfile.localRepositoryRootPath.trimmedForPublishing.isEmpty
+  }
+
+  var isActiveJinfangRepository: Bool {
+    guard let root = store.activeProfile.localRepositoryRootURL else { return false }
+    return store.activeProfile.siteKind == .jinfang
+      || (store.repositoryReport?.detectedKind == .jinfang
+        && store.repositoryReport?.rootPath
+          == root.standardizedFileURL.resolvingSymlinksInPath().path)
   }
 
   /// The overview dashboard needs a readable Git work tree; otherwise only the
@@ -104,6 +112,21 @@ extension RepositoryWorkspaceView {
             : String(localized: "请先选择站点文件夹")
         )
         .accessibilityIdentifier("repository-action-import")
+
+        if isActiveJinfangRepository {
+          let branch = store.repositoryReport?.branchStatus?.branchName
+          let isBusy =
+            store.repository.scanState.isScanning || store.isLocalRepositoryBranchOperationRunning
+          RepositorySiteCheckButton(profile: store.activeProfile, branch: branch)
+            .id(store.activeProfile)
+            .id(branch)
+            .disabled(isBusy)
+
+          RepositoryProvenanceSignButton(store: store, branch: branch)
+            .id(store.activeProfile)
+            .id(branch)
+            .disabled(isBusy)
+        }
 
         Button {
           openDataManagement(.migration)

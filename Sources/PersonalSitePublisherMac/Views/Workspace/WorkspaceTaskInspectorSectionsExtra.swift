@@ -126,7 +126,6 @@ struct ArticleInspectorTabs: View {
       }
 
     }
-    .background(.bar)
     .accessibilityIdentifier("article-inspector")
     .accessibilityLabel("文章详情栏")
     .onAppear {

@@ -98,7 +98,8 @@ final class WorkbenchImageWorkbenchFeatureFacadeOperationTests: XCTestCase {
       .appendingPathComponent("image-workbench-facade-\(UUID().uuidString).json")
     return WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: fileURL),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
   }
 }

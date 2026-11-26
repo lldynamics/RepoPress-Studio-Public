@@ -150,7 +150,8 @@ extension View {
   func localSitePreviewTrustConfirmation(
     request: Binding<LocalSitePreviewAuthorizationRequest?>,
     entryPoint: LocalSitePreviewTrustEntryPoint,
-    authorize: @escaping (LocalSitePreviewAuthorizationRequest)
+    authorize:
+      @escaping (LocalSitePreviewAuthorizationRequest)
       -> LocalSitePreviewStartDisposition
   ) -> some View {
     modifier(

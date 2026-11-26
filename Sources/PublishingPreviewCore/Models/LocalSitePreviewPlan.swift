@@ -13,6 +13,11 @@ public struct LocalSitePreviewPlan: Codable, Hashable, Sendable {
   public var diagnostics: LocalSitePreviewDiagnostics
   public var executionIdentity: LocalSitePreviewExecutionIdentity?
 
+  /// Draft visibility is selected by the reviewed argument list.
+  public var includesDrafts: Bool {
+    arguments.contains("--drafts")
+  }
+
   public var port: Int? {
     previewURL.port
   }

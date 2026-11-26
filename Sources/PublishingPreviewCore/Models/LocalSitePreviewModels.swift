@@ -110,13 +110,17 @@ public struct LocalSitePreviewDiagnostics: Codable, Hashable, Sendable {
   }
 
   public var statusTitle: String {
+    statusTitle(locale: .autoupdatingCurrent)
+  }
+
+  public func statusTitle(locale: Locale) -> String {
     if isReadyToStart {
       return issues.contains(where: { $0.severity == .warning })
         || dependencies.contains(where: { $0.status == .warning })
-        ? "可以启动（有提示）"
-        : "依赖检查通过"
+        ? CoreL10n.text("可以启动（有提示）", locale: locale)
+        : CoreL10n.text("依赖检查通过", locale: locale)
     }
-    return "需要处理启动问题"
+    return CoreL10n.text("需要处理启动问题", locale: locale)
   }
 }
 
@@ -208,6 +212,7 @@ public enum LocalSitePreviewStartupBudget {
   public static let quartzStartupGraceSeconds = 5
 
   public static func maximumReadinessAttempts(for siteKind: SiteKind) -> Int {
+    if siteKind == .jinfang { return 120 + normalMaximumReadinessAttempts }
     guard siteKind == .quartz else { return normalMaximumReadinessAttempts }
     // Initial retry delays are shorter than one second. Leave enough attempts
     // for the wall-clock deadline, rather than ending during startup grace.
@@ -216,6 +221,7 @@ public enum LocalSitePreviewStartupBudget {
   }
 
   public static func maximumReadinessWait(for siteKind: SiteKind) -> Duration {
+    if siteKind == .jinfang { return .seconds(120) }
     guard siteKind == .quartz else { return .seconds(normalMaximumReadinessAttempts) }
     return .seconds(
       quartzCopyTimeoutSeconds + quartzBuildTimeoutSeconds + quartzStartupGraceSeconds

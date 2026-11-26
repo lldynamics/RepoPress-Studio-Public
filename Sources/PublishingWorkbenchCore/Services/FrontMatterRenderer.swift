@@ -15,11 +15,20 @@ public struct FrontMatterRenderer: Sendable {
         return source.rawBlock
       }
     }
+    let block: String
     switch profile.frontMatterStyle {
     case .yaml:
-      return renderYAML(draft: draft, profile: profile)
+      block = renderYAML(draft: draft, profile: profile)
     case .toml:
-      return renderTOML(draft: draft, profile: profile)
+      block = renderTOML(draft: draft, profile: profile)
+    }
+    // Invalid decoded preset data is blocked by preservation preflight. Keep
+    // previews readable without ever inserting unvalidated source text.
+    do {
+      return try NewArticleFrontMatterPreset.addingCustomFields(
+        from: draft, to: block, profile: profile)
+    } catch {
+      return block
     }
   }
 
@@ -57,7 +66,7 @@ public struct FrontMatterRenderer: Sendable {
       lines.append("authors: \(yamlArray(authors))")
     }
 
-    if profile.siteKind == .zola, !draft.tags.isEmpty || !draft.categories.isEmpty {
+    if profile.siteKind.usesZolaFrontMatter, !draft.tags.isEmpty || !draft.categories.isEmpty {
       lines.append("taxonomies:")
       if !draft.tags.isEmpty { lines.append("  tags: \(yamlArray(draft.tags))") }
       if !draft.categories.isEmpty { lines.append("  categories: \(yamlArray(draft.categories))") }
@@ -65,7 +74,7 @@ public struct FrontMatterRenderer: Sendable {
       lines.append("tags: \(yamlArray(draft.tags))")
     }
 
-    if profile.siteKind != .zola, !draft.categories.isEmpty {
+    if !profile.siteKind.usesZolaFrontMatter, !draft.categories.isEmpty {
       lines.append("categories: \(yamlArray(draft.categories))")
     }
 
@@ -87,7 +96,7 @@ public struct FrontMatterRenderer: Sendable {
 
     if let coverPath = frontMatterCoverPath(draft: draft, profile: profile) {
       switch profile.siteKind {
-      case .zola:
+      case .zola, .jinfang:
         lines.append("extra:")
         lines.append("  \(profile.siteKind.coverFrontMatterFieldName): \(yamlString(coverPath))")
       case .astro, .hugo, .vitePress, .nextJS, .quartz, .foam, .hexo, .docusaurus, .mkDocs:
@@ -152,9 +161,13 @@ public struct FrontMatterRenderer: Sendable {
   private func renderTOML(draft: ArticleDraft, profile: SiteProfile) -> String {
     var lines: [String] = ["+++"]
     lines.append("title = \(tomlString(draft.title))")
-    lines.append(
-      "\(dateFieldName(for: profile.siteKind)) = \(tomlString(formattedDate(draft.date, profile: profile)))"
-    )
+    let renderedDate = formattedDate(draft.date, profile: profile)
+    let tomlDateLiteral =
+      profile.siteKind == .jinfang
+        && renderedDate.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+      ? renderedDate
+      : tomlString(renderedDate)
+    lines.append("\(dateFieldName(for: profile.siteKind)) = \(tomlDateLiteral)")
     lines.append("slug = \(tomlString(draft.slug))")
     if profile.siteKind == .hugo, let key = draft.translationKey?.trimmedForPublishing.nilIfEmpty {
       lines.append("translationKey = \(tomlString(key))")
@@ -169,7 +182,7 @@ public struct FrontMatterRenderer: Sendable {
       lines.append("authors = \(tomlArray(authors))")
     }
 
-    if profile.siteKind == .zola, !draft.tags.isEmpty || !draft.categories.isEmpty {
+    if profile.siteKind.usesZolaFrontMatter, !draft.tags.isEmpty || !draft.categories.isEmpty {
       var fields: [String] = []
       if !draft.tags.isEmpty { fields.append("tags = \(tomlArray(draft.tags))") }
       if !draft.categories.isEmpty { fields.append("categories = \(tomlArray(draft.categories))") }
@@ -178,7 +191,7 @@ public struct FrontMatterRenderer: Sendable {
       lines.append("tags = \(tomlArray(draft.tags))")
     }
 
-    if profile.siteKind != .zola, !draft.categories.isEmpty {
+    if !profile.siteKind.usesZolaFrontMatter, !draft.categories.isEmpty {
       lines.append("categories = \(tomlArray(draft.categories))")
     }
 
@@ -200,7 +213,7 @@ public struct FrontMatterRenderer: Sendable {
 
     if let coverPath = frontMatterCoverPath(draft: draft, profile: profile) {
       switch profile.siteKind {
-      case .zola:
+      case .zola, .jinfang:
         lines.append("")
         lines.append("[extra]")
         lines.append("\(profile.siteKind.coverFrontMatterFieldName) = \(tomlString(coverPath))")
@@ -274,5 +287,7 @@ public struct FrontMatterRenderer: Sendable {
       .replacingOccurrences(of: "\\", with: "\\\\")
       .replacingOccurrences(of: "\"", with: "\\\"")
       .replacingOccurrences(of: "\n", with: "\\n")
+      .replacingOccurrences(of: "\r", with: "\\r")
+      .replacingOccurrences(of: "\t", with: "\\t")
   }
 }

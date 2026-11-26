@@ -343,7 +343,7 @@ struct RepositoryChangedFileDisclosureRow<Identity: View, Actions: View, DiffAct
     Button(action: selectFile) {
       identity()
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .contentShape(Rectangle())
     .accessibilityLabel("选择\(source.localizedDisplayName)文件")
     .accessibilityValue(isSelected ? "已选择：\(file.displayPath)" : file.displayPath)

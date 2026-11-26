@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+sys.dont_write_bytecode = True
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "script" / "release_checks.json"
 DEFAULT_RESULT_JSON = ROOT / ".build" / "release-gate-result.json"
@@ -402,6 +405,25 @@ def packaged_artifact_metadata(
         if explicit_app:
             app_bundle = Path(explicit_app).expanduser().resolve()
             provenance = "explicit-developer-id-app"
+    elif explicit_manifest := os.environ.get("RELEASE_ARTIFACT_MANIFEST", "").strip():
+        # An explicit manifest selects the canonical producer output only after
+        # its commit, build inputs, path and content have all been revalidated.
+        # Without that evidence, multiple local packages remain ambiguous.
+        try:
+            validation = subprocess.run(
+                [sys.executable, str(ROOT / "script/release_artifact_manifest.py"),
+                 "validate", "--root", str(ROOT), "--manifest",
+                 str(Path(explicit_manifest).expanduser().resolve())],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            if validation.returncode != 0:
+                raise ValueError("explicit Release artifact manifest validation failed")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            return artifact_failure(
+                expected_bundle, "identity_mismatch", expected_bundle=expected_bundle,
+                provenance="explicit-release-manifest", error=str(error),
+            )
+        provenance = "explicit-release-manifest"
     elif len(candidates) == 1:
         app_bundle = candidates[0]
     elif len(candidates) > 1:
@@ -626,6 +648,7 @@ def run(
     print(f"  source: {', '.join(check['source'])}")
     print(f"  evidence: {', '.join(check['evidence'])}")
     environment = os.environ.copy()
+    environment.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     environment.update({str(key): str(value) for key, value in dict(check.get("environment", {})).items()})
     started_at = time.monotonic()
     command = argv_for(check)
@@ -705,6 +728,63 @@ def run(
 
 def is_tooling_self_test(check: dict[str, object]) -> bool:
     return any(Path(value).name.startswith("test_") for value in check["command"])
+
+
+def tooling_changed_paths(root: Path, base: str) -> set[str] | None:
+    """Include both sides of renames and all local edits; uncertainty means full."""
+    if not base.strip():
+        return None
+    try:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"],
+            cwd=root, stderr=subprocess.PIPE, text=True,
+        ).strip()
+        paths: set[str] = set()
+        for arguments in (
+            ["diff", "--name-only", "--no-renames", "-z", revision + "...HEAD", "--"],
+            ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ):
+            output = subprocess.check_output(["git", *arguments], cwd=root, stderr=subprocess.PIPE)
+            paths.update(path for path in output.decode("utf-8").split("\0") if path)
+        return paths or None
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        return None
+
+
+def select_tooling_checks(checks: list[dict[str, object]], policy: object,
+                          paths: set[str] | None) -> list[dict[str, object]]:
+    # Only explicitly reviewed exact paths are eligible. Do not infer absence
+    # of dependencies from incomplete source metadata or directory prefixes.
+    if not paths or not isinstance(policy, dict) or not policy:
+        return checks
+    known = {check["id"] for check in checks}
+    for path, ids in policy.items():
+        if (not isinstance(path, str) or path.startswith("/") or ".." in path.split("/")
+                or not isinstance(ids, list) or not ids
+                or any(not isinstance(item, str) or item not in known for item in ids)):
+            return checks
+    if any(path not in policy for path in paths):
+        return checks
+    selected = {item for path in paths for item in policy[path]}
+    return [check for check in checks if check["id"] in selected]
+
+
+def combine_test_coverage_checks(checks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """One instrumented behavior run supplies coverage when both are selected."""
+    ids = [check["id"] for check in checks]
+    if "swift-tests" not in ids or "swift-coverage" not in ids:
+        return checks
+    checks = [dict(check) for check in checks]
+    tests = checks.pop(ids.index("swift-tests"))
+    tests["environment"] = {**dict(tests.get("environment", {})), "SWIFT_TEST_ENABLE_COVERAGE": "1"}
+    coverage_index = next(i for i, check in enumerate(checks) if check["id"] == "swift-coverage")
+    checks[coverage_index]["environment"] = {
+        **dict(checks[coverage_index].get("environment", {})),
+        "SWIFT_COVERAGE_TEST_RESULT": str(ROOT / ".build/swift-test-shards/result.json"),
+    }
+    checks.insert(coverage_index, tests)
+    return checks
 
 
 def verification_status(results: list[dict[str, object]], check_id: str) -> str:
@@ -905,7 +985,12 @@ def validate_packaged_artifact(value: object, run_state: str) -> None:
         "status", "appBundle", "expectedAppBundle", "provenance",
         "identity", "codeSignature", "content", "error",
     }
-    if status in {"missing", "ambiguous", "unhashable"}:
+    early_identity_failure = (
+        status == "identity_mismatch"
+        and set(packaged) == failure_keys
+        and all(packaged[key] is None for key in ("identity", "codeSignature", "content"))
+    )
+    if status in {"missing", "ambiguous", "unhashable"} or early_identity_failure:
         require_exact_keys(packaged, failure_keys, "failed packaged app")
         require_string(packaged["appBundle"], "failed packaged app.appBundle", nullable=True)
         require_string(packaged["expectedAppBundle"], "failed packaged app.expectedAppBundle", nullable=True)
@@ -1325,8 +1410,10 @@ def main() -> int:
         choices=(*RELEASE_PROFILES, "all"),
         help="run strict release checks for exactly one distribution channel, or all",
     )
-    parser.add_argument("--quick", action="store_true", help="run the core development checks only")
+    parser.add_argument("--quick", action="store_true", help="run lightweight development checks; excludes complete Swift tests and tooling self-tests")
     parser.add_argument("--tooling", action="store_true", help="run release-tooling self-tests only")
+    parser.add_argument("--changed-from", metavar="GIT_REF",
+                        help="with --tooling, select reviewed dependencies; unknown impact runs all")
     parser.add_argument(
         "--result-json",
         type=Path,
@@ -1348,6 +1435,8 @@ def main() -> int:
     )
     parser.add_argument("--list", action="store_true", help="print manifest entries without running them")
     args = parser.parse_args()
+    if args.changed_from is not None and not args.tooling:
+        parser.error("--changed-from requires --tooling")
     if args.strict and args.profile:
         parser.error("--strict and --profile are mutually exclusive")
     strict_profile = args.profile or ("all" if args.strict else None)
@@ -1367,10 +1456,26 @@ def main() -> int:
     unknown_ids = sorted(set(args.check) - known_ids)
     if unknown_ids:
         parser.error(f"unknown check ID(s): {', '.join(unknown_ids)}")
+    tooling_selection = None
     if args.quick:
-        checks = [check for check in checks if "quick" in check.get("groups", [])]
+        checks = [check for check in checks
+                  if "quick" in check.get("groups", []) and not is_tooling_self_test(check)]
     elif args.tooling:
         checks = [check for check in checks if is_tooling_self_test(check)]
+        if args.changed_from is not None:
+            full_count = len(checks)
+            policy = json.loads(MANIFEST.read_text()).get("toolingChangeDependencies")
+            paths = tooling_changed_paths(ROOT, args.changed_from)
+            checks = select_tooling_checks(checks, policy, paths)
+            tooling_selection = {
+                "comparisonBase": args.changed_from,
+                "changedPaths": sorted(paths) if paths else None,
+                "fullToolingCheckCount": full_count,
+                "usedFullSuite": len(checks) == full_count,
+                "selectedCheckIds": [check["id"] for check in checks],
+            }
+            print(f"release gate: dependency selection retained {len(checks)} tooling checks; "
+                  "unknown, empty or unavailable changes use the full suite", file=sys.stderr)
     elif args.check:
         selected_ids = set(args.check)
         checks = [check for check in checks if check["id"] in selected_ids]
@@ -1384,14 +1489,17 @@ def main() -> int:
         checks = [
             check
             for check in checks
-            if check["id"] in selected_ids and not is_tooling_self_test(check)
+            if check["id"] in selected_ids
+            and (not is_tooling_self_test(check) or "release" in check.get("groups", []))
         ]
     else:
         # Tooling behavior tests have their own path-filtered CI job and remain
         # available through --tooling or an explicit --check. Do not rerun the
         # whole tooling suite during every normal/strict release verification.
-        checks = [check for check in checks if not is_tooling_self_test(check)]
+        checks = [check for check in checks if not is_tooling_self_test(check)
+                  and "performance" not in check.get("groups", [])]
 
+    checks = combine_test_coverage_checks(checks)
     if not args.check:
         checks = [
             check
@@ -1405,6 +1513,8 @@ def main() -> int:
     mode = (
         "strict"
         if strict_profile
+        else "selected"
+        if tooling_selection is not None
         else "tooling"
         if args.tooling
         else "quick"
@@ -1419,6 +1529,10 @@ def main() -> int:
         result_json = ROOT / ".build" / f"release-gate-{args.profile}-result.json"
     else:
         result_json = DEFAULT_RESULT_JSON
+    if tooling_selection is not None:
+        selection_path = result_json.with_name(f"{result_json.stem}.selection.json")
+        atomic_write_text(selection_path, json.dumps(tooling_selection, indent=2) + "\n")
+        print(f"release gate: tooling dependency evidence {selection_path}")
     diagnostics_directory = result_json.with_name(f"{result_json.stem}.diagnostics")
     run_started_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     repository = repository_metadata()

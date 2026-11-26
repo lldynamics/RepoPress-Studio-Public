@@ -26,6 +26,12 @@ struct MarkdownEditorToolbarActions {
   var onCopyForWeChatAndZhihu: (() -> Void)? = nil
   var onShowImageInfo: (() -> Void)? = nil
 
+  var onToggleLiveEditing: (() -> Void)? = nil
+  var onShowLiveEditingHistory: (() -> Void)? = nil
+  var isSplitPreviewPresented = false
+  var isActiveEditorPane = true
+  var onToggleSplitPreview: (() -> Void)? = nil
+
   func selectionAvailability(
     for kind: AIPublishingActionKind
   ) -> AIPublishingActionAvailabilityPresentation {
@@ -42,11 +48,10 @@ struct MarkdownEditorToolbarActions {
 enum MarkdownEditorAIConfigurationPresentation {
   static func destination(
     for config: AIProviderConfig,
-    isAIEnabled: Bool,
-    hasAuthenticatedChatGPTAccount: Bool
+    isAIEnabled: Bool
   ) -> SettingsDestination? {
-    if config.preset == .codexAppServer {
-      return hasAuthenticatedChatGPTAccount ? nil : .ai(.connection)
+    if config.isRetiredAccountConnection {
+      return .ai(.connection)
     }
     return config.requiresAPIKey && !isAIEnabled ? .ai(.credentials) : nil
   }

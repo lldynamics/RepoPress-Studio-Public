@@ -135,6 +135,7 @@ struct AIChatContextSummaryPresentation: Equatable {
 enum AIChatConnectionReadiness: Equatable {
   case ready
   case missingEndpoint
+  case retiredAccount
   case missingModel
   case missingAPIKey
   case noDraft
@@ -147,6 +148,8 @@ enum AIChatConnectionReadiness: Equatable {
     switch self {
     case .ready:
       return String(localized: "连接配置已就绪")
+    case .retiredAccount:
+      return AIConnectionEntryPresentation.legacyTitle
     case .missingEndpoint:
       return String(localized: "未配置 Endpoint")
     case .missingModel:
@@ -162,6 +165,8 @@ enum AIChatConnectionReadiness: Equatable {
     switch self {
     case .ready:
       return String(localized: "连接配置已就绪，点击查看快捷切换")
+    case .retiredAccount:
+      return AIConnectionEntryPresentation.legacyMessage
     case .missingEndpoint:
       return String(localized: "未配置 Endpoint / Base URL")
     case .missingModel:

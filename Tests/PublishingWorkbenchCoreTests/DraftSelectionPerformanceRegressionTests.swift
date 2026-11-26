@@ -6,7 +6,9 @@ import XCTest
 final class DraftSelectionPerformanceRegressionTests: XCTestCase {
   func testSelectionDoesNotInvalidateGlobalDraftListOrImageCaches() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     if store.drafts.count < 2 {
       store.createDraft()
@@ -28,7 +30,9 @@ final class DraftSelectionPerformanceRegressionTests: XCTestCase {
 
   func testSelectionFlushesOnlyTheDraftLeavingTheEditor() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     if store.drafts.count < 2 {
       store.createDraft()
@@ -71,7 +75,9 @@ final class DraftSelectionPerformanceRegressionTests: XCTestCase {
 
   func testWindowContextActivationAlignsScopeWithoutFlushingTargetBuffer() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let siteDraft = try XCTUnwrap(store.drafts.first)
     let generalDraft = ArticleDraft.emptyGeneralDraft(editingProfile: store.activeProfile)
@@ -108,7 +114,9 @@ final class DraftSelectionPerformanceRegressionTests: XCTestCase {
 
   func testReturningToSameDraftAfterSheetPreservesAssistantAndUnflushedBody() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft)
     XCTAssertTrue(store.openAIChatWorkspace(for: draft.id))
@@ -130,7 +138,9 @@ final class DraftSelectionPerformanceRegressionTests: XCTestCase {
 
   func testWindowContextActivationFallsBackWhenRememberedDraftWasDeleted() throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let retainedDraft = try XCTUnwrap(store.drafts.first)
 
@@ -142,7 +152,9 @@ final class DraftSelectionPerformanceRegressionTests: XCTestCase {
 
   func testPerDraftImageRefreshDoesNotInvalidateEveryTaskQueueState() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL())
+      persistence: WorkbenchPersistence(fileURL: try temporaryPersistenceURL()),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let draft = try XCTUnwrap(store.selectedDraft ?? store.writingDrafts.first)
     store.setSelectedDraftID(draft.id)

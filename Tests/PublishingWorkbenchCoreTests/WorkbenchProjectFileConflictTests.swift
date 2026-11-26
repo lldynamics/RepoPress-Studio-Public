@@ -114,7 +114,8 @@ final class WorkbenchProjectFileConflictTests: XCTestCase {
     _ = try fixture.writeExternalDocument(for: draft, body: "First external body")
     try fixture.updateLocalDraft(id: draft.id, body: "Local body")
     let review = try await fixture.store.prepareProjectFileConflictReview(draftID: draft.id)
-    let newerExternalDocument = try fixture.writeExternalDocument(for: draft, body: "Newer external body")
+    let newerExternalDocument = try fixture.writeExternalDocument(
+      for: draft, body: "Newer external body")
 
     do {
       try await fixture.store.resolveProjectFileConflict(review, resolution: .useDisk)
@@ -165,7 +166,8 @@ final class WorkbenchProjectFileConflictTests: XCTestCase {
     try FileManager.default.moveItem(at: fixture.repositoryURL, to: moved)
     try FileManager.default.copyItem(at: moved, to: fixture.repositoryURL)
     do {
-      try await fixture.store.resolveProjectFileConflict(review, resolution: .mergedDocument(review.draftDocument))
+      try await fixture.store.resolveProjectFileConflict(
+        review, resolution: .mergedDocument(review.draftDocument))
       XCTFail("Replacing the repository must invalidate its review")
     } catch {
       XCTAssertEqual(try String(contentsOf: fixture.documentURL(for: draft), encoding: .utf8), disk)
@@ -181,16 +183,25 @@ final class WorkbenchProjectFileConflictTests: XCTestCase {
     try fixture.updateLocalDraft(id: draft.id, body: "Local")
     let review = try await fixture.store.prepareProjectFileConflictReview(draftID: draft.id)
     try await fixture.store.resolveProjectFileConflict(review, resolution: .useDisk)
-    let archiveRoot = fixture.baseURL.appendingPathComponent("app-data/RecoveryArchives/ProjectFileConflicts")
-    let archive = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: archiveRoot, includingPropertiesForKeys: nil).first)
-    XCTAssertEqual(try String(contentsOf: archive.appendingPathComponent("project.md"), encoding: .utf8), disk)
-    let original = try JSONDecoder.workbench.decode(ArticleDraft.self, from: Data(contentsOf: archive.appendingPathComponent("draft.json")))
-    XCTAssertEqual(try JSONEncoder.workbench.encode(original), try JSONEncoder.workbench.encode(review.draft))
+    let archiveRoot = fixture.baseURL.appendingPathComponent(
+      "app-data/RecoveryArchives/ProjectFileConflicts")
+    let archive = try XCTUnwrap(
+      FileManager.default.contentsOfDirectory(at: archiveRoot, includingPropertiesForKeys: nil)
+        .first)
+    XCTAssertEqual(
+      try String(contentsOf: archive.appendingPathComponent("project.md"), encoding: .utf8), disk)
+    let original = try JSONDecoder.workbench.decode(
+      ArticleDraft.self, from: Data(contentsOf: archive.appendingPathComponent("draft.json")))
+    XCTAssertEqual(
+      try JSONEncoder.workbench.encode(original), try JSONEncoder.workbench.encode(review.draft))
     let buffer = fixture.store.draftBodyEditorBuffer(for: draft.id)
-    _ = fixture.store.stageDraftBody("External plus next edit", for: draft.id, baseRevision: buffer.revision)
+    _ = fixture.store.stageDraftBody(
+      "External plus next edit", for: draft.id, baseRevision: buffer.revision)
     let result = await fixture.store.prepareForSafeTermination()
     XCTAssertEqual(result, .saved)
-    XCTAssertTrue(try String(contentsOf: fixture.documentURL(for: draft), encoding: .utf8).contains("External plus next edit"))
+    XCTAssertTrue(
+      try String(contentsOf: fixture.documentURL(for: draft), encoding: .utf8).contains(
+        "External plus next edit"))
   }
 
   @MainActor
@@ -255,7 +266,8 @@ final class WorkbenchProjectFileConflictTests: XCTestCase {
     try FileManager.default.createDirectory(
       at: repositoryURL.appendingPathComponent(".git"), withIntermediateDirectories: true)
     let store = makeSafeExitTestStore(
-      persistence: WorkbenchPersistence(fileURL: baseURL.appendingPathComponent("app-data/workbench.json")))
+      persistence: WorkbenchPersistence(
+        fileURL: baseURL.appendingPathComponent("app-data/workbench.json")))
     store.updateActiveProfile {
       if let siteKind {
         $0.applyPublishingDefaults(for: siteKind)

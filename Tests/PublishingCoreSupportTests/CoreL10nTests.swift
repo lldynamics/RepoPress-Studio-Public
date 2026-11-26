@@ -5,6 +5,14 @@ import os
 @testable import PublishingCoreSupport
 
 final class CoreL10nTests: XCTestCase {
+  func testExchangeMessagesResolveInEnglish() {
+    let english = Locale(identifier: "en")
+    XCTAssertEqual(
+      CoreL10n.text("未找到可核对的本机来源。", locale: english),
+      "No verifiable local source was found."
+    )
+  }
+
   func testModuleResourcesResolveChineseAndEnglish() {
     XCTAssertEqual(
       CoreL10n.text("标题为空", locale: Locale(identifier: "zh-Hans")),

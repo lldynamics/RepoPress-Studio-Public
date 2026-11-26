@@ -57,7 +57,7 @@ struct MarkdownInternalLinkPicker: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
               }
-              .buttonStyle(.plain)
+              .buttonStyle(WorkbenchFocusRingButtonStyle())
             }
             .listStyle(.inset)
           }
@@ -82,7 +82,7 @@ struct MarkdownInternalLinkPicker: View {
                 Label(backlink.sourceTitle, systemImage: "arrow.turn.down.left")
                   .frame(maxWidth: .infinity, alignment: .leading)
               }
-              .buttonStyle(.plain)
+              .buttonStyle(WorkbenchFocusRingButtonStyle())
             }
           }
           Spacer()
@@ -97,7 +97,7 @@ struct MarkdownInternalLinkPicker: View {
         .frame(minWidth: 220, maxWidth: 280, maxHeight: .infinity, alignment: .topLeading)
       }
     }
-    .frame(width: 720, height: 520)
+    .workbenchSheetSize(.detail)
     .onAppear { isQueryFocused = true }
     .accessibilityLabel("站内链接选择器")
   }
@@ -189,7 +189,7 @@ struct MarkdownDiagnosticsPanel: View {
         }
       }
     }
-    .frame(width: 620, height: 480)
+    .workbenchSheetSize(.compact)
     .accessibilityLabel("Markdown 正文诊断")
   }
 }
@@ -384,7 +384,7 @@ struct MarkdownSnippetLibraryPanel: View {
         }
       }
     }
-    .frame(width: 680, height: 520)
+    .workbenchSheetSize(.detail)
     .onAppear {
       customSnippets = storedCustomSnippets
       isQueryFocused = true
@@ -591,7 +591,7 @@ private struct MarkdownCustomSnippetEditorPanel: View {
       }
       .padding(WorkbenchSpacing.content)
     }
-    .frame(width: 560, height: 520)
+    .workbenchSheetSize(.compact)
     .onAppear { isTitleFocused = true }
     .accessibilityLabel(snippet == nil ? "新建站点片段" : "编辑站点片段")
   }

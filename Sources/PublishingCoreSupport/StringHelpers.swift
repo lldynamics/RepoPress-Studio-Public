@@ -1,16 +1,16 @@
 import Foundation
 
-public extension String {
-  var trimmedForPublishing: String {
+extension String {
+  public var trimmedForPublishing: String {
     trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  var nilIfEmpty: String? {
+  public var nilIfEmpty: String? {
     let trimmed = trimmedForPublishing
     return trimmed.isEmpty ? nil : trimmed
   }
 
-  func normalizedRelativePath() -> String {
+  public func normalizedRelativePath() -> String {
     split(separator: "/")
       .map(String.init)
       .filter { !$0.isEmpty && $0 != "." }

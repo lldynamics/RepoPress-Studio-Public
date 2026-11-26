@@ -91,17 +91,19 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
       options: [.atomic]
     )
 
-    let statusLines = sanitizedContext.statusMessages.isEmpty
+    let statusLines =
+      sanitizedContext.statusMessages.isEmpty
       ? ["无可导出的运行状态消息。"]
       : sanitizedContext.statusMessages
-    let report = ([
-      "RepoPress Studio 脱敏诊断包",
-      "生成时间：\(sanitizedContext.generatedAt)",
-      "",
-      "此包不包含：草稿正文、附件、工作台快照、API Key、Token、钥匙串内容或原始系统日志。",
-      "以下状态消息已经过 URL、用户名、Token、密码和 Secret 脱敏：",
-      "",
-    ] + statusLines).joined(separator: "\n")
+    let report =
+      ([
+        "RepoPress Studio 脱敏诊断包",
+        "生成时间：\(sanitizedContext.generatedAt)",
+        "",
+        "此包不包含：草稿正文、附件、工作台快照、API Key、Token、钥匙串内容或原始系统日志。",
+        "以下状态消息已经过 URL、用户名、Token、密码和 Secret 脱敏：",
+        "",
+      ] + statusLines).joined(separator: "\n")
     try report.write(
       to: stagingDirectoryURL.appendingPathComponent("diagnostics.txt"),
       atomically: true,
@@ -137,7 +139,9 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
     return archiveURL
   }
 
-  public static func sanitized(_ context: WorkbenchDiagnosticsContext) -> WorkbenchDiagnosticsContext {
+  public static func sanitized(_ context: WorkbenchDiagnosticsContext)
+    -> WorkbenchDiagnosticsContext
+  {
     var sanitized = context
     sanitized.appVersion = redactedText(context.appVersion)
     sanitized.buildVersion = redactedText(context.buildVersion)
@@ -163,7 +167,8 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
     )
     redacted = replace(
       in: redacted,
-      pattern: #"(?i)(\b(?:api[_-]?key|token|password|passwd|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*)[^\s,;&]+"#,
+      pattern:
+        #"(?i)(\b(?:api[_-]?key|token|password|passwd|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*)[^\s,;&]+"#,
       replacement: "$1[REDACTED]"
     )
     return redacted
@@ -179,7 +184,9 @@ public struct WorkbenchDiagnosticsExportService: Sendable {
 
   private static func timestampString() -> String {
     let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withDashSeparatorInDate, .withColonSeparatorInTime]
+    formatter.formatOptions = [
+      .withInternetDateTime, .withDashSeparatorInDate, .withColonSeparatorInTime,
+    ]
     return formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
   }
 }

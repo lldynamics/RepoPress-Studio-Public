@@ -3,6 +3,25 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class PreflightIssueStructuredMetadataTests: XCTestCase {
+  func testPublicRiskCategorySurvivesLocalizationAndLegacyDecoding() throws {
+    let issue = PreflightIssue(
+      severity: .error,
+      title: "Localized title",
+      message: "Localized message",
+      field: "body",
+      category: .publicRisk
+    )
+    XCTAssertTrue(issue.isPublicRiskIssue)
+
+    let encoded = try JSONEncoder().encode(issue)
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "category")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+    let legacyIssue = try JSONDecoder().decode(PreflightIssue.self, from: legacyData)
+
+    XCTAssertNil(legacyIssue.category)
+  }
+
   func testStructuredMetadataRoundTripsThroughCodable() throws {
     let issue = PreflightIssue(
       severity: .warning,

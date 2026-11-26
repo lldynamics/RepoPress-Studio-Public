@@ -3,30 +3,37 @@ import PublishingCoreSupport
 import SQLite3
 
 extension RSSReaderDatabase {
+  enum FullTextWriteCondition: Sendable {
+    case currentSource
+    case unchangedCache(RSSArticleFullTextRecord?)
+  }
+
   /// Returns the independent original-page extraction record for an article.
   /// RSSArticle's feed payload is intentionally not consulted or modified.
   func fullTextRecord(articleID: String) throws -> RSSArticleFullTextRecord? {
-    try withLock {
-      let statement = try prepareUnlocked(
-        """
-        SELECT article_id, status, content_html, plain_text, source_url, resolved_url,
-               extractor_identifier, extractor_version, source_etag, source_last_modified,
-               source_content_hash, confidence, attempted_at, retry_after, failure_message
-        FROM rss_article_full_text
-        WHERE article_id = ?
-        LIMIT 1;
-        """
-      )
-      defer { sqlite3_finalize(statement) }
-      bind(articleID, at: 1, to: statement)
-      switch sqlite3_step(statement) {
-      case SQLITE_ROW:
-        return try decodeFullTextRecord(statement)
-      case SQLITE_DONE:
-        return nil
-      default:
-        throw databaseErrorUnlocked()
-      }
+    try withLock { try fullTextRecordUnlocked(articleID: articleID) }
+  }
+
+  private func fullTextRecordUnlocked(articleID: String) throws -> RSSArticleFullTextRecord? {
+    let statement = try prepareUnlocked(
+      """
+      SELECT article_id, status, content_html, plain_text, source_url, resolved_url,
+             extractor_identifier, extractor_version, source_etag, source_last_modified,
+             source_content_hash, confidence, attempted_at, retry_after, failure_message
+      FROM rss_article_full_text
+      WHERE article_id = ?
+      LIMIT 1;
+      """
+    )
+    defer { sqlite3_finalize(statement) }
+    bind(articleID, at: 1, to: statement)
+    switch sqlite3_step(statement) {
+    case SQLITE_ROW:
+      return try decodeFullTextRecord(statement)
+    case SQLITE_DONE:
+      return nil
+    default:
+      throw databaseErrorUnlocked()
     }
   }
 
@@ -47,7 +54,8 @@ extension RSSReaderDatabase {
   /// the new article's original-page body.
   @discardableResult
   func upsertFullTextRecordIfCurrentSource(
-    _ record: RSSArticleFullTextRecord
+    _ record: RSSArticleFullTextRecord,
+    condition: FullTextWriteCondition = .currentSource
   ) throws -> Bool {
     guard let sourceURL = record.sourceURL else { return false }
     var didPersist = false
@@ -55,11 +63,31 @@ extension RSSReaderDatabase {
       try transactionUnlocked {
         guard try articleLinkUnlocked(articleID: record.articleID) == sourceURL.absoluteString
         else { return }
+        switch condition {
+        case .unchangedCache(let baseline):
+          let current = try fullTextRecordUnlocked(articleID: record.articleID)
+          guard current == baseline, Self.canReplaceFullTextRecord(current, with: record)
+          else { return }
+        case .currentSource:
+          if record.status != .ready {
+            let current = try fullTextRecordUnlocked(articleID: record.articleID)
+            guard Self.canReplaceFullTextRecord(current, with: record) else { return }
+          }
+        }
         try upsertFullTextRecordUnlocked(record)
         didPersist = true
       }
     }
     return didPersist
+  }
+
+  private static func canReplaceFullTextRecord(
+    _ current: RSSArticleFullTextRecord?,
+    with record: RSSArticleFullTextRecord
+  ) -> Bool {
+    guard let current, current.sourceURL?.absoluteString == record.sourceURL?.absoluteString
+    else { return true }
+    return record.status == .ready || current.status != .ready
   }
 
   private func articleLinkUnlocked(articleID: String) throws -> String? {
@@ -185,26 +213,164 @@ extension RSSReaderDatabase {
     }
     sqlite3_finalize(deleteStatement)
 
-    let insertStatement = try prepareUnlocked(
+    let selectStatement = try prepareUnlocked(
       """
-      INSERT INTO rss_articles_fts(article_id, title, summary, content)
-      SELECT article.id, article.title, article.summary_html,
-             article.content_html || CASE
+      SELECT article.title, article.summary_html, article.content_html,
+             COALESCE(article.author, ''), article.tags_json,
+             CASE
                WHEN full_text.status = 'ready'
                     AND full_text.plain_text != ''
                     AND full_text.source_url = article.link
-                 THEN ' ' || full_text.plain_text
+                 THEN full_text.plain_text
                ELSE ''
              END
       FROM rss_articles AS article
       LEFT JOIN rss_article_full_text AS full_text
         ON full_text.article_id = article.id
-      WHERE article.id = ?;
+      WHERE article.id = ?
+      LIMIT 1;
+      """
+    )
+    var articleRow:
+      (
+        title: String,
+        summary: String,
+        content: String,
+        author: String,
+        tagsText: String
+      )?
+    do {
+      defer { sqlite3_finalize(selectStatement) }
+      bind(articleID, at: 1, to: selectStatement)
+      switch sqlite3_step(selectStatement) {
+      case SQLITE_ROW:
+        let title = text(selectStatement, 0) ?? ""
+        let summaryHTML = text(selectStatement, 1) ?? ""
+        let contentHTML = text(selectStatement, 2) ?? ""
+        let author = text(selectStatement, 3) ?? ""
+        let tagsJSON = text(selectStatement, 4)
+        let readyPlainText = text(selectStatement, 5) ?? ""
+        articleRow = makeFTSIndexedArticleRow(
+          title: title,
+          summaryHTML: summaryHTML,
+          contentHTML: contentHTML,
+          author: author,
+          tagsJSON: tagsJSON,
+          readyPlainText: readyPlainText
+        )
+      case SQLITE_DONE:
+        articleRow = nil
+      default:
+        throw databaseErrorUnlocked()
+      }
+    }
+    guard let articleRow else { return }
+
+    let highlightsStatement = try prepareUnlocked(
+      "SELECT text, note, tags_json FROM rss_article_highlights WHERE article_id = ?;"
+    )
+    defer { sqlite3_finalize(highlightsStatement) }
+    let highlightsText = try collectFTSHighlightsTextUnlocked(
+      articleID: articleID,
+      statement: highlightsStatement
+    )
+
+    let insertStatement = try prepareUnlocked(
+      """
+      INSERT INTO rss_articles_fts(
+        article_id, title, summary, content, author, tags, highlights
+      ) VALUES (?, ?, ?, ?, ?, ?, ?);
       """
     )
     defer { sqlite3_finalize(insertStatement) }
-    bind(articleID, at: 1, to: insertStatement)
-    guard sqlite3_step(insertStatement) == SQLITE_DONE else {
+    try executeFTSInsertUnlocked(
+      articleID: articleID,
+      row: articleRow,
+      highlightsText: highlightsText,
+      statement: insertStatement
+    )
+  }
+
+  func makeFTSIndexedArticleRow(
+    title: String,
+    summaryHTML: String,
+    contentHTML: String,
+    author: String,
+    tagsJSON: String?,
+    readyPlainText: String
+  ) -> (
+    title: String,
+    summary: String,
+    content: String,
+    author: String,
+    tagsText: String
+  ) {
+    let summaryPlainText = RSSHTMLTextSanitizer.plainText(from: summaryHTML)
+    let contentPlainText = RSSHTMLTextSanitizer.plainText(from: contentHTML)
+    let tags = decodeStringArray(tagsJSON)
+    let combinedContent: String
+    if readyPlainText.isEmpty {
+      combinedContent = contentPlainText
+    } else if contentPlainText.isEmpty {
+      combinedContent = readyPlainText
+    } else {
+      combinedContent = "\(contentPlainText) \(readyPlainText)"
+    }
+    return (
+      title: title,
+      summary: summaryPlainText,
+      content: combinedContent,
+      author: author,
+      tagsText: tags.joined(separator: " ")
+    )
+  }
+
+  func collectFTSHighlightsTextUnlocked(
+    articleID: String,
+    statement: OpaquePointer?
+  ) throws -> String {
+    sqlite3_reset(statement)
+    sqlite3_clear_bindings(statement)
+    bind(articleID, at: 1, to: statement)
+    var highlightFragments: [String] = []
+    while sqlite3_step(statement) == SQLITE_ROW {
+      if let quote = text(statement, 0), !quote.isEmpty {
+        highlightFragments.append(quote)
+      }
+      if let note = text(statement, 1), !note.isEmpty {
+        highlightFragments.append(note)
+      }
+      let highlightTags = decodeStringArray(text(statement, 2))
+      if !highlightTags.isEmpty {
+        highlightFragments.append(highlightTags.joined(separator: " "))
+      }
+    }
+    try checkStatementCompletion(statement)
+    return highlightFragments.joined(separator: " ")
+  }
+
+  func executeFTSInsertUnlocked(
+    articleID: String,
+    row: (
+      title: String,
+      summary: String,
+      content: String,
+      author: String,
+      tagsText: String
+    ),
+    highlightsText: String,
+    statement: OpaquePointer?
+  ) throws {
+    sqlite3_reset(statement)
+    sqlite3_clear_bindings(statement)
+    bind(articleID, at: 1, to: statement)
+    bind(row.title, at: 2, to: statement)
+    bind(row.summary, at: 3, to: statement)
+    bind(row.content, at: 4, to: statement)
+    bind(row.author, at: 5, to: statement)
+    bind(row.tagsText, at: 6, to: statement)
+    bind(highlightsText, at: 7, to: statement)
+    guard sqlite3_step(statement) == SQLITE_DONE else {
       throw databaseErrorUnlocked()
     }
   }

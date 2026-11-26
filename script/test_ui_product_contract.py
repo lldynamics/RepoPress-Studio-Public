@@ -11,6 +11,176 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class UIProductContractTests(unittest.TestCase):
+    def test_editor_surface_focus_contract_rejects_disconnected_chrome(self):
+        with tempfile.TemporaryDirectory(prefix="repopress-editor-focus-contract-") as directory:
+            fixture = Path(directory)
+            scripts = fixture / "script"
+            scripts.mkdir()
+            views = fixture / "Sources/PersonalSitePublisherMac/Views/Editor"
+            views.mkdir(parents=True)
+            names = ("MacMarkdownFormattingToolbar.swift", "MarkdownEditorToolbarButtonStyle.swift")
+            originals = {name: (ROOT / "Sources/PersonalSitePublisherMac/Views/Editor" / name).read_text()
+                         for name in names}
+            for name, source in originals.items():
+                (views / name).write_text(source)
+            source = (ROOT / "script/check_accessibility.sh").read_text()
+            helpers = source.split("\nrequire_literal \\\n", 1)[0]
+            start = source.index("# editor_toolbar_focus_contract_begin")
+            end = source.index("# editor_toolbar_focus_contract_end", start)
+            gate = scripts / "check_accessibility.sh"
+            gate.write_text(helpers + "\n" + source[start:end])
+
+            def run_gate():
+                return subprocess.run(["bash", str(gate)], capture_output=True, text=True)
+
+            result = run_gate()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name, literal in (
+                (names[0], ".buttonStyle(MarkdownEditorCompactToolbarButtonStyle())"),
+                (names[1], "MarkdownEditorToolbarChrome("),
+                (names[1], "isFocused: isFocused"),
+                (names[1], "isFocused && isEnabled ? 2"),
+            ):
+                with self.subTest(missing_focus_contract=literal):
+                    (views / name).write_text(originals[name].replace(literal, "RemovedFocusContract"))
+                    self.assertNotEqual(run_gate().returncode, 0)
+                    (views / name).write_text(originals[name])
+
+    def test_accessibility_history_contract_rejects_missing_or_misplaced_calls(self):
+        with tempfile.TemporaryDirectory(prefix="repopress-accessibility-contract-") as directory:
+            fixture = Path(directory)
+            scripts = fixture / "script"
+            scripts.mkdir()
+            history = fixture / "Sources/PersonalSitePublisherMac/Views/Publishing/ReleaseHistoryDetailView.swift"
+            history.parent.mkdir(parents=True)
+            for name in ("ReleaseHistoryDetailView.swift", "ReleaseHistoryRecordCardSection.swift"):
+                shutil.copy2(ROOT / "Sources/PersonalSitePublisherMac/Views/Publishing" / name,
+                             history.parent / name)
+            original = history.read_text()
+            gate = scripts / "check_accessibility.sh"
+            # Exercise the actual scoped shell/Python contract without letting
+            # unrelated current-worktree failures mask either mutation.
+            source = (ROOT / "script/check_accessibility.sh").read_text()
+            helpers = source.split("\nrequire_literal \\\n", 1)[0]
+            start = source.index('release_history_file="Sources/')
+            end = source.index("\nPY\n", start) + len("\nPY\n")
+            gate.write_text(helpers + "\n" + source[start:end])
+
+            def run_gate():
+                return subprocess.run(["bash", str(gate)], capture_output=True, text=True)
+
+            result = run_gate()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for literal, message in (
+                ("releaseActionCommandDisclosure(item)", "release command details must remain in the record row"),
+                ("DisclosureGroup(", "AssertionError"),
+            ):
+                for preserve_global_literal in (False, True):
+                    with self.subTest(literal=literal, preserve_global_literal=preserve_global_literal):
+                        self.assertIn(literal, original)
+                        mutation = original.replace(literal, "RemovedContract(")
+                        if preserve_global_literal:
+                            mutation += "\n// Unrelated global occurrence: " + literal + "\n"
+                        history.write_text(mutation)
+                        result = run_gate()
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn(message, result.stderr)
+            history.write_text(original)
+
+    def test_accessibility_writing_progress_contract_rejects_disconnected_or_unlocalized_values(self):
+        with tempfile.TemporaryDirectory(prefix="repopress-list-progress-contract-") as directory:
+            fixture = Path(directory)
+            scripts = fixture / "script"
+            scripts.mkdir()
+            relative_path = "Sources/PersonalSitePublisherMac/Views/Editor/WritingDraftList.swift"
+            writing_list = fixture / relative_path
+            writing_list.parent.mkdir(parents=True)
+            original = (ROOT / relative_path).read_text()
+            gate_source = (ROOT / "script/check_accessibility.sh").read_text()
+            helpers = gate_source.split("\nrequire_literal \\\n", 1)[0]
+            start = gate_source.index('writing_draft_list_file="Sources/')
+            end = gate_source.index("\nPYCONTRACT\n", start) + len("\nPYCONTRACT\n")
+            gate = scripts / "check_accessibility.sh"
+            gate.write_text(helpers + "\n" + gate_source[start:end])
+
+            def run_gate():
+                return subprocess.run(["bash", str(gate)], capture_output=True, text=True)
+
+            # Formatting and extraction names are not the localization contract.
+            for source in (
+                original,
+                original.replace("draftListAccessibilityValue", "localizedListProgress")
+                .replace("String(localized:", "String(\n      localized:")
+                .replace("private var localizedListProgress: String {", "private var localizedListProgress: String {\n    return"),
+                original.replace(
+                    ".accessibilityValue(draftListAccessibilityValue)",
+                    '.accessibilityValue(String(localized: "已显示 \\(paginatedDrafts.count) 篇，共 \\(filteredDraftCount) 篇"))',
+                ),
+            ):
+                with self.subTest(valid_refactor=source != original):
+                    writing_list.write_text(source)
+                    result = run_gate()
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            mutations = [
+                (
+                    'String(localized: "已显示 \\(paginatedDrafts.count) 篇，共 \\(filteredDraftCount) 篇")',
+                    'String("已显示 \\(paginatedDrafts.count) 篇，共 \\(filteredDraftCount) 篇")',
+                    "writing list progress must use localized visible and total counts",
+                ),
+                (
+                    ".accessibilityValue(draftListAccessibilityValue)",
+                    "",
+                    "writing list progress must use localized visible and total counts",
+                ),
+                (
+                    'String(localized: "当前显示 \\(paginatedDrafts.count) 篇，共 \\(filteredDraftCount) 篇")',
+                    'String("当前显示 \\(paginatedDrafts.count) 篇，共 \\(filteredDraftCount) 篇")',
+                    "writing list pagination progress must use localized visible and total counts",
+                ),
+                (
+                    'String(localized: "每次再显示最多 \\(draftPageStep) 篇文章")',
+                    'String("每次再显示最多 \\(draftPageStep) 篇文章")',
+                    "writing list pagination hint must localize the page size",
+                ),
+                (
+                    '      loadMoreDrafts()\n',
+                    '      removedPaginationAction()\n',
+                    "writing list pagination button must load more drafts",
+                ),
+                (
+                    '.accessibilityLabel("显示更多文章")',
+                    '',
+                    "writing list pagination button must retain its accessible label",
+                ),
+                (
+                    "    draftListBase\n",
+                    '    Text("Disconnected list")\n',
+                    "writing list accessibility must remain attached to the rendered list",
+                ),
+            ]
+            for old, replacement, message in mutations:
+                with self.subTest(missing_contract=message):
+                    self.assertIn(old, original)
+                    mutated = original.replace(old, replacement, 1)
+                    # An unrelated occurrence cannot substitute for the actual
+                    # list/control that lost its localization or wiring.
+                    mutated += "\n// Unrelated global occurrence: " + old.replace("\n", " ") + "\n"
+                    writing_list.write_text(mutated)
+                    result = run_gate()
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+            for member in ("draftListBase", "recencySectionedDraftListContent", "folderDraftListContent"):
+                with self.subTest(disconnected_pagination_member=member):
+                    before, body = original.split("var " + member + ": some View {", 1)
+                    body, after = body.split("\n  }", 1)
+                    self.assertIn("loadMoreDraftsButton", body)
+                    body = body.replace("loadMoreDraftsButton", "removedPaginationButton")
+                    writing_list.write_text(before + "var " + member + ": some View {" + body + "\n  }" + after)
+                    result = run_gate()
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("writing list pagination must remain reachable in " + member, result.stderr)
+
     def test_publish_execution_history_keeps_pending_remote_results_reachable(self):
         history_view = (
             ROOT
@@ -53,6 +223,11 @@ class UIProductContractTests(unittest.TestCase):
             / "Sources/PersonalSitePublisherMac/Views/Workspace"
             / "ContentView.swift"
         ).read_text()
+        publishing_presentation = (
+            ROOT
+            / "Sources/PersonalSitePublisherMac/Views/Workspace"
+            / "ContentView+PublishingPresentation.swift"
+        ).read_text()
         repair_bar = (
             ROOT
             / "Sources/PersonalSitePublisherMac/Views/Workspace"
@@ -72,7 +247,10 @@ class UIProductContractTests(unittest.TestCase):
         self.assertIn("ArticlePublishRepairRoutePolicy.route(for: target)", content_view)
         self.assertIn("ArticlePublishRepairSession", content_view)
         self.assertIn("returnToPublishChecks(from: repairSession)", content_view)
-        self.assertIn("await store.refreshPublishPreview(for: draft.id)", content_view)
+        self.assertIn("publishSession.refreshDraftChecks(", publishing_presentation)
+        self.assertIn("await store.runPreflight(for: draftID)", publishing_presentation)
+        self.assertIn("await store.refreshPublishPreview(for: draftID)", publishing_presentation)
+        self.assertNotIn("store.runPreflight()", publishing_presentation)
         self.assertIn("section: .writing", content_view)
         self.assertIn("article-publish-repair-return", repair_bar)
         self.assertIn("重新生成当前文章的发布预览，不会自动发布", repair_bar)

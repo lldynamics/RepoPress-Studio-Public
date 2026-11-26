@@ -36,7 +36,8 @@ public struct KnowledgeSearchPresentationService: Sendable {
       .components(separatedBy: "\n\n")
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
-    let anchor = paragraphs.first(where: { containsAnyTerm($0, terms: terms) })
+    let anchor =
+      paragraphs.first(where: { containsAnyTerm($0, terms: terms) })
       ?? paragraphs.first
       ?? result.chunk.content.trimmingCharacters(in: .whitespacesAndNewlines)
     return KnowledgeSearchHitPresentation(
@@ -113,8 +114,9 @@ public struct KnowledgeSearchPresentationService: Sendable {
         score += 45
       }
       if !headingPath.isEmpty,
-         !activeHeading.isEmpty,
-         headingPath.contains(activeHeading) {
+        !activeHeading.isEmpty,
+        headingPath.contains(activeHeading)
+      {
         score += 35
       }
       if case .locator = block.kind, !locator.isEmpty, text == locator {
@@ -135,7 +137,8 @@ public struct KnowledgeSearchPresentationService: Sendable {
   private func searchTerms(in query: String) -> [String] {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
-    let tokens = trimmed
+    let tokens =
+      trimmed
       .split { !$0.isLetter && !$0.isNumber }
       .map(String.init)
       .filter { !$0.isEmpty }
@@ -173,7 +176,8 @@ public struct KnowledgeSearchPresentationService: Sendable {
     terms: [String],
     maximumCharacters: Int
   ) -> String {
-    let compact = text
+    let compact =
+      text
       .replacingOccurrences(of: "\n", with: " ")
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,15 +193,17 @@ public struct KnowledgeSearchPresentationService: Sendable {
       compact.distance(from: compact.startIndex, to: lhs.lowerBound)
         < compact.distance(from: compact.startIndex, to: rhs.lowerBound)
     }
-    let matchOffset = match.map {
-      compact.distance(from: compact.startIndex, to: $0.lowerBound)
-    } ?? 0
+    let matchOffset =
+      match.map {
+        compact.distance(from: compact.startIndex, to: $0.lowerBound)
+      } ?? 0
     let startOffset = min(
       max(0, matchOffset - maximumCharacters / 3),
       max(0, compact.count - maximumCharacters)
     )
     let start = compact.index(compact.startIndex, offsetBy: startOffset)
-    let end = compact.index(start, offsetBy: maximumCharacters, limitedBy: compact.endIndex)
+    let end =
+      compact.index(start, offsetBy: maximumCharacters, limitedBy: compact.endIndex)
       ?? compact.endIndex
     let prefix = start > compact.startIndex ? "…" : ""
     let suffix = end < compact.endIndex ? "…" : ""

@@ -8,12 +8,18 @@ import PublishingGitCore
 enum RepositoryScopedPreflight {
   static func validatedResult(
     profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot, pathScope: [String]?,
-    git: GitCommandRunner, service: RepositoryPublishPreflightService
+    git: GitCommandRunner, service: RepositoryPublishPreflightService,
+    authorization: RepositoryPublishBuildAuthorization? = nil
   ) throws -> RepositoryPublishPreflightResult {
     let result =
       try pathScope == nil
-      ? service.run(profile: profile)
-      : run(profile: profile, snapshot: snapshot, git: git, service: service)
+      ? service.run(profile: profile, authorization: authorization)
+      : run(
+        profile: profile, snapshot: snapshot, git: git, service: service,
+        authorization: authorization)
+    if let request = result.authorizationRequest {
+      throw RepositoryPublishBuildAuthorizationError.required(request)
+    }
     guard !result.blocksPublication else {
       throw RepositoryWorktreePublishError.sitePreflightFailed(result.message)
     }
@@ -22,10 +28,14 @@ enum RepositoryScopedPreflight {
 
   static func run(
     profile: SiteProfile, snapshot: RepositoryWorktreePublishSnapshot,
-    git: GitCommandRunner, service: RepositoryPublishPreflightService
+    git: GitCommandRunner, service: RepositoryPublishPreflightService,
+    authorization: RepositoryPublishBuildAuthorization? = nil
   ) throws -> RepositoryPublishPreflightResult {
     let manager = FileManager.default
     let root = URL(fileURLWithPath: snapshot.repositoryRoot, isDirectory: true)
+    let isJinfang =
+      profile.siteKind == .jinfang
+      || (profile.siteKind == .zola && JinfangSiteRepository.matches(rootURL: root))
     let temporary = manager.temporaryDirectory.appendingPathComponent(
       "RepoPress-Scoped-Preflight-\(UUID().uuidString)", isDirectory: true)
     try manager.createDirectory(
@@ -50,6 +60,7 @@ enum RepositoryScopedPreflight {
     }
     _ = try command(["read-tree", snapshot.headSHA])
     let entries = try command(["ls-files", "--stage", "-z"])
+    var checkoutPaths: [String] = []
     for record in entries.split(separator: "\0") {
       guard let tab = record.firstIndex(of: "\t"),
         let mode = record.split(separator: " ").first,
@@ -58,9 +69,23 @@ enum RepositoryScopedPreflight {
         throw RepositoryWorktreePublishError.invalidRepository(
           "单篇构建快照不能包含符号链接或未展开的子模块。")
       }
-      try validate(String(record[record.index(after: tab)...]))
+      let path = String(record[record.index(after: tab)...])
+      try validate(path)
+      if !isJinfang || !JinfangPublishBuildSnapshot.isPrivatePayload(path) {
+        checkoutPaths.append(path)
+      }
     }
-    _ = try command(["checkout-index", "--all", "--prefix=\(source.path)/"])
+    if isJinfang {
+      let result = git.run(
+        ["checkout-index", "--prefix=\(source.path)/", "--stdin", "-z"], rootURL: root,
+        inputLines: checkoutPaths, inputDelimiter: .nul,
+        environmentOverrides: ["GIT_INDEX_FILE": index.path])
+      guard result.terminationStatus == 0, !result.didTimeOut, !result.wasOutputTruncated else {
+        throw RepositoryWorktreePublishError.sitePreflightFailed(result.output)
+      }
+    } else {
+      _ = try command(["checkout-index", "--all", "--prefix=\(source.path)/"])
+    }
     for entry in snapshot.entries {
       try validate(entry.path)
       if entry.kind == .renamed, let oldPath = entry.sourcePath, oldPath != entry.path {
@@ -70,6 +95,7 @@ enum RepositoryScopedPreflight {
       }
       let target = source.appendingPathComponent(entry.path)
       if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
+      if isJinfang && JinfangPublishBuildSnapshot.isPrivatePayload(entry.path) { continue }
       if entry.kind == .deleted { continue }
       guard entry.mode == "100644" || entry.mode == "100755" else {
         throw RepositoryWorktreePublishError.snapshotDrift
@@ -89,6 +115,9 @@ enum RepositoryScopedPreflight {
         [.posixPermissions: entry.mode == "100755" ? 0o755 : 0o644],
         ofItemAtPath: target.path)
     }
+    if isJinfang {
+      _ = try JinfangPublishBuildSnapshot.installEvidence(from: root, to: source, indexURL: index)
+    }
     // Installed runtime dependencies are not publication content. Preserve
     // them for Node generators; the engine's existing staged-link check still
     // rejects dependencies escaping the build copy.
@@ -98,12 +127,16 @@ enum RepositoryScopedPreflight {
       if manager.fileExists(atPath: dependencies.path),
         !manager.fileExists(atPath: destination.path)
       {
-        try manager.copyItem(at: dependencies, to: destination)
+        _ = try RepositoryPublishBuildSnapshot.copy(
+          from: dependencies, to: destination, allowedLinkRoot: source)
       }
     }
     var stagedProfile = profile
+    if isJinfang { stagedProfile.siteKind = .jinfang }
     stagedProfile.localRepositoryRootPath = source.path
-    return service.run(profile: stagedProfile)
+    return service.run(
+      profile: stagedProfile, authorization: authorization,
+      originalRepositoryPath: snapshot.repositoryRoot)
   }
 
   private static func validate(_ path: String) throws {

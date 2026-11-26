@@ -106,11 +106,13 @@ extension WorkbenchDataRootMigrationTests {
       persistenceFileURL: layout.workbenchFileURL,
       currentApplicationVersion: "0.30.2"
     )
-    guard FileManager.default.fileExists(
-      atPath: WorkspaceBackupService.pendingRestoreURL(
-        for: layout.workbenchFileURL
-      ).path
-    ) else {
+    guard
+      FileManager.default.fileExists(
+        atPath: WorkspaceBackupService.pendingRestoreURL(
+          for: layout.workbenchFileURL
+        ).path
+      )
+    else {
       throw FixtureError.missingPendingWorkspaceRestore
     }
   }
@@ -127,7 +129,9 @@ extension WorkbenchDataRootMigrationTests {
     #expect(result.manifest.dataID == dataID)
     #expect(result.manifest.createdAt == createdAt)
     #expect(result.manifest.lastOpenedAppVersion == "0.31.0")
-    let expectedComponents = WorkbenchDataRootComponent.allCases.sorted { $0.rawValue < $1.rawValue }
+    let expectedComponents = WorkbenchDataRootComponent.allCases.sorted {
+      $0.rawValue < $1.rawValue
+    }
     #expect(result.manifest.components == expectedComponents)
     #expect(result.copiedRegularFileCount >= 12)
     #expect(result.copiedByteCount > 0)
@@ -156,9 +160,10 @@ extension WorkbenchDataRootMigrationTests {
     let copiedAttachmentURL = destinationLayout.managedAttachmentsURL
       .appendingPathComponent("article-id/managed.png")
     #expect(try Data(contentsOf: copiedAttachmentURL) == Data([0, 1, 2, 3]))
-    #expect(!FileManager.default.fileExists(
-      atPath: destinationLayout.rootURL.appendingPathComponent("unrecognized-file.txt").path
-    ))
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: destinationLayout.rootURL.appendingPathComponent("unrecognized-file.txt").path
+      ))
   }
 
   func verifyCompletedRecoveryPointCopy(
@@ -249,11 +254,13 @@ extension WorkbenchDataRootMigrationTests {
 
   func regularFileMap(in rootURL: URL) throws -> [String: Data] {
     guard FileManager.default.fileExists(atPath: rootURL.path) else { return [:] }
-    guard let enumerator = FileManager.default.enumerator(
-      at: rootURL,
-      includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-      options: []
-    ) else {
+    guard
+      let enumerator = FileManager.default.enumerator(
+        at: rootURL,
+        includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+        options: []
+      )
+    else {
       throw FixtureError.unreadableDirectory
     }
 
@@ -275,12 +282,14 @@ extension WorkbenchDataRootMigrationTests {
       includingPropertiesForKeys: [.isRegularFileKey],
       options: []
     )
-    return try Dictionary(uniqueKeysWithValues: urls.compactMap { url in
-      let name = url.lastPathComponent
-      guard name.hasPrefix("workbench.draft-recovery.unreadable-"),
-            name.hasSuffix(".json") else { return nil }
-      return (name, try Data(contentsOf: url))
-    })
+    return try Dictionary(
+      uniqueKeysWithValues: urls.compactMap { url in
+        let name = url.lastPathComponent
+        guard name.hasPrefix("workbench.draft-recovery.unreadable-"),
+          name.hasSuffix(".json")
+        else { return nil }
+        return (name, try Data(contentsOf: url))
+      })
   }
 
   func makeTemporaryDirectory(prefix: String) throws -> URL {

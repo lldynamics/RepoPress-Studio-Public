@@ -92,6 +92,36 @@ class RemoteRepositoryPublishServiceTestCase: XCTestCase {
   }
 }
 
+final class RemoteRepositoryPublishDestinationTests: RemoteRepositoryPublishServiceTestCase {
+  func testDedicatedBranchesCannotWriteTargetForEitherProviderOrPackageSize() async throws {
+    for provider in [RepositoryProvider.github, .gitlab] {
+      for mode in [RemoteRepositoryPublishMode.reviewRequest, .previewBranch] {
+        for fileCount in [1, 2] {
+          var package = deletionPackage(path: "content/one.md")
+          if fileCount == 2 {
+            package.files.append(
+              PublishPackageFile(
+                kind: .markdown, operation: .delete, repositoryPath: "content/two.md"))
+          }
+          var profile =
+            provider == .github ? githubProfileForDeletion() : gitLabProfileForDeletion()
+          profile.branch =
+            mode == .reviewRequest ? package.reviewBranchName : package.draftPreviewBranchName
+          let transport = SequencedRemoteRepositoryTransport(responses: [])
+          let service = RemoteRepositoryPublishService(transport: transport)
+          do {
+            _ = try await service.publish(
+              package: package, profile: profile, mode: mode, token: "fixture")
+            XCTFail("A dedicated branch must differ from its target")
+          } catch {}
+          let requests = await transport.capturedRequests()
+          XCTAssertTrue(requests.isEmpty, "Reject before provider access or mutation")
+        }
+      }
+    }
+  }
+}
+
 struct ThrowingRemoteRequestBody: Encodable {
   struct EncodingFailure: Error {}
 

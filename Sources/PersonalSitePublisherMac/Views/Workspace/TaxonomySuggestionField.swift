@@ -64,8 +64,10 @@ struct TaxonomySuggestionField: View {
       } label: {
         Image(systemName: "xmark")
           .font(.workbenchMetadata.weight(.semibold))
+          .padding(2)
+          .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
       .help("移除")
       .accessibilityLabel(String(localized: "移除“\(value)”"))
     }
@@ -99,7 +101,7 @@ struct TaxonomySuggestionField: View {
       )
       .contentShape(Capsule())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble))
     .accessibilityLabel(String(localized: "添加“\(suggestion)”"))
   }
 

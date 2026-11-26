@@ -721,9 +721,15 @@ final class AIChatCompletionClientTests: XCTestCase {
       data: Data(),
       statusCode: 200,
       streamLines: [
-        #"data: {"choices":[{"delta":{"content":"你"}}]}"#,
+        #"data: {"choices":[{"delta":{"content":"Hello"}}]}"#,
         "",
-        #"data: {"choices":[{"delta":{"content":"好。"}}],"#
+        #"data: {"choices":[{"delta":{"content":" "}}]}"#,
+        "",
+        #"data: {"choices":[{"delta":{"content":"world"}}]}"#,
+        "",
+        #"data: {"choices":[{"delta":{"content":"\n\n"}}]}"#,
+        "",
+        #"data: {"choices":[{"delta":{"content":"Next"}}],"#
           + #""usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
         "",
         "data: [DONE]",
@@ -758,9 +764,9 @@ final class AIChatCompletionClientTests: XCTestCase {
       }
     }
 
-    XCTAssertEqual(updates.map(\.contentDelta), ["你", "好。", ""])
-    XCTAssertEqual(updates[1].tokenUsage?.totalTokens, 5)
-    XCTAssertTrue(updates[2].isFinished)
+    XCTAssertEqual(updates.map(\.contentDelta), ["Hello", " ", "world", "\n\n", "Next", ""])
+    XCTAssertEqual(updates.map { $0.tokenUsage?.totalTokens }, [nil, nil, nil, nil, 5, nil])
+    XCTAssertEqual(updates.map(\.isFinished), [false, false, false, false, false, true])
 
     let requestFromTransport = await transport.capturedRequest()
     let capturedRequest = try XCTUnwrap(requestFromTransport)
@@ -803,7 +809,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       updates.append(update)
     }
 
-    XCTAssertEqual(updates.map(\.contentDelta).joined(), "Working.")
+    XCTAssertEqual(updates.map(\.contentDelta).joined(), "Working. ")
     XCTAssertFalse(updates.map(\.contentDelta).joined().contains("hidden reasoning"))
     XCTAssertEqual(updates.flatMap(\.toolCallDeltas).map(\.index), [1, 0, 0, 1])
     let finishedUpdate = try XCTUnwrap(updates.last(where: { $0.isFinished }))

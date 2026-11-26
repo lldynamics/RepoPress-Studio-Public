@@ -24,10 +24,12 @@ public enum AIPublishingChatConversationPresentation {
       return clipped(conversationTitle, maxLength: maxLength)
     }
 
-    if let firstUserMessage = messages
+    if let firstUserMessage =
+      messages
       .first(where: { $0.role == .user })
       .map(AIPublishingChatMessageCompositionService.displayContent(for:))?
-      .nilIfEmpty {
+      .nilIfEmpty
+    {
       return title(
         fromUserText: firstUserMessage,
         fallbackTitle: emptyTitle,

@@ -61,7 +61,7 @@ public enum RSSReaderDatabaseWALCheckpointMode: Sendable {
 /// the main-actor store and a detached read-only search task without moving
 /// the store itself off the main actor.
 final class RSSReaderDatabase: @unchecked Sendable {
-  static let currentSchemaVersion = 7
+  static let currentSchemaVersion = 9
 
   let fileURL: URL
   var handle: OpaquePointer?
@@ -103,6 +103,9 @@ final class RSSReaderDatabase: @unchecked Sendable {
           CoreL10n.format("RSS SQLite 缓存版本 %d 高于当前支持版本 %d", version, Self.currentSchemaVersion)
         )
       }
+      do { try SQLiteSchemaBoundary.validate(database) } catch {
+        throw RSSReaderError.persistence(error.localizedDescription)
+      }
       try migrate(from: version)
       try execute("PRAGMA journal_mode = WAL;")
       try execute("PRAGMA synchronous = NORMAL;")
@@ -137,6 +140,9 @@ final class RSSReaderDatabase: @unchecked Sendable {
         throw RSSReaderError.persistence(
           CoreL10n.format("RSS 只读数据库版本 %d 与当前版本 %d 不一致", version, Self.currentSchemaVersion)
         )
+      }
+      do { try SQLiteSchemaBoundary.validate(database) } catch {
+        throw RSSReaderError.persistence(error.localizedDescription)
       }
       try withLock { try validateSchemaContractUnlocked() }
     } catch {

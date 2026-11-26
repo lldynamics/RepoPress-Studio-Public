@@ -28,7 +28,8 @@ extension WorkbenchStore {
     repositoryStore.remoteRepositoryRollbackResult = result
   }
 
-  func setRemoteRepositoryReviewWithdrawalResult(_ result: RemoteRepositoryReviewWithdrawalResult?) {
+  func setRemoteRepositoryReviewWithdrawalResult(_ result: RemoteRepositoryReviewWithdrawalResult?)
+  {
     repositoryStore.remoteRepositoryReviewWithdrawalResult = result
   }
 

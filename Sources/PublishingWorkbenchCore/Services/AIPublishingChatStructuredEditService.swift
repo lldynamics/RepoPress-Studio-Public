@@ -105,6 +105,7 @@ public enum AIPublishingChatStructuredEditService {
       return nil
     }
 
+    guard !message.isTruncated else { return message.blockingTruncatedApplications }
     var prepared = message
     prepared.allowsDraftAppend = false
     prepared.knowledgeCitations = []

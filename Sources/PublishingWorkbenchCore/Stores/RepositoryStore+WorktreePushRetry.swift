@@ -2,7 +2,8 @@ import Foundation
 
 extension RepositoryStore {
   public func prepareRepositoryWorktreePushRetry(
-    store: WorkbenchStore
+    store: WorkbenchStore,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePushRetryConfirmation? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
@@ -45,9 +46,11 @@ extension RepositoryStore {
           return nil
         }
       }
-      let confirmation = try await Task.detached(priority: .userInitiated) {
-        try service.prepare(profile: profile)
-      }.value
+      let confirmation = try await RepositoryPublishBuildConsent.perform(
+        profile: profile, store: store, handler: buildConsent
+      ) { authorization in
+        try service.prepare(profile: profile, buildAuthorization: authorization)
+      }
       guard !Task.isCancelled, store.activeProfile == profile else {
         store.setGitActionMessage(
           CoreL10n.text("站点已切换，请重新审阅全部文件。"),
@@ -77,7 +80,8 @@ extension RepositoryStore {
 
   public func retryRepositoryWorktreePush(
     _ confirmation: RepositoryWorktreePushRetryConfirmation,
-    store: WorkbenchStore
+    store: WorkbenchStore,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishResult? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
@@ -108,9 +112,12 @@ extension RepositoryStore {
         $0.commitSHA == confirmation.snapshot.localHeadSHA
           && $0.repositoryIdentity == DraftRepositoryIdentity(profile: profile)
       }
-      let result = try await Task.detached(priority: .userInitiated) {
-        try service.push(profile: profile, confirmation: confirmation)
-      }.value
+      let result = try await RepositoryPublishBuildConsent.perform(
+        profile: profile, store: store, handler: buildConsent, checksResultContext: false
+      ) { authorization in
+        try service.push(
+          profile: profile, confirmation: confirmation, buildAuthorization: authorization)
+      }
       store.recordConfirmedWorktreePush(
         result, profile: profile, article: receipt?.article,
         trackingRequest: receipt?.articleTrackingRequest)
@@ -152,15 +159,20 @@ extension RepositoryStore {
 }
 
 extension WorkbenchStore {
-  public func prepareRepositoryWorktreePushRetry()
+  public func prepareRepositoryWorktreePushRetry(
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
+  )
     async -> RepositoryWorktreePushRetryConfirmation?
   {
-    await repositoryStore.prepareRepositoryWorktreePushRetry(store: self)
+    await repositoryStore.prepareRepositoryWorktreePushRetry(
+      store: self, buildConsent: buildConsent)
   }
 
   public func retryRepositoryWorktreePush(
-    _ confirmation: RepositoryWorktreePushRetryConfirmation
+    _ confirmation: RepositoryWorktreePushRetryConfirmation,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryWorktreePublishResult? {
-    await repositoryStore.retryRepositoryWorktreePush(confirmation, store: self)
+    await repositoryStore.retryRepositoryWorktreePush(
+      confirmation, store: self, buildConsent: buildConsent)
   }
 }

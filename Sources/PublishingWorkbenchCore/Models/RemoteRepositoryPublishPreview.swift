@@ -210,9 +210,13 @@ public struct RemoteRepositoryPublishPreview: Codable, Hashable, Sendable {
         )
       )
     } else {
-      lines.append(CoreL10n.format("- [%@] 已保存 %@ Token", hasToken ? "x" : " ", provider.displayName))
+      lines.append(
+        CoreL10n.format("- [%@] 已保存 %@ Token", hasToken ? "x" : " ", provider.displayName))
     }
-    lines.append(CoreL10n.format("- [%@] 已确认 Token 对 %@ 具备内容写入权限", accessCheck?.canWrite == true ? "x" : " ", repositoryName))
+    lines.append(
+      CoreL10n.format(
+        "- [%@] 已确认 Token 对 %@ 具备内容写入权限", accessCheck?.canWrite == true ? "x" : " ", repositoryName)
+    )
     if provider == .github && mode == .reviewRequest {
       lines.append(CoreL10n.text("- [ ] PR 创建权限将在实际创建时验证"))
     }
@@ -242,9 +246,10 @@ public struct RemoteRepositoryPublishPreview: Codable, Hashable, Sendable {
     if !issues.isEmpty {
       lines.append("")
       lines.append(CoreL10n.text("## 阻断和警告"))
-      lines.append(contentsOf: issues.map { issue in
-        CoreL10n.format("- [%@] %@：%@", issue.severity.displayName, issue.title, issue.message)
-      })
+      lines.append(
+        contentsOf: issues.map { issue in
+          CoreL10n.format("- [%@] %@：%@", issue.severity.displayName, issue.title, issue.message)
+        })
     }
 
     return lines.joined(separator: "\n")
@@ -281,19 +286,22 @@ public struct RemoteRepositoryPublishPreview: Codable, Hashable, Sendable {
     branchName = try container.decode(String.self, forKey: .branchName)
     targetBranch = try container.decode(String.self, forKey: .targetBranch)
     changedPaths = try container.decode([String].self, forKey: .changedPaths)
-    remoteConflictPaths = try container.decodeIfPresent([String].self, forKey: .remoteConflictPaths) ?? []
-    remoteRiskState = try container.decodeIfPresent(RemotePublishRiskState.self, forKey: .remoteRiskState)
+    remoteConflictPaths =
+      try container.decodeIfPresent([String].self, forKey: .remoteConflictPaths) ?? []
+    remoteRiskState =
+      try container.decodeIfPresent(RemotePublishRiskState.self, forKey: .remoteRiskState)
       ?? (remoteConflictPaths.isEmpty ? .unknown : .conflict)
     let decodedAccessFailure = try container.decodeIfPresent(
       String.self,
       forKey: .tokenAccessFailureMessage
     )?
-      .trimmedForPublishing
-      .nilIfEmpty
+    .trimmedForPublishing
+    .nilIfEmpty
     let decodedHasToken = try container.decode(Bool.self, forKey: .hasToken)
     hasToken = decodedAccessFailure == nil && decodedHasToken
     tokenAccessFailureMessage = decodedAccessFailure
-    accessCheck = try container.decodeIfPresent(RemoteRepositoryAccessCheck.self, forKey: .accessCheck)
+    accessCheck = try container.decodeIfPresent(
+      RemoteRepositoryAccessCheck.self, forKey: .accessCheck)
     blockingIssues = try container.decode([PreflightIssue].self, forKey: .blockingIssues)
     warningIssues = try container.decode([PreflightIssue].self, forKey: .warningIssues)
   }

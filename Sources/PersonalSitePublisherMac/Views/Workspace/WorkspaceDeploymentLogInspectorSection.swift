@@ -117,7 +117,7 @@ struct WorkspaceDeploymentLogInspectorSection: View {
     case .success:
       WorkbenchTheme.success
     case .unknown:
-      .secondary
+      WorkbenchTheme.neutral
     }
   }
 
@@ -133,7 +133,7 @@ struct WorkspaceDeploymentLogInspectorSection: View {
     switch level {
     case .error: WorkbenchTheme.risk
     case .warning: WorkbenchTheme.warning
-    case .info: .secondary
+    case .info: WorkbenchTheme.neutral
     }
   }
 
@@ -225,7 +225,9 @@ private struct DeploymentLogRow: View {
     HStack(alignment: .top, spacing: 6) {
       Text("\(lineNumber)")
         .font(.workbenchMetadata.monospacedDigit())
-        .foregroundStyle(isErrorLine ? WorkbenchTheme.risk.opacity(0.8) : Color.secondary.opacity(0.6))
+        .foregroundStyle(
+          isErrorLine ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+        )
         .frame(width: 28, alignment: .trailing)
         .padding(.trailing, 2)
 

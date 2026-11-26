@@ -41,7 +41,7 @@ struct MarkdownSlashCommandMenu: View {
         VStack(spacing: 6) {
           Image(systemName: "magnifyingglass")
             .font(.workbenchTitle3)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.workbenchSecondary)
           Text(String(localized: "未找到匹配命令"))
             .font(.workbenchBody.weight(.medium))
             .foregroundStyle(.workbenchSecondary)
@@ -61,32 +61,11 @@ struct MarkdownSlashCommandMenu: View {
                 Button {
                   onSelect(item)
                 } label: {
-                  HStack(spacing: 10) {
-                    Image(systemName: item.systemImage)
-                      .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
-                      .frame(width: 24, height: 24)
-                      .foregroundStyle(isSelected ? workbenchAccentColor : Color.secondary)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                      Text(item.title)
-                        .font(.workbenchBody.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-
-                      Text(item.subtitle)
-                        .font(.workbenchMetadata)
-                        .foregroundStyle(.workbenchSecondary)
-                    }
-
-                    Spacer()
-                  }
-                  .padding(.horizontal, WorkbenchSpacing.control)
-                  .padding(.vertical, WorkbenchSpacing.tight)
-                  .background(
-                    RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-                      .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
-                  )
+                  slashCommandItemLabel(item: item, isSelected: isSelected)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                )
                 .accessibilityLabel(item.title)
                 .accessibilityValue(item.subtitle)
                 .accessibilityIdentifier("markdown-slash-command-\(item.id)")
@@ -122,6 +101,64 @@ struct MarkdownSlashCommandMenu: View {
     }
     .onChange(of: filterText) { _, _ in
       selectedIndex = 0
+    }
+  }
+
+  @ViewBuilder
+  private func slashCommandItemLabel(
+    item: SlashCommandItem,
+    isSelected: Bool
+  ) -> some View {
+    let iconColor =
+      isSelected ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(WorkbenchTheme.secondaryText)
+    let titleColor =
+      isSelected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.workbenchSecondary)
+    HStack(spacing: 10) {
+      Image(systemName: item.systemImage)
+        .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
+        .frame(width: 24, height: 24)
+        .foregroundStyle(iconColor)
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text(item.title)
+          .font(.workbenchBody.weight(isSelected ? .semibold : .regular))
+          .foregroundStyle(titleColor)
+
+        Text(item.subtitle)
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      }
+
+      Spacer()
+    }
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.tight)
+    .background(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
+    )
+  }
+}
+
+extension MacMarkdownTextView {
+  func configureSlashCommandHandler(
+    on textView: DroppableMarkdownTextView,
+    coordinator: Coordinator
+  ) {
+    let handler = onSlashCommandKey
+    textView.slashCommandKeyHandler = { [weak textView, weak coordinator] key in
+      guard let textView, let coordinator, !textView.hasMarkedText() else { return false }
+      let applier = MarkdownPopoverEditApplier(
+        applySlashSnippet: { [weak textView, weak coordinator] snippet in
+          guard let textView, let coordinator else { return false }
+          return coordinator.applySlashCommand(snippet, in: textView)
+        },
+        applyCompletionCandidate: { [weak textView, weak coordinator] candidate in
+          guard let textView, let coordinator else { return false }
+          return coordinator.applyCompletionCandidate(candidate, in: textView)
+        }
+      )
+      return handler(key, applier)
     }
   }
 }

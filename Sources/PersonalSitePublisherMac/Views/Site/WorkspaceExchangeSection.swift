@@ -18,6 +18,10 @@ struct WorkspaceExchangeSection: View {
           .font(.workbenchBody)
           .fixedSize(horizontal: false, vertical: true)
 
+        Text("交换文件使用 v2，保留原始 Front Matter 和自定义字段；另一台设备需要支持此版本。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+
         Text("此处不包含私人笔记。笔记请在资料库的“笔记同步与备份”中管理。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)

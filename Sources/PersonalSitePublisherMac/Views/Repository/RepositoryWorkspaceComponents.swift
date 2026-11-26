@@ -71,11 +71,13 @@ enum RepositoryChangedFileSelectionPresentation {
     localFiles: [RepositoryChangedFile],
     remoteFiles: [RepositoryChangedFile]
   ) -> RepositoryChangedFileSelection? {
-    guard selectedFile(
-      for: selection,
-      localFiles: localFiles,
-      remoteFiles: remoteFiles
-    ) != nil else {
+    guard
+      selectedFile(
+        for: selection,
+        localFiles: localFiles,
+        remoteFiles: remoteFiles
+      ) != nil
+    else {
       return nil
     }
     return selection

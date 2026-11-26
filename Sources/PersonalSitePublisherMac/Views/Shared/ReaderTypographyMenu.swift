@@ -96,6 +96,7 @@ struct ReaderTypographyMenu: View {
       Label("阅读排版", systemImage: "text.alignleft")
     }
     .menuStyle(.borderlessButton)
+    .fixedSize()
     .help("调整字体、行距、段间距、对齐和代码高亮")
     .accessibilityLabel("阅读排版设置")
     .accessibilityIdentifier(accessibilityIdentifier)

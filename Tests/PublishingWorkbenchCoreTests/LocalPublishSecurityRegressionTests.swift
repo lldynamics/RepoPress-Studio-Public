@@ -29,29 +29,33 @@ final class LocalPublishSecurityRegressionTests: XCTestCase {
       ".git\\config",
     ]
 
-    for repositoryPath in variants {
-      let transaction = LocalPublishTransaction(
-        phase: .applying,
-        rollbackDirectoryPath: rollbackDirectory.path,
-        entries: [
-          LocalPublishTransactionEntry(
-            repositoryPath: repositoryPath,
-            backupFileName: nil
-          )
-        ]
-      )
-      let transactionURL = service.localPublishTransactionURL(for: rootURL)
-      try JSONEncoder().encode(transaction).write(to: transactionURL, options: [.atomic])
+    for phase in [LocalPublishTransactionPhase.applying, .committed, .rolledBack] {
+      for repositoryPath in variants {
+        let transaction = LocalPublishTransaction(
+          phase: phase,
+          rollbackDirectoryPath: rollbackDirectory.path,
+          entries: [
+            LocalPublishTransactionEntry(
+              repositoryPath: repositoryPath,
+              backupFileName: nil
+            )
+          ]
+        )
+        let transactionURL = service.localPublishTransactionURL(for: rootURL)
+        try JSONEncoder().encode(transaction).write(to: transactionURL, options: [.atomic])
 
-      XCTAssertThrowsError(
-        try service.recoverInterruptedTransaction(at: rootURL),
-        "Git control path must be rejected: \(repositoryPath)"
-      ) { error in
-        guard case LocalPublishPreviewError.recoveryFailed = error else {
-          return XCTFail("Expected recoveryFailed for \(repositoryPath), got \(error)")
+        XCTAssertThrowsError(
+          try service.recoverInterruptedTransaction(at: rootURL),
+          "Git control path must be rejected: \(repositoryPath)"
+        ) { error in
+          guard case LocalPublishPreviewError.recoveryFailed = error else {
+            return XCTFail("Expected recoveryFailed for \(repositoryPath), got \(error)")
+          }
         }
+        XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), originalConfig)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: transactionURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rollbackDirectory.path))
       }
-      XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), originalConfig)
     }
   }
 

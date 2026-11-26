@@ -40,8 +40,10 @@ struct WorkbenchDataRootMigrationTests {
     #expect(result.manifest.dataID == initialResult.manifest.dataID)
     #expect(result.manifest.createdAt == createdAt)
     #expect(result.manifest.lastOpenedAppVersion == "0.32.0")
-    #expect(WorkbenchDataRootInspector().probe(at: sourceRootURL) == .existing(initialResult.manifest))
-    #expect(WorkbenchDataRootInspector().probe(at: destinationRootURL) == .existing(result.manifest))
+    #expect(
+      WorkbenchDataRootInspector().probe(at: sourceRootURL) == .existing(initialResult.manifest))
+    #expect(
+      WorkbenchDataRootInspector().probe(at: destinationRootURL) == .existing(result.manifest))
     #expect(try Data(contentsOf: mediaURL) == Data([4, 5, 6, 7]))
     #expect(
       try Data(
@@ -107,7 +109,8 @@ struct WorkbenchDataRootMigrationTests {
     try Data("source".utf8).write(
       to: sourceRootURL.appendingPathComponent("workbench.json")
     )
-    try FileManager.default.createDirectory(at: destinationRootURL, withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(
+      at: destinationRootURL, withIntermediateDirectories: false)
     try Data("destination".utf8).write(
       to: destinationRootURL.appendingPathComponent("keep.txt")
     )
@@ -179,9 +182,12 @@ struct WorkbenchDataRootMigrationTests {
       appVersion: "test"
     )
 
-    let expectedComponents = WorkbenchDataRootComponent.allCases.sorted { $0.rawValue < $1.rawValue }
+    let expectedComponents = WorkbenchDataRootComponent.allCases.sorted {
+      $0.rawValue < $1.rawValue
+    }
     #expect(result.manifest.components == expectedComponents)
-    #expect(WorkbenchDataRootInspector().probe(at: destinationRootURL) == .existing(result.manifest))
+    #expect(
+      WorkbenchDataRootInspector().probe(at: destinationRootURL) == .existing(result.manifest))
     let layout = WorkbenchDataRootLayout(rootURL: destinationRootURL)
     #expect(FileManager.default.fileExists(atPath: layout.knowledgeDatabaseURL.path))
     #expect(FileManager.default.fileExists(atPath: layout.rssReaderDatabaseURL.path))

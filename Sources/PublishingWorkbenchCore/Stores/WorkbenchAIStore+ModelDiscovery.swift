@@ -39,6 +39,9 @@ extension WorkbenchAIStore {
     // claim; all transport-sensitive values must come from the applied
     // connection profile that also owns the credential.
     let boundConfig = currentConnection.config
+    guard !boundConfig.isRetiredAccountConnection else {
+      throw AIChatCompletionClientError.retiredAccountConnection
+    }
     let lane = AIGenerationLane.modelDiscovery(connectionProfileID)
     // Model lists own their view state. Discovery must not take presentation
     // away from an article action, writing-style extraction or connection test.
@@ -50,16 +53,20 @@ extension WorkbenchAIStore {
     guard aiDataSharingConsentStore.presentation(for: boundConfig).isGranted else {
       throw AIModelDiscoveryError.authorizationChanged
     }
-    let apiKey = try settingsAPIKey(for: currentConnection)
+    let credential = try settingsCredential(for: currentConnection)
+    let apiKey = credential?.value
     try Task.checkCancellation()
     let models: [AIModelDescriptor]
+    let budget: AIModelBudgetSnapshot?
     do {
-      models = try await awaitAIRequest(lane, generation: generation) {
-        try await service.discoverModels(
+      (models, budget) = try await awaitAIRequest(lane, generation: generation) {
+        let models = try await service.discoverModels(
           for: boundConfig,
           apiKey: apiKey,
           forceRefresh: forceRefresh
         )
+        let budget = await service.cachedBudgetSnapshot(for: boundConfig, apiKey: apiKey)
+        return (models, budget)
       }
     } catch {
       // Preserve the established actionable drift error when a config edit
@@ -81,6 +88,15 @@ extension WorkbenchAIStore {
     guard aiDataSharingConsentStore.presentation(for: boundConfig).isGranted else {
       throw AIModelDiscoveryError.authorizationChanged
     }
+    do {
+      guard try settingsCredential(for: latestConnection) == credential else {
+        throw AIModelDiscoveryError.authorizationChanged
+      }
+    } catch {
+      aiModelBudgetSnapshots.removeValue(forKey: connectionProfileID)
+      throw AIModelDiscoveryError.authorizationChanged
+    }
+    publishModelBudget(budget, connection: latestConnection, credential: credential)
     return models
   }
 }

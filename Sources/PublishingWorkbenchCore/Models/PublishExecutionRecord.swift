@@ -17,12 +17,8 @@ public struct PublishExecutionPlan: Codable, Hashable, Sendable {
   func validate() throws {
     let paths = package.files.map(\.repositoryPath)
     let upserts = Set(package.files.filter { $0.operation == .upsert }.map(\.repositoryPath))
-    let expectedBranch: String =
-      switch target.mode {
-      case .directCommit: target.targetBranch
-      case .reviewRequest: package.reviewBranchName
-      case .previewBranch: package.draftPreviewBranchName
-      }
+    let expectedBranch = try RemoteRepositoryPublishBranchPolicy.destination(
+      package: package, targetBranch: target.targetBranch, mode: target.mode)
     guard !paths.isEmpty, Set(paths).count == paths.count,
       branchName == expectedBranch, !branchName.isEmpty,
       Set(contentSHA256ByPath.keys) == upserts, Set(gitBlobSHAByPath.keys) == upserts,

@@ -442,12 +442,14 @@ struct AnthropicMessagesResponse: Decodable {
   let model: String?
   let content: [AnthropicResponseContentBlock]
   let usage: AnthropicUsage?
+  let stopReason: String?
 
   private enum CodingKeys: String, CodingKey {
     case id
     case model
     case content
     case usage
+    case stopReason = "stop_reason"
   }
 
   init(from decoder: Decoder) throws {
@@ -460,6 +462,7 @@ struct AnthropicMessagesResponse: Decodable {
         forKey: .content
       ) ?? []
     usage = try container.decodeIfPresent(AnthropicUsage.self, forKey: .usage)
+    stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
   }
 
   func result(using encoder: SerializedJSONEncoder) throws -> AIChatCompletionResult {
@@ -490,14 +493,18 @@ struct AnthropicMessagesResponse: Decodable {
         function: AIToolFunctionCall(name: name, arguments: arguments)
       )
     }
+    let finishReason = AIChatFinishReason(providerValue: stopReason)
     guard text.nilIfEmpty != nil || !toolCalls.isEmpty else {
-      throw AIChatCompletionClientError.emptyContent
+      throw finishReason?.isTruncated == true
+        ? AIChatCompletionClientError.outputLimitReachedBeforeContent
+        : AIChatCompletionClientError.emptyContent
     }
     return AIChatCompletionResult(
       content: text,
       toolCalls: toolCalls,
       rawModel: model,
-      tokenUsage: usage?.tokenUsage
+      tokenUsage: usage?.tokenUsage,
+      finishReason: finishReason
     )
   }
 }
@@ -589,19 +596,6 @@ func anthropicEventType(from data: Data) -> String? {
     return nil
   }
   return object["type"] as? String
-}
-
-func isAnthropicStreamEventType(_ type: String) -> Bool {
-  [
-    "message_start",
-    "content_block_start",
-    "content_block_delta",
-    "content_block_stop",
-    "message_delta",
-    "message_stop",
-    "ping",
-    "error",
-  ].contains(type)
 }
 
 struct AnthropicStreamState: Sendable {

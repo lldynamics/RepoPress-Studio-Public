@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -197,6 +199,27 @@ def valid_payload() -> dict[str, Any]:
                 [dependency("PublishingKnowledgeCore")],
             ),
             target(
+                "PublishingPreviewCoreTests",
+                "test",
+                [
+                    dependency("PublishingDomainContracts"),
+                    dependency("PublishingPreviewCore"),
+                ],
+            ),
+            target(
+                "PublishingBackupCoreTests",
+                "test",
+                [dependency("PublishingBackupCore")],
+            ),
+            target(
+                "PublishingSyncCoreTests",
+                "test",
+                [
+                    dependency("PublishingGitCore"),
+                    dependency("PublishingSyncCore"),
+                ],
+            ),
+            target(
                 "PublishingWorkbenchCoreTests",
                 "test",
                 [
@@ -353,7 +376,67 @@ def expect_rejected(
             assert message in result.stderr, result.stderr
 
 
+def test_added_tests_use_direct_imports_with_unchanged_ceiling() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-module-boundaries-imports.") as temporary:
+        root = Path(temporary)
+        payload = valid_payload()
+        maximums = {"Sources": 0, "Tests": 1}
+        accepted = run_fixture(root, payload, workbench_import_maximums=maximums)
+        assert accepted.returncode == 0, accepted.stderr
+        baseline_bytes = (root / "quality-baselines.json").read_bytes()
+        added_tests = {
+            "Tests/PublishingWorkbenchCoreTests/AddedSupportTests.swift":
+                "@testable import PublishingWorkbenchCore\nlet support = CoreSupportFixture.self\n",
+            "Tests/PersonalSitePublisherMacTests/AddedMarkdownTests.swift":
+                "import PublishingWorkbenchCore\nlet markdown = MarkdownCoreFixture.self\n",
+        }
+        rejected = run_fixture(
+            root, payload, extra_sources=added_tests, workbench_import_maximums=maximums,
+        )
+        assert rejected.returncode != 0 and "Tests 3>1" in rejected.stderr, rejected.stderr
+        failed_report = json.loads((root / "report.json").read_text())
+        assert failed_report["status"] == "failed"
+        assert "compatibilityUmbrellaConsumerMetrics" not in failed_report
+
+        direct_tests = {
+            path: source.replace("@testable import PublishingWorkbenchCore", "import PublishingCoreSupport")
+                        .replace("import PublishingWorkbenchCore", "import PublishingMarkdownCore")
+            for path, source in added_tests.items()
+        }
+        repaired = run_fixture(
+            root, payload, extra_sources=direct_tests, workbench_import_maximums=maximums,
+        )
+        assert repaired.returncode == 0, repaired.stderr
+        repaired_report = json.loads((root / "report.json").read_text())
+        metrics = repaired_report["compatibilityUmbrellaConsumerMetrics"]["Tests"]
+        assert metrics["workbenchImportCount"] == 1
+        assert metrics["swiftFileCount"] == 4  # Keep all tests in the audited inventory.
+        assert (root / "quality-baselines.json").read_bytes() == baseline_bytes
+        assert repaired_report["umbrellaRetirement"]["maximumsEnforced"] == maximums
+
+        # A later reintroduction must still fail at the original ceiling.
+        reintroduced = run_fixture(
+            root, payload, extra_sources=added_tests, workbench_import_maximums=maximums,
+        )
+        assert reintroduced.returncode != 0 and "Tests 3>1" in reintroduced.stderr
+
+
+def expect_manifest_dump_preserves_swiftpm_sandbox() -> None:
+    spec = importlib.util.spec_from_file_location("module_boundary_gate_fixture", GATE)
+    assert spec is not None and spec.loader is not None
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    with patch.object(gate.subprocess, "run") as run:
+        run.return_value = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        gate._run_dump_package(ROOT)
+        command = run.call_args.args[0]
+        assert "--disable-sandbox" not in command, command
+        assert command[1] == "package" and command[-1] == "dump-package", command
+
+
 def main() -> int:
+    expect_manifest_dump_preserves_swiftpm_sandbox()
+    test_added_tests_use_direct_imports_with_unchanged_ceiling()
     with tempfile.TemporaryDirectory(prefix="swift-module-boundaries-fixture.") as temporary:
         root = Path(temporary)
         payload = valid_payload()
@@ -369,7 +452,7 @@ def main() -> int:
         assert decoded["schemaVersion"] == "2"
         assert decoded["policyVersion"] == "swift-module-boundaries-v5"
         assert decoded["tool"]["version"] == "5"
-        assert decoded["targetTypeCounts"] == {"executable": 1, "regular": 10, "test": 9}
+        assert decoded["targetTypeCounts"] == {"executable": 1, "regular": 10, "test": 12}
         assert [product["name"] for product in decoded["products"]] == [
             "PersonalSitePublisherMac",
             "PublishingAICore",
@@ -764,12 +847,18 @@ import PublishingDomainContracts
             assert failed_report["status"] == "failed"
             assert "quality baseline must be an object" in failed_report["error"]
 
-    leaf_test_reverse_edge = valid_payload()
-    markdown_tests = next(
-        item for item in leaf_test_reverse_edge["targets"] if item["name"] == "PublishingMarkdownCoreTests"
-    )
-    markdown_tests["dependencies"].append(dependency("PublishingWorkbenchCore"))
-    expect_rejected(leaf_test_reverse_edge, message="must not depend on PublishingWorkbenchCore")
+    for leaf_test_name in (
+        "PublishingMarkdownCoreTests",
+        "PublishingPreviewCoreTests",
+        "PublishingBackupCoreTests",
+        "PublishingSyncCoreTests",
+    ):
+        leaf_test_reverse_edge = valid_payload()
+        leaf_test = next(
+            item for item in leaf_test_reverse_edge["targets"] if item["name"] == leaf_test_name
+        )
+        leaf_test["dependencies"].append(dependency("PublishingWorkbenchCore"))
+        expect_rejected(leaf_test_reverse_edge, message="must not depend on PublishingWorkbenchCore")
 
     cycle = valid_payload()
     cycle["targets"].extend(

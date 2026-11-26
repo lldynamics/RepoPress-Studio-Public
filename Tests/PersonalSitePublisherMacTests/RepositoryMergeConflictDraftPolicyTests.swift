@@ -1,3 +1,4 @@
+import AppKit
 import PublishingGitCore
 import XCTest
 
@@ -87,6 +88,45 @@ final class RepositoryMergeConflictDraftPolicyTests: XCTestCase {
       RepositoryMergeConflictDraftPolicy.preparedText(for: .theirs, conflict: conflict),
       "remote\n"
     )
+  }
+
+  func testReconciledSheetConflictClearsWhenConflictDisappearsAndUpdatesWhenPresent() {
+    let conflict = makeConflict(final: "first\n")
+    let updatedConflict = makeConflict(final: "second\n")
+    let updatedSession = RepositoryMergeConflictSession(
+      rootPath: "/tmp/repo",
+      conflicts: [updatedConflict]
+    )
+    let emptySession = RepositoryMergeConflictSession(rootPath: "/tmp/repo", conflicts: [])
+
+    XCTAssertEqual(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(conflict, in: updatedSession),
+      updatedConflict
+    )
+    XCTAssertNil(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(conflict, in: emptySession)
+    )
+    XCTAssertNil(
+      RepositoryMergeConflictDraftPolicy.reconciledSheetConflict(nil, in: updatedSession)
+    )
+  }
+
+  @MainActor
+  func testCommandPaletteInputGuardRespectsMarkedIMEText() {
+    let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+    XCTAssertTrue(WorkspaceCommandPaletteInputGuard.shouldMoveSelection(firstResponder: textView))
+    XCTAssertTrue(WorkspaceCommandPaletteInputGuard.shouldMoveSelection(firstResponder: NSView()))
+    XCTAssertTrue(WorkspaceCommandPaletteInputGuard.shouldMoveSelection(firstResponder: nil))
+
+    textView.setMarkedText(
+      "wenzhang",
+      selectedRange: NSRange(location: 8, length: 0),
+      replacementRange: NSRange(location: 0, length: 0)
+    )
+    XCTAssertFalse(WorkspaceCommandPaletteInputGuard.shouldMoveSelection(firstResponder: textView))
+
+    textView.unmarkText()
+    XCTAssertTrue(WorkspaceCommandPaletteInputGuard.shouldMoveSelection(firstResponder: textView))
   }
 
   private func makeConflict(final: String) -> RepositoryMergeConflict {

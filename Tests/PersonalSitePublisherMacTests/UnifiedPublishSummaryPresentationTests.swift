@@ -58,11 +58,11 @@ final class UnifiedPublishSummaryPresentationTests: XCTestCase {
     XCTAssertEqual(summary.deletionCount, 1)
     XCTAssertEqual(summary.targetTitle, "main · GitLab")
     XCTAssertEqual(summary.actionTitle, "审阅并发布…")
-    XCTAssertTrue(summary.preflightTitle.contains("已检查项"))
-    XCTAssertTrue(summary.pipelineTitle.contains("部署检查"))
+    XCTAssertTrue(summary.preflightTitle.contains("Git 远端"))
+    XCTAssertTrue(summary.pipelineTitle.contains("Git 提交并推送"))
   }
 
-  func testReviewStrategyUsesReviewRequestLanguage() {
+  func testSiteSummaryDescribesCurrentGitFlowEvenForLegacyReviewStrategy() {
     let profile = SiteProfile(
       name: "Site",
       repositoryProvider: .github,
@@ -77,9 +77,9 @@ final class UnifiedPublishSummaryPresentationTests: XCTestCase {
       pendingDeletionCount: 0
     )
 
-    XCTAssertEqual(summary.actionTitle, "审阅并创建 PR/MR…")
+    XCTAssertEqual(summary.actionTitle, "审阅并发布…")
     XCTAssertEqual(summary.targetTitle, "release · GitHub")
-    XCTAssertTrue(summary.pipelineTitle.contains("创建 PR/MR"))
+    XCTAssertTrue(summary.pipelineTitle.contains("Git 提交并推送"))
   }
 
   func testSummaryKeepsContentHealthAsReadOnlyEvidence() {

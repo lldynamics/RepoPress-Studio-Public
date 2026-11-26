@@ -129,22 +129,6 @@ extension MarkdownSSGComponentLibraryService {
     return prefix.filter { $0 == "`" }.count % 2 == 1
   }
 
-  struct ParsedHugoOpening {
-    let name: String
-    let title: String
-  }
-
-  static func closes(_ pending: PendingComponent, with line: String) -> Bool {
-    switch pending.style {
-    case .directive:
-      return line == ":::"
-    case .shortcode(let name, _):
-      return parseShortcodeTokens(in: line, base: 0).contains {
-        $0.isClosing && $0.name.lowercased() == name
-      }
-    }
-  }
-
   static func parseDirectiveOpening(_ line: String) -> (name: String, title: String)? {
     guard let captures = capture(line, pattern: #"^:::\s*([A-Za-z0-9_-]+)(?:\s+(.*))?$"#),
       let name = captures.first?.lowercased(),
@@ -156,22 +140,6 @@ extension MarkdownSSGComponentLibraryService {
     return (
       name: name,
       title: explicitTitle.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "提示"
-    )
-  }
-
-  static func parseHugoOpening(_ line: String) -> ParsedHugoOpening? {
-    guard
-      let captures = capture(
-        line,
-        pattern: #"^\{\{<\s*([A-Za-z0-9_-]+)(?:\s+([^>]*?))?\s*>\}\}$"#
-      ), let name = captures.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !name.isEmpty
-    else {
-      return nil
-    }
-    return ParsedHugoOpening(
-      name: name,
-      title: captures.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     )
   }
 
@@ -226,26 +194,6 @@ extension MarkdownSSGComponentLibraryService {
       source: source.substring(with: sourceRange),
       previewText: compactPreview(rawPreview, fallback: pending.title),
       lineNumber: pending.lineNumber
-    )
-  }
-
-  static func makeInlineOccurrence(
-    kind: MarkdownSSGComponentKind,
-    title: String,
-    argument: String,
-    source: NSString,
-    lineRange: NSRange,
-    lineNumber: Int
-  ) -> MarkdownSSGComponentOccurrence {
-    let sourceText = source.substring(with: lineRange)
-    return MarkdownSSGComponentOccurrence(
-      id: "\(kind.rawValue)-\(lineRange.location)",
-      kind: kind,
-      title: title,
-      sourceRange: lineRange,
-      source: sourceText,
-      previewText: compactPreview(argument, fallback: title),
-      lineNumber: lineNumber
     )
   }
 

@@ -10,19 +10,28 @@ public struct RSSReaderSnapshot: Codable, Sendable {
   public var articles: [RSSArticle]
   public var highlights: [RSSArticleHighlight]
   public var mediaAssets: [RSSMediaAsset]
+  public var smartViews: [RSSSmartView]
+  public var automationRules: [RSSAutomationRule]
+  public var aiSummaries: [RSSArticleAISummary]
 
   public init(
     schemaVersion: Int = RSSReaderSnapshot.currentSchemaVersion,
     feeds: [RSSFeed] = [],
     articles: [RSSArticle] = [],
     highlights: [RSSArticleHighlight] = [],
-    mediaAssets: [RSSMediaAsset] = []
+    mediaAssets: [RSSMediaAsset] = [],
+    smartViews: [RSSSmartView] = [],
+    automationRules: [RSSAutomationRule] = [],
+    aiSummaries: [RSSArticleAISummary] = []
   ) {
     self.schemaVersion = schemaVersion
     self.feeds = feeds
     self.articles = articles
     self.highlights = highlights
     self.mediaAssets = mediaAssets
+    self.smartViews = smartViews
+    self.automationRules = automationRules
+    self.aiSummaries = aiSummaries
   }
 
   enum CodingKeys: String, CodingKey {
@@ -31,6 +40,9 @@ public struct RSSReaderSnapshot: Codable, Sendable {
     case articles
     case highlights
     case mediaAssets
+    case smartViews
+    case automationRules
+    case aiSummaries
   }
 
   public init(from decoder: Decoder) throws {
@@ -41,7 +53,13 @@ public struct RSSReaderSnapshot: Codable, Sendable {
       articles: try container.decodeIfPresent([RSSArticle].self, forKey: .articles) ?? [],
       highlights: try container.decodeIfPresent([RSSArticleHighlight].self, forKey: .highlights)
         ?? [],
-      mediaAssets: try container.decodeIfPresent([RSSMediaAsset].self, forKey: .mediaAssets) ?? []
+      mediaAssets: try container.decodeIfPresent([RSSMediaAsset].self, forKey: .mediaAssets)
+        ?? [],
+      smartViews: try container.decodeIfPresent([RSSSmartView].self, forKey: .smartViews) ?? [],
+      automationRules: try container.decodeIfPresent(
+        [RSSAutomationRule].self, forKey: .automationRules) ?? [],
+      aiSummaries: try container.decodeIfPresent([RSSArticleAISummary].self, forKey: .aiSummaries)
+        ?? []
     )
   }
 }
@@ -49,6 +67,8 @@ public struct RSSReaderSnapshot: Codable, Sendable {
 extension RSSReaderStore {
   @discardableResult
   func load() -> Bool {
+    paginationRequests.removeAll()
+    invalidateInlineMedia(for: mediaTaskState.articleTasks.keys)
     if let database {
       do {
         if try database.isEmpty, fileManager.fileExists(atPath: legacyURL.path) {
@@ -61,6 +81,11 @@ extension RSSReaderStore {
           legacyArticles = []
           highlights = snapshot.highlights
           mediaAssets = snapshot.mediaAssets
+          applyGovernanceSnapshotData(
+            smartViews: snapshot.smartViews,
+            automationRules: snapshot.automationRules,
+            aiSummaries: snapshot.aiSummaries
+          )
           statusMessage = "已将旧版 RSS 缓存迁移到 SQLite，原 JSON 已保留为备份。"
         } else {
           feeds = try database.feeds()
@@ -70,7 +95,13 @@ extension RSSReaderStore {
           legacyArticles = []
           highlights = try database.highlights()
           mediaAssets = try database.mediaAssets()
+          applyGovernanceSnapshotData(
+            smartViews: try database.smartViews(),
+            automationRules: try database.automationRules(),
+            aiSummaries: try database.aiSummaries()
+          )
         }
+        refreshCachedFaviconMap()
         if lastError == nil { lastError = nil }
         return true
       } catch {
@@ -96,11 +127,30 @@ extension RSSReaderStore {
       articleHeadersAreComplete = true
       highlights = snapshot.highlights
       mediaAssets = snapshot.mediaAssets
+      applyGovernanceSnapshotData(
+        smartViews: snapshot.smartViews,
+        automationRules: snapshot.automationRules,
+        aiSummaries: snapshot.aiSummaries
+      )
+      refreshCachedFaviconMap()
       return true
     } catch {
       lastError = "RSS 本地缓存读取失败：\(error.localizedDescription)"
       return false
     }
+  }
+
+  func applyGovernanceSnapshotData(
+    smartViews: [RSSSmartView],
+    automationRules: [RSSAutomationRule],
+    aiSummaries: [RSSArticleAISummary]
+  ) {
+    governanceState.smartViews = RSSReaderBootstrap.mergedSmartViews(stored: smartViews)
+    governanceState.automationRules = automationRules
+    governanceState.aiSummariesByArticleID = Dictionary(
+      aiSummaries.map { ($0.articleID, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
   }
 
   func loadLegacySnapshot() throws -> RSSReaderSnapshot {
@@ -112,25 +162,6 @@ extension RSSReaderStore {
       throw RSSReaderError.persistence(CoreL10n.format("缓存版本 %d 高于当前支持版本", snapshot.schemaVersion))
     }
     return snapshot
-  }
-
-  func existingPayloads(
-    for parsedArticles: [RSSParsedArticle],
-    in feed: RSSFeed
-  ) throws -> [String: RSSArticle] {
-    let articles: [RSSArticle]
-    if let database {
-      // A reused GUID can resolve to a link-specific collision ID. Loading
-      // the current feed's payloads lets the merge preserve the correct
-      // read/star/tag state for both the original and the collision record.
-      articles = try database.articles(feedID: feed.id)
-    } else {
-      articles = legacyArticles.filter { $0.feedID == feed.id }
-    }
-    return Dictionary(
-      articles.map { ($0.id, $0) },
-      uniquingKeysWith: { newer, _ in newer }
-    )
   }
 
   func mergingLegacyArticles(
@@ -240,7 +271,8 @@ extension RSSReaderStore {
     retryTimer = nil
     guard backgroundRefreshInterval != nil,
       let scheduledAt = feeds.compactMap({ feed -> Date? in
-        guard !refreshingFeedIDs.contains(feed.id),
+        guard !feed.isPaused,
+          !refreshingFeedIDs.contains(feed.id),
           feed.lastIssue?.shouldRetryAutomatically == true
         else { return nil }
         return feed.nextRetryAt ?? feed.lastIssue?.retryAt
@@ -256,7 +288,8 @@ extension RSSReaderStore {
         self.retryTimer = nil
         let now = Date()
         let dueFeeds = self.feeds.filter { feed in
-          guard !self.refreshingFeedIDs.contains(feed.id),
+          guard !feed.isPaused,
+            !self.refreshingFeedIDs.contains(feed.id),
             feed.lastIssue?.shouldRetryAutomatically == true,
             let retryAt = feed.nextRetryAt ?? feed.lastIssue?.retryAt
           else { return false }
@@ -294,7 +327,10 @@ extension RSSReaderStore {
         feeds: feeds,
         articles: articles,
         highlights: highlights,
-        mediaAssets: mediaAssets ?? self.mediaAssets
+        mediaAssets: mediaAssets ?? self.mediaAssets,
+        smartViews: governanceState.smartViews,
+        automationRules: governanceState.automationRules,
+        aiSummaries: Array(governanceState.aiSummariesByArticleID.values)
       )
     )
   }
@@ -337,6 +373,7 @@ extension RSSReaderStore {
       articleHeaderCount = articleHeaders.count
     }
     mutationRevision &+= 1
+    writeSharedUnreadDigestSnapshot()
   }
 
   public func maintainDatabase() async {
@@ -363,5 +400,6 @@ extension RSSArticle {
       && publishedAt == other.publishedAt
       && summaryHTML == other.summaryHTML
       && contentHTML == other.contentHTML
+      && enclosures == other.enclosures
   }
 }

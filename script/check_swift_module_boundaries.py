@@ -82,6 +82,9 @@ TEST_TARGET_DEPENDENCIES: dict[str, set[str]] = {
     "PublishingAICoreTests": {"PublishingAICore", "PublishingCoreSupport"},
     "PublishingCoreSupportTests": {"PublishingCoreSupport"},
     "PublishingKnowledgeCoreTests": {"PublishingKnowledgeCore"},
+    "PublishingPreviewCoreTests": {"PublishingDomainContracts", "PublishingPreviewCore"},
+    "PublishingBackupCoreTests": {"PublishingBackupCore"},
+    "PublishingSyncCoreTests": {"PublishingGitCore", "PublishingSyncCore"},
     "PublishingWorkbenchCoreTests": {
         "PublishingAICore",
         "PublishingCoreSupport",
@@ -581,10 +584,6 @@ def _source_import_sites(source: str) -> list[dict[str, Any]]:
     ]
 
 
-def _source_imports(source: str) -> list[str]:
-    return [site["module"] for site in _source_import_sites(source)]
-
-
 def _read_swift_import_sites(path: Path) -> list[dict[str, Any]]:
     try:
         source = path.read_text(encoding="utf-8")
@@ -1047,7 +1046,6 @@ def _run_dump_package(package_root: Path) -> dict[str, Any]:
         command = [
             swift,
             "package",
-            "--disable-sandbox",
             "--package-path",
             str(package_root),
             "--scratch-path",

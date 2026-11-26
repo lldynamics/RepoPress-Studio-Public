@@ -1,3 +1,4 @@
+import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -22,8 +23,9 @@ struct KnowledgeArticleBacklinksSection: View {
     Dictionary(grouping: knowledge.articleBacklinks, by: \.documentID)
       .compactMap { documentID, backlinks in
         guard !backlinks.isEmpty else { return nil }
-        let title = knowledge.documents.first(where: { $0.id == documentID })?.title
-          ?? "已删除资料"
+        let title =
+          knowledge.documents.first(where: { $0.id == documentID })?.title
+          ?? String(localized: "资料不可用")
         return KnowledgeArticleCitationGroup(
           documentID: documentID,
           documentTitle: title,
@@ -68,6 +70,9 @@ struct KnowledgeArticleBacklinksSection: View {
           .font(.workbenchSupporting)
           .foregroundStyle(.workbenchSecondary)
       } else {
+        Text("仅核对本地资料；远程来源：未检查。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
         ForEach(groups) { group in
           citationGroupRow(group)
         }
@@ -98,28 +103,13 @@ struct KnowledgeArticleBacklinksSection: View {
         }
       )
     ) {
-      VStack(alignment: .leading, spacing: 7) {
-        ForEach(group.backlinks.prefix(3)) { backlink in
-          VStack(alignment: .leading, spacing: 3) {
-            Text(backlink.chunkLocator?.nilIfEmpty ?? "资料正文")
-              .font(.workbenchMetadata.weight(.medium))
-            if let excerpt = backlink.chunkExcerpt?.nilIfEmpty {
-              Text(excerpt)
-                .font(.workbenchMetadata)
-                .foregroundStyle(.workbenchSecondary)
-                .lineLimit(2)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if group.backlinks.count > 3 {
-          Text("还有 \(group.backlinks.count - 3) 个片段")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
+      if expandedDocumentIDs.contains(group.documentID) {
+        KnowledgeArticleCitationRows(
+          documentID: group.documentID, backlinks: group.backlinks, knowledge: knowledge
+        )
+        .padding(.top, WorkbenchSpacing.icon)
+        .padding(.leading, WorkbenchSpacing.spacious)
       }
-      .padding(.top, WorkbenchSpacing.icon)
-      .padding(.leading, WorkbenchSpacing.spacious)
     } label: {
       Button {
         onOpenDocument(group.documentID)
@@ -137,7 +127,8 @@ struct KnowledgeArticleBacklinksSection: View {
             .foregroundStyle(.workbenchSecondary)
         }
       }
-      .buttonStyle(.plain)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .disabled(!knowledge.documents.contains { $0.id == group.documentID })
       .help("在资料库中打开“\(group.documentTitle)”")
       .accessibilityLabel("打开资料：\(group.documentTitle)")
     }

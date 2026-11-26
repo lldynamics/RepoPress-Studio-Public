@@ -91,3 +91,23 @@ enum MarkdownInlineAttachmentDrawingLayout {
     }
   }
 }
+
+extension MacMarkdownTextView.Coordinator {
+  func inlineAttachmentSourceLineCount(
+    for range: NSRange,
+    using resolver: MarkdownTextKit2RangeAdapter.RangeResolver
+  ) -> Int {
+    guard let textRange = resolver.textRange(for: range) else { return 0 }
+    resolver.manager.ensureLayout(for: textRange)
+    var lineOrigins: [CGFloat] = []
+    resolver.manager.enumerateTextSegments(in: textRange, type: .standard, options: []) {
+      _, rect, _, _ in
+      guard !rect.isEmpty else { return true }
+      if !lineOrigins.contains(where: { abs($0 - rect.minY) < 0.5 }) {
+        lineOrigins.append(rect.minY)
+      }
+      return true
+    }
+    return lineOrigins.count
+  }
+}

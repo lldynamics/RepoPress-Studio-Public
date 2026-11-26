@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 
 public enum AIModelMetadataSource: String, Codable, Hashable, Sendable {
   case heuristic
@@ -76,11 +77,20 @@ public struct AIModelDescriptor: Codable, Hashable, Identifiable, Sendable {
 
   public var badgeTitle: String? {
     if isReasoning {
-      return "深度思考"
+      return CoreL10n.text("深度思考")
     }
     if isVision {
-      return "多模态"
+      return CoreL10n.text("多模态")
     }
     return nil
+  }
+}
+
+extension AIModelDescriptor {
+  static func precedes(_ lhs: AIModelDescriptor, _ rhs: AIModelDescriptor) -> Bool {
+    if lhs.isReasoning != rhs.isReasoning {
+      return lhs.isReasoning && !rhs.isReasoning
+    }
+    return lhs.id.localizedCaseInsensitiveCompare(rhs.id) == .orderedAscending
   }
 }

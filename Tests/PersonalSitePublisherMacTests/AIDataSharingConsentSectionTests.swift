@@ -54,41 +54,6 @@ final class AIDataSharingConsentSectionTests: XCTestCase {
     XCTAssertFalse(presentation.isGranted)
   }
 
-  func testCodexAccountBindingMismatchIsPresentedAsReauthorization() {
-    let presentation = AIDataSharingConsentPresentation(
-      providerName: "Codex / ChatGPT",
-      destination: "Codex / ChatGPT",
-      destinationState: .remote,
-      isGranted: false,
-      hasDestinationGrant: true,
-      requiresAccountReauthorization: true
-    )
-
-    XCTAssertEqual(
-      AIDataSharingConsentSectionMode(presentation: presentation),
-      .remote(isGranted: false)
-    )
-    XCTAssertTrue(presentation.requiresAccountReauthorization)
-  }
-
-  func testCodexConsentSectionDelegatesAccountStateToLiveAccountSection() {
-    let presentation = AIDataSharingConsentPresentation(
-      providerName: "Codex / ChatGPT",
-      destination: "Codex / ChatGPT",
-      destinationState: .remote,
-      isGranted: true,
-      hasDestinationGrant: true
-    )
-
-    XCTAssertEqual(
-      AIDataSharingConsentSectionMode(
-        presentation: presentation,
-        isCodexAppServer: true
-      ),
-      .codexManaged(hasDestinationGrant: true)
-    )
-  }
-
   @MainActor
   func testEnableRemoteAIAndGrantOpensMasterBeforeGrantingDestination() {
     var calls: [String] = []

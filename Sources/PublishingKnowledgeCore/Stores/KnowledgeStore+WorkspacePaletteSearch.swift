@@ -10,4 +10,13 @@ extension KnowledgeStore {
   ) async throws -> [KnowledgeSearchResult] {
     try await service.workspacePaletteSearch(query: query, limit: limit)
   }
+
+  /// Runs hybrid FTS5 and local semantic search without altering the
+  /// Knowledge Library browser's visible query or filter state.
+  public func hybridRelatedSearch(
+    query: String,
+    limit: Int = 12
+  ) async throws -> [KnowledgeSearchResult] {
+    try await service.searchAsync(query: query, limit: limit)
+  }
 }

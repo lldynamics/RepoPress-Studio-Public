@@ -161,25 +161,28 @@ public enum SafeFileReader {
   }
 }
 
-private extension SafeFileReader {
-  static func safeComponents(_ relativePath: String) throws -> [String] {
+extension SafeFileReader {
+  fileprivate static func safeComponents(_ relativePath: String) throws -> [String] {
     guard !relativePath.isEmpty,
-          !relativePath.hasPrefix("/"),
-          !relativePath.contains("\0") else {
+      !relativePath.hasPrefix("/"),
+      !relativePath.contains("\0")
+    else {
       throw SafeFileReadError.unsafeRelativePath(relativePath)
     }
-    let components = relativePath
+    let components =
+      relativePath
       .split(separator: "/", omittingEmptySubsequences: false)
       .map(String.init)
     guard !components.isEmpty,
-          components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+    else {
       throw SafeFileReadError.unsafeRelativePath(relativePath)
     }
     return components
   }
 
   #if canImport(Darwin)
-    static func sha256(
+    fileprivate static func sha256(
       descriptor: Int32,
       displayPath: String,
       maximumByteCount: Int
@@ -192,7 +195,8 @@ private extension SafeFileReader {
         throw SafeFileReadError.notRegularFile(displayPath)
       }
       guard metadata.st_size >= 0,
-            metadata.st_size <= off_t(maximumByteCount) else {
+        metadata.st_size <= off_t(maximumByteCount)
+      else {
         throw SafeFileReadError.exceedsByteLimit(displayPath, maximumByteCount)
       }
 
@@ -217,7 +221,7 @@ private extension SafeFileReader {
       return Data(digest.finalize())
     }
 
-    static func readData(
+    fileprivate static func readData(
       descriptor: Int32,
       displayPath: String,
       maximumByteCount: Int
@@ -230,7 +234,8 @@ private extension SafeFileReader {
         throw SafeFileReadError.notRegularFile(displayPath)
       }
       guard metadata.st_size >= 0,
-            metadata.st_size <= off_t(maximumByteCount) else {
+        metadata.st_size <= off_t(maximumByteCount)
+      else {
         throw SafeFileReadError.exceedsByteLimit(displayPath, maximumByteCount)
       }
 

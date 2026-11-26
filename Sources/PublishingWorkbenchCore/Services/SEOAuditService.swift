@@ -62,12 +62,12 @@ public struct SEOAuditReport: Codable, Hashable, Sendable {
 
   public var statusTitle: String {
     if errorCount > 0 {
-      return "\(errorCount) 个错误"
+      return CoreL10n.format("%lld 个错误", Int64(errorCount))
     }
     if warningCount > 0 {
-      return "\(warningCount) 个建议"
+      return CoreL10n.format("%lld 个建议", Int64(warningCount))
     }
-    return "SEO 基础项通过"
+    return CoreL10n.text("SEO 基础项通过")
   }
 }
 

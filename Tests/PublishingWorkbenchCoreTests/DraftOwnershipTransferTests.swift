@@ -68,12 +68,14 @@ final class DraftOwnershipTransferTests: XCTestCase {
     let copiedID = try XCTUnwrap(result.affectedDraftIDs.first)
 
     XCTAssertNotEqual(copiedID, source.id)
-    XCTAssertTrue(store.drafts.contains(where: {
-      $0.id == source.id && $0.belongs(toSiteProfileID: sourceProfileID)
-    }))
-    XCTAssertTrue(store.drafts.contains(where: {
-      $0.id == copiedID && $0.belongs(toSiteProfileID: target.id)
-    }))
+    XCTAssertTrue(
+      store.drafts.contains(where: {
+        $0.id == source.id && $0.belongs(toSiteProfileID: sourceProfileID)
+      }))
+    XCTAssertTrue(
+      store.drafts.contains(where: {
+        $0.id == copiedID && $0.belongs(toSiteProfileID: target.id)
+      }))
 
     XCTAssertTrue(store.undoLatestDraftOwnershipTransfer(expectedUndoID: result.undoID))
     XCTAssertTrue(store.drafts.contains(where: { $0.id == source.id }))
@@ -103,9 +105,10 @@ final class DraftOwnershipTransferTests: XCTestCase {
     XCTAssertFalse(plan.canApply)
     XCTAssertEqual(plan.conflicts.map(\.kind), [.targetPathOccupied])
     XCTAssertNil(store.applyDraftOwnershipTransfer(plan))
-    XCTAssertTrue(store.drafts.contains(where: {
-      $0.id == source.id && $0.belongs(toSiteProfileID: source.siteProfileID)
-    }))
+    XCTAssertTrue(
+      store.drafts.contains(where: {
+        $0.id == source.id && $0.belongs(toSiteProfileID: source.siteProfileID)
+      }))
   }
 
   func testBatchDuplicateTargetPathsAreDetectedBeforeMove() throws {
@@ -149,14 +152,17 @@ final class DraftOwnershipTransferTests: XCTestCase {
     let result = try XCTUnwrap(store.applyDraftOwnershipTransfer(plan))
 
     XCTAssertEqual(result.affectedDraftIDs.count, 2)
-    XCTAssertTrue(result.affectedDraftIDs.allSatisfy { id in
-      store.drafts.first(where: { $0.id == id })?.belongs(toSiteProfileID: target.id) == true
-    })
+    XCTAssertTrue(
+      result.affectedDraftIDs.allSatisfy { id in
+        store.drafts.first(where: { $0.id == id })?.belongs(toSiteProfileID: target.id) == true
+      })
 
     XCTAssertTrue(store.undoLatestDraftOwnershipTransfer(expectedUndoID: result.undoID))
-    XCTAssertTrue([first.id, second.id].allSatisfy { id in
-      store.drafts.first(where: { $0.id == id })?.belongs(toSiteProfileID: sourceProfileID) == true
-    })
+    XCTAssertTrue(
+      [first.id, second.id].allSatisfy { id in
+        store.drafts.first(where: { $0.id == id })?.belongs(toSiteProfileID: sourceProfileID)
+          == true
+      })
   }
 
   func testUndoStopsRatherThanOverwritingEditsMadeAfterTransfer() throws {

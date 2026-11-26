@@ -244,7 +244,7 @@ struct RepositoryImageBrowserView: View {
                   thumbnailSize: session.thumbnailSize
                 )
               }
-              .buttonStyle(.plain)
+              .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
               .id(asset.repositoryPath)
               .contextMenu { fileActions(asset) }
               .simultaneousGesture(

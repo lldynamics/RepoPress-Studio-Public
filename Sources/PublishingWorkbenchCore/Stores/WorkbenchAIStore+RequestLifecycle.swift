@@ -4,13 +4,20 @@ import PublishingKnowledgeCore
 enum AIGenerationLane: Hashable, Sendable {
   case action
   case metadata(UUID)
+  case imageAlt(UUID, UUID)
   case writingStyle
   case connectionTest
   case modelDiscovery(UUID)
+  case liveEditing(UUID)
+  case rssTranslation(UUID)
+  case rssSummary(UUID)
+  case rssDigest(UUID)
+  case batchMaintenance(UUID)
+  case inlineCompletion(UUID)
 }
 
 struct AINonStreamingAuthorizationBinding: Sendable {
-  let profileID: UUID
+  let profileID: UUID?
   let connectionID: UUID?
   let config: AIProviderConfig
 }
@@ -26,6 +33,7 @@ struct AINonStreamingRequestRecord {
   let generation: UInt64
   var cancellation: (() -> Void)?
   var actionOperationID: UUID?
+  var liveEditingOperationID: UUID?
   var draftBinding: AINonStreamingDraftBinding?
   var contextCheck: (() -> Bool)?
   var authorization: AINonStreamingAuthorizationBinding?
@@ -59,7 +67,8 @@ extension WorkbenchAIStore {
     guard aiRequests[lane]?.authorization?.profileID == binding.profileID,
       aiRequests[lane]?.authorization?.connectionID == binding.connectionID,
       aiRequests[lane]?.authorization?.config == binding.config,
-      let liveProfile = store.profiles.first(where: { $0.id == binding.profileID }),
+      let profileID = binding.profileID,
+      let liveProfile = store.profiles.first(where: { $0.id == profileID }),
       liveProfile.aiConnectionProfileID == binding.connectionID
     else { throw AIOutboundPayloadConfirmationError.drifted }
     if let connectionID = binding.connectionID {

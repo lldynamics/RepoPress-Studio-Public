@@ -225,7 +225,9 @@ final class RepositoryWorktreeReleaseRecordingTests: XCTestCase {
     )
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: persistenceURL),
-      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot))
+      initialSnapshotSource: .preloaded(WorkbenchSnapshotLoadResult(snapshot: snapshot)),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let result = RepositoryWorktreePublishResult(
       commitSHA: String(repeating: "b", count: 40),

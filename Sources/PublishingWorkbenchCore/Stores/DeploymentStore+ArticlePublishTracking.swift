@@ -1,6 +1,15 @@
 import Foundation
 
 extension DeploymentStore {
+  func repositoryCloudflareCheckAvailable(profile: SiteProfile) -> Bool {
+    guard profile.deploymentProvider == .cloudflarePages, profile.repositoryProvider == .github,
+      URLComponents(string: profile.repositoryBaseURL)?.host == "api.github.com",
+      profile.deploymentAccountID?.isEmpty == false, profile.deploymentProjectID?.isEmpty == false
+    else { return false }
+    do { return try repositoryTokenStore.repositoryTokenAvailability(for: profile).hasToken } catch
+    { return false }
+  }
+
   func releaseCanHaveDeployment(_ record: ReleaseRecord) -> Bool {
     switch record.kind {
     case .remoteDirectCommit, .remoteRollback:
@@ -65,10 +74,12 @@ extension DeploymentStore {
     if let profile {
       let readiness = deploymentStatusReadiness(
         for: profile, tokenAvailability: resolvedDeploymentTokenAvailability(for: profile))
-      // A site URL permits a manual reachability fallback, but it cannot make
-      // the provider API ready. Automatic tracking must stop with an explicit
-      // next step until the API configuration is complete.
-      reason = readiness.isAPIReady && readiness.canCheckAnyStatus ? nil : readiness.nextStep
+      // A site URL alone cannot establish deployment attribution. The official
+      // Cloudflare GitHub check can supply it with a scoped repository token;
+      // exact public article verification remains required for completion.
+      reason =
+        (readiness.isAPIReady || repositoryCloudflareCheckAvailable(profile: profile))
+          && readiness.canCheckAnyStatus ? nil : readiness.nextStep
     } else {
       reason = nil
     }

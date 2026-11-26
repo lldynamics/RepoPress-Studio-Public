@@ -1,6 +1,6 @@
-import Combine
 import CoreServices
 import Foundation
+import PublishingCoreSupport
 
 struct RepositoryContentChangeEventFlags: OptionSet, Sendable {
   let rawValue: UInt32
@@ -28,19 +28,21 @@ enum RepositoryContentChangeEventDecision: Equatable, Sendable {
     relativePath: String?,
     allowedPrefixes: [String]
   ) -> Self {
-    let mustFullScan = flags.intersection([
-      .mustScanSubDirs,
-      .userDropped,
-      .kernelDropped,
-      .eventIdsWrapped,
-      .rootChanged,
-    ]).isEmpty == false
+    let mustFullScan =
+      flags.intersection([
+        .mustScanSubDirs,
+        .userDropped,
+        .kernelDropped,
+        .eventIdsWrapped,
+        .rootChanged,
+      ]).isEmpty == false
     if mustFullScan {
       return .fullScan
     }
     guard let relativePath else { return .ignore }
     let normalizedPath = relativePath.normalizedRelativePath()
-    let isWithinAllowedPrefix = allowedPrefixes.isEmpty
+    let isWithinAllowedPrefix =
+      allowedPrefixes.isEmpty
       || allowedPrefixes.contains {
         let prefix = $0.normalizedRelativePath()
         return normalizedPath == prefix || normalizedPath.hasPrefix(prefix + "/")
@@ -57,24 +59,28 @@ enum RepositoryContentChangeEventDecision: Equatable, Sendable {
       let metadataPath = components.dropFirst().joined(separator: "/")
       if metadataPath == "objects" || metadataPath.hasPrefix("objects/")
         || metadataPath == "logs" || metadataPath.hasPrefix("logs/")
-      { return .ignore }
+      {
+        return .ignore
+      }
       // Git's temporary locks also change parent directory metadata. Neither
       // event represents a new repository state; observe the final files.
       if flags.contains(.itemIsDir) {
-        let isTopologyChange = flags.intersection([
+        let isTopologyChange =
+          flags.intersection([
+            .itemCreated,
+            .itemRemoved,
+            .itemRenamed,
+          ]).isEmpty == false
+        return isTopologyChange ? .fullScan : .ignore
+      }
+      let hasLockLifecycleEvent =
+        flags.intersection([
           .itemCreated,
           .itemRemoved,
           .itemRenamed,
+          .itemModified,
+          .itemInodeMetaMod,
         ]).isEmpty == false
-        return isTopologyChange ? .fullScan : .ignore
-      }
-      let hasLockLifecycleEvent = flags.intersection([
-        .itemCreated,
-        .itemRemoved,
-        .itemRenamed,
-        .itemModified,
-        .itemInodeMetaMod,
-      ]).isEmpty == false
       if hasLockLifecycleEvent,
         components.last?.hasSuffix(".lock") == true
       {
@@ -83,14 +89,16 @@ enum RepositoryContentChangeEventDecision: Equatable, Sendable {
       return .fullScan
     }
     if flags.contains(.itemIsDir) {
-      let isTopologyChange = flags.intersection([
-        .itemCreated,
-        .itemRemoved,
-        .itemRenamed,
-      ]).isEmpty == false
+      let isTopologyChange =
+        flags.intersection([
+          .itemCreated,
+          .itemRemoved,
+          .itemRenamed,
+        ]).isEmpty == false
       return isTopologyChange ? .fullScan : .ignore
     }
-    guard flags.intersection([
+    guard
+      flags.intersection([
         .itemCreated,
         .itemRemoved,
         .itemRenamed,
@@ -154,7 +162,8 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   ) {
     let normalizedRepositoryRoot = Self.normalizedPath(repositoryRootPath)
     let normalizedWatchedPath = Self.normalizedPath(watchedPath)
-    let normalizedPrefixes = allowedRelativePrefixes
+    let normalizedPrefixes =
+      allowedRelativePrefixes
       .map { $0.normalizedRelativePath() }
       .filter { !$0.isEmpty }
       .sorted()
@@ -216,19 +225,33 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
     }
   }
 
+  private final class WeakMonitorBox {
+    weak var monitor: RepositoryContentChangeMonitor?
+
+    init(_ monitor: RepositoryContentChangeMonitor) {
+      self.monitor = monitor
+    }
+  }
+
+  deinit {
+    stopStream()
+    cancelDebounce()
+  }
+
   private func startStream(
     repositoryRootPath: String,
     watchedPath: String,
     generation: UInt64
   ) {
+    let box = WeakMonitorBox(self)
     let context = UnsafeMutablePointer<FSEventStreamContext>.allocate(capacity: 1)
     context.initialize(
       to: FSEventStreamContext(
         version: 0,
-        info: Unmanaged.passUnretained(self).toOpaque(),
+        info: Unmanaged.passUnretained(box).toOpaque(),
         retain: { info in
           guard let info else { return nil }
-          let retained = Unmanaged<RepositoryContentChangeMonitor>
+          let retained = Unmanaged<WeakMonitorBox>
             .fromOpaque(info)
             .retain()
             .toOpaque()
@@ -236,7 +259,7 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
         },
         release: { info in
           guard let info else { return }
-          Unmanaged<RepositoryContentChangeMonitor>
+          Unmanaged<WeakMonitorBox>
             .fromOpaque(info)
             .release()
         },
@@ -247,15 +270,17 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
       kFSEventStreamCreateFlagFileEvents
         | kFSEventStreamCreateFlagNoDefer
     )
-    guard let stream = FSEventStreamCreate(
-      nil,
-      Self.eventCallback,
-      context,
-      [watchedPath] as CFArray,
-      FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-      0.15,
-      flags
-    ) else {
+    guard
+      let stream = FSEventStreamCreate(
+        nil,
+        Self.eventCallback,
+        context,
+        [watchedPath] as CFArray,
+        FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+        0.15,
+        flags
+      )
+    else {
       context.deinitialize(count: 1)
       context.deallocate()
       return
@@ -276,7 +301,6 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
 
   private func stopStream() {
     if let stream {
-      FSEventStreamSetDispatchQueue(stream, nil)
       FSEventStreamStop(stream)
       FSEventStreamInvalidate(stream)
       FSEventStreamRelease(stream)
@@ -292,9 +316,8 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   private static let eventCallback: FSEventStreamCallback = {
     _, clientCallBackInfo, numberOfEvents, eventPaths, eventFlags, _ in
     guard let clientCallBackInfo, numberOfEvents > 0 else { return }
-    let monitor = Unmanaged<RepositoryContentChangeMonitor>
-      .fromOpaque(clientCallBackInfo)
-      .takeUnretainedValue()
+    let box = Unmanaged<WeakMonitorBox>.fromOpaque(clientCallBackInfo).takeUnretainedValue()
+    guard let monitor = box.monitor else { return }
     let paths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
     let flags = eventFlags
     for index in 0..<numberOfEvents {
@@ -399,266 +422,5 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
       .standardizedFileURL
       .resolvingSymlinksInPath()
       .path
-  }
-}
-
-/// Binds repository content watching to the active workbench profile while
-/// keeping profile changes out of the root view's high-frequency observation
-/// path. Only low-frequency profile/active-profile publishers are
-/// observed here.
-@MainActor
-public final class RepositoryContentChangeMonitorCoordinator: ObservableObject {
-  private final class WeakCoordinatorBox {
-    weak var value: RepositoryContentChangeMonitorCoordinator?
-
-    init(_ value: RepositoryContentChangeMonitorCoordinator) {
-      self.value = value
-    }
-  }
-
-  private static var sharedByStore: [ObjectIdentifier: WeakCoordinatorBox] = [:]
-
-  private final class EventSink: @unchecked Sendable {
-    weak var owner: RepositoryContentChangeMonitorCoordinator?
-
-    func notify(paths: [String]?) {
-      Task { @MainActor [weak owner] in
-        owner?.handleFileChange(paths: paths)
-      }
-    }
-  }
-
-  private struct WatchPath: Equatable {
-    let repositoryRootPath: String
-    let watchedPath: String
-    let allowedRelativePrefixes: [String]
-  }
-
-  private unowned let store: WorkbenchStore
-  private let eventSink: EventSink
-  private let monitors: [RepositoryContentChangeMonitor]
-  private var cancellables = Set<AnyCancellable>()
-  private var isStarted = false
-  private var activeClientIDs = Set<UUID>()
-  private var needsFullDiscovery = true
-  private var importTask: Task<Void, Never>?
-  /// Monotonically identifies the task that currently owns `importTask`.
-  /// Cancellation is cooperative, so an older task can still resume after a
-  /// replacement task has started. Such a task must not clear the replacement
-  /// handle or consume its pending paths.
-  private var importRequestID: UInt64 = 0
-  private var importPendingPaths = Set<String>()
-  private var importPendingFullScan = false
-  private var configurationTask: Task<Void, Never>?
-
-  public init(store: WorkbenchStore) {
-    self.store = store
-    let eventSink = EventSink()
-    self.eventSink = eventSink
-    self.monitors = [
-      RepositoryContentChangeMonitor { paths in eventSink.notify(paths: paths) }
-    ]
-    eventSink.owner = self
-    observeProfileChanges()
-  }
-
-  deinit {
-    monitors.forEach { $0.stop() }
-  }
-
-  public static func shared(store: WorkbenchStore) -> RepositoryContentChangeMonitorCoordinator {
-    let key = ObjectIdentifier(store)
-    sharedByStore = sharedByStore.filter { $0.value.value != nil }
-    if let existing = sharedByStore[key]?.value {
-      return existing
-    }
-    let coordinator = RepositoryContentChangeMonitorCoordinator(store: store)
-    sharedByStore[key] = WeakCoordinatorBox(coordinator)
-    return coordinator
-  }
-
-  public func start(clientID: UUID) {
-    activeClientIDs.insert(clientID)
-    guard !isStarted else {
-      configureMonitorsIfNeeded()
-      return
-    }
-    isStarted = true
-    needsFullDiscovery = true
-    configureMonitorsIfNeeded()
-  }
-
-  public func stop(clientID: UUID) {
-    activeClientIDs.remove(clientID)
-    guard activeClientIDs.isEmpty else { return }
-    isStarted = false
-    configurationTask?.cancel()
-    configurationTask = nil
-    cancelPendingImport()
-    needsFullDiscovery = true
-    monitors.forEach { $0.stop() }
-  }
-
-  /// Performs the initial/explicit automatic discovery using the full index
-  /// path. File events use `requestImport(repositoryPaths:)` below instead.
-  public func requestImport() {
-    guard isStarted, !store.isSafeMode,
-      needsFullDiscovery else { return }
-    needsFullDiscovery = false
-    requestImport(repositoryPaths: nil)
-  }
-
-  private func requestImport(repositoryPaths: [String]?) {
-    guard isStarted, !store.isSafeMode else { return }
-    guard importTask == nil else {
-      if let repositoryPaths {
-        importPendingPaths.formUnion(repositoryPaths)
-      } else {
-        importPendingFullScan = true
-        importPendingPaths.removeAll()
-      }
-      return
-    }
-
-    let profileID = store.activeProfileID
-    importRequestID &+= 1
-    let requestID = importRequestID
-    importTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      await self.store.repositoryStore.scanRepositoryAsync(store: self.store)
-      guard self.importRequestID == requestID,
-        !Task.isCancelled,
-        self.store.activeProfileID == profileID
-      else {
-        if self.importRequestID == requestID {
-          self.importTask = nil
-        }
-        return
-      }
-      if self.shouldRunAutomatically {
-        if let repositoryPaths {
-          _ = await self.store.importMissingDraftsFromLocalRepository(
-            repositoryPaths: repositoryPaths
-          )
-        } else {
-          _ = await self.store.importMissingDraftsFromLocalRepository()
-        }
-      }
-      guard self.importRequestID == requestID,
-        !Task.isCancelled,
-        self.store.activeProfileID == profileID
-      else {
-        if self.importRequestID == requestID {
-          self.importTask = nil
-        }
-        return
-      }
-      self.store.invalidateBatchPublishPlanForRepositoryChange()
-      guard self.importRequestID == requestID else { return }
-      guard !Task.isCancelled else {
-        self.importTask = nil
-        return
-      }
-      self.importTask = nil
-      guard self.store.activeProfileID == profileID else {
-        self.importPendingPaths.removeAll()
-        self.importPendingFullScan = false
-        return
-      }
-      if self.importPendingFullScan {
-        self.importPendingFullScan = false
-        self.importPendingPaths.removeAll()
-        self.requestImport(repositoryPaths: nil)
-      } else if !self.importPendingPaths.isEmpty {
-        let pendingPaths = Array(self.importPendingPaths).sorted()
-        self.importPendingPaths.removeAll()
-        self.requestImport(repositoryPaths: pendingPaths)
-      }
-    }
-  }
-
-  private var shouldRunAutomatically: Bool {
-    !store.isSafeMode
-      && store.activeProfile.resolvedAutomaticallyImportsNewRepositoryArticles
-  }
-
-  private func handleFileChange(paths: [String]?) {
-    guard isStarted else { return }
-    requestImport(repositoryPaths: paths)
-  }
-
-  private func observeProfileChanges() {
-    store.publishingStore.$profiles
-      .removeDuplicates()
-      .dropFirst()
-      .sink { [weak self] _ in self?.scheduleConfiguration() }
-      .store(in: &cancellables)
-    store.publishingStore.$activeProfileID
-      .removeDuplicates()
-      .dropFirst()
-      .sink { [weak self] _ in self?.scheduleConfiguration() }
-      .store(in: &cancellables)
-  }
-
-  private func scheduleConfiguration() {
-    guard isStarted, configurationTask == nil else { return }
-    configurationTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      await Task.yield()
-      guard !Task.isCancelled else { return }
-      self.configurationTask = nil
-      self.cancelPendingImport()
-      self.needsFullDiscovery = true
-      self.configureMonitorsIfNeeded()
-      self.requestImport()
-    }
-  }
-
-  private func configureMonitorsIfNeeded() {
-    let paths: [WatchPath]
-    if isStarted,
-      !store.isSafeMode
-    {
-      paths = repositoryContentWatchPaths(for: store.activeProfile)
-    } else {
-      paths = []
-    }
-    if paths.isEmpty {
-      cancelPendingImport()
-    }
-    for (index, monitor) in monitors.enumerated() {
-      guard paths.indices.contains(index) else {
-        monitor.stop()
-        continue
-      }
-      let path = paths[index]
-      monitor.reconfigure(
-        repositoryRootPath: path.repositoryRootPath,
-        watchedPath: path.watchedPath,
-        allowedRelativePrefixes: path.allowedRelativePrefixes
-      )
-    }
-  }
-
-  private func repositoryContentWatchPaths(for profile: SiteProfile) -> [WatchPath] {
-    guard let rootURL = profile.localRepositoryRootURL else { return [] }
-    let rootPath = rootURL.standardizedFileURL.path
-    return [
-      WatchPath(
-        repositoryRootPath: rootPath,
-        watchedPath: rootPath,
-        // Repository-level watching is required for static/configuration and
-        // Git metadata changes. Import still filters candidates to Markdown.
-        allowedRelativePrefixes: []
-      )
-    ]
-  }
-
-  private func cancelPendingImport() {
-    importRequestID &+= 1
-    importPendingPaths.removeAll()
-    importPendingFullScan = false
-    importTask?.cancel()
-    importTask = nil
   }
 }

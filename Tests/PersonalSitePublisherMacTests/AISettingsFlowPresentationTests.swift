@@ -1,3 +1,4 @@
+import Foundation
 import PublishingCoreSupport
 import SwiftUI
 import XCTest
@@ -6,6 +7,30 @@ import XCTest
 @testable import PublishingAICore
 
 final class AISettingsFlowPresentationTests: XCTestCase {
+  func testOnlyAPIAndLocalAreSelectableEvenWhileViewingALegacyAccount() {
+    XCTAssertEqual(AIConnectionKind.primaryChoices(including: .apiKey), [.apiKey, .local])
+    XCTAssertEqual(AIConnectionKind.primaryChoices(including: .local), [.apiKey, .local])
+    XCTAssertEqual(
+      AIConnectionKind.primaryChoices(including: .legacyAccount), [.apiKey, .local])
+  }
+
+  func testOfficialAndCompatibleProviderChoicesAreExplicitWithoutChangingConfig() {
+    var config = AIProviderConfig(preset: .openAICompatible)
+    config.applyPresetDefaults()
+    XCTAssertEqual(
+      AIProviderChoicePresentation.title(for: .openAICompatible, currentConfig: config),
+      "OpenAI（官方服务）")
+    let originalID = config.dataSharingConsentIdentifier
+    config.baseURL = "https://gateway.example.invalid/v1"
+    let customID = config.dataSharingConsentIdentifier
+    XCTAssertNotEqual(customID, originalID)
+    XCTAssertEqual(
+      AIProviderChoicePresentation.title(for: .openAICompatible, currentConfig: config),
+      "OpenAI 兼容接口（自定义地址）")
+    XCTAssertEqual(config.dataSharingConsentIdentifier, customID)
+    XCTAssertEqual(AIProviderChoicePresentation.title(for: .custom), "其他 OpenAI 兼容接口")
+  }
+
   func testOfficialProvidersHideConnectionFieldsWhileCustomAndChangedGatewaysShowThem() {
     for preset in AIProviderPreset.allCases where preset != .codexAppServer {
       var config = AIProviderConfig(preset: preset)
@@ -67,8 +92,8 @@ final class AISettingsFlowPresentationTests: XCTestCase {
     XCTAssertEqual(input, "")
   }
 
-  func testProviderPresetsCollapseIntoThreeUserFacingConnectionKinds() {
-    XCTAssertEqual(AIConnectionKind(preset: .codexAppServer), .chatGPT)
+  func testProviderPresetsDistinguishRetiredMetadataFromSelectableKinds() {
+    XCTAssertEqual(AIConnectionKind(preset: .codexAppServer), .legacyAccount)
     XCTAssertEqual(AIConnectionKind(preset: .local), .local)
     XCTAssertEqual(AIConnectionKind(preset: .openAICompatible), .apiKey)
     XCTAssertEqual(AIConnectionKind(preset: .deepSeek), .apiKey)
@@ -208,39 +233,88 @@ final class AISettingsFlowPresentationTests: XCTestCase {
     )
   }
 
-  func testCodexConnectionNeedsRemoteConsentButNoAPIKey() {
+  func testLegacyAccountHasNoSettingsConnectionTestRegardlessOfCredentialOrConsentState() {
     var config = AIProviderConfig(preset: .codexAppServer)
     config.applyPresetDefaults()
-    let consentRequired = AIDataSharingConsentPresentation(
-      providerName: "Codex",
-      destination: "Codex / ChatGPT",
-      destinationState: .remote,
-      isGranted: false
-    )
-
-    XCTAssertEqual(
-      AIConnectionTestAvailability(
+    // Credential and consent values are fixture inputs; no credential store is accessed.
+    for granted in [false, true] {
+      let availability = AIConnectionTestAvailability(
         config: config,
-        tokenAvailability: KeychainTokenAvailability(hasToken: false),
-        dataSharingConsent: consentRequired
-      ),
-      .consentRequired
-    )
+        tokenAvailability: KeychainTokenAvailability(hasToken: granted),
+        dataSharingConsent: AIDataSharingConsentPresentation(
+          providerName: "Legacy account", destination: "Codex / ChatGPT",
+          destinationState: .remote, isGranted: granted))
+      XCTAssertEqual(availability, .legacyAccount)
+      XCTAssertFalse(availability.isEnabled)
+      XCTAssertEqual(availability.message, AIConnectionEntryPresentation.legacyMessage)
+    }
+  }
 
-    let granted = AIDataSharingConsentPresentation(
-      providerName: "Codex",
-      destination: "Codex / ChatGPT",
-      destinationState: .remote,
-      isGranted: true
-    )
-    XCTAssertEqual(
-      AIConnectionTestAvailability(
-        config: config,
-        tokenAvailability: KeychainTokenAvailability(hasToken: false),
-        dataSharingConsent: granted
-      ),
-      .ready
-    )
+  func testLegacySetupCannotReportTestingOrReadiness() {
+    for isTesting in [false, true] {
+      let presentation = AIConnectionSetupPresentation.make(
+        config: AIProviderConfig(preset: .codexAppServer),
+        tokenAvailability: .init(hasToken: true),
+        dataSharingConsent: AIDataSharingConsentPresentation(
+          providerName: "Legacy", destination: "Codex / ChatGPT",
+          destinationState: .remote, isGranted: true),
+        report: nil, isTesting: isTesting)
+      XCTAssertEqual(presentation.nextStep, .legacyAccount)
+      XCTAssertEqual(presentation.title, AIConnectionEntryPresentation.legacyTitle)
+      XCTAssertEqual(presentation.message, AIConnectionEntryPresentation.legacyMessage)
+      XCTAssertNil(presentation.guide)
+    }
+  }
+
+  func testLegacyAccountCandidateRemainsVisibleOnlyWhenAlreadyBoundToThatSite() {
+    let legacy = AIConnectionProfile(
+      name: "Old account", config: AIProviderConfig(preset: .codexAppServer))
+    let otherLegacy = AIConnectionProfile(
+      name: "Another old account", config: AIProviderConfig(preset: .codexAppServer))
+    let api = AIConnectionProfile(name: "API", config: AIProviderConfig(preset: .deepSeek))
+    let local = AIConnectionProfile(name: "Local", config: AIProviderConfig(preset: .local))
+    let all = [legacy, otherLegacy, api, local]
+    let existingBinding = AIConnectionEntryPresentation.siteCandidates(
+      from: all, currentID: legacy.id)
+    XCTAssertEqual(existingBinding.map(\.id), [legacy.id, api.id, local.id])
+    let newBinding = AIConnectionEntryPresentation.siteCandidates(from: all, currentID: api.id)
+    XCTAssertEqual(newBinding.map(\.id), [api.id, local.id])
+    XCTAssertFalse(AIConnectionEntryPresentation.canBindToSite(legacy))
+    XCTAssertFalse(AIConnectionEntryPresentation.canBindToSite(otherLegacy))
+    XCTAssertTrue(AIConnectionEntryPresentation.canBindToSite(api))
+    XCTAssertTrue(AIConnectionEntryPresentation.canBindToSite(local))
+    XCTAssertEqual(all.count, 4)
+  }
+
+  func testLegacyPresentationPreservesIdentityStoredConfigurationAndCredentialFallback() throws {
+    var config = AIProviderConfig(preset: .codexAppServer)
+    config.applyPresetDefaults()
+    config.model = "saved-account-model"
+    config.requiresAPIKey = false
+    let profile = AIConnectionProfile(
+      name: "Saved account", config: config, allowsLegacyCredentialFallback: true)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let before = try encoder.encode(profile)
+    let presentation = AIConnectionEntryPresentation(config: profile.config)
+    XCTAssertTrue(presentation.isLegacyAccount)
+    XCTAssertTrue(AIConnectionEntryPresentation.profileTitle(profile).contains(profile.name))
+    XCTAssertTrue(AIConnectionEntryPresentation.profileTitle(profile).contains("旧版"))
+    XCTAssertEqual(try encoder.encode(profile), before)
+    XCTAssertEqual(try JSONDecoder().decode(AIConnectionProfile.self, from: before), profile)
+    XCTAssertEqual(profile.config, config)
+    XCTAssertTrue(profile.canUseLegacyCredentials)
+    XCTAssertTrue(AIConnectionProfile.advancedTemplates.isEmpty)
+  }
+
+  func testEveryExistingAPIProviderAndLocalConnectionRemainNonLegacy() {
+    for preset in AIProviderPreset.allCases where preset != .codexAppServer {
+      let config = AIProviderConfig(preset: preset)
+      XCTAssertFalse(AIConnectionEntryPresentation(config: config).isLegacyAccount, preset.rawValue)
+      let profile = AIConnectionProfile(name: preset.rawValue, config: config)
+      XCTAssertTrue(AIConnectionEntryPresentation.canBindToSite(profile), preset.rawValue)
+      XCTAssertEqual(AIConnectionEntryPresentation.profileTitle(profile), profile.name)
+    }
   }
 
   func testFirstSendConfirmationOnlyAppearsForUngrantedRemoteDestination() {
@@ -272,36 +346,6 @@ final class AISettingsFlowPresentationTests: XCTestCase {
           destinationState: .local,
           isGranted: true
         )
-      )
-    )
-  }
-
-  func testCodexConsentRedirectsToLiveAccountSettingsInsteadOfStatuslessGrant() {
-    var codexConfig = AIProviderConfig(preset: .codexAppServer)
-    codexConfig.applyPresetDefaults()
-    let codexConsent = AIDataSharingConsentPresentation(
-      providerName: "ChatGPT",
-      destination: "Codex / ChatGPT",
-      destinationState: .remote,
-      isGranted: false
-    )
-    XCTAssertTrue(
-      AIChatDataSharingConsentPolicy.requiresAccountSettingsRedirect(
-        for: codexConfig,
-        presentation: codexConsent
-      )
-    )
-
-    let apiConfig = AIProviderConfig(
-      preset: .custom,
-      baseURL: "https://api.example.com/v1",
-      model: "example-model",
-      requiresAPIKey: true
-    )
-    XCTAssertFalse(
-      AIChatDataSharingConsentPolicy.requiresAccountSettingsRedirect(
-        for: apiConfig,
-        presentation: codexConsent
       )
     )
   }
@@ -348,4 +392,5 @@ final class AISettingsFlowPresentationTests: XCTestCase {
       )
     )
   }
+
 }

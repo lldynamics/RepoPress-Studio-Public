@@ -1,44 +1,34 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 
 final class RSSArticlePageClientTests: XCTestCase {
-  private final class Probe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var requestStorage: URLRequest?
-    private var maximumByteCountStorage: Int?
-    private var allowsPrivateNetworkStorage: Bool?
+  private final class Probe: Sendable {
+    private struct State: Sendable {
+      var request: URLRequest?
+      var maximumByteCount: Int?
+      var allowsPrivateNetworkAccess: Bool?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func record(
       request: URLRequest,
       maximumByteCount: Int,
       allowsPrivateNetworkAccess: Bool
     ) {
-      lock.lock()
-      requestStorage = request
-      maximumByteCountStorage = maximumByteCount
-      allowsPrivateNetworkStorage = allowsPrivateNetworkAccess
-      lock.unlock()
+      state.withLock { current in
+        current.request = request
+        current.maximumByteCount = maximumByteCount
+        current.allowsPrivateNetworkAccess = allowsPrivateNetworkAccess
+      }
     }
 
-    var request: URLRequest? {
-      lock.lock()
-      defer { lock.unlock() }
-      return requestStorage
-    }
-
-    var maximumByteCount: Int? {
-      lock.lock()
-      defer { lock.unlock() }
-      return maximumByteCountStorage
-    }
-
-    var allowsPrivateNetworkAccess: Bool? {
-      lock.lock()
-      defer { lock.unlock() }
-      return allowsPrivateNetworkStorage
-    }
+    var request: URLRequest? { state.withLock { $0.request } }
+    var maximumByteCount: Int? { state.withLock { $0.maximumByteCount } }
+    var allowsPrivateNetworkAccess: Bool? { state.withLock { $0.allowsPrivateNetworkAccess } }
   }
 
   func testDownloadBuildsStatelessArticleRequestAndReturnsValidators() async throws {

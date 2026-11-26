@@ -4,6 +4,40 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AIChatInspectorHeaderPresentationTests: XCTestCase {
+  func testQuickSwitchCollapsesGradesThatResolveToTheSameModel() {
+    let candidates = [
+      AIChatInspectorModelGradeCandidate(grade: .fast, title: "Fast", model: "same-model"),
+      AIChatInspectorModelGradeCandidate(grade: .standard, title: "Standard", model: "same-model"),
+      AIChatInspectorModelGradeCandidate(
+        grade: .highQuality, title: "Quality", model: "same-model"),
+    ]
+    let result = AIChatQuickSwitchPresentation.distinctCandidates(candidates)
+    XCTAssertEqual(result.count, 1)
+    XCTAssertEqual(result.first?.grade, .standard)
+    XCTAssertEqual(result.first?.model, "same-model")
+    XCTAssertEqual(
+      AIChatQuickSwitchPresentation.distinctCandidates([
+        .init(grade: .standard, title: "Standard", model: "")
+      ]), [])
+  }
+
+  func testQuickSwitchKeepsDistinctModelsAndSearchesCustomEntry() {
+    let candidates = [
+      AIChatInspectorModelGradeCandidate(grade: .fast, title: "Fast", model: "chat-model"),
+      AIChatInspectorModelGradeCandidate(grade: .standard, title: "Standard", model: "chat-model"),
+      AIChatInspectorModelGradeCandidate(
+        grade: .highQuality, title: "Quality", model: "reason-model"),
+    ]
+    XCTAssertEqual(
+      AIChatQuickSwitchPresentation.distinctCandidates(candidates).map(\.model),
+      ["chat-model", "reason-model"])
+    XCTAssertTrue(AIChatQuickSwitchPresentation.matchesCustomModel("custom", selectedModel: ""))
+    XCTAssertTrue(
+      AIChatQuickSwitchPresentation.matchesCustomModel("SPECIAL", selectedModel: "special-model"))
+    XCTAssertFalse(
+      AIChatQuickSwitchPresentation.matchesCustomModel("not-found", selectedModel: "special-model"))
+  }
+
   func testConversationTitleUsesTrimmedTitleOrNewConversationFallback() {
     XCTAssertEqual(
       AIChatInspectorHeaderPresentation.conversationTitle("  发布方案讨论  "),
@@ -19,10 +53,10 @@ final class AIChatInspectorHeaderPresentationTests: XCTestCase {
     )
   }
 
-  func testSiteContextUsesCurrentArticleAsCompactTitle() {
+  func testSiteContextNamesWritingDraftInsteadOfTheVisibleWorkspaceArticle() {
     XCTAssertEqual(
       AIChatInspectorHeaderPresentation.contextTitle(for: .site),
-      "当前文章"
+      "写作草稿"
     )
     XCTAssertEqual(
       AIChatInspectorHeaderPresentation.contextTitle(for: .general),
@@ -37,7 +71,7 @@ final class AIChatInspectorHeaderPresentationTests: XCTestCase {
       selectedReferences: []
     )
 
-    XCTAssertEqual(summary.title, "当前文章")
+    XCTAssertEqual(summary.title, "写作草稿：发布方案")
     XCTAssertEqual(summary.detail, "正在使用：发布方案；默认包含站点和发布工作台上下文。")
   }
 
@@ -54,9 +88,29 @@ final class AIChatInspectorHeaderPresentationTests: XCTestCase {
       selectedReferences: [reference]
     )
 
-    XCTAssertEqual(summary.title, "当前文章")
+    XCTAssertEqual(summary.title, "写作草稿：发布方案")
     XCTAssertTrue(summary.detail.contains("当前选区"))
     XCTAssertTrue(summary.detail.contains("12"))
+  }
+
+  func testSiteContextKeepsCompleteDraftNameAndHandlesMissingAndUntitledDrafts() {
+    let title = String(repeating: "长标题需要完整说明真实写作上下文", count: 20)
+    let summary = AIChatInspectorHeaderPresentation.contextSummary(
+      mode: .site, draftTitle: title, selectedReferences: []
+    )
+    XCTAssertEqual(summary.title, "写作草稿：" + title)
+    XCTAssertTrue(summary.detail.contains(title))
+
+    let missing = AIChatInspectorHeaderPresentation.contextSummary(
+      mode: .site, draftTitle: nil, selectedReferences: []
+    )
+    XCTAssertEqual(missing.title, "未选择写作草稿")
+    XCTAssertFalse(missing.detail.contains("正在使用"))
+
+    let untitled = AIChatInspectorHeaderPresentation.contextSummary(
+      mode: .site, draftTitle: "  \n ", selectedReferences: []
+    )
+    XCTAssertEqual(untitled.title, "写作草稿：未命名草稿")
   }
 
   func testGeneralContextSummaryMakesArticleBoundaryExplicit() {
@@ -111,125 +165,29 @@ final class AIChatInspectorHeaderPresentationTests: XCTestCase {
     )
   }
 
-  func testCompactCodexModelTitleReplacesTransportSentinelAndKeepsConcreteModel() {
-    let config = AIProviderConfig(preset: .codexAppServer)
-
-    XCTAssertEqual(
-      AIChatInspectorHeaderPresentation.compactModelTitle(
-        for: config,
-        activeModel: AIProviderPreset.codexDefaultModel
-      ),
-      "账户默认模型"
-    )
-    XCTAssertEqual(
-      AIChatInspectorHeaderPresentation.compactModelTitle(
-        for: config,
-        activeModel: "gpt-5-codex"
-      ),
-      "gpt-5-codex"
-    )
-  }
-
-  func testCodexProviderHidesInternalTransportSentinels() {
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
-
-    XCTAssertEqual(
-      AIChatInspectorHeaderPresentation.modelSummary(
-        for: config,
-        activeModel: AIProviderPreset.codexDefaultModel
-      ),
-      config.preset.localizedDisplayName + " · " + String(localized: "账户默认模型")
-    )
-    XCTAssertEqual(
-      AIChatConnectionStatusPresentation.shortProviderName(for: config),
-      "Codex"
-    )
-    XCTAssertTrue(
-      AIChatConnectionStatusPresentation.readiness(
-        for: config,
-        hasToken: false,
-        hasDraft: true
-      ).isReady
-    )
-  }
-
-  func testCodexProviderShowsConcreteActiveModelInCompactHeader() {
-    var config = AIProviderConfig(preset: .codexAppServer)
-    config.applyPresetDefaults()
-
-    XCTAssertEqual(
-      AIChatInspectorHeaderPresentation.modelSummary(
-        for: config,
-        activeModel: "gpt-5-codex"
-      ),
-      config.preset.localizedDisplayName + " · gpt-5-codex"
-    )
-    XCTAssertEqual(
-      AIChatInspectorHeaderPresentation.modelSummary(
-        for: config,
-        activeModel: nil
-      ),
-      config.preset.localizedDisplayName
-    )
-  }
-
-  func testCodexConnectionPresentationCoversEveryReadinessPhase() {
-    XCTAssertNil(
-      AIChatCodexConnectionPresentation.configuration(
-        phase: .ready,
-        progress: nil,
-        failure: nil
+  func testRetiredAccountAlwaysShowsDisabledStateWithoutOfferingRuntimeReadiness() {
+    for config in [
+      AIProviderConfig(
+        preset: .codexAppServer, baseURL: "https://api.example.invalid/v1", model: "old-model"),
+      AIProviderConfig(
+        preset: .custom, baseURL: "http://127.0.0.1/__repopress_codex_app_server__",
+        model: "old-model", requiresAPIKey: false),
+    ] {
+      XCTAssertEqual(
+        AIChatConnectionStatusPresentation.readiness(
+          for: config, hasToken: true, hasDraft: true),
+        .retiredAccount)
+      XCTAssertEqual(
+        AIChatInspectorHeaderPresentation.modelSummary(for: config, activeModel: "old-model"),
+        AIConnectionEntryPresentation.legacyTitle)
+      XCTAssertFalse(AIChatConnectionReadiness.retiredAccount.isReady)
+      XCTAssertEqual(
+        AIChatConnectionReadiness.retiredAccount.detail, AIConnectionEntryPresentation.legacyMessage
       )
-    )
-
-    let checking = AIChatCodexConnectionPresentation.configuration(
-      phase: .checking,
-      progress: "正在读取账户",
-      failure: nil
-    )
-    XCTAssertNil(checking?.action)
-    XCTAssertEqual(checking?.detail, "正在读取账户")
-
-    let missing = AIChatCodexConnectionPresentation.configuration(
-      phase: .missingComponent,
-      progress: nil,
-      failure: nil
-    )
-    XCTAssertEqual(missing?.action, .prepare)
-
-    let update = AIChatCodexConnectionPresentation.configuration(
-      phase: .updateRequired,
-      progress: nil,
-      failure: nil
-    )
-    XCTAssertEqual(update?.action, .prepare)
-
-    let login = AIChatCodexConnectionPresentation.configuration(
-      phase: .needsLogin,
-      progress: nil,
-      failure: nil
-    )
-    XCTAssertEqual(login?.action, .openSettings)
-
-    let failed = AIChatCodexConnectionPresentation.configuration(
-      phase: .failed,
-      progress: nil,
-      failure: "检查超时"
-    )
-    XCTAssertEqual(failed?.action, .prepare)
-    XCTAssertEqual(failed?.detail, "检查超时")
-
-    let readyWithPreparationFailure = AIChatCodexConnectionPresentation.configuration(
-      phase: .ready,
-      progress: nil,
-      failure: "校验失败"
-    )
-    XCTAssertEqual(readyWithPreparationFailure?.action, .prepare)
-    XCTAssertTrue(readyWithPreparationFailure?.detail.contains("当前组件仍可继续使用") == true)
+    }
   }
 
-  func testCodexRuntimeReadinessDoesNotChangeAPIConnectionReadiness() {
+  func testAPIConnectionReadinessRemainsIndependentOfRetiredAccounts() {
     let apiConfig = AIProviderConfig(
       preset: .custom,
       baseURL: "https://api.example.com/v1",
@@ -290,38 +248,36 @@ final class AIChatInspectorHeaderPresentationTests: XCTestCase {
   }
 
   func testReasoningControlOnlyAppearsForSupportedProviderAndDraft() {
-    let custom = AIProviderConfig(
-      preset: .custom,
-      baseURL: "https://example.com/v1",
-      model: "custom-model"
-    )
+    for preference in AIProviderReasoningPreference.allCases {
+      for hasDraft in [false, true] {
+        let deepSeek = AIProviderConfig(
+          preset: .deepSeek,
+          advancedSettings: AIProviderAdvancedSettings(reasoningPreference: preference)
+        )
+        XCTAssertEqual(
+          AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
+            config: deepSeek,
+            hasDraft: hasDraft
+          ),
+          hasDraft && preference == .automatic,
+          "DeepSeek preference \(preference.rawValue), hasDraft=\(hasDraft)"
+        )
 
-    XCTAssertFalse(
-      AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
-        config: custom,
-        hasDraft: true
-      )
-    )
-    XCTAssertFalse(
-      AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
-        config: custom,
-        hasDraft: false
-      )
-    )
-
-    let deepSeek = AIProviderConfig(preset: .deepSeek)
-    XCTAssertTrue(
-      AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
-        config: deepSeek,
-        hasDraft: true
-      )
-    )
-    XCTAssertFalse(
-      AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
-        config: deepSeek,
-        hasDraft: false
-      )
-    )
+        let custom = AIProviderConfig(
+          preset: .custom,
+          baseURL: "https://example.com/v1",
+          model: "custom-model",
+          advancedSettings: AIProviderAdvancedSettings(reasoningPreference: preference)
+        )
+        XCTAssertFalse(
+          AIChatInspectorHeaderPresentation.supportsSelectableReasoningLevel(
+            config: custom,
+            hasDraft: hasDraft
+          ),
+          "Custom preference \(preference.rawValue), hasDraft=\(hasDraft)"
+        )
+      }
+    }
   }
 
   func testConnectionStatusTurnsYellowWhenEndpointIsMissing() {

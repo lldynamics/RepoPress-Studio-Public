@@ -21,7 +21,7 @@ public struct RepositoryLocalDiffCommandPolicy: Sendable {
 
   public func plan(for file: RepositoryChangedFile) -> RepositoryLocalDiffCommandPlan? {
     switch file.changedPath {
-    case let .single(path):
+    case .single(let path):
       guard isUsablePath(path) else {
         return nil
       }
@@ -31,22 +31,25 @@ public struct RepositoryLocalDiffCommandPolicy: Sendable {
           return nil
         }
         return RepositoryLocalDiffCommandPlan(
-          argumentsInExecutionOrder: [[
-            "diff",
-            "--no-index",
-            "--",
-            "/dev/null",
-            path,
-          ]]
+          argumentsInExecutionOrder: [
+            [
+              "diff",
+              "--no-index",
+              "--",
+              "/dev/null",
+              path,
+            ]
+          ]
         )
       }
 
       return trackedPlan(paths: [path])
 
-    case let .sourceAndDestination(sourcePath, destinationPath):
+    case .sourceAndDestination(let sourcePath, let destinationPath):
       guard file.kind != .untracked,
-            isUsablePath(sourcePath),
-            isUsablePath(destinationPath) else {
+        isUsablePath(sourcePath),
+        isUsablePath(destinationPath)
+      else {
         return nil
       }
 

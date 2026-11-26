@@ -7,7 +7,8 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
   func testTaskQueueRefreshesBrokenLinkAfterBodyChangeDespiteWordCountBackfill() async throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let target = ArticleDraft(
@@ -59,7 +60,8 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
   func testSlugMetadataChangeInvalidatesSiteLinkAuditSnapshot() async throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let target = ArticleDraft(
@@ -106,7 +108,8 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
   func testInvalidatedTaskCannotReplaceNewerSiteLinkAuditSnapshot() throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let draft = ArticleDraft(
@@ -162,7 +165,8 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
   func testConcurrentConsumersCoalesceOneSiteReportReplacement() async throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let drafts = (0..<80).map { index in
@@ -197,7 +201,9 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
 
   func testPreflightInstallationCoalescesWithAnAlreadyScheduledSiteAudit() async throws {
     let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()), safeMode: true
+      persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()), safeMode: true,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let drafts = [
@@ -235,7 +241,8 @@ final class SiteLinkAuditSnapshotStoreTests: XCTestCase {
   func testStaleDraftSnapshotCannotPopulateCurrentLinkAuditCache() async throws {
     let store = WorkbenchStore(
       persistence: WorkbenchPersistence(fileURL: temporaryPersistenceURL()),
-      safeMode: true
+      safeMode: true, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment()
     )
     let profile = store.activeProfile
     let source = ArticleDraft(

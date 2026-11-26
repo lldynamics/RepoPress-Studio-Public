@@ -1,11 +1,38 @@
 import Foundation
 import PublishingDomainContracts
+import PublishingGitCore
 import XCTest
 
 @testable import PublishingWorkbenchCore
 
 @MainActor
 final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePublishingTestCase {
+  func testRemoteOperationCancellationClassifiesCancellationErrors() {
+    for error in [
+      CancellationError(), URLError(.cancelled),
+      NSError(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue),
+    ] as [Error] {
+      XCTAssertTrue(RemoteRepositoryOperationContext.wasCancelled(error))
+    }
+  }
+
+  func testRemoteOperationCancellationPreservesUnrelatedErrors() {
+    for error in [
+      URLError(.timedOut), NSError(domain: "SyntheticFailure", code: -999),
+    ] as [Error] {
+      XCTAssertFalse(RemoteRepositoryOperationContext.wasCancelled(error))
+    }
+  }
+
+  func testRemoteOperationCancellationHonorsCancelledTask() async {
+    let cancelled = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return RemoteRepositoryOperationContext.wasCancelled(
+        NSError(domain: "SyntheticFailure", code: 1))
+    }.value
+    XCTAssertTrue(cancelled)
+  }
+
   func testPrivatePublicationRequiresConfirmedCurrentTargetBranchContent() throws {
     for scenario in [
       "confirmed", "draft", "edited", "buffered", "missing-version", "other-branch", "review",
@@ -208,7 +235,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -262,7 +290,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "CrossProfileUnpublish"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
     let originalProfileID = store.activeProfileID
     let secondaryProfile = store.createProfile(named: "Secondary")
@@ -314,7 +343,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -399,7 +429,9 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let transport = CountingRemoteRepositoryTransport()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "RemoteRequiresLocalProject"),
-      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport)
+      remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
     )
     var profile = store.activeProfile
     profile.repositoryProvider = .github
@@ -469,7 +501,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(prefix: "RemoteRefreshesStaleProjectFile"),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -616,6 +649,7 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: publishTransport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
+      keychainTokenStore: .inMemoryAI(),
       repositoryTokenStore: tokenStore,
       deploymentTokenStore: repositoryTokenStoreForTest()
     )
@@ -758,7 +792,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: publishTransport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -854,7 +889,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
       deploymentStatusService: DeploymentStatusService(transport: deploymentTransport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -928,7 +964,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -995,7 +1032,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -1060,7 +1098,8 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile
@@ -1108,13 +1147,179 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
     XCTAssertFalse(requests.contains { $0.url?.path.contains("/contents/") == true })
   }
 
+  func testInvalidReviewRecoveryRetainsEvidenceAndCanRetryWithoutUploadingFiles() async throws {
+    for provider in RepositoryProvider.allCases {
+      let urlKey = provider == .github ? "html_url" : "web_url"
+      let headJSON =
+        provider == .github
+        ? #"{"object":{"sha":"recorded-head"}}"# : #"{"commit":{"id":"recorded-head"}}"#
+      let transport = SequencedWorkbenchRemoteRepositoryTransport(responses: [
+        workbenchRemoteResponse(json: headJSON),
+        workbenchRemoteResponse(json: "[]"),
+        workbenchRemoteResponse(
+          json: #"{"\#(urlKey)":"https://example.com/missing-review-number"}"#),
+      ])
+      let directory = try temporaryDirectoryURL(prefix: "ReviewRecoveryContract")
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let persistence = try TestWorkbenchFactory.persistence(
+        fileURL: directory.appendingPathComponent("workbench.json"))
+      let tokenStore = repositoryTokenStoreForTest()
+      let store = WorkbenchStore(
+        persistence: persistence,
+        remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+        keychainTokenStore: .inMemoryAI(), repositoryTokenStore: tokenStore,
+        deploymentTokenStore: .inMemoryDeployment())
+      var profile = store.activeProfile
+      profile.repositoryProvider = provider
+      profile.repositoryBaseURL = provider.defaultBaseURL
+      profile.repoOwner = "owner"
+      profile.repoName = "site"
+      profile.branch = "main"
+      store.updateActiveProfile(profile)
+      try tokenStore.saveRepositoryToken("fixture-token", for: profile)
+      let original = ReleaseRecord(
+        kind: .remotePublishFailure, title: "Review needs recovery",
+        summary: "Files already uploaded",
+        siteProfileID: profile.id, siteName: profile.name,
+        changedPaths: ["content/posts/article.md"], repositoryProvider: provider,
+        repositoryBaseURL: profile.repositoryBaseURL, repoOwner: "owner", repoName: "site",
+        branchName: "publish/recovery", targetBranch: "main", commitSHA: "recorded-head")
+      store.setReleaseRecords([original])
+
+      let invalidResult = await store.resumeRemoteReview(original)
+
+      XCTAssertNil(invalidResult)
+      XCTAssertNil(store.remoteRepositoryPublishResult)
+      XCTAssertEqual(store.publishActionFeedback?.status, .failure)
+      XCTAssertTrue(store.flushPendingChanges())
+      let snapshot = try XCTUnwrap(persistence.load())
+      XCTAssertEqual(snapshot.releaseRecords.count, 1)
+      let retained = try XCTUnwrap(snapshot.releaseRecords.first)
+      XCTAssertEqual(retained.id, original.id)
+      XCTAssertEqual(retained.kind, .remotePublishFailure)
+      XCTAssertEqual(retained.commitSHA, original.commitSHA)
+      XCTAssertEqual(retained.changedPaths, original.changedPaths)
+      XCTAssertEqual(retained.branchName, original.branchName)
+      XCTAssertNil(retained.reviewURL)
+      XCTAssertEqual(store.activeProfileReleaseLedger.entries.first?.status, .pendingRemoteRecovery)
+
+      let reviewURL =
+        provider == .github
+        ? "https://github.com/owner/site/pull/21"
+        : "https://gitlab.com/owner/site/-/merge_requests/21"
+      await transport.replaceResponses([
+        workbenchRemoteResponse(json: headJSON),
+        workbenchRemoteResponse(json: #"[{"\#(urlKey)":"\#(reviewURL)"}]"#),
+      ])
+      let retried = await store.resumeRemoteReview(retained)
+
+      XCTAssertEqual(retried?.reviewNumber, 21)
+      XCTAssertEqual(store.releaseRecords.count, 1)
+      XCTAssertEqual(store.releaseRecords.first?.id, original.id)
+      XCTAssertEqual(store.releaseRecords.first?.kind, .remoteReviewRequest)
+      XCTAssertEqual(store.releaseRecords.first?.reviewURL, reviewURL)
+      XCTAssertEqual(store.activeProfileReleaseLedger.entries.first?.status, .pendingReview)
+      XCTAssertTrue(store.flushPendingChanges())
+      let requests = await transport.capturedRequests()
+      XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST", "GET", "GET"])
+      XCTAssertTrue(
+        requests.filter { $0.httpMethod == "POST" }.allSatisfy {
+          $0.url?.lastPathComponent == (provider == .github ? "pulls" : "merge_requests")
+        })
+    }
+  }
+
+  func testReviewRecoveryRejectsChangedOrMissingTargetsWithoutRequestsOrRecordMutation()
+    async throws
+  {
+    for provider in RepositoryProvider.allCases {
+      for scenario in [
+        "owner", "repository", "provider", "endpoint", "branch", "deleted-profile",
+        "missing-profile-id", "missing-provider", "missing-endpoint", "missing-owner",
+        "missing-repository",
+      ] {
+        let transport = SequencedWorkbenchRemoteRepositoryTransport(responses: [
+          workbenchRemoteResponse(
+            json: provider == .github
+              ? #"{"object":{"sha":"same-head"}}"# : #"{"commit":{"id":"same-head"}}"#),
+          workbenchRemoteResponse(json: "[]"),
+        ])
+        let tokenStore = repositoryTokenStoreForTest()
+        let persistence = try TestWorkbenchFactory.persistence()
+        let store = WorkbenchStore(
+          persistence: persistence,
+          remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
+          keychainTokenStore: .inMemoryAI(), repositoryTokenStore: tokenStore,
+          deploymentTokenStore: .inMemoryDeployment())
+        var profile = store.activeProfile
+        profile.repositoryProvider = provider
+        profile.repositoryBaseURL = provider.defaultBaseURL
+        profile.repoOwner = "owner"
+        profile.repoName = "site"
+        profile.branch = "main"
+        store.updateActiveProfile(profile)
+        var original = ReleaseRecord(
+          kind: .remotePublishFailure, title: "Recover previous review",
+          summary: "Original evidence",
+          siteProfileID: profile.id, siteName: profile.name,
+          changedPaths: ["content/posts/article.md"], repositoryProvider: provider,
+          repositoryBaseURL: profile.repositoryBaseURL, repoOwner: profile.repoOwner,
+          repoName: profile.repoName, branchName: "publish/recovery", targetBranch: "main",
+          commitSHA: "same-head",
+          // Workspace records persist ISO-8601 dates at whole-second precision.
+          createdAt: Date(timeIntervalSince1970: 1_700_000_000))
+        switch scenario {
+        case "owner": profile.repoOwner = "another-owner"
+        case "repository": profile.repoName = "another-site"
+        case "provider": profile.repositoryProvider = provider == .github ? .gitlab : .github
+        case "endpoint": profile.repositoryBaseURL = "https://different.example.test"
+        case "branch": profile.branch = "another-target"
+        // A deleted site's history remains, while another valid site is active.
+        // Replacing the live profile ID would orphan the seeded draft references.
+        case "deleted-profile": original.siteProfileID = UUID()
+        case "missing-profile-id": original.siteProfileID = nil
+        case "missing-provider": original.repositoryProvider = nil
+        case "missing-endpoint": original.repositoryBaseURL = nil
+        case "missing-owner": original.repoOwner = nil
+        case "missing-repository": original.repoName = nil
+        default: XCTFail("Unexpected scenario")
+        }
+        store.setProfiles([profile])
+        store.updateActiveProfile(profile)
+        try tokenStore.saveRepositoryToken("fixture-token", for: profile)
+        store.setReleaseRecords([original])
+        XCTAssertTrue(store.flushPendingChanges(), "\(provider): \(scenario)")
+        let persistedBefore = try XCTUnwrap(persistence.load()).releaseRecords
+        XCTAssertEqual(persistedBefore, [original], "\(provider): \(scenario)")
+        if scenario == "deleted-profile" {
+          XCTAssertFalse(store.profiles.contains { $0.id == original.siteProfileID })
+          XCTAssertTrue(store.profiles.contains { $0.id == store.activeProfileID })
+        }
+
+        let result = await store.resumeRemoteReview(original)
+
+        XCTAssertNil(result, "\(provider): \(scenario)")
+        XCTAssertEqual(store.publishActionFeedback?.status, .warning)
+        XCTAssertNil(store.remoteRepositoryPublishResult)
+        XCTAssertEqual(store.releaseRecords, [original], "\(provider): \(scenario)")
+        XCTAssertTrue(store.flushPendingChanges(), "\(provider): \(scenario)")
+        XCTAssertEqual(
+          try XCTUnwrap(persistence.load()).releaseRecords, persistedBefore,
+          "\(provider): \(scenario)")
+        let requests = await transport.capturedRequests()
+        XCTAssertTrue(requests.isEmpty, "\(provider): \(scenario)")
+      }
+    }
+  }
+
   func testReviewRecoveryBusyGuardRunsBeforeRepositoryTokenRead() async throws {
     let transport = SequencedWorkbenchRemoteRepositoryTransport(responses: [])
     let tokenStore = repositoryTokenStoreForTest()
     let store = WorkbenchStore(
       persistence: try TestWorkbenchFactory.persistence(),
       remoteRepositoryPublishService: RemoteRepositoryPublishService(transport: transport),
-      repositoryTokenStore: tokenStore
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: tokenStore, deploymentTokenStore: .inMemoryDeployment()
     )
 
     var profile = store.activeProfile

@@ -46,6 +46,115 @@ final class MarkdownEditorAppKitInteractionCommandAndPaintingTests:
     XCTAssertNil(MarkdownSlashCommandText.replacementRange(in: body, caretUTF16Location: 0))
   }
 
+  func testSlashCommandTextIgnoresFencedCodeBlocksUntilClosed() {
+    let unclosedBacktick = "```bash\n/usr/bin/env"
+    let unclosedCaret = (unclosedBacktick as NSString).length
+    XCTAssertNil(
+      MarkdownSlashCommandText.query(in: unclosedBacktick, caretUTF16Location: unclosedCaret)
+    )
+    XCTAssertNil(
+      MarkdownSlashCommandText.replacementRange(
+        in: unclosedBacktick,
+        caretUTF16Location: unclosedCaret
+      )
+    )
+
+    let unclosedTilde = "~~~sh\n/bin/zsh"
+    XCTAssertNil(
+      MarkdownSlashCommandText.query(
+        in: unclosedTilde,
+        caretUTF16Location: (unclosedTilde as NSString).length
+      )
+    )
+
+    let closedFence = "```bash\n/usr/bin/env\n```\n/table"
+    let closedCaret = (closedFence as NSString).length
+    XCTAssertEqual(
+      MarkdownSlashCommandText.query(in: closedFence, caretUTF16Location: closedCaret),
+      "table"
+    )
+
+    let inlineCode = "```inline```\n/h1"
+    XCTAssertEqual(
+      MarkdownSlashCommandText.query(
+        in: inlineCode,
+        caretUTF16Location: (inlineCode as NSString).length
+      ),
+      "h1"
+    )
+  }
+
+  func testSlashCommandKeyResolutionPassesThroughAndDismissesWhenFilteredListIsEmpty() {
+    XCTAssertEqual(
+      MarkdownSlashCommandSelection.resolveKey(
+        .select,
+        isPresented: true,
+        currentIndex: 0,
+        filteredItemCount: 0
+      ),
+      .passThroughAndDismiss
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandSelection.resolveKey(
+        .moveDown,
+        isPresented: true,
+        currentIndex: 0,
+        filteredItemCount: 0
+      ),
+      .passThroughAndDismiss
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandSelection.resolveKey(
+        .dismiss,
+        isPresented: true,
+        currentIndex: 0,
+        filteredItemCount: 0
+      ),
+      .dismiss
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandSelection.resolveKey(
+        .select,
+        isPresented: true,
+        currentIndex: 1,
+        filteredItemCount: 3
+      ),
+      .selectItem(1)
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandSelection.resolveKey(
+        .select,
+        isPresented: false,
+        currentIndex: 0,
+        filteredItemCount: 3
+      ),
+      .notPresented
+    )
+  }
+
+  func testSlashCommandKeyRoutingDoesNotInterceptActiveIMEMarkedText() throws {
+    let textView = makeTextView()
+    textView.string = "/"
+    textView.setMarkedText(
+      "biaoge",
+      selectedRange: NSRange(location: 6, length: 0),
+      replacementRange: NSRange(location: 1, length: 0)
+    )
+    XCTAssertTrue(textView.hasMarkedText())
+
+    var receivedKeys: [MarkdownSlashCommandKey] = []
+    textView.slashCommandKeyHandler = { key in
+      receivedKeys.append(key)
+      return true
+    }
+
+    for keyCode: UInt16 in [126, 125, 36, 53] {
+      let event = try XCTUnwrap(makeKeyEvent(keyCode: keyCode))
+      textView.keyDown(with: event)
+    }
+    XCTAssertTrue(receivedKeys.isEmpty)
+  }
+
   func testSlashCommandKeyRoutingDoesNotFallThroughToTextEditing() throws {
     let textView = makeTextView()
     textView.string = "原文"
@@ -748,6 +857,278 @@ final class MarkdownEditorAppKitInteractionCommandAndPaintingTests:
     await drainMainActorQueue()
 
     XCTAssertTrue(delivered.isEmpty)
+  }
+
+  func testBackspaceDeletesEmptyDelimiterPairAndSupportsSingleStepUndo() {
+    let initial = "---\ntitle: Demo\n---\n函数()"
+    let bodyOffset = ("---\ntitle: Demo\n---\n" as NSString).length
+    let body = "函数()"
+    let coordinator = makeCoordinator(
+      source: initial,
+      bodyMarkdown: body,
+      bodyUTF16Offset: bodyOffset
+    )
+    let textView = makeTextView()
+    textView.allowsUndo = true
+    textView.string = initial
+    textView.delegate = coordinator
+    // Place caret between '(' and ')'.
+    let pairInside = (initial as NSString).range(of: "()").location + 1
+    textView.setSelectedRange(NSRange(location: pairInside, length: 0))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+      styleMask: .borderless,
+      backing: .buffered,
+      defer: false
+    )
+    window.contentView = textView
+    window.makeFirstResponder(textView)
+    defer { window.orderOut(nil) }
+
+    textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+    XCTAssertEqual(textView.string, "---\ntitle: Demo\n---\n函数")
+    XCTAssertEqual(textView.selectedRange(), NSRange(location: pairInside - 1, length: 0))
+    XCTAssertTrue(textView.undoManager?.canUndo == true)
+
+    textView.undoManager?.undo()
+    XCTAssertEqual(textView.string, initial)
+  }
+
+  func testLanguageAwareCommentAndLineMoveWorkInsideFencedCodeBlockInNativeEditor() {
+    let initial = "```python\nx = 1\ny = 2\n```"
+    let coordinator = makeCoordinator(
+      source: initial,
+      bodyMarkdown: initial,
+      bodyUTF16Offset: 0
+    )
+    let textView = makeTextView()
+    textView.string = initial
+    textView.delegate = coordinator
+    let yLocation = (initial as NSString).range(of: "y = 2").location
+    textView.setSelectedRange(NSRange(location: yLocation, length: 0))
+
+    XCTAssertTrue(coordinator.handleLineEditing(.moveUp, in: textView))
+    XCTAssertEqual(textView.string, "```python\ny = 2\nx = 1\n```")
+
+    XCTAssertTrue(coordinator.handleLineEditing(.toggleComment, in: textView))
+    XCTAssertEqual(textView.string, "```python\n# y = 2\nx = 1\n```")
+  }
+
+  func testSlashTriggerInListsQuotesAndTabKeySelectionMapping() {
+    let listLine = "  - [ ] /note"
+    let listCaret = (listLine as NSString).length
+    XCTAssertEqual(
+      MarkdownSlashCommandText.query(in: listLine, caretUTF16Location: listCaret),
+      "note"
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandText.replacementRange(in: listLine, caretUTF16Location: listCaret),
+      NSRange(location: 8, length: 5)
+    )
+
+    let quoteLine = "> /math"
+    let quoteCaret = (quoteLine as NSString).length
+    XCTAssertEqual(
+      MarkdownSlashCommandText.query(in: quoteLine, caretUTF16Location: quoteCaret),
+      "math"
+    )
+    XCTAssertEqual(
+      MarkdownSlashCommandKey.from(keyCode: 48, modifiers: []),
+      .select
+    )
+  }
+
+  func testNativePasteConvertsTSVToAlignedGFMTableAndCompletionCandidateAppliesUndoably() throws {
+    let initial = "数据概览：\n\n"
+    var pasteMessages: [String] = []
+    let coordinator = makeCoordinator(
+      source: initial,
+      bodyMarkdown: initial,
+      bodyUTF16Offset: 0,
+      onPasteMessage: { pasteMessages.append($0) }
+    )
+    let textView = makeTextView()
+    textView.allowsUndo = true
+    textView.string = initial
+    textView.delegate = coordinator
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
+    window.contentView = textView
+    window.makeFirstResponder(textView)
+    defer { window.orderOut(nil) }
+
+    textView.setSelectedRange(NSRange(location: (initial as NSString).length, length: 0))
+    let pasteboard = TestMarkdownPasteboardSource(
+      strings: [.string: "指标\t数值\n延迟\t12\n吞吐\t980"]
+    )
+
+    XCTAssertTrue(coordinator.handlePaste(in: textView, pasteboard: pasteboard))
+    XCTAssertTrue(textView.string.contains("| 指标 | 数值 |"))
+    XCTAssertTrue(textView.string.contains("| 延迟 | 12   |"))
+    XCTAssertEqual(pasteMessages.last, "已将表格数据转换为 Markdown 表格。")
+
+    textView.undoManager?.undo()
+    XCTAssertEqual(textView.string, initial)
+
+    // Verify synchronous completion candidate application via Coordinator.
+    let linkDoc = "参见 [[发]]"
+    let linkCoordinator = makeCoordinator(
+      source: linkDoc,
+      bodyMarkdown: linkDoc,
+      bodyUTF16Offset: 0
+    )
+    textView.string = linkDoc
+    textView.delegate = linkCoordinator
+    let closeLoc = (linkDoc as NSString).range(of: "]]").location
+    textView.setSelectedRange(NSRange(location: closeLoc, length: 0))
+    let candidate = MarkdownCompletionCandidate(
+      id: "article-demo",
+      kind: .internalLink,
+      title: "发布指南",
+      detail: "/posts/publish/",
+      replacementRange: NSRange(location: 3, length: 5),
+      expectedText: "[[发]]",
+      replacement: "[发布指南](/posts/publish/)",
+      selectedRangeAfterApplying: NSRange(location: 26, length: 0)
+    )
+    XCTAssertTrue(linkCoordinator.applyCompletionCandidate(candidate, in: textView))
+    XCTAssertEqual(textView.string, "参见 [发布指南](/posts/publish/)")
+  }
+
+  func testViewportCodeSyntaxHighlightingPaintsTokenRenderingAttributes() {
+    let code = "```swift\nlet total = 42\n```"
+    let textView = DroppableMarkdownTextView.makeTextKit2(
+      containerSize: NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
+    )
+    textView.string = code
+    let palette = MarkdownTextViewSyntaxPalette(configuration: .init())
+    let fullRange = NSRange(location: 0, length: (code as NSString).length)
+    let snapshot = MarkdownSyntaxHighlightSnapshot(
+      range: fullRange,
+      runs: [MarkdownSyntaxHighlightRun(style: .codeBlock, range: fullRange)]
+    )
+    let applied = MarkdownTextKit2RangeAdapter.applySyntaxHighlighting(
+      snapshot,
+      defaultAttributes: palette.defaultAttributes,
+      styleAttributes: palette.styleAttributes,
+      codeTokenAttributes: palette.codeTokenAttributes,
+      unclippedCodeBlockRanges: [fullRange],
+      in: textView
+    )
+    // 1 base `.codeBlock` run + 3 token runs (`swift`, `let`, `42`).
+    XCTAssertGreaterThanOrEqual(applied, 4)
+  }
+
+  func testDualEditorScrollRelayMapsHeadingAnchorsAcrossUnequalDrafts() {
+    let relay = DualEditorScrollRelay()
+    let primary =
+      (["# Intro"] + Array(repeating: "Long paragraph.", count: 35) + ["## Deep Dive", "End"])
+      .joined(separator: "\n")
+    let secondary = ["# Intro", "Short.", "## Deep Dive", "Line A", "Line B", "Line C", "Line D"]
+      .joined(separator: "\n")
+
+    let update = relay.mappedUpdate(
+      from: MarkdownScrollSyncPosition(sourceLine: 37, progress: 0.92),
+      sourceBody: primary,
+      targetBody: secondary,
+      isPrimaryToSecondary: true
+    )
+    XCTAssertEqual(update.source, MarkdownScrollSyncSource.peerEditor)
+    XCTAssertEqual(update.sourceLine, 3)
+  }
+
+  func testNativeSectionFoldingCollapsesGeometryPreservesTextAndAutoUnfoldsOnSelection() throws {
+    let bodyLines = Array(repeating: "这是一行用于验证原生正文折叠与高度收缩的测试段落内容。", count: 16)
+      .joined(separator: "\n")
+    let markdown = "## 第一章\n\(bodyLines)\n\n## 第二章\n结尾段落。"
+    let scrollView = MarkdownEditorScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 360))
+    let textView = DroppableMarkdownTextView.makeTextKit2(
+      containerSize: NSSize(width: 448, height: CGFloat.greatestFiniteMagnitude)
+    )
+    textView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
+    textView.textContainerInset = NSSize(width: 16, height: 16)
+    textView.string = markdown
+    scrollView.documentView = textView
+
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    window.contentView = scrollView
+    defer { window.orderOut(nil) }
+
+    let coordinator = makeCoordinator(
+      source: markdown,
+      bodyMarkdown: markdown,
+      bodyUTF16Offset: 0
+    )
+    var autoUnfolded: Set<Int> = []
+    coordinator.onAutoUnfoldBodyHeadingLocations = { autoUnfolded.formUnion($0) }
+    textView.delegate = coordinator
+    coordinator.textView = textView
+
+    let secondHeadingRange = (markdown as NSString).range(of: "## 第二章")
+    let unfoldedSecondRect = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.rect(for: secondHeadingRange, in: textView)
+    )
+
+    coordinator.updateFoldedBodySections([0], in: textView)
+    XCTAssertEqual(textView.string, markdown)
+    XCTAssertEqual(textView.markdownFoldedSectionDrawings.count, 1)
+
+    let foldedSecondRect = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.rect(for: secondHeadingRange, in: textView)
+    )
+    XCTAssertLessThan(foldedSecondRect.minY, unfoldedSecondRect.minY * 0.35)
+
+    // Moving caret into the folded body auto-unfolds immediately so hidden text is never edited blindly.
+    let hiddenBodyLocation = (markdown as NSString).range(of: "这是一行").location + 2
+    textView.setSelectedRange(NSRange(location: hiddenBodyLocation, length: 0))
+    coordinator.textViewDidChangeSelection(
+      Notification(name: NSTextView.didChangeSelectionNotification, object: textView)
+    )
+
+    XCTAssertEqual(autoUnfolded, [0])
+    XCTAssertTrue(textView.markdownFoldedSectionDrawings.isEmpty)
+    let restoredSecondRect = try XCTUnwrap(
+      MarkdownTextKit2RangeAdapter.rect(for: secondHeadingRange, in: textView)
+    )
+    XCTAssertGreaterThan(restoredSecondRect.minY, foldedSecondRect.minY * 2.5)
+  }
+
+  func testColdStart500kUTF16DocumentEstimatesHeightWithoutFullTailLayout() throws {
+    let chunk = "## 超长章节标题\n这是一段用于验证五十万 UTF-16 字符冷启动懒加载高度估算的正文内容，避免挂载时同步排版整篇尾段。\n\n"
+    let repeatCount = (510_000 / (chunk as NSString).length) + 1
+    let manuscript = String(repeating: chunk, count: repeatCount)
+    XCTAssertGreaterThanOrEqual((manuscript as NSString).length, 500_000)
+
+    let scrollView = MarkdownEditorScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    let textView = DroppableMarkdownTextView.makeTextKit2(
+      containerSize: NSSize(width: 608, height: CGFloat.greatestFiniteMagnitude)
+    )
+    textView.textContainer?.widthTracksTextView = false
+    textView.textContainer?.heightTracksTextView = false
+    textView.isVerticallyResizable = false
+    textView.isHorizontallyResizable = false
+    textView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+    textView.textContainerInset = NSSize(width: 16, height: 16)
+    scrollView.documentView = textView
+    MacMarkdownTextView.installSourceText(
+      manuscript,
+      selectedRange: NSRange(location: 0, length: 0),
+      in: textView
+    )
+
+    let estimatedHeight = try XCTUnwrap(MarkdownEditorDocumentGeometry.height(in: textView))
+    let laidOutMaxY = try XCTUnwrap(textView.textLayoutManager?.usageBoundsForTextContainer.maxY)
+    XCTAssertGreaterThan(estimatedHeight, 80_000)
+    XCTAssertLessThan(laidOutMaxY, estimatedHeight * 0.05)
   }
 
   private func drainMainActorQueue() async {

@@ -5,7 +5,9 @@ import XCTest
 final class WorkspaceResponsiveLayoutSnapshotTests: XCTestCase {
   func testInspectorWaitsForFirstMeasuredWindowWidth() {
     let initial = WorkspaceResponsiveLayoutSnapshot.initial
-    XCTAssertFalse(initial.canManuallyRevealInspector(for: .writing))
+    // An explicit toolbar/keyboard request is available immediately, but the
+    // native Inspector still waits for a measured standard-width window.
+    XCTAssertTrue(initial.canManuallyRevealInspector(for: .writing))
     XCTAssertEqual(initial.band, .constrained)
     XCTAssertFalse(initial.allowsStandardInspector)
 
@@ -48,7 +50,29 @@ final class WorkspaceResponsiveLayoutSnapshotTests: XCTestCase {
     XCTAssertTrue(compactInspector.canManuallyRevealInspector(for: .contentHealth))
 
     let constrained = WorkspaceResponsiveLayoutSnapshot(width: 959)
-    XCTAssertFalse(constrained.canManuallyRevealInspector(for: .library))
+    XCTAssertTrue(constrained.canManuallyRevealInspector(for: .library))
+  }
+
+  func testMinimumWidthOffersInspectorWithoutChangingSidebarOrToolbarBands() {
+    for width: CGFloat in [900, 959, 960, 1243] {
+      let layout = WorkspaceResponsiveLayoutSnapshot(width: width)
+      for isAvailable in [
+        layout.canManuallyRevealInspector(for: .writing),
+        layout.canManuallyRevealInspector(for: .library),
+        layout.canManuallyRevealInspector(for: .rss),
+        layout.canManuallyRevealInspector(for: .sync),
+        layout.canManuallyRevealInspector(for: .contentHealth),
+        layout.canManuallyRevealInspector(for: .images),
+      ] {
+        XCTAssertTrue(isAvailable, "Inspector unavailable at \(width)pt")
+      }
+      XCTAssertFalse(layout.allowsStandardInspector)
+    }
+    XCTAssertFalse(WorkspaceResponsiveLayoutSnapshot(width: 899).canManuallyRevealInspector)
+    XCTAssertTrue(WorkspaceResponsiveLayoutSnapshot(width: 900).collapsesContextSidebar)
+    XCTAssertFalse(WorkspaceResponsiveLayoutSnapshot(width: 960).collapsesContextSidebar)
+    XCTAssertFalse(WorkspaceResponsiveLayoutSnapshot(width: 1244).canManuallyRevealInspector)
+    XCTAssertTrue(WorkspaceResponsiveLayoutSnapshot(width: 1244).allowsStandardInspector)
   }
 
   private func assertBoundaryChanges(at width: CGFloat) {

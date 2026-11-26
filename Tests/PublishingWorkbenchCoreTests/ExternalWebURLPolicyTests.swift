@@ -1,9 +1,10 @@
+import PublishingCoreSupport
 import XCTest
-@testable import PublishingWorkbenchCore
 
 final class ExternalWebURLPolicyTests: XCTestCase {
   func testAllowsHTTPSAndLoopbackHTTPWebURLs() throws {
-    let httpsURL = try XCTUnwrap(URL(string: "https://github.com/owner/site/pulls?q=is%3Aopen#reviews"))
+    let httpsURL = try XCTUnwrap(
+      URL(string: "https://github.com/owner/site/pulls?q=is%3Aopen#reviews"))
     let localPreviewURL = try XCTUnwrap(URL(string: "http://127.0.0.1:4321/posts/preview"))
     let localIPv6PreviewURL = try XCTUnwrap(URL(string: "http://[::1]:4321/posts/preview"))
 

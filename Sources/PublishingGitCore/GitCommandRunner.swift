@@ -57,7 +57,7 @@ public struct GitCommandResult: Sendable, Hashable {
     self.wasOutputTruncated = wasOutputTruncated
   }
 
-  fileprivate init(
+  init(
     terminationStatus: Int32,
     standardOutput: String,
     standardError: String,
@@ -134,68 +134,6 @@ public struct GitCommandRunner: Sendable {
     GitCommandLogRedactor.redactedDiagnosticText(text)
   }
 
-  func result(
-    process: Process,
-    outputPipe: Pipe,
-    errorPipe: Pipe,
-    outputCollector: BoundedOutputCollector,
-    drainCoordinator: GitPipeDrainCoordinator,
-    arguments: [String],
-    preserveStandardOutputWhitespace: Bool,
-    didFinish: Bool,
-    inputWriteError: String?
-  ) -> GitCommandResult {
-    outputPipe.fileHandleForReading.readabilityHandler = nil
-    errorPipe.fileHandleForReading.readabilityHandler = nil
-    drainCoordinator.stopAndWait()
-    if !process.isRunning {
-      outputCollector.append(
-        outputPipe.fileHandleForReading.readDataToEndOfFile(),
-        to: .standardOutput
-      )
-      outputCollector.append(
-        errorPipe.fileHandleForReading.readDataToEndOfFile(),
-        to: .standardError
-      )
-    }
-    outputPipe.fileHandleForReading.closeFile()
-    errorPipe.fileHandleForReading.closeFile()
-
-    let collected = outputCollector.result()
-    let standardOutput =
-      preserveStandardOutputWhitespace
-      ? collected.standardOutput
-      : collected.standardOutput.trimmedForPublishing
-    let standardError = Self.redactedDiagnosticText(
-      collected.standardError.trimmedForPublishing
-    )
-    let statusMessage: String?
-    if !didFinish {
-      statusMessage =
-        "Git command timed out after \(Int(timeout))s: \(Self.redactedCommandDescription(arguments))"
-    } else if let inputWriteError {
-      statusMessage = "Git stdin write failed: \(inputWriteError)"
-    } else {
-      statusMessage = nil
-    }
-    return GitCommandResult(
-      terminationStatus: didFinish
-        ? (inputWriteError != nil && process.terminationStatus == 0
-          ? 74 : process.terminationStatus)
-        : 124,
-      standardOutput: standardOutput,
-      standardError: standardError,
-      diagnosticOutput: diagnosticOutput(
-        statusMessage: statusMessage,
-        standardOutput: standardOutput,
-        standardError: standardError,
-        didTruncate: collected.didTruncate
-      ),
-      didTimeOut: !didFinish,
-      wasOutputTruncated: collected.didTruncate
-    )
-  }
-
   /// Runs Git without occupying the caller's executor while the child process
   /// is active. Cancelling the awaiting task terminates the child process.
   public func runAsync(
@@ -205,7 +143,8 @@ public struct GitCommandRunner: Sendable {
     inputDelimiter: GitCommandInputDelimiter = .newline
   ) async -> GitCommandResult {
     GitPipeSignalPolicy.install()
-    if let reason = Self.repositoryConfigurationBlockReason(rootURL: rootURL) {
+    if let reason = Self.repositoryConfigurationBlockReason(rootURL: rootURL, arguments: arguments)
+    {
       return Self.blockedConfigurationResult(reason)
     }
     let operation = GitCommandAsyncOperation(
@@ -229,38 +168,6 @@ public struct GitCommandRunner: Sendable {
       })
   }
 
-  func installDrainHandler(
-    on handle: FileHandle,
-    stream: GitOutputStream,
-    collector: BoundedOutputCollector,
-    coordinator: GitPipeDrainCoordinator
-  ) {
-    handle.readabilityHandler = { readableHandle in
-      coordinator.perform {
-        let data = readableHandle.availableData
-        if data.isEmpty {
-          readableHandle.readabilityHandler = nil
-        } else {
-          collector.append(data, to: stream)
-        }
-      }
-    }
-  }
-
-  private func diagnosticOutput(
-    statusMessage: String?,
-    standardOutput: String,
-    standardError: String,
-    didTruncate: Bool
-  ) -> String {
-    var chunks = [statusMessage, standardOutput.nilIfEmpty, standardError.nilIfEmpty]
-      .compactMap { $0 }
-    if didTruncate {
-      chunks.append("[Git output truncated after \(maximumOutputBytes) bytes]")
-    }
-    return chunks.joined(separator: "\n")
-  }
-
   func standardInputData(
     lines: [String]?,
     delimiter: GitCommandInputDelimiter
@@ -273,334 +180,6 @@ public struct GitCommandRunner: Sendable {
     )
   }
 
-  /// Git consults repository-local configuration before running commands.
-  /// Supplying this highest-precedence environment config disables the
-  /// fsmonitor command and hooks from an untrusted .git/config while
-  private static let cachedIsolatedGitEnvironment: [String: String] = {
-    var environment = ProcessInfo.processInfo.environment
-    environment["GIT_CONFIG_COUNT"] = "6"
-    environment["GIT_CONFIG_KEY_0"] = "core.fsmonitor"
-    environment["GIT_CONFIG_VALUE_0"] = "false"
-    environment["GIT_CONFIG_KEY_1"] = "core.hooksPath"
-    environment["GIT_CONFIG_VALUE_1"] = "/dev/null"
-    environment["GIT_CONFIG_KEY_2"] = "commit.gpgSign"
-    environment["GIT_CONFIG_VALUE_2"] = "false"
-    environment["GIT_CONFIG_KEY_3"] = "tag.gpgSign"
-    environment["GIT_CONFIG_VALUE_3"] = "false"
-    environment["GIT_CONFIG_KEY_4"] = "log.showSignature"
-    environment["GIT_CONFIG_VALUE_4"] = "false"
-    environment["GIT_CONFIG_KEY_5"] = "advice.graftFileDeprecated"
-    environment["GIT_CONFIG_VALUE_5"] = "false"
-    // Review and mutation must traverse the same original objects that push
-    // sends. Local replacements and legacy grafts can hide outgoing parents.
-    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
-    environment["GIT_GRAFT_FILE"] = "/dev/null"
-    environment["GIT_EDITOR"] = "/usr/bin/false"
-    environment["GIT_SEQUENCE_EDITOR"] = "/usr/bin/false"
-    environment["GIT_PAGER"] = "/usr/bin/cat"
-    return environment
-  }()
-
-  /// Returns environment variables configured to run Git without invoking
-  /// arbitrary repository hook scripts or interactive prompts, while
-  /// preserving benign repository metadata such as branch and remote
-  /// configuration. `/dev/null` is intentionally used as a non-directory
-  /// hooks root so post-commit hooks are skipped as well as pre-commit hooks.
-  static func isolatedGitEnvironment() -> [String: String] {
-    cachedIsolatedGitEnvironment
-  }
-
-  static func blockedConfigurationResult(_ reason: String) -> GitCommandResult {
-    GitCommandResult(
-      terminationStatus: 126,
-      standardOutput: "",
-      standardError: "Git command blocked: \(reason)"
-    )
-  }
-
-  /// Returns a reason to fail closed when repository-local configuration can
-  /// turn an otherwise read/write Git operation into an external command.
-  /// This intentionally parses the files directly: invoking `git config` to
-  /// inspect them would first honor the same include and executable settings
-  /// that this gate is meant to protect.
-  static func repositoryConfigurationBlockReason(rootURL: URL) -> String? {
-    let fileManager = FileManager.default
-    let root = rootURL.standardizedFileURL
-    let gitEntryURL = root.appendingPathComponent(".git")
-    var isDirectory: ObjCBool = false
-    guard fileManager.fileExists(atPath: gitEntryURL.path, isDirectory: &isDirectory) else {
-      return nil
-    }
-    guard !isSymbolicLink(gitEntryURL) else {
-      return "Git 元数据入口是符号链接"
-    }
-
-    let gitDirectoryURL: URL
-    if isDirectory.boolValue {
-      gitDirectoryURL = gitEntryURL
-    } else {
-      guard let pointer = boundedUTF8String(at: gitEntryURL),
-        !pointer.contains("\0"),
-        pointer.components(separatedBy: .newlines).count <= 2
-      else {
-        return "Git 工作树元数据指针无效或超过大小限制"
-      }
-      let trimmedPointer = pointer.trimmingCharacters(in: .whitespacesAndNewlines)
-      let prefix = "gitdir:"
-      guard trimmedPointer.lowercased().hasPrefix(prefix) else {
-        return "Git 工作树元数据指针无效"
-      }
-      let path = String(trimmedPointer.dropFirst(prefix.count))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !path.isEmpty, !path.contains("\0") else {
-        return "Git 工作树元数据指针为空"
-      }
-      gitDirectoryURL = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
-    }
-
-    var metadataDirectoryURLs = [gitDirectoryURL]
-    var configurationURLs = [
-      gitDirectoryURL.appendingPathComponent("config"),
-      gitDirectoryURL.appendingPathComponent("config.worktree"),
-    ]
-
-    let commondirURL = gitDirectoryURL.appendingPathComponent("commondir")
-    if fileManager.fileExists(atPath: commondirURL.path) {
-      guard !isSymbolicLink(commondirURL),
-        let pointer = boundedUTF8String(at: commondirURL),
-        !pointer.contains("\0"),
-        pointer.components(separatedBy: .newlines).count <= 2
-      else {
-        return "Git commondir 指针无效或超过大小限制"
-      }
-      let commonPath = pointer.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !commonPath.isEmpty else {
-        return "Git commondir 指针为空"
-      }
-      let commonDirectoryURL = URL(
-        fileURLWithPath: commonPath,
-        relativeTo: gitDirectoryURL
-      ).standardizedFileURL
-      metadataDirectoryURLs.append(commonDirectoryURL)
-      configurationURLs.append(commonDirectoryURL.appendingPathComponent("config"))
-      configurationURLs.append(commonDirectoryURL.appendingPathComponent("config.worktree"))
-    }
-
-    // Fail closed instead of silently changing a grafted repository's visible
-    // history. GIT_GRAFT_FILE also neutralizes grafts created after this check.
-    for directoryURL in metadataDirectoryURLs {
-      let graftsURL = directoryURL.appendingPathComponent("info/grafts")
-      if fileManager.fileExists(atPath: graftsURL.path) || isSymbolicLink(graftsURL) {
-        return "Git info/grafts 改写了可见历史，请先在外部 Git 工具中审阅并移除此配置"
-      }
-    }
-
-    var visitedPaths = Set<String>()
-    for configurationURL in configurationURLs {
-      guard visitedPaths.insert(configurationURL.path).inserted else { continue }
-      guard fileManager.fileExists(atPath: configurationURL.path) else { continue }
-      guard !isSymbolicLink(configurationURL) else {
-        return "Git 配置文件是符号链接：\(configurationURL.lastPathComponent)"
-      }
-      guard let configuration = boundedUTF8String(at: configurationURL) else {
-        return "Git 配置文件无法安全读取或超过大小限制：\(configurationURL.lastPathComponent)"
-      }
-      if let reason = blockedConfigurationReason(
-        in: configuration,
-        fileName: configurationURL.lastPathComponent
-      ) {
-        return reason
-      }
-    }
-    return nil
-  }
-
-  private static func boundedUTF8String(at url: URL) -> String? {
-    try? SafeFileReader.utf8String(
-      at: url,
-      maximumByteCount: 1_024 * 1_024
-    )
-  }
-
-  private static func isSymbolicLink(_ url: URL) -> Bool {
-    (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
-  }
-
-  private static func blockedConfigurationReason(
-    in configuration: String,
-    fileName: String
-  ) -> String? {
-    var section = ""
-    var sectionDescriptor = ""
-    let maximumLineByteCount = 16 * 1_024
-
-    for rawLine in configuration.split(
-      separator: "\n",
-      omittingEmptySubsequences: false
-    ) {
-      let line = String(rawLine)
-      guard line.utf8.count <= maximumLineByteCount else {
-        return "Git 配置行超过大小限制：\(fileName)"
-      }
-      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty,
-        !trimmed.hasPrefix("#"),
-        !trimmed.hasPrefix(";")
-      else {
-        continue
-      }
-      guard !trimmed.hasSuffix("\\") else {
-        return "Git 配置不允许续行：\(fileName)"
-      }
-
-      if trimmed.hasPrefix("[") {
-        guard trimmed.hasSuffix("]") else {
-          return "Git 配置节格式无效：\(fileName)"
-        }
-        let body = trimmed.dropFirst().dropLast()
-        guard
-          let name = body.split(
-            whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\"" }
-          ).first,
-          !name.isEmpty,
-          name.utf8.count <= 256
-        else {
-          return "Git 配置节格式无效：\(fileName)"
-        }
-        sectionDescriptor = String(name).lowercased()
-        section =
-          sectionDescriptor.split(separator: ".", maxSplits: 1)
-          .first
-          .map(String.init) ?? sectionDescriptor
-        if section == "include" || section.hasPrefix("includeif") {
-          return "Git 配置禁止 include/includeIf：\(fileName)"
-        }
-        continue
-      }
-
-      let keyPart: Substring
-      let value: String
-      if let equalsIndex = trimmed.firstIndex(of: "=") {
-        keyPart = trimmed[..<equalsIndex]
-        value = String(trimmed[trimmed.index(after: equalsIndex)...])
-      } else {
-        keyPart = Substring(trimmed)
-        value = "true"
-      }
-      let key = String(keyPart).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !key.isEmpty,
-        key.utf8.count <= 256,
-        !key.contains("\0"),
-        key.unicodeScalars.allSatisfy({
-          CharacterSet.alphanumerics.contains($0) || $0 == "-"
-        }),
-        !section.isEmpty
-      else {
-        return "Git 配置键格式无效：\(fileName)"
-      }
-
-      let lowercaseKey = key.lowercased()
-      let normalizedValue =
-        value
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-      switch section {
-      case "core":
-        if [
-          "sshcommand",
-          "gitproxy",
-          "askpass",
-          "attributesfile",
-          "alternaterefscommand",
-          "createobject",
-          "worktree",
-        ].contains(lowercaseKey) {
-          return "Git 配置包含可执行 core 选项：core.\(key)"
-        }
-      case "diff":
-        if ["external", "textconv", "command"].contains(lowercaseKey) {
-          return "Git 配置包含可执行 diff 选项：diff.\(key)"
-        }
-      case "filter":
-        if ["clean", "smudge", "process", "command"].contains(lowercaseKey) {
-          return "Git 配置包含可执行 filter 选项：filter.*.\(key)"
-        }
-      case "merge":
-        if lowercaseKey == "driver" {
-          return "Git 配置包含外部 merge 驱动：merge.*.driver"
-        }
-      case "credential":
-        if lowercaseKey == "helper" {
-          return "Git 配置包含外部 credential helper"
-        }
-      case "gpg":
-        if lowercaseKey == "program" {
-          return "Git 配置包含外部签名程序"
-        }
-      case "remote":
-        if ["uploadpack", "receivepack", "vcs"].contains(lowercaseKey) {
-          return "Git 配置包含外部 remote 命令：remote.*.\(key)"
-        }
-        if ["url", "pushurl"].contains(lowercaseKey),
-          isExecutableRemoteURL(normalizedValue)
-        {
-          return "Git 配置包含可执行 remote URL"
-        }
-      case "url":
-        return "Git 配置禁止仓库级 URL 重写：\(sectionDescriptor)"
-      case "protocol":
-        return "Git 配置禁止仓库级协议覆盖：\(sectionDescriptor)"
-      case "difftool", "mergetool", "browser", "man":
-        if lowercaseKey == "cmd" {
-          return "Git 配置包含外部工具命令：\(section).*.cmd"
-        }
-      case "interactive":
-        if lowercaseKey == "difffilter" {
-          return "Git 配置包含外部 interactive diff 过滤器"
-        }
-      case "submodule":
-        if lowercaseKey == "update",
-          normalizedValue.hasPrefix("!")
-        {
-          return "Git 配置包含外部 submodule 更新命令"
-        }
-      case "gc":
-        if lowercaseKey == "recentobjectshook" {
-          return "Git 配置包含外部 GC hook"
-        }
-      case "uploadpack":
-        if lowercaseKey == "packobjectshook" {
-          return "Git 配置包含外部 upload-pack hook"
-        }
-      case "tar":
-        if lowercaseKey == "command" {
-          return "Git 配置包含外部归档命令"
-        }
-      case "sendemail":
-        if ["cccmd", "tocmd", "headercmd"].contains(lowercaseKey) {
-          return "Git 配置包含外部 send-email 命令"
-        }
-      default:
-        break
-      }
-    }
-    return nil
-  }
-
-  private static func isExecutableRemoteURL(_ value: String) -> Bool {
-    let lowercaseValue = value.lowercased()
-    if lowercaseValue.hasPrefix("ext::") {
-      return true
-    }
-    guard let schemeSeparator = lowercaseValue.range(of: "://") else {
-      return lowercaseValue.range(
-        of: #"^[a-z][a-z0-9+.-]*::"#,
-        options: .regularExpression
-      ) != nil
-    }
-    let scheme = lowercaseValue[..<schemeSeparator.lowerBound]
-    return !["file", "git", "http", "https", "ssh"].contains(String(scheme))
-  }
 }
 
 enum GitPipeSignalPolicy {
@@ -633,9 +212,9 @@ final class GitStandardInputWriter: @unchecked Sendable {
   private let data: Data
   private let handle: FileHandle
 
-  init(data: Data, handle: FileHandle) {
+  init(data: Data, fileDescriptor: Int32) {
     self.data = data
-    self.handle = handle
+    self.handle = FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: false)
   }
 
   func start(completion: @escaping @Sendable (String?) -> Void) {
@@ -666,17 +245,20 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
   private let lifecycleQueue = DispatchQueue(
     label: "com.jinfang.publishing-git-core.command-operation"
   )
+  private let drainQueue = DispatchQueue(
+    label: "com.jinfang.publishing-git-core.async-drain",
+    qos: .utility
+  )
+  private let drainGroup = DispatchGroup()
   private let beforeProcessRun: (@Sendable () -> Void)?
   private let outputCollector: BoundedOutputCollector
-  private let drainCoordinator = GitPipeDrainCoordinator()
-  private var process: Process?
-  private var outputPipe: Pipe?
-  private var errorPipe: Pipe?
+  private var processID: pid_t?
+  private var exitSource: DispatchSourceProcess?
   private var timeoutTask: Task<Void, Never>?
   private var continuation: CheckedContinuation<GitCommandResult, Never>?
   private var inputWriteCompleted: Bool
   private var inputWriteError: String?
-  private var childTerminationStatus: Int32?
+  private var leaderHasExited = false
   private var didFinish = false
   private var didTimeOut = false
   private var wasCancelled = false
@@ -694,7 +276,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     self.timeout = timeout
     self.maximumOutputBytes = maximumOutputBytes
     self.arguments = arguments
-    self.rootURL = rootURL
+    self.rootURL = rootURL.standardizedFileURL.resolvingSymlinksInPath()
     self.beforeProcessRun = beforeProcessRun
     self.inputData = inputData
     inputWriteCompleted = inputData == nil
@@ -713,9 +295,6 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     lifecycleQueue.async { [self] in
       guard !didFinish else { return }
       wasCancelled = true
-      if let process {
-        terminate(process)
-      }
       finishIfReady()
     }
   }
@@ -727,50 +306,41 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
       return
     }
 
-    let process = Process()
-    process.executableURL = executableURL
-    process.arguments = ["-C", rootURL.path] + arguments
-    process.environment = GitCommandRunner.isolatedGitEnvironment()
-
-    let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    process.standardOutput = outputPipe
-    process.standardError = errorPipe
-    installDrainHandler(on: outputPipe.fileHandleForReading, stream: .standardOutput)
-    installDrainHandler(on: errorPipe.fileHandleForReading, stream: .standardError)
-
-    let inputPipe = Pipe()
-    if inputData != nil {
-      process.standardInput = inputPipe
-    }
-    process.terminationHandler = { [weak self] process in
-      self?.lifecycleQueue.async { [weak self] in
-        self?.childTerminationStatus = process.terminationStatus
-        self?.finishIfReady()
-      }
+    // This hook is only used by tests to hold the operation immediately
+    // before launch. The lifecycle queue remains occupied, so cancellation
+    // is ordered after launchProcess() and cannot reopen the startup gap.
+    beforeProcessRun?()
+    if let reason = GitCommandRunner.repositoryConfigurationBlockReason(
+      rootURL: rootURL, arguments: arguments, checkGrafts: false
+    ) {
+      // A newly created graft is already neutralized by GIT_GRAFT_FILE.
+      finish(terminationStatus: 126, launchError: "Git command blocked: \(reason)")
+      return
     }
 
-    self.process = process
-    self.outputPipe = outputPipe
-    self.errorPipe = errorPipe
-
+    let launched: GitLaunchedProcess
     do {
-      // This hook is only used by tests to hold the operation immediately
-      // before launch. The lifecycle queue remains occupied, so cancellation
-      // is ordered after process.run() and cannot reopen the startup gap.
-      beforeProcessRun?()
-      try process.run()
-      outputPipe.fileHandleForWriting.closeFile()
-      errorPipe.fileHandleForWriting.closeFile()
+      launched = try GitCommandExecution.launchProcess(
+        executableURL: executableURL,
+        rootURL: rootURL,
+        arguments: arguments,
+        environment: GitCommandRunner.isolatedGitEnvironment(rootURL: rootURL),
+        inputData: inputData,
+        collector: outputCollector,
+        drainQueue: drainQueue,
+        drainGroup: drainGroup
+      )
     } catch {
-      outputPipe.fileHandleForWriting.closeFile()
-      errorPipe.fileHandleForWriting.closeFile()
-      if inputData != nil {
-        inputPipe.fileHandleForReading.closeFile()
-        inputPipe.fileHandleForWriting.closeFile()
-      }
       finish(terminationStatus: 127, launchError: error.localizedDescription)
       return
+    }
+
+    processID = launched.processID
+    exitSource = GitCommandExecution.startExitMonitor(
+      processID: launched.processID,
+      queue: lifecycleQueue
+    ) { [weak self] in
+      self?.handleLeaderExited()
     }
 
     let timeoutTask = Task.detached { [weak self] in
@@ -781,9 +351,8 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     }
     self.timeoutTask = timeoutTask
 
-    if let inputData {
-      inputPipe.fileHandleForReading.closeFile()
-      GitStandardInputWriter(data: inputData, handle: inputPipe.fileHandleForWriting)
+    if let inputData, let inputWriteFD = launched.inputWriteFD {
+      GitStandardInputWriter(data: inputData, fileDescriptor: inputWriteFD)
         .start { [self] errorMessage in
           lifecycleQueue.async { [self] in
             inputWriteError = errorMessage
@@ -792,189 +361,77 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
           }
         }
     }
+  }
 
-    if wasCancelled {
-      terminate(process)
-    }
+  private func handleLeaderExited() {
+    guard !didFinish, !leaderHasExited else { return }
+    leaderHasExited = true
+    exitSource?.cancel()
+    exitSource = nil
+    finishIfReady()
   }
 
   private func finishIfReady() {
-    guard let childTerminationStatus, inputWriteCompleted || didTimeOut || wasCancelled else {
-      return
+    guard !didFinish, continuation != nil else { return }
+    if didTimeOut || wasCancelled || (leaderHasExited && inputWriteCompleted) {
+      let reapStatus = reapProcessGroupIfNeeded()
+      finish(terminationStatus: reapStatus)
     }
-    finish(terminationStatus: childTerminationStatus)
   }
 
   private func timeOut() {
     lifecycleQueue.async { [self] in
       guard !didFinish else { return }
       didTimeOut = true
-      if let process {
-        terminate(process)
-      }
       finishIfReady()
     }
   }
 
-  private func terminate(_ process: Process) {
-    guard process.isRunning else { return }
-    process.terminate()
-    Task.detached {
-      try? await Task.sleep(nanoseconds: 1_000_000_000)
-      guard process.isRunning else { return }
-      #if canImport(Darwin)
-        Darwin.kill(process.processIdentifier, SIGKILL)
-      #endif
-    }
+  private func reapProcessGroupIfNeeded() -> Int32 {
+    guard let pid = processID else { return 0 }
+    processID = nil
+    exitSource?.cancel()
+    exitSource = nil
+    let gracePeriod: TimeInterval = (didTimeOut || wasCancelled) && !leaderHasExited ? 0.25 : 0
+    let (_, rawStatus) = POSIXProcessGroup.terminateAndReap(
+      processID: pid,
+      leaderAlreadyExited: leaderHasExited,
+      gracePeriod: gracePeriod
+    )
+    return GitCommandExecution.decodeWaitStatus(rawStatus)
   }
 
   private func finish(terminationStatus: Int32, launchError: String? = nil) {
-    guard !didFinish else {
-      return
-    }
+    guard !didFinish else { return }
     didFinish = true
     timeoutTask?.cancel()
     timeoutTask = nil
+    exitSource?.cancel()
+    exitSource = nil
     let continuation = self.continuation
     self.continuation = nil
-    let process = self.process
-    self.process = nil
-    let outputPipe = self.outputPipe
-    let errorPipe = self.errorPipe
-    self.outputPipe = nil
-    self.errorPipe = nil
-    let timedOut = didTimeOut
-    let cancelled = wasCancelled
-    let inputWriteError = self.inputWriteError
 
-    process?.terminationHandler = nil
-    outputPipe?.fileHandleForReading.readabilityHandler = nil
-    errorPipe?.fileHandleForReading.readabilityHandler = nil
-    drainCoordinator.stopAndWait()
-    if let outputPipe {
-      outputCollector.append(
-        outputPipe.fileHandleForReading.readDataToEndOfFile(),
-        to: .standardOutput
-      )
-      outputPipe.fileHandleForReading.closeFile()
-    }
-    if let errorPipe {
-      outputCollector.append(
-        errorPipe.fileHandleForReading.readDataToEndOfFile(),
-        to: .standardError
-      )
-      errorPipe.fileHandleForReading.closeFile()
-    }
-
-    let collected = outputCollector.result()
-    let standardOutput = collected.standardOutput.trimmedForPublishing
-    let standardError = GitCommandRunner.redactedDiagnosticText(
-      collected.standardError.trimmedForPublishing
-    )
-    let statusMessage: String?
-    if let launchError {
-      statusMessage = launchError
-    } else if timedOut {
-      statusMessage =
-        "Git command timed out after \(Int(timeout))s: \(GitCommandRunner.redactedCommandDescription(arguments))"
-    } else if cancelled {
-      statusMessage =
-        "Git command canceled: \(GitCommandRunner.redactedCommandDescription(arguments))"
-    } else if let inputWriteError {
-      statusMessage = "Git stdin write failed: \(inputWriteError)"
-    } else {
-      statusMessage = nil
-    }
+    _ = drainGroup.wait(timeout: .now() + .seconds(1))
     continuation?.resume(
-      returning: GitCommandResult(
-        terminationStatus: timedOut
-          ? 124
-          : (cancelled
-            ? 130
-            : (inputWriteError != nil && terminationStatus == 0 ? 74 : terminationStatus)),
-        standardOutput: standardOutput,
-        standardError: standardError,
-        diagnosticOutput: diagnosticOutput(
-          statusMessage: statusMessage,
-          standardOutput: standardOutput,
-          standardError: standardError,
-          didTruncate: collected.didTruncate
-        ),
-        didTimeOut: timedOut,
-        wasOutputTruncated: collected.didTruncate
-      ))
-  }
-
-  private func installDrainHandler(on handle: FileHandle, stream: GitOutputStream) {
-    handle.readabilityHandler = { [weak self] readableHandle in
-      guard let self else { return }
-      self.drainCoordinator.perform {
-        let data = readableHandle.availableData
-        if data.isEmpty {
-          readableHandle.readabilityHandler = nil
-        } else {
-          self.outputCollector.append(data, to: stream)
-        }
-      }
-    }
-  }
-
-  private func diagnosticOutput(
-    statusMessage: String?,
-    standardOutput: String,
-    standardError: String,
-    didTruncate: Bool
-  ) -> String {
-    var chunks = [statusMessage, standardOutput.nilIfEmpty, standardError.nilIfEmpty]
-      .compactMap { $0 }
-    if didTruncate {
-      chunks.append("[Git output truncated after \(maximumOutputBytes) bytes]")
-    }
-    return chunks.joined(separator: "\n")
+      returning: GitCommandExecution.buildResult(
+        collected: outputCollector.result(),
+        arguments: arguments,
+        timeout: timeout,
+        maximumOutputBytes: maximumOutputBytes,
+        terminationStatus: terminationStatus,
+        preserveStandardOutputWhitespace: false,
+        didTimeOut: didTimeOut,
+        wasCancelled: wasCancelled,
+        launchError: launchError,
+        inputWriteError: inputWriteError
+      )
+    )
   }
 }
 
-enum GitOutputStream {
+enum GitOutputStream: Sendable {
   case standardOutput
   case standardError
-}
-
-/// Coordinates pipe callbacks with the final synchronous drain. Removing a
-/// `readabilityHandler` does not cancel a callback that is already running. If
-/// that callback has consumed the final bytes but has not appended them yet,
-/// reading the collector immediately can lose short-lived command output.
-final class GitPipeDrainCoordinator: @unchecked Sendable {
-  private let condition = NSCondition()
-  private var acceptsNewDrains = true
-  private var activeDrainCount = 0
-
-  func perform(_ operation: () -> Void) {
-    condition.lock()
-    guard acceptsNewDrains else {
-      condition.unlock()
-      return
-    }
-    activeDrainCount += 1
-    condition.unlock()
-
-    operation()
-
-    condition.lock()
-    activeDrainCount -= 1
-    if !acceptsNewDrains, activeDrainCount == 0 {
-      condition.broadcast()
-    }
-    condition.unlock()
-  }
-
-  func stopAndWait() {
-    condition.lock()
-    acceptsNewDrains = false
-    while activeDrainCount > 0 {
-      condition.wait()
-    }
-    condition.unlock()
-  }
 }
 
 private enum GitCommandLogRedactor {

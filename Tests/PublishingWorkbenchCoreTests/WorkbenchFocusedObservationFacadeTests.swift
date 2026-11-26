@@ -10,7 +10,9 @@ final class WorkbenchFocusedObservationFacadeTests: XCTestCase {
       .appendingPathComponent(
         "focused-observation-" + UUID().uuidString + ".json"
       )
-    return WorkbenchStore(persistence: WorkbenchPersistence(fileURL: fileURL))
+    return WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: fileURL), keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 
   func testMetadataSummaryFacadePublishesOnlyRelevantState() {
@@ -323,6 +325,13 @@ final class WorkbenchFocusedObservationFacadeTests: XCTestCase {
       historyAvailability: .available
     )
     XCTAssertEqual(changes, 2)
+    store.repositoryStore.remotePublicationEvidence = RepositoryRemotePublicationEvidence(
+      profile: store.activeProfile, root: URL(fileURLWithPath: "/fixture"), branch: "main",
+      headSHA: String(repeating: "a", count: 40), remoteSHA: String(repeating: "a", count: 40),
+      reachableCommitSHAs: [String(repeating: "a", count: 40)])
+    XCTAssertEqual(changes, 3, "Fresh remote evidence must refresh publication actions")
+    store.repositoryStore.remotePublicationEvidence = nil
+    XCTAssertEqual(changes, 4, "Invalidated evidence must also refresh publication actions")
 
     withExtendedLifetime(cancellable) {}
   }

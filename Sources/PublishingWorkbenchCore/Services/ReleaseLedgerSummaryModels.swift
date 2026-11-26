@@ -53,8 +53,8 @@ public struct ReleaseLedger: Codable, Hashable, Sendable {
   }
 }
 
-public extension ReleaseLedger {
-  var operationLogMarkdown: String {
+extension ReleaseLedger {
+  public var operationLogMarkdown: String {
     let formatter = ISO8601DateFormatter()
     var lines: [String] = [
       CoreL10n.text("# 发布台账"),
@@ -73,11 +73,12 @@ public extension ReleaseLedger {
       CoreL10n.text("## 部署态势"),
       CoreL10n.format("- 状态：%@", deploymentOverview.title),
       CoreL10n.format("- 说明：%@", deploymentOverview.message),
-      CoreL10n.format("- 下一步：%@ - %@", deploymentOverview.nextActionTitle, deploymentOverview.nextActionMessage),
+      CoreL10n.format(
+        "- 下一步：%@ - %@", deploymentOverview.nextActionTitle, deploymentOverview.nextActionMessage),
       CoreL10n.format("- 已检查：%@", String(deploymentOverview.checkedRecordCount)),
       CoreL10n.format("- 未检查：%@", String(deploymentOverview.uncheckedDeploymentCount)),
       CoreL10n.format("- 运行中：%@", String(deploymentOverview.runningDeploymentCount)),
-      CoreL10n.format("- 失败：%@", String(deploymentOverview.failedDeploymentCount))
+      CoreL10n.format("- 失败：%@", String(deploymentOverview.failedDeploymentCount)),
     ]
 
     if let lastCheckedAt = deploymentOverview.lastCheckedAt {
@@ -88,7 +89,8 @@ public extension ReleaseLedger {
       lines.append("")
       lines.append(CoreL10n.text("### 重点部署信号"))
       for signal in deploymentOverview.highlightedSignals {
-        lines.append(CoreL10n.format("- [%@] %@：%@", signal.level.displayName, signal.title, signal.message))
+        lines.append(
+          CoreL10n.format("- [%@] %@：%@", signal.level.displayName, signal.title, signal.message))
         if let urlText = signal.urlText?.trimmedForPublishing.nilIfEmpty {
           lines.append("  \(urlText)")
         }
@@ -101,7 +103,9 @@ public extension ReleaseLedger {
       lines.append(CoreL10n.text("- 当前没有需要处理的发布事项。"))
     } else {
       for item in actionItems {
-        lines.append(CoreL10n.format("- [%@] %@：%@", item.priority.displayName, item.kind.displayName, item.title))
+        lines.append(
+          CoreL10n.format(
+            "- [%@] %@：%@", item.priority.displayName, item.kind.displayName, item.title))
         lines.append("  - \(item.summary)")
         if !item.detail.isEmpty {
           lines.append(CoreL10n.format("  - 详情：%@", item.detail))
@@ -141,7 +145,7 @@ public extension ReleaseLedger {
       CoreL10n.format("  - 状态：%@", entry.status.displayName),
       CoreL10n.format("  - 类型：%@", record.kind.displayName),
       CoreL10n.format("  - 时间：%@", formatter.string(from: record.createdAt)),
-      CoreL10n.format("  - 说明：%@", entry.statusMessage)
+      CoreL10n.format("  - 说明：%@", entry.statusMessage),
     ]
 
     if let draftTitle = record.draftTitle?.trimmedForPublishing.nilIfEmpty {
@@ -163,7 +167,9 @@ public extension ReleaseLedger {
       lines.append(CoreL10n.format("  - PR/MR：%@", reviewURL))
     }
     if !record.changedPaths.isEmpty {
-      lines.append(CoreL10n.format("  - 变更文件：%@", record.changedPaths.prefix(8).joined(separator: CoreL10n.text("、"))))
+      lines.append(
+        CoreL10n.format(
+          "  - 变更文件：%@", record.changedPaths.prefix(8).joined(separator: CoreL10n.text("、"))))
     }
     if !record.batchItems.isEmpty {
       lines.append(CoreL10n.format("  - 批量文章：%@", String(record.batchItems.count)))
@@ -172,7 +178,8 @@ public extension ReleaseLedger {
       }
     }
     if let deploymentStatus = entry.deploymentStatus {
-      lines.append(CoreL10n.format("  - 部署：%@ - %@", deploymentStatus.title, deploymentStatus.message))
+      lines.append(
+        CoreL10n.format("  - 部署：%@ - %@", deploymentStatus.title, deploymentStatus.message))
       if let siteURLText = deploymentStatus.siteURLText?.trimmedForPublishing.nilIfEmpty {
         lines.append(CoreL10n.format("  - 站点：%@", siteURLText))
       }

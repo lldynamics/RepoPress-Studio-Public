@@ -70,9 +70,6 @@ extension RepositoryWorkspaceView {
         Text("发布状态")
           .font(.workbenchHeadline)
           .accessibilityAddTraits(.isHeader)
-        Text("此处只显示站点连接和最近结果；发布确认、文件清单与差异审阅统一在“打开发布流程”中完成。")
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
       }
 
       if repositoryNeedsCheck
@@ -88,11 +85,13 @@ extension RepositoryWorkspaceView {
         .foregroundStyle(WorkbenchTheme.risk)
       } else if let preview = store.remotePublishPreviewSnapshot {
         Label(
-          "当前发布状态：\(preview.readiness.localizedDisplayName)",
+          "仓库 API 检查：\(preview.readiness.localizedDisplayName)",
           systemImage: preview.readiness.systemImage
         )
         .font(.workbenchBody)
-        .foregroundStyle(preview.readiness == .blocked ? WorkbenchTheme.risk : Color.secondary)
+        .foregroundStyle(
+          preview.readiness == .blocked ? WorkbenchTheme.risk : WorkbenchTheme.secondaryText
+        )
 
         if !preview.remoteConflictPaths.isEmpty {
           remoteConflictPreview(
@@ -237,26 +236,11 @@ extension RepositoryWorkspaceView {
           .accessibilityIdentifier("repository-action-prepare-safe-sync")
           .accessibilityHint(safeSyncAction.help)
 
-          Button {
-            copy(plan.commandText, message: String(localized: "已复制同步建议命令。"))
-          } label: {
-            Label("复制命令", systemImage: "terminal")
-          }
         }
 
         Text(plan.summary)
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
-
-        Text(plan.commandText)
-          .font(.workbenchBody.monospaced())
-          .textSelection(.enabled)
-          .lineLimit(8)
-          .padding(WorkbenchSpacing.card)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(
-            WorkbenchBackgroundStyle.control,
-            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
 
         ForEach(plan.notes, id: \.self) { note in
           Label(note, systemImage: "info.circle")

@@ -306,7 +306,7 @@ struct AIChatAutomationPlanCard: View {
     case .failed: WorkbenchTheme.risk
     case .awaitingConfirmation, .partiallySucceeded: WorkbenchTheme.warning
     case .proposed, .running: WorkbenchTheme.progress
-    case .cancelled: .secondary
+    case .cancelled: WorkbenchTheme.secondaryText
     }
   }
 
@@ -327,7 +327,7 @@ struct AIChatAutomationPlanCard: View {
     case .failed: WorkbenchTheme.risk
     case .awaitingConfirmation: WorkbenchTheme.warning
     case .running, .proposed: WorkbenchTheme.progress
-    case .cancelled: .secondary
+    case .cancelled: WorkbenchTheme.secondaryText
     }
   }
 
@@ -466,7 +466,7 @@ private struct AutomationStepStatusIndicator: View {
     case .failed: WorkbenchTheme.risk
     case .awaitingConfirmation: WorkbenchTheme.warning
     case .running, .proposed: WorkbenchTheme.progress
-    case .cancelled: .secondary
+    case .cancelled: WorkbenchTheme.secondaryText
     }
   }
 }

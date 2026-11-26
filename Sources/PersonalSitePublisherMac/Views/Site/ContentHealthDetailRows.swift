@@ -1,3 +1,4 @@
+import Combine
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -7,7 +8,20 @@ extension ContentHealthDetailView {
       return
     }
     cancelAIFixTask()
-    store.publishing.selectDraft(item.draftID)
+    if let workspaceWindowSession {
+      workspaceWindowSession.selectDraft(
+        item.draftID, activateSharedDraft: store.publishing.selectDraft)
+    } else {
+      store.publishing.selectDraft(item.draftID)
+    }
+
+    if let fields = item.recommendedAction.articleInfoFields {
+      articleInfoAssist.presentPicker(
+        for: draft, store: store, fields: fields, explicitSingleField: true,
+        draftChanges: workspaceWindowSession?.$selectedDraftID.eraseToAnyPublisher())
+      return
+    }
+
     let requestID = UUID()
     let profileID = store.activeProfile.id
     let draftID = draft.id
@@ -22,7 +36,7 @@ extension ContentHealthDetailView {
       guard !Task.isCancelled,
         aiFixRequestID == requestID,
         store.activeProfile.id == profileID,
-        store.publishing.visibleDrafts.contains(where: { $0.id == draftID })
+        isAIFixDraftCurrent(draftID)
       else {
         return
       }
@@ -30,19 +44,36 @@ extension ContentHealthDetailView {
         !Task.isCancelled,
         aiFixRequestID == requestID,
         store.activeProfile.id == profileID,
-        store.publishing.visibleDrafts.contains(where: { $0.id == draftID })
+        isAIFixDraftCurrent(draftID)
       else {
         return
       }
-      aiFixResultPreview = ContentHealthAIFixResultPreview(
-        draftID: draft.id,
+      aiFixResultPreview = ArticleInfoResultDetails(
+        title: String(localized: "AI 修复结果预览"),
         draftTitle: draft.title.nilIfEmpty ?? String(localized: "未命名文章"),
-        result: result,
-        metadataBaseline: ContentHealthAIFixFieldPolicy.baseline(for: draft)
+        result: result
       )
     }
   }
 
+  func isAIFixDraftCurrent(_ draftID: UUID) -> Bool {
+    let selectedDraftID =
+      if let workspaceWindowSession {
+        workspaceWindowSession.selectedDraftID
+      } else {
+        store.selectedDraftID
+      }
+    return selectedDraftID == draftID
+      && store.publishing.visibleDrafts.contains { $0.id == draftID }
+  }
+
+  var articleInfoAssistHost: some View {
+    ArticleInfoAssistSheetHost(
+      controller: articleInfoAssist, store: store,
+      isCurrentDraft: isAIFixDraftCurrent,
+      onChanged: { _ in refreshContentHealthSnapshot() }
+    )
+  }
 }
 
 extension ContentHealthDetailView {
@@ -118,7 +149,9 @@ struct ContentHealthIssueListView: View {
         return .handled
       }
       .onChange(of: rows, initial: true) { _, current in
-        selection = ContentHealthIssueListProjection.reconciled(selection, rows: current)
+        selection =
+          ContentHealthIssueListProjection.reconciled(selection, rows: current)
+          ?? current.first
       }
       .onChange(of: selection?.id) { _, id in
         if let id { proxy.scrollTo(id) }
@@ -526,32 +559,5 @@ extension ContentHealthDetailView {
       _ = store.focusDraft(draftID, section: .writing)
       store.setInspectorPresented(true)
     }
-  }
-
-  func applySelectedAIFixFields(
-    _ fields: [FrontMatterFixFieldItem],
-    for preview: ContentHealthAIFixResultPreview
-  ) -> ContentHealthAIFixApplyFeedback {
-    guard let draftID = preview.draftID,
-      var draft = store.publishing.visibleDrafts.first(where: { $0.id == draftID })
-    else {
-      return .failed(String(localized: "未能找到原文章，未应用任何字段。"))
-    }
-
-    let result = ContentHealthAIFixFieldPolicy.apply(
-      fields,
-      to: &draft,
-      baseline: preview.metadataBaseline
-    )
-    guard result.didApplyChanges else {
-      if result.conflictCount > 0 {
-        return .applied(result)
-      }
-      return .failed(String(localized: "所选字段当前不能应用，文章未更改。"))
-    }
-
-    store.updateDraft(draft)
-    refreshContentHealthSnapshot()
-    return .applied(result)
   }
 }

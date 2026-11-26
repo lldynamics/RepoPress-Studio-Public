@@ -120,7 +120,7 @@ public struct WorkbenchAgentKnowledgeService: Sendable {
   public static let maximumExcerptLength = 640
   public static let maximumSourceURLLength = 2_048
   public static let maximumSearchOutputCharacters = 8_192
-  public static let maximumReadCharacters = 24_000
+  public static let maximumReadCharacters = 48_000
   public static let maximumReadCursor = 1_000_000
 
   private let library: KnowledgeLibraryService

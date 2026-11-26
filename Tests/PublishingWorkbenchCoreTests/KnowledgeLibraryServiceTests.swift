@@ -1,15 +1,15 @@
 import AppKit
 import Foundation
 import PDFKit
+import PublishingTestSupport
 import SQLite3
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeLibraryServiceTests: XCTestCase {
-  private final class ControlledDenseProvider: @unchecked Sendable,
-    KnowledgeSemanticEmbeddingProvider
-  {
+  private final class ControlledDenseProvider: Sendable, KnowledgeSemanticEmbeddingProvider {
     let descriptor = KnowledgeSemanticEmbeddingDescriptor(
       modelIdentifier: "test-dense-background-v1",
       dimension: 2,
@@ -19,19 +19,14 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
       artifactDigest: "fixture-dense",
       preprocessingVersion: "fixture"
     )
-    private let lock = NSLock()
-    private var passageEnabled = false
+    private let passageEnabled = OSAllocatedUnfairLock(initialState: false)
 
     func enablePassages() {
-      lock.lock()
-      passageEnabled = true
-      lock.unlock()
+      passageEnabled.withLock { $0 = true }
     }
 
     func vector(for input: KnowledgeSemanticEmbeddingInput) -> KnowledgeSemanticVector? {
-      lock.lock()
-      let canEmbedPassage = passageEnabled
-      lock.unlock()
+      let canEmbedPassage = passageEnabled.withLock { $0 }
       guard input.role == .query || canEmbedPassage else { return nil }
       return KnowledgeSemanticVector(
         modelIdentifier: descriptor.modelIdentifier,
@@ -1046,50 +1041,107 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let sourceURL = rootURL.appendingPathComponent("scanned-book.pdf")
 
-    let document = PDFDocument()
-    for text in ["SPACED REPETITION MEMORY", "知识管理 阅读笔记", "知識管理 閱讀筆記"] {
-      let image = NSImage(size: NSSize(width: 1_600, height: 900))
-      image.lockFocus()
-      NSColor.white.setFill()
-      NSRect(x: 0, y: 0, width: 1_600, height: 900).fill()
-      let paragraphStyle = NSMutableParagraphStyle()
-      paragraphStyle.alignment = .center
-      NSAttributedString(
-        string: text,
-        attributes: [
-          .font: NSFont.systemFont(ofSize: 92, weight: .bold),
-          .foregroundColor: NSColor.black,
-          .paragraphStyle: paragraphStyle,
-        ]
-      ).draw(in: NSRect(x: 80, y: 360, width: 1_440, height: 180))
-      image.unlockFocus()
-      document.insert(try XCTUnwrap(PDFPage(image: image)), at: document.pageCount)
-    }
-    let originalData = try XCTUnwrap(document.dataRepresentation())
+    // Build the PDFKit fixture off XCTest's main-actor invocation, like the
+    // importer. Display color-space initialization may throw and recover inside
+    // AppKit; the synchronous XCTest observer can mistake that for a test error.
+    let originalData = try await Self.scannedPDFData(
+      texts: ["SPACED REPETITION MEMORY", "知识管理 阅读笔记", "知識管理 閱讀筆記"]
+    )
     try originalData.write(to: sourceURL, options: .atomic)
 
     // Exercise the same detached import path as the app. A synchronous Vision
     // probe here blocks MainActor and can fail before the import is even tested.
     let service = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("store"))
+    for importNumber in 1...2 {
+      let preview = try await service.makeImportPreview(
+        sourceURL: sourceURL,
+        options: KnowledgeImportOptions(performsPDFOCR: true, maximumPDFOCRPageCount: 5)
+      )
+
+      let candidate = try XCTUnwrap(preview.candidates.first)
+      let recognizedText = candidate.normalizedText.lowercased()
+      let ocrDiagnostics =
+        "Import \(importNumber); warnings: \(candidate.warnings); recognized text: \(candidate.normalizedText)"
+      XCTAssertTrue(recognizedText.contains("spaced"), ocrDiagnostics)
+      XCTAssertTrue(recognizedText.contains("repetition"), ocrDiagnostics)
+      XCTAssertEqual(candidate.originalData, originalData)
+      XCTAssertEqual(candidate.sections.count, 3, ocrDiagnostics)
+      XCTAssertEqual(candidate.sections.first?.locator, "第 1 页（OCR）")
+      let simplified = try XCTUnwrap(
+        candidate.sections.first { $0.locator == "第 2 页（OCR）" }, ocrDiagnostics
+      )
+      XCTAssertTrue(simplified.text.contains("知识管理"))
+      XCTAssertTrue(simplified.text.contains("阅读笔记"))
+      let traditional = try XCTUnwrap(candidate.sections.first { $0.locator == "第 3 页（OCR）" })
+      XCTAssertTrue(traditional.text.contains("知識管理"))
+      XCTAssertTrue(traditional.text.contains("閱讀筆記"))
+      XCTAssertTrue(candidate.warnings.contains { $0.contains("Vision OCR") })
+      XCTAssertFalse(candidate.warnings.contains { $0.contains("OCR 处理失败") }, ocrDiagnostics)
+    }
+  }
+
+  func testScannedPDFRecognizesChineseWhenFirstPageIsChinese() async throws {
+    let rootURL = temporaryDirectory(named: "KnowledgeChineseFirstOCR")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let sourceURL = rootURL.appendingPathComponent("chinese-first-scanned-book.pdf")
+    // No recognition or synthetic warm-up precedes this import. Run this test
+    // alone in a fresh process to cover Chinese as the first Vision request.
+    let originalData = try await Self.scannedPDFData(
+      texts: ["知识管理 阅读笔记", "知識管理 閱讀筆記", "SPACED REPETITION MEMORY"]
+    )
+    try originalData.write(to: sourceURL, options: .atomic)
+
+    let service = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("store"))
     let preview = try await service.makeImportPreview(
       sourceURL: sourceURL,
       options: KnowledgeImportOptions(performsPDFOCR: true, maximumPDFOCRPageCount: 5)
     )
-
     let candidate = try XCTUnwrap(preview.candidates.first)
-    let recognizedText = candidate.normalizedText.lowercased()
-    XCTAssertTrue(recognizedText.contains("spaced"))
-    XCTAssertTrue(recognizedText.contains("repetition"))
+    let diagnostics =
+      "Warnings: \(candidate.warnings); recognized text: \(candidate.normalizedText)"
     XCTAssertEqual(candidate.originalData, originalData)
-    XCTAssertEqual(candidate.sections.count, 3)
-    XCTAssertEqual(candidate.sections.first?.locator, "第 1 页（OCR）")
-    let simplified = try XCTUnwrap(candidate.sections.first { $0.locator == "第 2 页（OCR）" })
-    XCTAssertTrue(simplified.text.contains("知识管理"))
-    XCTAssertTrue(simplified.text.contains("阅读笔记"))
-    let traditional = try XCTUnwrap(candidate.sections.first { $0.locator == "第 3 页（OCR）" })
-    XCTAssertTrue(traditional.text.contains("知識管理"))
-    XCTAssertTrue(traditional.text.contains("閱讀筆記"))
-    XCTAssertTrue(candidate.warnings.contains { $0.contains("Vision OCR") })
+    XCTAssertEqual(candidate.sections.count, 3, diagnostics)
+    let simplified = try XCTUnwrap(
+      candidate.sections.first { $0.locator == "第 1 页（OCR）" }, diagnostics
+    )
+    XCTAssertTrue(simplified.text.contains("知识管理"), diagnostics)
+    XCTAssertTrue(simplified.text.contains("阅读笔记"), diagnostics)
+    let traditional = try XCTUnwrap(
+      candidate.sections.first { $0.locator == "第 2 页（OCR）" }, diagnostics
+    )
+    XCTAssertTrue(traditional.text.contains("知識管理"), diagnostics)
+    XCTAssertTrue(traditional.text.contains("閱讀筆記"), diagnostics)
+    let english = try XCTUnwrap(
+      candidate.sections.first { $0.locator == "第 3 页（OCR）" }, diagnostics
+    )
+    XCTAssertTrue(english.text.lowercased().contains("spaced repetition memory"), diagnostics)
+    XCTAssertTrue(candidate.warnings.contains { $0.contains("Vision OCR") }, diagnostics)
+    XCTAssertFalse(candidate.warnings.contains { $0.contains("OCR 处理失败") }, diagnostics)
+  }
+
+  private static func scannedPDFData(texts: [String]) async throws -> Data {
+    try await Task.detached {
+      let document = PDFDocument()
+      for text in texts {
+        let image = NSImage(size: NSSize(width: 1_600, height: 900))
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 1_600, height: 900).fill()
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.alignment = .center
+        NSAttributedString(
+          string: text,
+          attributes: [
+            .font: NSFont.systemFont(ofSize: 92, weight: .bold),
+            .foregroundColor: NSColor.black,
+            .paragraphStyle: paragraphStyle,
+          ]
+        ).draw(in: NSRect(x: 80, y: 360, width: 1_440, height: 180))
+        image.unlockFocus()
+        document.insert(try XCTUnwrap(PDFPage(image: image)), at: document.pageCount)
+      }
+      return try XCTUnwrap(document.dataRepresentation())
+    }.value
   }
 
   func testPDFOCROptionsClampPageLimit() {
@@ -2344,7 +2396,7 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
   }
 
   private func temporaryDirectory(named name: String) -> URL {
-    let url = FileManager.default.temporaryDirectory
+    let url = TestTemporaryDirectory.rootURL
       .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
@@ -2410,16 +2462,17 @@ private final class KnowledgeDatabaseBackupStepGate: Sendable {
   func allowCancellationToProceed() { release.signal() }
 }
 
-private final class KnowledgeSearchCancellationProbe: @unchecked Sendable {
-  private let lock = NSLock()
+private final class KnowledgeSearchCancellationProbe: Sendable {
+  private struct State: Sendable {
+    var didSignalStart = false
+    var observedCancellation = false
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
   private let started = DispatchSemaphore(value: 0)
-  private var didSignalStart = false
-  private var observedCancellation = false
 
   var didObserveCancellation: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return observedCancellation
+    state.withLock { $0.observedCancellation }
   }
 
   func waitForStart(timeout: TimeInterval) -> Bool {
@@ -2427,10 +2480,11 @@ private final class KnowledgeSearchCancellationProbe: @unchecked Sendable {
   }
 
   func checkpoint() throws {
-    lock.lock()
-    let shouldSignalStart = !didSignalStart
-    didSignalStart = true
-    lock.unlock()
+    let shouldSignalStart = state.withLock { current -> Bool in
+      let first = !current.didSignalStart
+      current.didSignalStart = true
+      return first
+    }
     if shouldSignalStart {
       started.signal()
     }
@@ -2447,9 +2501,7 @@ private final class KnowledgeSearchCancellationProbe: @unchecked Sendable {
       )
     }
 
-    lock.lock()
-    observedCancellation = true
-    lock.unlock()
+    state.withLock { $0.observedCancellation = true }
     throw CancellationError()
   }
 }

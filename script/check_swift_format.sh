@@ -6,6 +6,7 @@ ROOT_DIR="${QUALITY_GATE_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASELINES_PATH="${QUALITY_BASELINES_PATH:-$ROOT_DIR/script/quality_baselines.json}"
 LOG_PATH="${SWIFT_FORMAT_LOG_PATH:-$ROOT_DIR/.build/swift-format-lint.log}"
 RESULT_PATH="${SWIFT_FORMAT_RESULT_JSON:-$ROOT_DIR/.build/swift-format-result.json}"
+LOG_RETENTION="${SWIFT_FORMAT_LOG_RETENTION:-5}"
 
 fail() {
   echo "swift-format lint gate: $*" >&2
@@ -48,6 +49,49 @@ result_tmp="$(mktemp "${RESULT_PATH}.tmp.XXXXXX")"
 alias_tmp=""
 cleanup_outputs() { rm -f "$result_tmp" "$alias_tmp"; }
 trap cleanup_outputs EXIT
+prune_old_run_logs() {
+  local retention="$LOG_RETENTION"
+  if [[ ! "$retention" =~ ^[1-9][0-9]*$ ]]; then
+    retention=5
+  fi
+  python3 - "$LOG_PATH" "$PUBLISHED_LOG_PATH" "$retention" <<'PY' || true
+import os
+import sys
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+current_path = Path(sys.argv[2]).resolve()
+retention = max(1, int(sys.argv[3]))
+prefix = log_path.name + ".run."
+parent = log_path.parent
+if not parent.is_dir():
+    raise SystemExit(0)
+
+candidates = []
+for entry in parent.iterdir():
+    if not entry.name.startswith(prefix):
+        continue
+    try:
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        resolved = entry.resolve()
+        mtime = entry.stat().st_mtime_ns
+    except OSError:
+        continue
+    candidates.append((mtime, entry.name, resolved, entry))
+
+candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+kept = 0
+for _, _, resolved, entry in candidates:
+    if resolved == current_path or kept < retention:
+        kept += 1
+        continue
+    try:
+        os.unlink(entry)
+    except OSError:
+        pass
+PY
+}
 publish_outputs() {
   alias_tmp="$(mktemp "${LOG_PATH}.alias.XXXXXX")"
   cp "$PUBLISHED_LOG_PATH" "$alias_tmp"
@@ -55,6 +99,7 @@ publish_outputs() {
   if [[ -s "$result_tmp" ]]; then
     mv -f "$result_tmp" "$RESULT_PATH"
   fi
+  prune_old_run_logs
 }
 set +e
 "$swift_format" lint --recursive --parallel \

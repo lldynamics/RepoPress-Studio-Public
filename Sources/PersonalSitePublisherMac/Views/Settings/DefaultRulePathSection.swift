@@ -2,6 +2,10 @@ import PublishingWorkbenchCore
 import SwiftUI
 
 struct DefaultRulePathSection: View {
+  static func showsTranslationLanguageDirectoryHint(for siteKind: SiteKind) -> Bool {
+    siteKind == .hugo || siteKind == .zola
+  }
+
   let activeProfileBinding: Binding<SiteProfile>
   let shouldFocusPaths: Bool
   let navigationRequestID: UUID
@@ -37,9 +41,11 @@ struct DefaultRulePathSection: View {
       icon: "character.book.closed"
     )
 
-    Text("留空时，Hugo 和 Zola 使用与原稿同目录的语言后缀文件；按语言分目录时填写包含 {language} 的模板，并在站点生成器中配置对应语言。")
-      .font(.workbenchMetadata)
-      .foregroundStyle(.workbenchSecondary)
+    if Self.showsTranslationLanguageDirectoryHint(for: activeProfile.siteKind) {
+      Text("留空时，Hugo 和 Zola 使用与原稿同目录的语言后缀文件；按语言分目录时填写包含 {language} 的模板，并在站点生成器中配置对应语言。")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+    }
 
     TextField("图片路径模板", text: activeProfileBinding.imagePathPattern)
       .accessibilityLabel("图片路径模板")
@@ -61,11 +67,13 @@ struct DefaultRulePathSection: View {
       icon: "globe"
     )
 
-    placeholderGuidance
-      .task(id: navigationRequestID) {
-        guard shouldFocusPaths else { return }
-        focusedPathField = .contentRoot
-      }
+    DisclosureGroup("查看可用占位符变量") {
+      placeholderGuidance
+    }
+    .task(id: navigationRequestID) {
+      guard shouldFocusPaths else { return }
+      focusedPathField = .contentRoot
+    }
   }
 
   private var activeProfile: SiteProfile {
@@ -152,7 +160,7 @@ struct DefaultRulePathSection: View {
 
       Text(path.isEmpty ? "未生成有效路径" : path)
         .font(.workbenchMetadata.monospaced())
-        .foregroundStyle(path.isEmpty ? .secondary : .primary)
+        .foregroundStyle(path.isEmpty ? WorkbenchTheme.secondaryText : .primary)
         .lineLimit(1)
         .truncationMode(.middle)
     }
@@ -168,10 +176,6 @@ struct DefaultRulePathSection: View {
 
   private var placeholderGuidance: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text("支持的占位符变量：")
-        .font(.workbenchMetadata.weight(.medium))
-        .foregroundStyle(.workbenchSecondary)
-
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 6) {
           placeholderBadge("{year}", desc: "年")
@@ -215,7 +219,7 @@ struct DefaultRulePathSection: View {
     .padding(.horizontal, WorkbenchSpacing.icon)
     .padding(.vertical, 2)
     .background(
-      Color.secondary.opacity(0.08),
+      WorkbenchBackgroundStyle.subtle,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.chartBar)
     )
   }

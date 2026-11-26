@@ -15,9 +15,10 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 
 TOOL_VERSION = "1.2.0"
@@ -544,6 +545,21 @@ def summaries(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return output
 
 
+@contextmanager
+def repetition_workspace(path: Path, *, cleanup: bool) -> Iterator[None]:
+    """Release only the repetition directory created by this temporary run."""
+
+    if not cleanup:
+        yield
+        return
+    # Refuse an existing directory so cleanup cannot remove caller-owned data.
+    path.mkdir(parents=True, exist_ok=False)
+    try:
+        yield
+    finally:
+        shutil.rmtree(path)
+
+
 def execute_benchmark(
     *,
     package_root: Path,
@@ -555,6 +571,7 @@ def execute_benchmark(
     configuration: str,
     swift_bin: str,
     compiler_timing: bool,
+    cleanup_repetitions: bool = False,
 ) -> int:
     dependency_paths = shared_dependency_paths(run_root)
     samples: list[dict[str, Any]] = []
@@ -612,195 +629,196 @@ def execute_benchmark(
             break
         for repetition in range(1, repetitions + 1):
             target_root = run_root / target / f"repetition-{repetition}"
-            shared_scratch = target_root / "shared"
-            shared_resolve_compiler_cache = target_root / "resolve-caches"
-            shared_compiler_cache = target_root / "compiler-caches"
-            shared_resolve_environment = isolated_environment(shared_resolve_compiler_cache)
-            shared_environment = isolated_environment(shared_compiler_cache)
-            shared_resolve_command = resolve_command(
-                swift_bin=swift_bin,
-                package_root=package_root,
-                scratch_root=shared_scratch,
-                dependency_paths=dependency_paths,
-                skip_update=True,
-            )
-            common_command = build_command(
-                swift_bin=swift_bin,
-                package_root=package_root,
-                target=target,
-                configuration=configuration,
-                scratch_root=shared_scratch,
-                compiler_timing=compiler_timing,
-                dependency_paths=dependency_paths,
-            )
-            cold_passed = False
-            if "cold" in scenarios or "warm" in scenarios:
-                resolve_scenario = "cold" if "cold" in scenarios else "warm"
-                resolved = sample(
-                    scenario=resolve_scenario,
-                    target=target,
-                    repetition=repetition,
-                    command=shared_resolve_command,
-                    cwd=package_root,
-                    environment=shared_resolve_environment,
-                    log_path=log_root
-                    / target
-                    / f"repetition-{repetition}"
-                    / "dependency-resolve-local.log",
-                    source_mode="read-only-worktree",
-                    measured=False,
-                    phase="dependency-resolve-local",
-                    cache_policy=cache_policy["dependencyResolveLocal"],
+            with repetition_workspace(target_root, cleanup=cleanup_repetitions):
+                shared_scratch = target_root / "shared"
+                shared_resolve_compiler_cache = target_root / "resolve-caches"
+                shared_compiler_cache = target_root / "compiler-caches"
+                shared_resolve_environment = isolated_environment(shared_resolve_compiler_cache)
+                shared_environment = isolated_environment(shared_compiler_cache)
+                shared_resolve_command = resolve_command(
+                    swift_bin=swift_bin,
+                    package_root=package_root,
+                    scratch_root=shared_scratch,
+                    dependency_paths=dependency_paths,
                     skip_update=True,
                 )
-                samples.append(resolved)
-                if resolved["status"] != "passed":
-                    status = "failed"
-                    break
-            if "cold" in scenarios:
-                cold = sample(
-                    scenario="cold",
+                common_command = build_command(
+                    swift_bin=swift_bin,
+                    package_root=package_root,
                     target=target,
-                    repetition=repetition,
-                    command=common_command,
-                    cwd=package_root,
-                    environment=shared_environment,
-                    log_path=log_root / target / f"repetition-{repetition}" / "cold.log",
-                    source_mode="read-only-worktree",
-                    measured=True,
-                    cache_policy=cache_policy["cold"],
+                    configuration=configuration,
+                    scratch_root=shared_scratch,
+                    compiler_timing=compiler_timing,
+                    dependency_paths=dependency_paths,
                 )
-                samples.append(cold)
-                cold_passed = cold["status"] == "passed"
-                if not cold_passed:
-                    status = "failed"
-                    break
-            if "warm" in scenarios:
-                if not cold_passed:
-                    prime = sample(
-                        scenario="warm-prime",
+                cold_passed = False
+                if "cold" in scenarios or "warm" in scenarios:
+                    resolve_scenario = "cold" if "cold" in scenarios else "warm"
+                    resolved = sample(
+                        scenario=resolve_scenario,
+                        target=target,
+                        repetition=repetition,
+                        command=shared_resolve_command,
+                        cwd=package_root,
+                        environment=shared_resolve_environment,
+                        log_path=log_root
+                        / target
+                        / f"repetition-{repetition}"
+                        / "dependency-resolve-local.log",
+                        source_mode="read-only-worktree",
+                        measured=False,
+                        phase="dependency-resolve-local",
+                        cache_policy=cache_policy["dependencyResolveLocal"],
+                        skip_update=True,
+                    )
+                    samples.append(resolved)
+                    if resolved["status"] != "passed":
+                        status = "failed"
+                        break
+                if "cold" in scenarios:
+                    cold = sample(
+                        scenario="cold",
                         target=target,
                         repetition=repetition,
                         command=common_command,
                         cwd=package_root,
                         environment=shared_environment,
+                        log_path=log_root / target / f"repetition-{repetition}" / "cold.log",
+                        source_mode="read-only-worktree",
+                        measured=True,
+                        cache_policy=cache_policy["cold"],
+                    )
+                    samples.append(cold)
+                    cold_passed = cold["status"] == "passed"
+                    if not cold_passed:
+                        status = "failed"
+                        break
+                if "warm" in scenarios:
+                    if not cold_passed:
+                        prime = sample(
+                            scenario="warm-prime",
+                            target=target,
+                            repetition=repetition,
+                            command=common_command,
+                            cwd=package_root,
+                            environment=shared_environment,
+                            log_path=log_root
+                            / target
+                            / f"repetition-{repetition}"
+                            / "warm-prime.log",
+                            source_mode="read-only-worktree",
+                            measured=False,
+                            phase="prime",
+                            cache_policy=cache_policy["warm"],
+                        )
+                        samples.append(prime)
+                        if prime["status"] != "passed":
+                            status = "failed"
+                            break
+                    warm = sample(
+                        scenario="warm",
+                        target=target,
+                        repetition=repetition,
+                        command=common_command,
+                        cwd=package_root,
+                        environment=shared_environment,
+                        log_path=log_root / target / f"repetition-{repetition}" / "warm.log",
+                        source_mode="read-only-worktree",
+                        measured=True,
+                        cache_policy=cache_policy["warm"],
+                    )
+                    samples.append(warm)
+                    if warm["status"] != "passed":
+                        status = "failed"
+                        break
+                if "incremental" in scenarios:
+                    snapshot_root = target_root / "source-snapshot"
+                    copy_package_snapshot(package_root, snapshot_root)
+                    incremental_scratch = target_root / "incremental"
+                    incremental_resolve_compiler_cache = target_root / "incremental-resolve-caches"
+                    incremental_compiler_cache = incremental_scratch / "compiler-caches"
+                    incremental_resolve_environment = isolated_environment(
+                        incremental_resolve_compiler_cache
+                    )
+                    incremental_environment = isolated_environment(incremental_compiler_cache)
+                    incremental_resolve_command = resolve_command(
+                        swift_bin=swift_bin,
+                        package_root=snapshot_root,
+                        scratch_root=incremental_scratch,
+                        dependency_paths=dependency_paths,
+                        skip_update=True,
+                    )
+                    resolved = sample(
+                        scenario="incremental",
+                        target=target,
+                        repetition=repetition,
+                        command=incremental_resolve_command,
+                        cwd=snapshot_root,
+                        environment=incremental_resolve_environment,
                         log_path=log_root
                         / target
                         / f"repetition-{repetition}"
-                        / "warm-prime.log",
-                        source_mode="read-only-worktree",
+                        / "incremental-dependency-resolve-local.log",
+                        source_mode="temporary-copy",
+                        measured=False,
+                        phase="dependency-resolve-local",
+                        cache_policy=cache_policy["dependencyResolveLocal"],
+                        skip_update=True,
+                    )
+                    samples.append(resolved)
+                    if resolved["status"] != "passed":
+                        status = "failed"
+                        break
+                    incremental_command = build_command(
+                        swift_bin=swift_bin,
+                        package_root=snapshot_root,
+                        target=target,
+                        configuration=configuration,
+                        scratch_root=incremental_scratch,
+                        compiler_timing=compiler_timing,
+                        dependency_paths=dependency_paths,
+                    )
+                    prime = sample(
+                        scenario="incremental-prime",
+                        target=target,
+                        repetition=repetition,
+                        command=incremental_command,
+                        cwd=snapshot_root,
+                        environment=incremental_environment,
+                        log_path=log_root
+                        / target
+                        / f"repetition-{repetition}"
+                        / "incremental-prime.log",
+                        source_mode="temporary-copy",
                         measured=False,
                         phase="prime",
-                        cache_policy=cache_policy["warm"],
+                        cache_policy=cache_policy["incremental"],
                     )
                     samples.append(prime)
                     if prime["status"] != "passed":
                         status = "failed"
                         break
-                warm = sample(
-                    scenario="warm",
-                    target=target,
-                    repetition=repetition,
-                    command=common_command,
-                    cwd=package_root,
-                    environment=shared_environment,
-                    log_path=log_root / target / f"repetition-{repetition}" / "warm.log",
-                    source_mode="read-only-worktree",
-                    measured=True,
-                    cache_policy=cache_policy["warm"],
-                )
-                samples.append(warm)
-                if warm["status"] != "passed":
-                    status = "failed"
-                    break
-            if "incremental" in scenarios:
-                snapshot_root = target_root / "source-snapshot"
-                copy_package_snapshot(package_root, snapshot_root)
-                incremental_scratch = target_root / "incremental"
-                incremental_resolve_compiler_cache = target_root / "incremental-resolve-caches"
-                incremental_compiler_cache = incremental_scratch / "compiler-caches"
-                incremental_resolve_environment = isolated_environment(
-                    incremental_resolve_compiler_cache
-                )
-                incremental_environment = isolated_environment(incremental_compiler_cache)
-                incremental_resolve_command = resolve_command(
-                    swift_bin=swift_bin,
-                    package_root=snapshot_root,
-                    scratch_root=incremental_scratch,
-                    dependency_paths=dependency_paths,
-                    skip_update=True,
-                )
-                resolved = sample(
-                    scenario="incremental",
-                    target=target,
-                    repetition=repetition,
-                    command=incremental_resolve_command,
-                    cwd=snapshot_root,
-                    environment=incremental_resolve_environment,
-                    log_path=log_root
-                    / target
-                    / f"repetition-{repetition}"
-                    / "incremental-dependency-resolve-local.log",
-                    source_mode="temporary-copy",
-                    measured=False,
-                    phase="dependency-resolve-local",
-                    cache_policy=cache_policy["dependencyResolveLocal"],
-                    skip_update=True,
-                )
-                samples.append(resolved)
-                if resolved["status"] != "passed":
-                    status = "failed"
-                    break
-                incremental_command = build_command(
-                    swift_bin=swift_bin,
-                    package_root=snapshot_root,
-                    target=target,
-                    configuration=configuration,
-                    scratch_root=incremental_scratch,
-                    compiler_timing=compiler_timing,
-                    dependency_paths=dependency_paths,
-                )
-                prime = sample(
-                    scenario="incremental-prime",
-                    target=target,
-                    repetition=repetition,
-                    command=incremental_command,
-                    cwd=snapshot_root,
-                    environment=incremental_environment,
-                    log_path=log_root
-                    / target
-                    / f"repetition-{repetition}"
-                    / "incremental-prime.log",
-                    source_mode="temporary-copy",
-                    measured=False,
-                    phase="prime",
-                    cache_policy=cache_policy["incremental"],
-                )
-                samples.append(prime)
-                if prime["status"] != "passed":
-                    status = "failed"
-                    break
-                probe = incremental_probe(snapshot_root, target, uuid.uuid4().hex)
-                incremental = sample(
-                    scenario="incremental",
-                    target=target,
-                    repetition=repetition,
-                    command=incremental_command,
-                    cwd=snapshot_root,
-                    environment=incremental_environment,
-                    log_path=log_root
-                    / target
-                    / f"repetition-{repetition}"
-                    / "incremental.log",
-                    source_mode="temporary-copy",
-                    measured=True,
-                    probe_path=probe,
-                    cache_policy=cache_policy["incremental"],
-                )
-                samples.append(incremental)
-                if incremental["status"] != "passed":
-                    status = "failed"
-                    break
+                    probe = incremental_probe(snapshot_root, target, uuid.uuid4().hex)
+                    incremental = sample(
+                        scenario="incremental",
+                        target=target,
+                        repetition=repetition,
+                        command=incremental_command,
+                        cwd=snapshot_root,
+                        environment=incremental_environment,
+                        log_path=log_root
+                        / target
+                        / f"repetition-{repetition}"
+                        / "incremental.log",
+                        source_mode="temporary-copy",
+                        measured=True,
+                        probe_path=probe,
+                        cache_policy=cache_policy["incremental"],
+                    )
+                    samples.append(incremental)
+                    if incremental["status"] != "passed":
+                        status = "failed"
+                        break
         if status == "failed":
             break
 
@@ -958,6 +976,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 configuration=arguments.configuration,
                 swift_bin=arguments.swift_bin,
                 compiler_timing=compiler_timing,
+                cleanup_repetitions=True,
             )
     except BenchmarkError as error:
         print(f"swift module build benchmark: {error}", file=sys.stderr)

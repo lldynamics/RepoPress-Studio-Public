@@ -98,9 +98,9 @@ final class KnowledgeImageImportTests: XCTestCase {
         imageTypeIdentifier: "public.png", pixelWidth: 2, pixelHeight: 2,
         frameCount: 1, recognizedRegionCount: 1, wasPrivacySanitized: false
       ),
-      originalData: imageData,
+      originalData: metadataDifferentData,
       capturedText: text,
-      originalContentHash: KnowledgeChunkingService.contentHash(for: imageData),
+      originalContentHash: KnowledgeChunkingService.contentHash(for: metadataDifferentData),
       normalizedText: text,
       normalizedContentHash: KnowledgeChunkingService.contentHash(for: text),
       sections: [KnowledgeExtractedSection(text: text, visualAnchor: anchor)]
@@ -109,6 +109,7 @@ final class KnowledgeImageImportTests: XCTestCase {
       KnowledgeImportPreview(
         sourceName: "anchor", candidates: [candidate]
       ))
+    XCTAssertEqual(result.insertedCount, 1)
     let documentID = try XCTUnwrap(result.documentIDs.first)
     let searchResult = try XCTUnwrap(try service.search(query: text).first)
     XCTAssertEqual(searchResult.document.id, documentID)

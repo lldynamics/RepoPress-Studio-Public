@@ -14,6 +14,7 @@ struct KnowledgeLibraryDetailView: View {
   @State private var readerBlocks: [KnowledgeDocumentBlock] = []
   @State private var isParsingReaderBlocks = false
   @State private var selectedImageURL: URL?
+  @State private var isMetadataExpanded = false
   @AppStorage(ReaderTypographyConfiguration.fontSizeKey)
   private var readingFontSize = ReaderTypographyConfiguration.defaultFontSize
   @AppStorage(ReaderTypographyConfiguration.lineSpacingKey)
@@ -64,6 +65,7 @@ struct KnowledgeLibraryDetailView: View {
     }
     .onChange(of: knowledge.selectedDocumentID) { _, _ in
       contentPresentation = .cleaned
+      isMetadataExpanded = false
     }
     .onChange(of: knowledge.selectedSearchResult?.id) { _, resultID in
       if resultID != nil {
@@ -378,71 +380,22 @@ struct KnowledgeLibraryDetailView: View {
   }
 
   private func metadata(_ document: KnowledgeDocument) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label(
-        knowledge.folder(id: document.folderID)?.name ?? "未分类",
-        systemImage: document.folderID == nil ? "tray" : "folder"
-      )
-      Label(
-        readingStatsLabel(for: document),
-        systemImage: "textformat.size"
-      )
-      Label(
-        "添加于 \(document.importedAt.formatted(date: .abbreviated, time: .shortened))",
-        systemImage: "calendar.badge.plus"
-      )
-      if !document.authors.isEmpty {
-        Label(document.authors.joined(separator: "、"), systemImage: "person")
-      }
-      if let sourceURL = document.sourceURL {
-        if sourceURL.isFileURL {
-          Label(document.sourceName, systemImage: "link")
-            .textSelection(.enabled)
-        } else {
-          Link(destination: sourceURL) {
-            Label(sourceURL.absoluteString, systemImage: "link")
-          }
-          .buttonStyle(.plain)
-          .foregroundStyle(.tint)
-        }
-      } else if !document.sourceName.isEmpty {
-        Label(document.sourceName, systemImage: "archivebox")
-      }
-      if !document.tags.isEmpty {
-        Label(document.tags.joined(separator: "、"), systemImage: "tag")
-      }
-      Label(
-        document.allowsLocalSemanticIndex
-          ? String(localized: "已建立本地语义索引")
-          : String(localized: "未建立本地语义索引"),
-        systemImage: document.allowsLocalSemanticIndex ? "point.3.connected.trianglepath.dotted" : "slash.circle"
-      )
-      .foregroundStyle(document.allowsLocalSemanticIndex ? Color.primary : Color.secondary)
-      Label(
-        document.kind == .image
-          ? document.allowsRemoteAIUse
-            ? String(localized: "允许发送识别文字给远程 AI")
-            : String(localized: "禁止发送识别文字给远程 AI")
-          : document.allowsRemoteAIUse
-            ? String(localized: "允许发送给远程 AI")
-            : String(localized: "禁止发送给远程 AI"),
-        systemImage: document.allowsRemoteAIUse ? "arrow.up.shield" : "hand.raised"
-      )
-      .foregroundStyle(document.allowsRemoteAIUse ? Color.primary : Color.secondary)
-    }
-    .font(.workbenchBody)
+    KnowledgeLibraryMetadataSummaryView(
+      document: document,
+      folderName: knowledge.folder(id: document.folderID)?.name,
+      readingStats: readingStatsLabel(for: document),
+      isExpanded: $isMetadataExpanded
+    )
   }
 
   private func readingStatsLabel(for document: KnowledgeDocument) -> String {
     guard document.kind == .webpage else {
       return ByteCountFormatter.string(fromByteCount: document.sourceByteCount, countStyle: .file)
     }
-
     let text = displayedContentText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else {
       return String(localized: "正文尚未提取")
     }
-
     let scalars = text.unicodeScalars
     let cjkCount = scalars.reduce(into: 0) { count, scalar in
       if (0x2E80...0x9FFF).contains(scalar.value)

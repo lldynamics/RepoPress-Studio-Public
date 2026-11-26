@@ -1,7 +1,6 @@
 import Foundation
+import PublishingAICore
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 final class AIStructuredEditingServiceTests: XCTestCase {
   func testParsesBareAndFencedStrictJSONWithUTF16Ranges() throws {

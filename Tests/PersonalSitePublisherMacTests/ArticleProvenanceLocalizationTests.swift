@@ -18,3 +18,20 @@ final class ArticleProvenanceLocalizationTests: XCTestCase {
     }
   }
 }
+
+extension ArticleProvenanceLocalizationTests {
+  func testDraftListRiskAndPendingChangeFiltersHaveDistinctLocalizedNames() {
+    XCTAssertEqual(
+      DraftListFilter.pendingChanges.workbenchDisplayNameSemanticKey,
+      "display.draft-list-filter.pending-changes")
+    XCTAssertEqual(
+      DraftListFilter.attention.workbenchDisplayNameSemanticKey,
+      "display.draft-list-filter.attention")
+    XCTAssertFalse(DraftListFilter.pendingChanges.localizedDisplayName.isEmpty)
+    XCTAssertFalse(DraftListFilter.attention.localizedDisplayName.isEmpty)
+    XCTAssertNotEqual(
+      DraftListFilter.pendingChanges.localizedDisplayName,
+      DraftListFilter.attention.localizedDisplayName)
+    XCTAssertEqual(DraftListFilter.all.quickFilterTitle, String(localized: "全部"))
+  }
+}

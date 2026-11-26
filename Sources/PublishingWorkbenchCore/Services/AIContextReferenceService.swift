@@ -6,6 +6,7 @@ public enum AIContextReferenceKind: String, Codable, CaseIterable, Hashable, Sen
   case specifiedArticle
   case siteProfile
   case knowledgeEntry
+  case rssArticle
   case publishCheck
 
   public var displayName: String {
@@ -20,6 +21,8 @@ public enum AIContextReferenceKind: String, Codable, CaseIterable, Hashable, Sen
       return "站点配置"
     case .knowledgeEntry:
       return "资料条目"
+    case .rssArticle:
+      return "RSS 文章"
     case .publishCheck:
       return "发布检查"
     }
@@ -122,6 +125,19 @@ public struct AIContextReference: Codable, Identifiable, Hashable, Sendable {
     AIContextReference(
       kind: .knowledgeEntry,
       resourceID: documentID.uuidString,
+      displayName: title,
+      characterCount: characterCount
+    )
+  }
+
+  public static func rssArticle(
+    articleID: String,
+    title: String,
+    characterCount: Int
+  ) -> AIContextReference {
+    AIContextReference(
+      kind: .rssArticle,
+      resourceID: articleID,
       displayName: title,
       characterCount: characterCount
     )

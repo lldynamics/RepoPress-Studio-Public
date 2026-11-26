@@ -1,11 +1,11 @@
-import PublishingCoreSupport
 import AppKit
 import PublishingAICore
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import SwiftUI
 
 struct RSSArticleReader: View {
-  @WorkspaceModuleVisibilityStorage private var moduleVisibility
+  @WorkspaceModuleVisibilityStorage var moduleVisibility
   let articleHeader: RSSArticleHeader?
   let article: RSSArticle?
   let isLoading: Bool
@@ -56,15 +56,41 @@ struct RSSArticleReader: View {
   let isTruncatedCandidate: Bool
   let isShowingFullText: Bool
   let isFetchingFullText: Bool
-  let fullTextError: String?
+  let fullTextError: RSSFullTextFailurePresentation?
   let isOutsideFilteredResults: Bool
   let onReturnToResults: () -> Void
   let automaticFullTextExtraction: Binding<Bool>?
   let onToggleFullText: () -> Void
   let onRefreshFullText: () -> Void
+  var onOpenRSSNetworkSettings: () -> Void = {}
+  var allowsPrivateNetworkAccess: Bool = false
+  var mediaAssets: [RSSMediaAsset] = []
+  var mediaCacheDirectoryURL: URL? = nil
+  var aiSummary: RSSArticleAISummary? = nil
+  var isGeneratingAISummary: Bool = false
+  var aiSummaryError: String? = nil
+  var findBarToggleTrigger: Int = 0
+  var onGenerateAISummary: (RSSArticle) -> Void = { _ in }
+  var onApplySuggestedTags: (RSSArticle, [String]) -> Void = { _, _ in }
+  var onSaveCachedImageToKnowledge: ((RSSArticle, URL, String) async -> Void)? = nil
+  var onUpdateHighlightColor: (UUID, RSSHighlightColor) -> Void = { _, _ in }
+  var onOpenHighlightCompilation: (() -> Void)? = nil
+  var onInsertPodcastTimestamp: (() -> Void)? = nil
   @Environment(\.aiChatWorkspaceCommandAction) private var aiChatWorkspaceCommandAction
-  @State private var showsTranslatedArticle = false
-  @State private var showsAnnotationSummary = false
+  @State var showsTranslatedArticle = false
+  @State var showsAnnotationSummary = false
+  @State private var showsFindBar = false
+  @State private var findQuery = ""
+  @State private var findTotalMatches = 0
+  @State private var findCurrentMatch = 0
+  @State private var findStepDirection = 0
+  @State private var findStepTrigger = 0
+  @State private var scrollToHeadingIndex: Int?
+  @State private var scrollToHeadingTrigger = 0
+  @State var scrollToHighlightID: UUID?
+  @State var scrollToHighlightTrigger = 0
+  @State private var showsAISummaryCard = false
+  @State private var lightboxImage: RSSArticleTappedImage?
   @StateObject private var speechController = RSSArticleSpeechController()
 
   var body: some View {
@@ -132,8 +158,18 @@ struct RSSArticleReader: View {
     .onChange(of: article?.id) { _, _ in
       showsTranslatedArticle = false
       showsAnnotationSummary = false
+      showsFindBar = false
+      findQuery = ""
+      findTotalMatches = 0
+      findCurrentMatch = 0
+      showsAISummaryCard = false
+      lightboxImage = nil
       selectedText = ""
       speechController.stop()
+    }
+    .onChange(of: findBarToggleTrigger) { _, _ in
+      guard article != nil else { return }
+      showsFindBar = true
     }
     .onChange(of: showsTranslatedArticle) { _, _ in
       speechController.stop()
@@ -172,6 +208,8 @@ struct RSSArticleReader: View {
             readingMinutes: readingMinutes,
             allowRemoteImages: allowRemoteImages,
             highlights: highlights,
+            mediaAssets: mediaAssets,
+            mediaCacheDirectoryURL: mediaCacheDirectoryURL,
             fontSize: readingFontSize,
             lineSpacing: readingLineSpacing,
             paragraphSpacing: readingParagraphSpacing,
@@ -186,6 +224,13 @@ struct RSSArticleReader: View {
             speechHighlight: speechController.currentArticleID == displayedArticle.id
               ? speechController.currentSpeechHighlight
               : nil,
+            findQuery: showsFindBar ? findQuery : "",
+            findStepDirection: findStepDirection,
+            findStepTrigger: findStepTrigger,
+            scrollToHeadingIndex: scrollToHeadingIndex,
+            scrollToHeadingTrigger: scrollToHeadingTrigger,
+            scrollToHighlightID: scrollToHighlightID,
+            scrollToHighlightTrigger: scrollToHighlightTrigger,
             onSelectionChanged: { value in
               guard articleHeader?.id == article.id else { return }
               selectedText = value
@@ -195,8 +240,22 @@ struct RSSArticleReader: View {
               guard articleHeader?.id == article.id else { return }
               selectedText = ""
               onNavigationError(message)
+            },
+            onFindMatchChanged: { total, current in
+              findTotalMatches = total
+              findCurrentMatch = current
+            },
+            onImageTapped: { tapped in
+              lightboxImage = tapped
             }
           )
+          .sheet(item: $lightboxImage) { tapped in
+            RSSReaderEnhancementStrip.lightboxSheet(
+              for: tapped,
+              article: article,
+              onSaveCachedImageToKnowledge: onSaveCachedImageToKnowledge
+            )
+          }
           .frame(minHeight: 240, maxHeight: .infinity)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
           .layoutPriority(1)
@@ -206,28 +265,27 @@ struct RSSArticleReader: View {
               ReaderContextualSelectionBar(
                 selectedText: selectedText,
                 onExplain: { text in
-                  if let aiChatWorkspaceCommandAction {
-                    aiChatWorkspaceCommandAction.open(nil, nil)
-                  }
-                  EditorAccessibilityAnnouncementCenter.announce(
-                    String(
-                      format: String(localized: "AI 正在解释：%@"),
-                      String(text.prefix(20))
-                    )
+                  let result = RSSArticleReaderExplainPolicy.execute(
+                    selectedText: text, articleTitle: article.title,
+                    commandAction: aiChatWorkspaceCommandAction
                   )
+                  EditorAccessibilityAnnouncementCenter.announce(result.announcement)
+                  return result.outcome
                 },
                 onTranslate: { _ in
                   onTranslate(translationBackend)
+                  return .success(String(localized: "正在翻译…"))
                 },
                 onHighlight: { _ in
                   onBeginHighlight()
+                  return .silent
                 },
                 onQuoteToDraft: { _ in
-                  onCreateInspirationDraft(article)
+                  RSSArticleReaderExplainPolicy.quoteToDraft(workflowIsBusy: workflowIsBusy) {
+                    onCreateInspirationDraft(article)
+                  }
                 },
-                onSpeak: { _ in
-                  speechController.toggle(article: article)
-                }
+                onSpeak: { _ in speechController.toggle(article: article) }
               )
               .padding(.top, WorkbenchSpacing.card)
               .zIndex(3)
@@ -253,6 +311,39 @@ struct RSSArticleReader: View {
     VStack(spacing: 4) {
       readingProgressBar
       readerToolbar(for: article, speechArticle: speechArticle)
+      RSSReaderEnhancementStrip(
+        article: speechArticle,
+        feedTitle: feedTitle,
+        headings: RSSHTMLHeadingImageSupport.extractHeadings(from: speechArticle),
+        showsFindBar: $showsFindBar,
+        findQuery: $findQuery,
+        findTotalMatches: findTotalMatches,
+        findCurrentMatch: findCurrentMatch,
+        showsAISummaryCard: $showsAISummaryCard,
+        aiSummary: aiSummary,
+        isGeneratingAISummary: isGeneratingAISummary,
+        aiSummaryError: aiSummaryError,
+        onSelectHeading: {
+          scrollToHeadingIndex = $0.id
+          scrollToHeadingTrigger &+= 1
+        },
+        onStepFind: {
+          findStepDirection = $0
+          findStepTrigger &+= 1
+        },
+        onCloseFind: {
+          showsFindBar = false
+          findQuery = ""
+          findTotalMatches = 0
+          findCurrentMatch = 0
+        },
+        onGenerateAISummary: { onGenerateAISummary(article) },
+        onApplySuggestedTags: { tags in onApplySuggestedTags(article, tags) },
+        onInsertPodcastTimestamp: onInsertPodcastTimestamp,
+        allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+        mediaCacheDirectoryURL: mediaCacheDirectoryURL,
+        enforcesManagedLocalDirectory: true
+      )
       filteredResultExclusionBanner
       fullTextStatusBanner(for: article)
       translationStatusView
@@ -262,6 +353,7 @@ struct RSSArticleReader: View {
     .frame(maxWidth: .infinity)
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.top, WorkbenchSpacing.icon)
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-reader-top-chrome")
   }
 
@@ -276,6 +368,7 @@ struct RSSArticleReader: View {
         Button("返回结果", action: onReturnToResults)
           .buttonStyle(.bordered)
           .controlSize(.small)
+          .accessibilityIdentifier("rss-outside-results-return")
       }
       .padding(.horizontal, WorkbenchSpacing.control)
       .padding(.vertical, WorkbenchSpacing.tight)
@@ -393,44 +486,12 @@ struct RSSArticleReader: View {
       .padding(.vertical, WorkbenchSpacing.tight)
       .frame(maxWidth: .infinity, alignment: .leading)
     } else if let error = fullTextError {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 6) {
-          Image(systemName: "exclamationmark.circle")
-            .foregroundStyle(WorkbenchTheme.risk)
-          Text(
-            String(
-              format: String(localized: "提取全文失败：%@"),
-              error
-            )
-          )
-          .font(.workbenchMetadata.weight(.medium))
-          .foregroundStyle(WorkbenchTheme.risk)
-          .lineLimit(2)
-          Spacer()
-          Button(String(localized: "重试"), action: onToggleFullText)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-          if article.link != nil {
-            Button(String(localized: "在浏览器中打开原文"), action: onOpenOriginal)
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-          }
-        }
-        Text(String(localized: "部分网站可能启用了反爬虫拦截或动态渲染；若重试仍失败，建议直接在浏览器中打开。"))
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-      .padding(.horizontal, WorkbenchSpacing.control)
-      .padding(.vertical, WorkbenchSpacing.icon)
-      .background(
-        WorkbenchTheme.risk.opacity(0.08),
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      RSSFullTextFailureBanner(
+        failure: error,
+        onRetry: onToggleFullText,
+        onOpenOriginal: article.link == nil ? nil : onOpenOriginal,
+        onOpenNetworkSettings: onOpenRSSNetworkSettings
       )
-      .overlay {
-        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-          .stroke(WorkbenchTheme.risk.opacity(0.2), lineWidth: 1)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
     } else if isTruncatedCandidate && !isShowingFullText {
       HStack(spacing: 8) {
         Label(String(localized: "当前为截断摘要，可提取原站全文阅读"), systemImage: "doc.text.magnifyingglass")
@@ -562,38 +623,6 @@ struct RSSArticleReader: View {
   }
 
   @ViewBuilder
-  private func articleMetadata(for article: RSSArticle) -> some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        feedIcon
-        Label(feedTitle ?? "RSS", systemImage: "dot.radiowaves.left.and.right")
-        if let author = article.author?.trimmedForPublishing.nilIfEmpty {
-          Label(author, systemImage: "person")
-        }
-        if let date = article.publishedAt {
-          Label(date.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
-        }
-        Label("约 \(readingMinutes) 分钟", systemImage: "clock")
-      }
-      VStack(alignment: .leading, spacing: 5) {
-        HStack(spacing: 8) {
-          feedIcon
-          Label(feedTitle ?? "RSS", systemImage: "dot.radiowaves.left.and.right")
-          if let author = article.author?.trimmedForPublishing.nilIfEmpty {
-            Label(author, systemImage: "person")
-          }
-        }
-        HStack(spacing: 8) {
-          if let date = article.publishedAt {
-            Label(date.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
-          }
-          Label("约 \(readingMinutes) 分钟", systemImage: "clock")
-        }
-      }
-    }
-  }
-
-  @ViewBuilder
   func readerToolbar(
     for article: RSSArticle,
     speechArticle: RSSArticle
@@ -602,6 +631,11 @@ struct RSSArticleReader: View {
       readerToolbarExpandedContent(for: article, speechArticle: speechArticle)
       readerToolbarMediumContent(for: article, speechArticle: speechArticle)
       readerToolbarCompactContent(for: article, speechArticle: speechArticle)
+      HStack(spacing: 6) {
+        readerBackButton
+        readerOverflowMenu(for: article, speechArticle: speechArticle)
+        readerToolbarBusyIndicator
+      }
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, WorkbenchSpacing.tight)
@@ -625,25 +659,24 @@ struct RSSArticleReader: View {
     HStack(alignment: .center, spacing: 6) {
       readerBackButton
       starredButton(for: article)
+        .labelStyle(.iconOnly)
       readButton(for: article)
+        .labelStyle(.iconOnly)
       if article.link != nil {
         fullTextButton(for: article)
       }
       Divider().frame(height: 14)
-      speechToggleButton(for: speechArticle)
-      if speechController.currentArticleID == speechArticle.id && speechController.isSpeaking {
-        speechRateMenu
-      }
       translationControls
-      readingComfortControls
-      annotationSummaryButton(for: article)
+      readerReadingMenu(for: article, speechArticle: speechArticle)
       workflowIntegrationMenu(for: article)
       if article.link != nil {
         originalArticleButton(for: article)
       }
       readerOverflowMenu(for: article, speechArticle: speechArticle)
+        .labelStyle(.iconOnly)
       readerToolbarBusyIndicator
     }
+    .fixedSize(horizontal: true, vertical: false)
   }
 
   @ViewBuilder
@@ -659,22 +692,9 @@ struct RSSArticleReader: View {
         .labelStyle(.iconOnly)
       if article.link != nil {
         fullTextButton(for: article)
-          .labelStyle(.iconOnly)
-      }
-      Divider().frame(height: 14)
-      speechToggleButton(for: speechArticle)
-        .labelStyle(.iconOnly)
-      if speechController.currentArticleID == speechArticle.id && speechController.isSpeaking {
-        speechRateMenu
       }
       translationControls
-        .labelStyle(.iconOnly)
-      readingComfortControls
-        .labelStyle(.iconOnly)
-      annotationSummaryButton(for: article)
-        .labelStyle(.iconOnly)
-      workflowIntegrationMenu(for: article)
-        .labelStyle(.iconOnly)
+      readerReadingMenu(for: article, speechArticle: speechArticle)
       if article.link != nil {
         originalArticleButton(for: article)
           .labelStyle(.iconOnly)
@@ -683,6 +703,28 @@ struct RSSArticleReader: View {
         .labelStyle(.iconOnly)
       readerToolbarBusyIndicator
     }
+    .fixedSize(horizontal: true, vertical: false)
+  }
+
+  private func readerReadingMenu(
+    for article: RSSArticle,
+    speechArticle: RSSArticle
+  ) -> some View {
+    Menu {
+      speechToggleButton(for: speechArticle)
+      speechRateMenu
+      Divider()
+      readingComfortControls
+      Toggle("加载远程图片", isOn: $allowRemoteImages)
+      Divider()
+      annotationSummaryButton(for: article)
+      annotationActionItems
+    } label: {
+      Label("阅读", systemImage: "text.book.closed")
+    }
+    .menuStyle(.button)
+    .accessibilityLabel("阅读设置与标注")
+    .accessibilityIdentifier("rss-reader-reading-menu")
   }
 
   @ViewBuilder
@@ -766,7 +808,7 @@ struct RSSArticleReader: View {
   private func speechToggleButton(for article: RSSArticle) -> some View {
     let isCurrentArticle = speechController.currentArticleID == article.id
     let isActive = isCurrentArticle && speechController.isSpeaking
-    let title: String
+    let title: LocalizedStringKey
     let systemImage: String
     if !isActive {
       title = "听文章"
@@ -846,7 +888,6 @@ struct RSSArticleReader: View {
       )
     }
     .buttonStyle(.bordered)
-    .keyboardShortcut("b", modifiers: [.command, .control])
     .accessibilityLabel(article.isStarred ? "将文章移出稍后阅读" : "将文章加入稍后阅读")
     .accessibilityIdentifier("rss-reader-star")
   }
@@ -859,7 +900,6 @@ struct RSSArticleReader: View {
       )
     }
     .buttonStyle(.bordered)
-    .keyboardShortcut("u", modifiers: [.command, .control])
     .accessibilityLabel(article.isRead ? "将文章标为未读" : "将文章标为已读")
     .accessibilityIdentifier("rss-reader-read-toggle")
   }
@@ -895,7 +935,6 @@ struct RSSArticleReader: View {
       .disabled(!hasSelectedText)
     Divider()
     Button("编辑标签", systemImage: "tag", action: onEditTags)
-      .keyboardShortcut("t", modifiers: [.command, .control])
   }
 
   private var hasSelectedText: Bool {
@@ -940,223 +979,14 @@ struct RSSArticleReader: View {
       }
 
       Divider()
-      speechToggleButton(for: speechArticle)
-      speechRateMenu
-
-      Divider()
+      readerReadingMenu(for: article, speechArticle: speechArticle)
       translationControls
-      Button("查看标注", systemImage: "list.bullet.rectangle") {
-        showsAnnotationSummary = true
-      }
-      .accessibilityLabel("查看当前文章的标签、高亮与批注")
-      .accessibilityIdentifier("rss-reader-annotation-summary")
-
-      Divider()
-      readingComfortControls
-      Toggle("加载远程图片", isOn: $allowRemoteImages)
-
-      Divider()
-      annotationActionItems
-
-      Divider()
-      workflowActionItems(for: article)
+      workflowIntegrationMenu(for: article)
     } label: {
       Label("更多阅读操作", systemImage: "ellipsis.circle")
     }
     .menuStyle(.button)
     .accessibilityLabel("更多阅读操作")
     .accessibilityIdentifier("rss-reader-more-actions")
-  }
-
-  private func workflowIntegrationMenu(for article: RSSArticle) -> some View {
-    Menu {
-      if moduleVisibility.libraryEnabled {
-        Section("保存到资料库") {
-          workflowSaveActionItems(for: article)
-        }
-      }
-      Section("用于写作") {
-        workflowWritingActionItems(for: article)
-      }
-    } label: {
-      Label("导出/联动", systemImage: "arrow.up.forward.square")
-    }
-    .menuStyle(.button)
-    .disabled(workflowIsBusy)
-    .help("将当前文章保存到资料库，或联动到写作")
-    .accessibilityLabel("导出与联动")
-    .accessibilityHint("保存文章、摘录笔记、插入写作引用或新建灵感草稿")
-    .accessibilityIdentifier("rss-reader-workflow-menu")
-  }
-
-  @ViewBuilder
-  private func workflowSaveActionItems(for article: RSSArticle) -> some View {
-    if moduleVisibility.libraryEnabled {
-      workflowActionButton(
-        "保存文章摘要",
-        systemImage: "doc.text",
-        article: article,
-        action: onSaveToKnowledge
-      )
-      workflowActionButton(
-        "摘录并添加笔记",
-        systemImage: "note.text.badge.plus",
-        article: article,
-        action: onAddExcerptNote
-      )
-    }
-  }
-
-  @ViewBuilder
-  private func workflowWritingActionItems(for article: RSSArticle) -> some View {
-    workflowActionButton(
-      "插入当前文章",
-      systemImage: "arrow.down.doc",
-      article: article,
-      action: onInsertReference
-    )
-    workflowActionButton(
-      "新建灵感草稿",
-      systemImage: "square.and.pencil",
-      article: article,
-      action: onCreateInspirationDraft
-    )
-  }
-
-  @ViewBuilder
-  private func workflowActionItems(for article: RSSArticle) -> some View {
-    if moduleVisibility.libraryEnabled {
-      workflowSaveActionItems(for: article)
-      Divider()
-    }
-    workflowWritingActionItems(for: article)
-  }
-
-  private func workflowActionButton(
-    _ title: String,
-    systemImage: String,
-    article: RSSArticle,
-    action: @escaping (RSSArticle) -> Void
-  ) -> some View {
-    Button {
-      action(article)
-    } label: {
-      Label(title, systemImage: systemImage)
-    }
-    .disabled(workflowIsBusy)
-    .accessibilityLabel(title)
-  }
-
-  @ViewBuilder
-  private func originalArticleButton(for article: RSSArticle) -> some View {
-    if let link = article.link {
-      Button("打开原文", systemImage: "safari", action: onOpenOriginal)
-        .buttonStyle(.bordered)
-        .keyboardShortcut("o", modifiers: [.command, .control])
-        .accessibilityLabel("在浏览器中打开原文")
-        .help(link.absoluteString)
-    }
-  }
-
-  private func annotationSummary(for article: RSSArticle) -> some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        HStack {
-          Label("标签、高亮与批注", systemImage: "highlighter")
-            .font(.workbenchHeadline)
-          Spacer()
-          Button("关闭", systemImage: "xmark") {
-            showsAnnotationSummary = false
-          }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .accessibilityLabel("关闭标签与高亮")
-        }
-        articleTagSummary(for: article)
-        Divider()
-        if highlights.isEmpty {
-          ContentUnavailableView(
-            "暂无高亮与批注",
-            systemImage: "highlighter",
-            description: Text("在正文中选择文字后，可以添加高亮或批注。")
-          )
-        } else {
-          highlightList
-        }
-      }
-      .padding(WorkbenchSpacing.card)
-    }
-    .frame(
-      minWidth: 380,
-      idealWidth: 400,
-      maxWidth: 440,
-      minHeight: 180,
-      idealHeight: 340,
-      maxHeight: 480
-    )
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("当前文章的标签、高亮与批注")
-  }
-
-  private func articleTagSummary(for article: RSSArticle) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Label("文章标签", systemImage: "tag")
-          .font(.workbenchHeadline)
-        Spacer()
-        Button("编辑标签", action: onEditTags)
-          .buttonStyle(.bordered)
-          .keyboardShortcut("t", modifiers: [.command, .control])
-      }
-      if article.tags.isEmpty {
-        Text("还没有标签")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      } else {
-        Text(article.tags.map { "#\($0)" }.joined(separator: "  "))
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-          .textSelection(.enabled)
-      }
-    }
-  }
-
-  private var highlightList: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label("本篇高亮与批注", systemImage: "highlighter")
-        .font(.workbenchHeadline)
-      ForEach(highlights) { highlight in
-        VStack(alignment: .leading, spacing: 5) {
-          Text(highlight.text)
-            .font(.workbenchBody.weight(.medium))
-            .lineLimit(4)
-          if !highlight.note.isEmpty {
-            Text(highlight.note)
-              .font(.workbenchMetadata)
-              .foregroundStyle(.workbenchSecondary)
-              .lineLimit(3)
-          }
-          if !highlight.tags.isEmpty {
-            Text(highlight.tags.map { "#\($0)" }.joined(separator: "  "))
-              .font(.workbenchMetadata)
-              .foregroundStyle(.workbenchSecondary)
-          }
-          HStack {
-            Spacer()
-            Button("删除高亮") {
-              onDeleteHighlight(highlight.id)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(WorkbenchTheme.risk)
-            .accessibilityLabel("删除高亮：\(highlight.text)")
-          }
-        }
-        .padding(WorkbenchSpacing.control)
-        .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        )
-      }
-    }
   }
 }

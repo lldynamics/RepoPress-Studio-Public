@@ -132,7 +132,7 @@ struct LocalContentImportIndexSnapshot: Codable, Sendable {
 /// incompatible index is ignored and rebuilt from the repository. Source and
 /// referenced-asset metadata include inode plus nanosecond mtime/ctime so an
 /// atomic replacement or an in-place edit invalidates the cached draft.
-final class LocalContentImportIndexStore: @unchecked Sendable {
+final class LocalContentImportIndexStore: Sendable {
   static let maximumIndexByteCount = 128 * 1_024 * 1_024
   static let maximumEntryCount = 20_000
 
