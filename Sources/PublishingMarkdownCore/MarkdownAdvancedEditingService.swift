@@ -614,30 +614,6 @@ public struct MarkdownAdvancedEditingService: Sendable {
     )
   }
 
-  private func deleteLineEdit(
-    in source: NSString,
-    selection: NSRange,
-    affectedRange: NSRange
-  ) -> MarkdownSmartEdit? {
-    var rangeToDelete = affectedRange
-    // If deleting the last line which has no trailing newline, consume preceding newline if available
-    if NSMaxRange(rangeToDelete) == source.length, rangeToDelete.location > 0 {
-      let prevCharRange = NSRange(location: rangeToDelete.location - 1, length: 1)
-      let prevChar = source.substring(with: prevCharRange)
-      if prevChar == "\n" || prevChar == "\r" {
-        rangeToDelete = NSRange(
-          location: rangeToDelete.location - 1, length: rangeToDelete.length + 1)
-      }
-    }
-    let remainingLength = max(0, source.length - rangeToDelete.length)
-    let newCursorLocation = min(rangeToDelete.location, remainingLength)
-    return MarkdownSmartEdit(
-      replacedRange: rangeToDelete,
-      replacement: "",
-      selectedRange: NSRange(location: newCursorLocation, length: 0)
-    )
-  }
-
   private func toggleCommentEdit(
     in source: NSString,
     selection: NSRange,

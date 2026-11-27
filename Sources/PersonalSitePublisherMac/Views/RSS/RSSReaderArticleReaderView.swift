@@ -608,17 +608,11 @@ struct RSSArticleReader: View {
 
   @ViewBuilder
   private var feedIcon: some View {
-    if let feedIconURL {
-      AsyncImage(url: feedIconURL) { phase in
-        if let image = phase.image {
-          image.resizable().scaledToFill()
-        } else {
-          Image(systemName: "dot.radiowaves.left.and.right")
-        }
-      }
-      .frame(width: 20, height: 20)
-      .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge))
-      .accessibilityLabel("来源图标")
+    if feedIconURL != nil {
+      Image(systemName: "dot.radiowaves.left.and.right")
+        .frame(width: 20, height: 20)
+        .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge))
+        .accessibilityLabel("来源图标")
     }
   }
 

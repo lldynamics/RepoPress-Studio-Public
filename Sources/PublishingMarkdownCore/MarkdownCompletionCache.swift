@@ -108,6 +108,13 @@ final class MarkdownCompletionCache: Sendable {
     state.withLock { $0.linkCandidateBuildCount += count }
   }
 
+  static func escapedLinkLabel(_ label: String) -> String {
+    label
+      .replacingOccurrences(of: "\\", with: "\\\\")
+      .replacingOccurrences(of: "[", with: "\\[")
+      .replacingOccurrences(of: "]", with: "\\]")
+  }
+
   static func normalized(_ value: String) -> String {
     value.folding(
       options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
@@ -161,7 +168,7 @@ extension MarkdownCursorCompletionService {
         triggerEnd += 2
       }
     }
-    guard !query.contains("\n"), !query.contains("\r") else { return nil }
+    guard !query.contains(where: \.isNewline) else { return nil }
     let triggerStart = lineRange.location + localOpeningRange.location
     let triggerRange = NSRange(location: triggerStart, length: triggerEnd - triggerStart)
     let expected = source.substring(with: triggerRange)
@@ -201,7 +208,8 @@ extension MarkdownCursorCompletionService {
     }
     guard totalCount > 0 else { return nil }
     let candidates = (prefixMatches + otherMatches).prefix(limit).map { article in
-      let replacement = "[\(article.title)](\(article.destination))"
+      let title = MarkdownCompletionCache.escapedLinkLabel(article.title)
+      let replacement = "[\(title)](\(article.destination))"
       return MarkdownCompletionCandidate(
         id: "article-\(article.id.uuidString)",
         kind: .internalLink,
@@ -248,7 +256,8 @@ extension MarkdownCursorCompletionService {
       }
       guard !localHeadings.isEmpty else { return nil }
       let candidates = localHeadings.prefix(limit).map { heading in
-        let replacement = "[\(heading.title)](#\(heading.anchor))"
+        let title = MarkdownCompletionCache.escapedLinkLabel(heading.title)
+        let replacement = "[\(title)](#\(heading.anchor))"
         return MarkdownCompletionCandidate(
           id: "heading-\(heading.anchor)",
           kind: .internalLink,
@@ -289,7 +298,9 @@ extension MarkdownCursorCompletionService {
         totalCount += 1
         guard matchedCandidates.count < limit else { continue }
         let destination = "\(entry.article.destination)#\(heading.anchor)"
-        let replacement = "[\(entry.article.title) · \(heading.title)](\(destination))"
+        let label = MarkdownCompletionCache.escapedLinkLabel(
+          "\(entry.article.title) · \(heading.title)")
+        let replacement = "[\(label)](\(destination))"
         matchedCandidates.append(
           MarkdownCompletionCandidate(
             id: "article-heading-\(entry.article.id.uuidString)-\(heading.anchor)",

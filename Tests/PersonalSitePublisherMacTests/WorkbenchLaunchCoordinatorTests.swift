@@ -1442,6 +1442,46 @@ final class SharedInboxIsolationTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: missingURLFixture.entryURL.path))
   }
 
+  func testSharedInboxFileSystemRejectsSymlinksAndHardlinkedFiles() throws {
+    let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "shared-inbox-security-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let outsideDir = tempRoot.appendingPathComponent("outside", isDirectory: true)
+    try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    let targetFile = outsideDir.appendingPathComponent("secret.md")
+    try Data("secret".utf8).write(to: targetFile)
+
+    let symlinkContainer = tempRoot.appendingPathComponent("symlink-container", isDirectory: true)
+    try FileManager.default.createDirectory(at: symlinkContainer, withIntermediateDirectories: true)
+    let symlinkInbox = symlinkContainer.appendingPathComponent("Inbox", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: symlinkInbox, withDestinationURL: outsideDir)
+    XCTAssertThrowsError(
+      try SharedInboxFileSystem.openVerifiedInboxDirectory(under: symlinkContainer)
+    )
+
+    let cleanContainer = tempRoot.appendingPathComponent("clean-container", isDirectory: true)
+    let cleanInbox = cleanContainer.appendingPathComponent("Inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: cleanInbox, withIntermediateDirectories: true)
+
+    let hardlinkTarget = cleanInbox.appendingPathComponent("linked.md")
+    try FileManager.default.linkItem(at: targetFile, to: hardlinkTarget)
+    XCTAssertThrowsError(
+      try SharedInboxFileSystem.verifySingleHardlinkRegularFile(
+        relativePath: "Inbox/linked.md",
+        under: cleanContainer,
+        maximumByteCount: 1_024
+      )
+    )
+
+    let entrySymlink = cleanInbox.appendingPathComponent("symlink-entry")
+    try FileManager.default.createSymbolicLink(at: entrySymlink, withDestinationURL: outsideDir)
+    try SharedInboxFileSystem.removeEntry(named: "symlink-entry", inContainer: cleanContainer)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: entrySymlink.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: targetFile.path))
+  }
+
   func testInboxDrainPreservesWebShareManifestTitle() async throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.rootURL) }

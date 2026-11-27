@@ -1363,6 +1363,15 @@ final class WebPConversionPathTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: pngURL.path))
   }
 
+  func testReplaceMarkdownImagePathEscapesDollarTemplates() {
+    let updated = SiteImageWorkbenchService().replaceMarkdownImagePath(
+      in: "![alt](/images/old.png)\n",
+      oldPath: "/images/old.png",
+      newPath: "/images/$0-price$1.webp"
+    )
+    XCTAssertEqual(updated, "![alt](/images/$0-price$1.webp)\n")
+  }
+
   private func attachment(_ name: String) -> DraftAttachment {
     DraftAttachment(
       originalFilename: name, relativePublishPath: "/images/\(name)",

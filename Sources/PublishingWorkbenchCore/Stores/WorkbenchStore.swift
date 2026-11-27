@@ -222,9 +222,9 @@ public final class WorkbenchStore: ObservableObject {
     seoAuditService: SEOAuditService = SEOAuditService(),
     seoSocialPreviewService: SEOSocialPreviewService = SEOSocialPreviewService(),
     siteMaintenanceService: SiteMaintenanceService = SiteMaintenanceService(),
-    knowledgeLibraryService: KnowledgeLibraryService = KnowledgeLibraryService(),
-    knowledgeStartsAutomaticServices: Bool = true,
-    managedAttachmentFileStore: ManagedAttachmentFileStore = ManagedAttachmentFileStore(),
+    knowledgeLibraryService: KnowledgeLibraryService? = nil,
+    knowledgeStartsAutomaticServices: Bool? = nil,
+    managedAttachmentFileStore: ManagedAttachmentFileStore? = nil,
     rssReaderFileURL: URL? = nil,
     workspaceBackupDirectoryURL: URL? = nil,
     releaseLedgerService: ReleaseLedgerService = ReleaseLedgerService(),
@@ -237,17 +237,21 @@ public final class WorkbenchStore: ObservableObject {
       service: KeychainCredentialServices.deployment, accountPrefix: "deployment-provider"),
     aiPublishingAssistantService: AIPublishingAssistantService = AIPublishingAssistantService(),
     aiConnectionTestService: AIConnectionTestService = AIConnectionTestService(),
-    aiDataSharingConsentStore: AIDataSharingConsentStore = AIDataSharingConsentStore(),
-    newArticleFrontMatterPreset: @escaping @MainActor () -> String = {
-      UserDefaults.standard.string(forKey: NewArticleFrontMatterPreset.preferenceKey)
-        ?? NewArticleFrontMatterPreset.recommended
-    }
+    aiDataSharingConsentStore: AIDataSharingConsentStore? = nil,
+    newArticleFrontMatterPreset: (@MainActor () -> String)? = nil
   ) {
-    self.newArticleFrontMatterPreset = newArticleFrontMatterPreset
+    let d = WorkbenchIsolatedDefaults.resolve(
+      persistence: persistence, knowledgeLibraryService: knowledgeLibraryService,
+      knowledgeStartsAutomaticServices: knowledgeStartsAutomaticServices,
+      managedAttachmentFileStore: managedAttachmentFileStore, rssReaderFileURL: rssReaderFileURL,
+      workspaceBackupDirectoryURL: workspaceBackupDirectoryURL,
+      keychainTokenStore: keychainTokenStore, repositoryTokenStore: repositoryTokenStore,
+      deploymentTokenStore: deploymentTokenStore,
+      aiDataSharingConsentStore: aiDataSharingConsentStore,
+      newArticleFrontMatterPreset: newArticleFrontMatterPreset)
+    self.newArticleFrontMatterPreset = d.newArticleFrontMatterPreset
     self.isSafeMode = safeMode
-    let draftRecoveryJournal = DraftRecoveryJournal(
-      fileURL: persistence.draftRecoveryJournalURL
-    )
+    let draftRecoveryJournal = DraftRecoveryJournal(fileURL: persistence.draftRecoveryJournalURL)
     let loadedDraftRecoveryRecords: [DraftRecoveryRecord]
     let draftRecoveryLoadErrorMessage: String?
     do {
@@ -271,35 +275,30 @@ public final class WorkbenchStore: ObservableObject {
     self.persistenceStore = WorkbenchPersistenceStore(persistence: persistence)
     let operationHistory = WorkbenchOperationHistoryStore(
       persistence: operationLedgerPersistence
-        ?? WorkbenchOperationLedgerPersistence(
-          fileURL: persistence.operationLedgerURL
-        )
-    )
+        ?? WorkbenchOperationLedgerPersistence(fileURL: persistence.operationLedgerURL))
     self.operationHistory = operationHistory
     self.imageWorkbenchService = imageWorkbenchService
     self.aiCredentialStore =
-      aiCredentialStore
-      ?? AICredentialStore(keychainTokenStore: keychainTokenStore)
+      aiCredentialStore ?? AICredentialStore(keychainTokenStore: keychainTokenStore)
     self.aiPublishingAssistantService = aiPublishingAssistantService
     self.aiConnectionTestService = aiConnectionTestService
-    self.aiDataSharingConsentStore = aiDataSharingConsentStore
+    self.aiDataSharingConsentStore = d.aiDataSharingConsentStore
     self.seoAuditService = seoAuditService
     self.seoSocialPreviewService = seoSocialPreviewService
-    self.managedAttachmentFileStore = managedAttachmentFileStore
-    self.rssReaderFileURL = rssReaderFileURL
-    self.workspaceBackupDirectoryURL = workspaceBackupDirectoryURL
+    self.managedAttachmentFileStore = d.managedAttachmentFileStore
+    self.rssReaderFileURL = d.rssReaderFileURL
+    self.workspaceBackupDirectoryURL = d.workspaceBackupDirectoryURL
     self.siteDraftFileStore = SiteDraftFileStore(
       packageBuilder: publishPackageBuilder, previewService: localPublishPreviewService,
       moveJournalURL: persistence.fileURL.appendingPathExtension("article-moves"),
-      managedAttachmentRootURL: managedAttachmentFileStore.rootDirectoryURL
-    )
+      managedAttachmentRootURL: d.managedAttachmentFileStore.rootDirectoryURL)
     self.draftRecoveryJournal = draftRecoveryJournal
     self.draftRecoveryRecords = Self.mergedRecoveryRecords(from: loadedDraftRecoveryRecords)
     self.siteMaintenanceStore = SiteMaintenanceStore()
-    self.knowledgeAgentService = WorkbenchAgentKnowledgeService(library: knowledgeLibraryService)
+    self.knowledgeAgentService = WorkbenchAgentKnowledgeService(library: d.knowledgeLibraryService)
     self.knowledge = KnowledgeStore(
-      service: knowledgeLibraryService,
-      startsAutomaticServices: knowledgeStartsAutomaticServices,
+      service: d.knowledgeLibraryService,
+      startsAutomaticServices: d.knowledgeStartsAutomaticServices,
       operationEventRecorder: { event in
         _ = operationHistory.record(WorkbenchOperationEventRecord(knowledgeImport: event))
       }
@@ -357,10 +356,7 @@ public final class WorkbenchStore: ObservableObject {
       }
     }
     self.aiConnectionProfiles = Array(initialAIConnectionProfiles.prefix(64))
-    self.aiCredentialStore.initializeStorageModes(
-      forConnectionProfileIDs: initialAIConnectionProfiles.prefix(64)
-        .filter { !$0.config.isRetiredAccountConnection }.map(\.id)
-    )
+    self.aiCredentialStore.initializeStorageModesAndBindEndpoints(for: initialAIConnectionProfiles)
     let initialPublishingProfiles = initialProfiles.filter { $0.purpose == .publishing }
     let restoredActiveProfileID = (snapshot?.activeProfileID).flatMap { candidate in
       initialPublishingProfiles.contains(where: { $0.id == candidate }) ? candidate : nil

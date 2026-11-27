@@ -235,8 +235,20 @@ public struct RepositoryRebaseSyncService: Sendable {
 
     let restoreInProgressRecovery = recovery.changingPhase(to: .stashRestoreInProgress)
     try recordRecovery(restoreInProgressRecovery)
-    let arguments = ["stash", "apply", "--index", recovery.stashCommitSHA]
-    let restore = git.run(arguments, rootURL: root)
+    var arguments = ["stash", "apply", "--index", recovery.stashCommitSHA]
+    var restore = git.run(arguments, rootURL: root)
+    if !(restore.terminationStatus == 0 && !restore.didTimeOut && !restore.wasOutputTruncated) {
+      let hasNoUnmerged: Bool
+      do {
+        hasNoUnmerged = try unmergedPaths(root: root).isEmpty
+      } catch {
+        hasNoUnmerged = false
+      }
+      if hasNoUnmerged {
+        arguments = ["stash", "apply", "--end-of-options", recovery.stashCommitSHA]
+        restore = git.run(arguments, rootURL: root)
+      }
+    }
     guard restore.terminationStatus == 0, !restore.didTimeOut, !restore.wasOutputTruncated else {
       let paths: [String]
       do { paths = try unmergedPaths(root: root) } catch {
@@ -633,7 +645,7 @@ public struct RepositoryRebaseSyncService: Sendable {
     guard let root = profile.localRepositoryRootURL else {
       throw RepositoryRebaseSyncError.missingRepositoryRoot
     }
-    let standard = root.standardizedFileURL
+    let standard = root.standardizedFileURL.resolvingSymlinksInPath()
     guard FileManager.default.fileExists(atPath: standard.path) else {
       throw RepositoryRebaseSyncError.invalidRepository("本地仓库目录不存在。")
     }
@@ -642,7 +654,8 @@ public struct RepositoryRebaseSyncService: Sendable {
 
   private func validateContext(profile: any RepositorySyncProfile, root: URL) throws -> Context {
     let top = try output(["rev-parse", "--show-toplevel"], root: root).trimmedForPublishing
-    guard URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL.path == root.path else {
+    let topURL = URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL
+    guard topURL.resolvingSymlinksInPath().path == root.path else {
       throw RepositoryRebaseSyncError.invalidRepository("配置目录不是 Git 工作树根目录。")
     }
     let commonRaw = try output(["rev-parse", "--git-common-dir"], root: root)
@@ -658,7 +671,7 @@ public struct RepositoryRebaseSyncService: Sendable {
     guard !expectedBranch.isEmpty, branch == expectedBranch else {
       throw RepositoryRebaseSyncError.branchMismatch(expected: expectedBranch, actual: branch)
     }
-    let originRaw = try output(["remote", "get-url", "origin"], root: root).trimmedForPublishing
+    let originRaw = try output(["remote", "get-url", "--all", "origin"], root: root)
     let origin = try validatedOrigin(originRaw, profile: profile, root: root)
     let upstream = try output(
       ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
@@ -768,38 +781,18 @@ public struct RepositoryRebaseSyncService: Sendable {
   private func validatedOrigin(_ raw: String, profile: any RepositorySyncProfile, root: URL) throws
     -> String
   {
-    if let remote = GitRemoteParser.parseRepositoryRemote(raw) {
-      guard remote.provider == profile.repositoryProvider,
-        remote.owner.caseInsensitiveCompare(profile.repoOwner.trimmedForPublishing) == .orderedSame,
-        remote.name.caseInsensitiveCompare(profile.repoName.trimmedForPublishing) == .orderedSame
-      else { throw RepositoryRebaseSyncError.originMismatch(remote.displayName) }
-      return remote.remoteURL
-    }
-    let local: URL?
-    if raw.lowercased().hasPrefix("file://") {
-      local = URL(string: raw)?.standardizedFileURL
-    } else if raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") {
-      local = URL(fileURLWithPath: raw, relativeTo: root).standardizedFileURL
-    } else {
-      local = nil
-    }
-    guard let local else {
-      throw RepositoryRebaseSyncError.originMismatch(
-        GitCommandRunner.redactedDiagnosticText(raw)
+    do {
+      return try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: raw.split(whereSeparator: \.isNewline).map(String.init),
+        provider: profile.repositoryProvider,
+        repositoryBaseURL: profile.repositoryBaseURL,
+        repoOwner: profile.repoOwner,
+        repoName: profile.repoName,
+        root: root
       )
+    } catch GitOriginAuthorizationPolicy.ValidationError.mismatch(let detail) {
+      throw RepositoryRebaseSyncError.originMismatch(detail)
     }
-    let expectedName = profile.repoName.trimmedForPublishing
-    let expectedOwner =
-      profile.repoOwner.trimmedForPublishing
-      .split(separator: "/").last.map(String.init) ?? ""
-    guard !expectedName.isEmpty,
-      local.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(expectedName)
-        == .orderedSame,
-      expectedOwner.isEmpty
-        || local.deletingLastPathComponent().lastPathComponent.caseInsensitiveCompare(expectedOwner)
-          == .orderedSame
-    else { throw RepositoryRebaseSyncError.originMismatch(local.path) }
-    return local.path
   }
 
   private func makeFingerprint(

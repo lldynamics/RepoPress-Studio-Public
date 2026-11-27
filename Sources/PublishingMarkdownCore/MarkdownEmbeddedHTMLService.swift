@@ -553,7 +553,7 @@ public enum MarkdownEmbeddedHTMLService {
     let normalized = trimmed.unicodeScalars.filter {
       !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)
     }.map(String.init).joined().lowercased()
-    guard !trimmed.isEmpty else { return false }
+    guard !trimmed.isEmpty, !normalized.hasPrefix("//") else { return false }
     if trimmed.hasPrefix("#") || trimmed.hasPrefix("/") || trimmed.hasPrefix("./") || trimmed.hasPrefix("../") {
       return true
     }

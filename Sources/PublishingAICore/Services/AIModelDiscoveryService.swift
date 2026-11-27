@@ -178,10 +178,7 @@ public struct AIModelDiscoveryService: Sendable {
       throw AIModelDiscoveryError.invalidEndpoint
     }
     guard
-      CredentialedEndpointPolicy.isAllowedAIRequestURL(
-        url,
-        hasCredential: normalizedAPIKey != nil
-      )
+      CredentialedEndpointPolicy.isAllowedAIRequestURL(url, hasCredential: normalizedAPIKey != nil)
     else {
       throw AIModelDiscoveryError.insecureEndpoint
     }
@@ -190,10 +187,11 @@ public struct AIModelDiscoveryService: Sendable {
     if let transport {
       requestTransport = transport
     } else {
+      if config.isLocalEndpoint, config.resolvedAdvancedSettings.normalizedProxyURL != nil {
+        throw AIModelDiscoveryError.invalidProxyURL
+      }
       do {
-        requestTransport = try defaultTransportFactory(
-          config.resolvedAdvancedSettings.proxyURL
-        )
+        requestTransport = try defaultTransportFactory(config.resolvedAdvancedSettings.proxyURL)
       } catch {
         throw AIModelDiscoveryError.invalidProxyURL
       }
@@ -650,8 +648,7 @@ private struct OpenAIModelsResponse: Decodable {
 
 private struct OllamaModelsResponse: Decodable {
   struct Item: Decodable {
-    var name: String?
-    var model: String?
+    var name, model: String?
   }
   var models: [Item]
 }

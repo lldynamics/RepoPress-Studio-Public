@@ -442,18 +442,16 @@ extension WorkbenchAIStore {
       modelGrade: session.modelGrade,
       reasoningLevel: session.reasoningLevel,
       selectedModel: session.selectedModel.nilIfEmpty,
-      preflightIssues: artifacts.preflightIssues,
-      publishPackage: artifacts.publishPackage,
-      remoteReviewDraft: artifacts.remoteReviewDraft,
-      workflowContext: artifacts.workflowContext,
+      preflightIssues: artifacts.preflightIssues, publishPackage: artifacts.publishPackage,
+      remoteReviewDraft: artifacts.remoteReviewDraft, workflowContext: artifacts.workflowContext,
       focusedParagraph: sanitizedFocusedParagraph,
       editorSelection: privacyService.sanitizedEditorSelection(editorSelection),
+      unredactedBaselineDraft: artifacts.draft, unredactedEditorSelection: editorSelection,
       explicitContextReferences: explicitContextReferences,
       explicitContextPrompt: explicitContextPrompt.map { privacyService.sanitize($0).text },
       relatedSuggestions: sanitizedSuggestions,
       automationDraftVersions: Dictionary(
-        uniqueKeysWithValues: store.drafts.map { ($0.id, $0.updatedAt) }
-      )
+        uniqueKeysWithValues: store.drafts.map { ($0.id, $0.updatedAt) })
     )
   }
 

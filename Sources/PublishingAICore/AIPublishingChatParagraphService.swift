@@ -19,13 +19,14 @@ public enum AIPublishingChatDraftParagraphParser {
     var paragraphs: [AIPublishingChatDraftParagraph] = []
     var currentLines: [String] = []
     var currentStart: Int?
-    var utf16Offset = 0
-    let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+    var currentEnd: Int?
+    let nsMarkdown = markdown as NSString
 
-    func flush(until endOffset: Int) {
-      guard let start = currentStart, !currentLines.isEmpty else {
+    func flush() {
+      guard let start = currentStart, let end = currentEnd, !currentLines.isEmpty else {
         currentLines.removeAll()
         currentStart = nil
+        currentEnd = nil
         return
       }
 
@@ -34,13 +35,14 @@ public enum AIPublishingChatDraftParagraphParser {
       defer {
         currentLines.removeAll()
         currentStart = nil
+        currentEnd = nil
       }
 
       guard trimmed.count >= 6 else {
         return
       }
 
-      let safeEnd = min(endOffset, markdown.utf16.count)
+      let safeEnd = min(end, nsMarkdown.length)
       let range = NSRange(location: start, length: max(0, safeEnd - start))
       paragraphs.append(
         AIPublishingChatDraftParagraph(
@@ -52,21 +54,35 @@ public enum AIPublishingChatDraftParagraphParser {
       )
     }
 
-    for lineSlice in lines {
-      let line = String(lineSlice)
-      let lineLength = line.utf16.count
+    var location = 0
+    while location < nsMarkdown.length {
+      var lineStart = 0
+      var lineEnd = 0
+      var contentsEnd = 0
+      nsMarkdown.getLineStart(
+        &lineStart,
+        end: &lineEnd,
+        contentsEnd: &contentsEnd,
+        for: NSRange(location: location, length: 0)
+      )
+      let line = nsMarkdown.substring(
+        with: NSRange(location: lineStart, length: max(0, contentsEnd - lineStart))
+      )
       if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        flush(until: utf16Offset)
+        flush()
       } else {
         if currentStart == nil {
-          currentStart = utf16Offset
+          currentStart = lineStart
         }
         currentLines.append(line)
+        currentEnd = contentsEnd
       }
-      utf16Offset += lineLength + 1
+      let nextLocation = max(lineEnd, lineStart + 1)
+      if nextLocation <= location { break }
+      location = nextLocation
     }
 
-    flush(until: markdown.utf16.count)
+    flush()
     return Array(paragraphs.prefix(40))
   }
 

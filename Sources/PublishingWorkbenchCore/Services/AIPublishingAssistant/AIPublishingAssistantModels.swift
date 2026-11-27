@@ -677,6 +677,8 @@ public struct AIPublishingChatRequest: Sendable {
   public var workflowContext: AIPublishingWorkflowContext?
   public var focusedParagraph: AIPublishingChatDraftParagraph?
   public var editorSelection: ActiveEditorSelection?
+  public var unredactedBaselineDraft: ArticleDraft?
+  public var unredactedEditorSelection: ActiveEditorSelection?
   public var explicitContextReferences: [AIContextReference]
   public var explicitContextPrompt: String?
   public var relatedSuggestions: [SiteRelationSuggestion]
@@ -698,6 +700,8 @@ public struct AIPublishingChatRequest: Sendable {
     workflowContext: AIPublishingWorkflowContext? = nil,
     focusedParagraph: AIPublishingChatDraftParagraph? = nil,
     editorSelection: ActiveEditorSelection? = nil,
+    unredactedBaselineDraft: ArticleDraft? = nil,
+    unredactedEditorSelection: ActiveEditorSelection? = nil,
     explicitContextReferences: [AIContextReference] = [],
     explicitContextPrompt: String? = nil,
     relatedSuggestions: [SiteRelationSuggestion] = [],
@@ -718,40 +722,13 @@ public struct AIPublishingChatRequest: Sendable {
     self.workflowContext = workflowContext
     self.focusedParagraph = focusedParagraph
     self.editorSelection = editorSelection
+    self.unredactedBaselineDraft = unredactedBaselineDraft
+    self.unredactedEditorSelection = unredactedEditorSelection
     self.explicitContextReferences = explicitContextReferences
     self.explicitContextPrompt = explicitContextPrompt
     self.relatedSuggestions = relatedSuggestions
     var resolvedDraftVersions = automationDraftVersions
     resolvedDraftVersions[draft.id] = draft.updatedAt
     self.automationDraftVersions = resolvedDraftVersions
-  }
-}
-
-public struct AIPublishingWorkflowContext: Sendable {
-  public var publishPreview: LocalPublishPreview?
-  public var localSitePreviewPlan: LocalSitePreviewPlan?
-  public var imageReport: ImageWorkbenchReport?
-
-  public init(
-    publishPreview: LocalPublishPreview? = nil,
-    localSitePreviewPlan: LocalSitePreviewPlan? = nil,
-    imageReport: ImageWorkbenchReport? = nil
-  ) {
-    self.publishPreview = publishPreview
-    self.localSitePreviewPlan = localSitePreviewPlan
-    self.imageReport = imageReport
-  }
-}
-
-public struct AIPublishingChatReplyStream: Sendable {
-  public var initialMessage: AIPublishingChatMessage
-  public var updates: AsyncThrowingStream<AIChatStreamUpdate, Error>
-
-  public init(
-    initialMessage: AIPublishingChatMessage,
-    updates: AsyncThrowingStream<AIChatStreamUpdate, Error>
-  ) {
-    self.initialMessage = initialMessage
-    self.updates = updates
   }
 }

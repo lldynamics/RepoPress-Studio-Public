@@ -263,7 +263,9 @@ app_process_pids() {
   # On macOS, pgrep -x can compare against a truncated process name for this
   # 24-character executable. Match the absolute executable command instead so
   # restart and verification do not miss a still-running older build.
-  pgrep -f "^${APP_BINARY}([[:space:]]|$)" 2>/dev/null || true
+  local escaped_binary=""
+  escaped_binary="$(printf '%s' "$APP_BINARY" | sed 's/[][(){}.^$*+?|\\]/\\&/g')"
+  pgrep -f "^${escaped_binary}([[:space:]]|$)" 2>/dev/null || true
 }
 
 app_process_is_running() {
@@ -600,6 +602,57 @@ info.update({
     "CFBundleDevelopmentRegion": info.get("CFBundleDevelopmentRegion", "zh-Hans"),
     "CFBundleIdentifier": bundle_identifier,
     "CFBundleName": "PublishingCoreSupportResources",
+    "CFBundlePackageType": "BNDL",
+    "CFBundleShortVersionString": marketing_version,
+    "CFBundleVersion": build_number,
+})
+with info_path.open("wb") as handle:
+    plistlib.dump(info, handle, fmt=plistlib.FMT_XML, sort_keys=True)
+PY
+
+app_resource_bundle_name="${APP_NAME}_${APP_NAME}.bundle"
+app_resource_bundle="$BUILD_BIN_DIR/$app_resource_bundle_name"
+[[ -d "$app_resource_bundle" ]] || {
+  echo "SwiftPM App resource bundle is missing: $app_resource_bundle" >&2
+  exit 1
+}
+cp -R "$app_resource_bundle" "$APP_RESOURCES/"
+packaged_app_resource_bundle="$APP_RESOURCES/$app_resource_bundle_name"
+packaged_app_resource_root="$packaged_app_resource_bundle"
+app_resource_info="$packaged_app_resource_bundle/Info.plist"
+if [[ -d "$packaged_app_resource_bundle/Contents" ]]; then
+  packaged_app_resource_root="$packaged_app_resource_bundle/Contents/Resources"
+  app_resource_info="$packaged_app_resource_bundle/Contents/Info.plist"
+fi
+for required_block_preview_asset in \
+  mermaid.min.js \
+  katex.min.js \
+  mermaid-LICENSE.txt \
+  katex-LICENSE.txt; do
+  [[ -s "$packaged_app_resource_root/$required_block_preview_asset" || -s "$packaged_app_resource_root/BlockPreview/$required_block_preview_asset" ]] || {
+    echo "Packaged app resource bundle is missing BlockPreview asset: $required_block_preview_asset" >&2
+    exit 1
+  }
+done
+python3 - "$app_resource_info" "$BUNDLE_ID.AppResources" "${APP_NAME}Resources" "$MARKETING_VERSION" "$BUILD_NUMBER" <<'PY'
+import plistlib
+from pathlib import Path
+import sys
+
+info_path = Path(sys.argv[1])
+bundle_identifier = sys.argv[2]
+bundle_name = sys.argv[3]
+marketing_version = sys.argv[4]
+build_number = sys.argv[5]
+if info_path.exists():
+    with info_path.open("rb") as handle:
+        info = plistlib.load(handle)
+else:
+    info = {}
+info.update({
+    "CFBundleDevelopmentRegion": info.get("CFBundleDevelopmentRegion", "zh-Hans"),
+    "CFBundleIdentifier": bundle_identifier,
+    "CFBundleName": bundle_name,
     "CFBundlePackageType": "BNDL",
     "CFBundleShortVersionString": marketing_version,
     "CFBundleVersion": build_number,

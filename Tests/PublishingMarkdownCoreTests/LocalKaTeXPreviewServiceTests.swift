@@ -52,4 +52,38 @@ struct LocalKaTeXPreviewServiceTests {
     #expect(rendered.contains("a &lt; b &amp; c"))
     #expect(!rendered.contains("a < b & c"))
   }
+
+  @Test func nestedBraceGroupsDoNotDuplicateSuffixOrBlowUp() {
+    let rendered = LocalKaTeXPreviewService.render("{a}+b")
+    #expect(rendered.contains("a+b"))
+
+    let nested = LocalKaTeXPreviewService.render("{{a}+b}")
+    #expect(nested.contains("a+b"))
+    #expect(!nested.contains("a+b+b"))
+
+    let adversarial = String(repeating: "{{}", count: 35) + "a"
+    let adversarialRendered = LocalKaTeXPreviewService.render(adversarial)
+    #expect(adversarialRendered.contains("a"))
+    #expect(adversarialRendered.count < 1_024)
+  }
+
+  @Test func restoreDoesNotInjectHTMLIntoTagAttributes() {
+    let prepared = LocalKaTeXPreviewService.prepare(markdown: #"![alt $x$](a.png "t $x$") and $x$"#)
+    let token = prepared.replacements[0].token
+    let html =
+      #"<p><img src="a.png" alt="alt "# + token + #"" title="t "# + token + #""> and "#
+      + token + "</p>"
+    let restored = LocalKaTeXPreviewService.restore(
+      renderedHTML: html,
+      replacements: prepared.replacements
+    )
+
+    let imageTagEnd = restored.firstIndex(of: ">").flatMap { restored.index(after: $0) }
+    let afterFirstTag = imageTagEnd.map { String(restored[$0...]) } ?? restored
+    #expect(!afterFirstTag.prefix(45).contains("<span"))
+    #expect(restored.contains(#"alt="alt x""#) || restored.contains(#"alt="alt $x$""#))
+    #expect(restored.contains(#"title="t x""#) || restored.contains(#"title="t $x$""#))
+    #expect(restored.contains("local-katex-inline"))
+    #expect(!restored.contains(token))
+  }
 }

@@ -309,7 +309,8 @@ extension RemoteRepositoryPublishService {
         repository.owner.split(separator: "/").map(String.init)
         + [repository.name]
       guard parts.count == expectedPrefix.count + 3,
-        Array(parts.prefix(expectedPrefix.count)) == expectedPrefix,
+        parts.prefix(expectedPrefix.count).map({ $0.lowercased() })
+          == expectedPrefix.map({ $0.lowercased() }),
         parts[expectedPrefix.count] == "-",
         parts[expectedPrefix.count + 1] == "merge_requests",
         Int(parts[expectedPrefix.count + 2]) == number

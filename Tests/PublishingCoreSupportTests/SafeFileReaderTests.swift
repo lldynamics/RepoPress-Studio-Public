@@ -167,6 +167,16 @@ final class SafeFileReaderTests: XCTestCase {
     }
   }
 
+  func testReadsRegularFileWithIntMaxLimitWithoutOverflow() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let fileURL = fixture.appendingPathComponent("max.md")
+    try Data("intmax".utf8).write(to: fileURL)
+
+    let data = try SafeFileReader.data(at: fileURL, maximumByteCount: .max)
+    XCTAssertEqual(String(decoding: data, as: UTF8.self), "intmax")
+  }
+
   private func makeFixture() throws -> URL {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("safe-file-reader-\(UUID().uuidString)", isDirectory: true)

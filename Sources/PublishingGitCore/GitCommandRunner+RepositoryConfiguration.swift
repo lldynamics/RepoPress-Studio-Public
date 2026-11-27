@@ -7,7 +7,7 @@ extension GitCommandRunner {
   /// fsmonitor command and hooks from an untrusted .git/config while
   private static let cachedIsolatedGitEnvironment: [String: String] = {
     var environment = sanitizedInheritedGitEnvironment(ProcessInfo.processInfo.environment)
-    environment["GIT_CONFIG_COUNT"] = "6"
+    environment["GIT_CONFIG_COUNT"] = "9"
     environment["GIT_CONFIG_KEY_0"] = "core.fsmonitor"
     environment["GIT_CONFIG_VALUE_0"] = "false"
     environment["GIT_CONFIG_KEY_1"] = "core.hooksPath"
@@ -20,8 +20,15 @@ extension GitCommandRunner {
     environment["GIT_CONFIG_VALUE_4"] = "false"
     environment["GIT_CONFIG_KEY_5"] = "advice.graftFileDeprecated"
     environment["GIT_CONFIG_VALUE_5"] = "false"
+    environment["GIT_CONFIG_KEY_6"] = "core.sshCommand"
+    environment["GIT_CONFIG_VALUE_6"] = ""
+    environment["GIT_CONFIG_KEY_7"] = "diff.external"
+    environment["GIT_CONFIG_VALUE_7"] = ""
+    environment["GIT_CONFIG_KEY_8"] = "submodule.recurse"
+    environment["GIT_CONFIG_VALUE_8"] = "false"
     // Review and mutation must traverse the same original objects that push
     // sends. Local replacements and legacy grafts can hide outgoing parents.
+    environment["GIT_ALLOW_PROTOCOL"] = "https:ssh:file"
     environment["GIT_NO_REPLACE_OBJECTS"] = "1"
     environment["GIT_GRAFT_FILE"] = "/dev/null"
     environment["GIT_EDITOR"] = "/usr/bin/false"
@@ -165,6 +172,15 @@ extension GitCommandRunner {
       }
     }
 
+    let moduleConfigs = GitConfigurationSafetyScanner.moduleConfigurationURLs(
+      under: metadataDirectoryURLs,
+      isSymbolicLink: isSymbolicLink
+    )
+    if let moduleFailure = moduleConfigs.failureReason {
+      return moduleFailure
+    }
+    configurationURLs.append(contentsOf: moduleConfigs.urls)
+
     var visitedPaths = Set<String>()
     for configurationURL in configurationURLs {
       guard visitedPaths.insert(configurationURL.path).inserted else { continue }
@@ -175,7 +191,7 @@ extension GitCommandRunner {
       guard let configuration = boundedUTF8String(at: configurationURL) else {
         return "Git 配置文件无法安全读取或超过大小限制：\(configurationURL.lastPathComponent)"
       }
-      if let reason = blockedConfigurationReason(
+      if let reason = GitConfigurationSafetyScanner.blockedConfigurationReason(
         in: configuration,
         fileName: configurationURL.lastPathComponent
       ) {
@@ -222,181 +238,5 @@ extension GitCommandRunner {
 
   private static func isSymbolicLink(_ url: URL) -> Bool {
     (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
-  }
-
-  private static func blockedConfigurationReason(
-    in configuration: String,
-    fileName: String
-  ) -> String? {
-    var section = ""
-    var sectionDescriptor = ""
-    let maximumLineByteCount = 16 * 1_024
-
-    for rawLine in configuration.split(
-      separator: "\n",
-      omittingEmptySubsequences: false
-    ) {
-      let line = String(rawLine)
-      guard line.utf8.count <= maximumLineByteCount else {
-        return "Git 配置行超过大小限制：\(fileName)"
-      }
-      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty,
-        !trimmed.hasPrefix("#"),
-        !trimmed.hasPrefix(";")
-      else {
-        continue
-      }
-      guard !trimmed.hasSuffix("\\") else {
-        return "Git 配置不允许续行：\(fileName)"
-      }
-
-      if trimmed.hasPrefix("[") {
-        guard trimmed.hasSuffix("]") else {
-          return "Git 配置节格式无效：\(fileName)"
-        }
-        let body = trimmed.dropFirst().dropLast()
-        guard
-          let name = body.split(
-            whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\"" }
-          ).first,
-          !name.isEmpty,
-          name.utf8.count <= 256
-        else {
-          return "Git 配置节格式无效：\(fileName)"
-        }
-        sectionDescriptor = String(name).lowercased()
-        section =
-          sectionDescriptor.split(separator: ".", maxSplits: 1)
-          .first
-          .map(String.init) ?? sectionDescriptor
-        if section == "include" || section.hasPrefix("includeif") {
-          return "Git 配置禁止 include/includeIf：\(fileName)"
-        }
-        continue
-      }
-
-      let keyPart: Substring
-      let value: String
-      if let equalsIndex = trimmed.firstIndex(of: "=") {
-        keyPart = trimmed[..<equalsIndex]
-        value = String(trimmed[trimmed.index(after: equalsIndex)...])
-      } else {
-        keyPart = Substring(trimmed)
-        value = "true"
-      }
-      let key = String(keyPart).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !key.isEmpty,
-        key.utf8.count <= 256,
-        !key.contains("\0"),
-        key.unicodeScalars.allSatisfy({
-          CharacterSet.alphanumerics.contains($0) || $0 == "-"
-        }),
-        !section.isEmpty
-      else {
-        return "Git 配置键格式无效：\(fileName)"
-      }
-
-      let lowercaseKey = key.lowercased()
-      let normalizedValue =
-        value
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-      switch section {
-      case "core":
-        if [
-          "sshcommand",
-          "gitproxy",
-          "askpass",
-          "attributesfile",
-          "alternaterefscommand",
-          "createobject",
-          "worktree",
-        ].contains(lowercaseKey) {
-          return "Git 配置包含可执行 core 选项：core.\(key)"
-        }
-      case "diff":
-        if ["external", "textconv", "command"].contains(lowercaseKey) {
-          return "Git 配置包含可执行 diff 选项：diff.\(key)"
-        }
-      case "filter":
-        if ["clean", "smudge", "process", "command"].contains(lowercaseKey) {
-          return "Git 配置包含可执行 filter 选项：filter.*.\(key)"
-        }
-      case "merge":
-        if lowercaseKey == "driver" {
-          return "Git 配置包含外部 merge 驱动：merge.*.driver"
-        }
-      case "credential":
-        if lowercaseKey == "helper" {
-          return "Git 配置包含外部 credential helper"
-        }
-      case "gpg":
-        if lowercaseKey == "program" {
-          return "Git 配置包含外部签名程序"
-        }
-      case "remote":
-        if ["uploadpack", "receivepack", "vcs"].contains(lowercaseKey) {
-          return "Git 配置包含外部 remote 命令：remote.*.\(key)"
-        }
-        if ["url", "pushurl"].contains(lowercaseKey),
-          isExecutableRemoteURL(normalizedValue)
-        {
-          return "Git 配置包含可执行 remote URL"
-        }
-      case "url":
-        return "Git 配置禁止仓库级 URL 重写：\(sectionDescriptor)"
-      case "protocol":
-        return "Git 配置禁止仓库级协议覆盖：\(sectionDescriptor)"
-      case "difftool", "mergetool", "browser", "man":
-        if lowercaseKey == "cmd" {
-          return "Git 配置包含外部工具命令：\(section).*.cmd"
-        }
-      case "interactive":
-        if lowercaseKey == "difffilter" {
-          return "Git 配置包含外部 interactive diff 过滤器"
-        }
-      case "submodule":
-        if lowercaseKey == "update",
-          normalizedValue.hasPrefix("!")
-        {
-          return "Git 配置包含外部 submodule 更新命令"
-        }
-      case "gc":
-        if lowercaseKey == "recentobjectshook" {
-          return "Git 配置包含外部 GC hook"
-        }
-      case "uploadpack":
-        if lowercaseKey == "packobjectshook" {
-          return "Git 配置包含外部 upload-pack hook"
-        }
-      case "tar":
-        if lowercaseKey == "command" {
-          return "Git 配置包含外部归档命令"
-        }
-      case "sendemail":
-        if ["cccmd", "tocmd", "headercmd"].contains(lowercaseKey) {
-          return "Git 配置包含外部 send-email 命令"
-        }
-      default:
-        break
-      }
-    }
-    return nil
-  }
-
-  private static func isExecutableRemoteURL(_ value: String) -> Bool {
-    let lowercaseValue = value.lowercased()
-    if lowercaseValue.hasPrefix("ext::") {
-      return true
-    }
-    guard let schemeSeparator = lowercaseValue.range(of: "://") else {
-      return lowercaseValue.range(
-        of: #"^[a-z][a-z0-9+.-]*::"#,
-        options: .regularExpression
-      ) != nil
-    }
-    let scheme = lowercaseValue[..<schemeSeparator.lowerBound]
-    return !["file", "git", "http", "https", "ssh"].contains(String(scheme))
   }
 }

@@ -127,4 +127,16 @@ final class JinfangGalleryDocumentTests: XCTestCase {
       XCTAssertThrowsError(try JinfangGalleryDocument.importedImage(source: source))
     }
   }
+
+  func testHasMinimumImagesAndCRLFLineEndingPreservation() throws {
+    XCTAssertFalse(JinfangGalleryDocument.hasMinimumImages(in: "![only-one](a.jpg)"))
+    XCTAssertTrue(
+      JinfangGalleryDocument.hasMinimumImages(in: "![a](a.jpg)\r\n![b](b.jpg)\r\n"))
+    let source = "Intro\r\n![a](a.jpg)\r\n![b](b.jpg)\r\n"
+    let document = JinfangGalleryDocument(source: source)
+    XCTAssertEqual(document.images.count, 2)
+    XCTAssertEqual(
+      try document.replacing(images: document.images.reversed(), currentSource: source),
+      "Intro\r\n![b](b.jpg)\r\n![a](a.jpg)\r\n")
+  }
 }

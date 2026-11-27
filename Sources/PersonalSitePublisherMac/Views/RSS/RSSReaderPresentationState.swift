@@ -77,6 +77,7 @@ final class RSSReaderPresentationState: ObservableObject {
   @Published var selectedTag: String?
   @Published var dateRange: RSSArticleDateRange = .all
   @Published var isAddSubscriptionPresented = false
+  @Published var subscriptionURLInput = ""
   @Published var subscriptionDiscovery: RSSSubscriptionDiscovery?
   @Published private(set) var isDiscoveringSubscription = false
   @Published var errorMessage: String?
@@ -87,8 +88,8 @@ final class RSSReaderPresentationState: ObservableObject {
   @Published private(set) var fullTextRecords: [String: RSSArticleFullTextRecord] = [:]
   @Published var showingFullTextIDs: Set<String> = []
   @Published var fetchingFullTextIDs: Set<String> = []
-  @Published private(set) var fullTextErrorByArticleID: [String: RSSFullTextFailurePresentation] =
-    [:]
+  typealias FullTextErrorMap = [String: RSSFullTextFailurePresentation]
+  @Published private(set) var fullTextErrorByArticleID: FullTextErrorMap = [:]
   let searchDraft = RSSArticleSearchDraft()
   let fullTextService = RSSArticleFullTextService()
   let fullTextRequestBroker = RSSArticleFullTextRequestBroker.shared
@@ -97,21 +98,10 @@ final class RSSReaderPresentationState: ObservableObject {
 
   private var scopedArticlesCache: (key: ArticleScopeCacheKey, articles: [RSSArticleHeader])?
   private var matchingArticlesCache:
-    (
-      key: ArticleQueryCacheKey,
-      articles: [RSSArticleHeader],
-      unreadArticleIDs: Set<String>
-    )?
-  private var visibleArticlesCache:
-    (
-      key: VisibleArticlePageCacheKey,
-      articles: [RSSArticleHeader]
-    )?
+    (key: ArticleQueryCacheKey, articles: [RSSArticleHeader], unreadArticleIDs: Set<String>)?
+  private var visibleArticlesCache: (key: VisibleArticlePageCacheKey, articles: [RSSArticleHeader])?
   private var articleSectionsCache:
-    (
-      key: ArticleSectionsCacheKey,
-      sections: [RSSArticleListSection]
-    )?
+    (key: ArticleSectionsCacheKey, sections: [RSSArticleListSection])?
   private var articleFacetsCache: (key: ArticleScopeCacheKey, facets: ArticleFacets)?
   private var readerMetricsCache: [String: ReaderMetricsCacheEntry] = [:]
   private var readerMetricsLRU: [String] = []
@@ -831,20 +821,14 @@ final class RSSReaderPresentationState: ObservableObject {
     afterFailedAttempt attempt: RSSArticleFullTextRecord
   ) -> RSSArticleFullTextRecord {
     RSSArticleFullTextRecord(
-      articleID: cachedRecord.articleID,
-      status: .ready,
-      contentHTML: cachedRecord.contentHTML,
-      plainText: cachedRecord.plainText,
-      sourceURL: cachedRecord.sourceURL,
-      resolvedURL: cachedRecord.resolvedURL,
+      articleID: cachedRecord.articleID, status: .ready,
+      contentHTML: cachedRecord.contentHTML, plainText: cachedRecord.plainText,
+      sourceURL: cachedRecord.sourceURL, resolvedURL: cachedRecord.resolvedURL,
       extractorIdentifier: cachedRecord.extractorIdentifier,
       extractorVersion: cachedRecord.extractorVersion,
-      sourceETag: cachedRecord.sourceETag,
-      sourceLastModified: cachedRecord.sourceLastModified,
-      sourceContentHash: cachedRecord.sourceContentHash,
-      confidence: cachedRecord.confidence,
-      attemptedAt: attempt.attemptedAt,
-      retryAfter: attempt.retryAfter,
+      sourceETag: cachedRecord.sourceETag, sourceLastModified: cachedRecord.sourceLastModified,
+      sourceContentHash: cachedRecord.sourceContentHash, confidence: cachedRecord.confidence,
+      attemptedAt: attempt.attemptedAt, retryAfter: attempt.retryAfter,
       failureMessage: attempt.failureMessage
     )
   }

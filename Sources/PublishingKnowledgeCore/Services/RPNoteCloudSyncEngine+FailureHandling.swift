@@ -152,8 +152,15 @@ extension RPNoteCloudSyncEngine {
           status = .failed("CloudKit reported a conflict without returning the server record.")
           break
         }
-        if try await applyServerRecord(serverRecord, syncEngine: syncEngine) {
-          syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
+        if let applyResult = try await applyServerRecord(serverRecord, syncEngine: syncEngine) {
+          var pending: [CKSyncEngine.PendingRecordZoneChange] = [.saveRecord(recordID)]
+          if applyResult == .keptLocalWithConflictCopy {
+            let localChanges = try await adapter.localChanges()
+            for change in localChanges where change.id != id {
+              pending.append(.saveRecord(Self.recordID(change.id, zoneID: zoneID)))
+            }
+          }
+          syncEngine.state.add(pendingRecordZoneChanges: pending)
           status = .conflict
         } else {
           status = .syncing
@@ -199,14 +206,13 @@ extension RPNoteCloudSyncEngine {
   func applyServerRecord<Engine: RPNoteCloudSyncEngineDriver>(
     _ record: CKRecord,
     syncEngine: Engine
-  ) async throws -> Bool {
+  ) async throws -> RPNoteCloudApplyResult? {
     let incoming = try withRecordCodec {
       try RPNoteCloudRecordCodec.incoming(record, zoneID: zoneID)
     }
     if case .tombstone(let id, let deletedAt, let fields) = incoming {
-      _ = try await adapter.applyRemote(
+      return try await adapter.applyRemote(
         .tombstone(id: id, deletedAt: deletedAt, systemFields: fields))
-      return true
     }
     guard case .note(let id, let sourceURL, let sha256, let fields) = incoming else {
       throw SyncError.invalidRemoteRecord
@@ -214,9 +220,8 @@ extension RPNoteCloudSyncEngine {
     let stagedURL = try Self.copyAssetToStaging(sourceURL)
     defer { Self.removeStagedFile(stagedURL) }
     do {
-      try await applyRemoteNote(
+      return try await applyRemoteNote(
         id: id, envelopeURL: stagedURL, sha256: sha256, systemFields: fields)
-      return true
     } catch SyncError.missingRemoteAttachment {
       Task {
         do {
@@ -225,7 +230,7 @@ extension RPNoteCloudSyncEngine {
           _ = error
         }
       }
-      return false
+      return nil
     }
   }
 

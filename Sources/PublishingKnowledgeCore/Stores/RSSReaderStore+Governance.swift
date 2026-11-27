@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PublishingCoreSupport
 
@@ -394,6 +395,24 @@ extension RSSReaderStore {
 
   func writeSharedUnreadDigestSnapshot() {
     guard let destinationURL = sharedDigestDestinationURL else { return }
+    let directoryURL = destinationURL.deletingLastPathComponent()
+    let containerURL = directoryURL.deletingLastPathComponent()
+    var containerInfo = stat()
+    guard containerURL.path.withCString({ Darwin.lstat($0, &containerInfo) }) == 0,
+      (containerInfo.st_mode & S_IFMT) == S_IFDIR,
+      containerInfo.st_uid == Darwin.getuid()
+    else { return }
+    var directoryInfo = stat()
+    if directoryURL.path.withCString({ Darwin.lstat($0, &directoryInfo) }) == 0 {
+      guard (directoryInfo.st_mode & S_IFMT) == S_IFDIR, directoryInfo.st_uid == Darwin.getuid()
+      else { return }
+    }
+    var fileInfo = stat()
+    if destinationURL.path.withCString({ Darwin.lstat($0, &fileInfo) }) == 0 {
+      guard (fileInfo.st_mode & S_IFMT) == S_IFREG, fileInfo.st_uid == Darwin.getuid() else {
+        return
+      }
+    }
     let feedsByID = Dictionary(uniqueKeysWithValues: feeds.map { ($0.id, $0) })
     let topUnread = topUnmutedUnreadHeaders(limit: 10)
     let snapshot = RSSSharedUnreadDigestSnapshot(

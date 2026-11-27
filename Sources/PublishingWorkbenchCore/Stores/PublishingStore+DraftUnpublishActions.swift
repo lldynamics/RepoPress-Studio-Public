@@ -51,6 +51,7 @@ extension PublishingStore {
       finishRepositoryCleanupAttempt(
         requests: [request],
         remoteFailureMessage: message,
+        performLocalCleanup: false,
         store: store
       )
       return nil
@@ -80,6 +81,7 @@ extension PublishingStore {
       finishRepositoryCleanupAttempt(
         requests: [request],
         remoteFailureMessage: message,
+        performLocalCleanup: false,
         store: store
       )
       return nil
@@ -89,6 +91,7 @@ extension PublishingStore {
       finishRepositoryCleanupAttempt(
         requests: [request],
         remoteFailureMessage: message,
+        performLocalCleanup: false,
         store: store
       )
       return nil
@@ -100,6 +103,7 @@ extension PublishingStore {
       finishRepositoryCleanupAttempt(
         requests: [request],
         remoteFailureMessage: message,
+        performLocalCleanup: false,
         store: store
       )
       return nil
@@ -215,7 +219,7 @@ extension PublishingStore {
       else {
         return
       }
-      if performLocalRepositoryCleanup(request.id, store: store) {
+      if executeLocalRepositoryCleanup(request.id, store: store) {
         count += 1
       }
     }
@@ -224,16 +228,20 @@ extension PublishingStore {
   private func finishRepositoryCleanupAttempt(
     requests: [DraftRepositoryCleanupRequest],
     remoteFailureMessage: String,
+    performLocalCleanup: Bool = true,
     store: WorkbenchStore
   ) {
     _ = recordRemoteRepositoryCleanupFailure(
       requestIDs: Set(requests.map(\.id)),
       message: remoteFailureMessage
     )
-    let locallyCleanedCount = cleanLocalRepositoryFilesAfterUnpublish(
-      requests: requests,
-      store: store
-    )
+    let locallyCleanedCount =
+      performLocalCleanup
+      ? cleanLocalRepositoryFilesAfterUnpublish(
+        requests: requests,
+        store: store
+      )
+      : 0
     let localSummary =
       locallyCleanedCount > 0
       ? CoreL10n.text("本地 Markdown 已清理")

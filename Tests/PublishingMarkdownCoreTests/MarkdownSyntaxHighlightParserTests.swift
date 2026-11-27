@@ -953,6 +953,16 @@ final class MarkdownSyntaxHighlightParserTests: XCTestCase {
 
     XCTAssertNil(snapshot)
   }
+
+  func testEmptyLinkDestinationDoesNotBleedAcrossLines() async throws {
+    let text = "[draft]()\n\nnext line (https://example.com)\n"
+    let rawSnapshot = await MarkdownSyntaxHighlightParser().snapshot(in: text)
+    let snapshot = try XCTUnwrap(rawSnapshot)
+    let linkRuns = snapshot.runs.filter { $0.style == .link }
+
+    XCTAssertEqual(linkRuns.count, 1)
+    XCTAssertEqual((text as NSString).substring(with: linkRuns[0].range), "[draft]()")
+  }
 }
 
 extension Array where Element == MarkdownSyntaxHighlightRun {

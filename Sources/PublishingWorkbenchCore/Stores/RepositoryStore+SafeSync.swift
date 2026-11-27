@@ -304,7 +304,8 @@ extension RepositoryStore {
     belongsTo profile: SiteProfile
   ) -> Bool {
     guard let rootURL = profile.localRepositoryRootURL else { return false }
-    return confirmation.snapshot.repositoryRoot == rootURL.standardizedFileURL.path
+    return confirmation.snapshot.repositoryRoot
+      == rootURL.standardizedFileURL.resolvingSymlinksInPath().path
       && confirmation.snapshot.branch == profile.branch.trimmedForPublishing
   }
 
@@ -313,7 +314,8 @@ extension RepositoryStore {
     belongsTo profile: SiteProfile
   ) -> Bool {
     guard let rootURL = profile.localRepositoryRootURL else { return false }
-    return confirmation.snapshot.repositoryRoot == rootURL.standardizedFileURL.path
+    return confirmation.snapshot.repositoryRoot
+      == rootURL.standardizedFileURL.resolvingSymlinksInPath().path
       && confirmation.snapshot.branch == profile.branch.trimmedForPublishing
   }
 

@@ -18,6 +18,7 @@ extension MacMarkdownComposerView {
 
   func toggleSplitPreview() {
     isSplitPreviewPresented.toggle()
+    editorSessionState.isSplitPreviewPresentedFlag = isSplitPreviewPresented
     if isActiveEditorPane {
       UserDefaults.standard.set(isSplitPreviewPresented, forKey: Self.splitPreviewDefaultEnabledKey)
     }
@@ -33,18 +34,27 @@ extension MacMarkdownComposerView {
   }
 
   func configureSplitPreviewCallbacks() {
+    editorSessionState.isSplitPreviewPresentedFlag = isSplitPreviewPresented
+    editorSessionState.isSplitPreviewScrollSyncEnabledFlag = isSplitPreviewScrollSyncEnabled
+    editorSessionState.jumpToMarkdownLineHandler = { line in
+      onActivateEditorPane?()
+      jumpToMarkdownLine(line)
+    }
     editorSessionState.splitPreviewController.onPreviewScroll = { [weak editorSessionState] pos in
-      guard isSplitPreviewPresented, isSplitPreviewScrollSyncEnabled else { return }
+      guard let session = editorSessionState,
+        session.isSplitPreviewPresentedFlag,
+        session.isSplitPreviewScrollSyncEnabledFlag
+      else { return }
       let update = MarkdownScrollSyncUpdate(
         source: .preview,
         progress: pos.progress,
         sourceLine: pos.sourceLine
       )
-      editorSessionState?.commandTarget.applySynchronizedScroll(update)
+      session.commandTarget.applySynchronizedScroll(update)
     }
-    editorSessionState.splitPreviewController.onJumpToSourceLine = { line in
-      onActivateEditorPane?()
-      jumpToMarkdownLine(line)
+    editorSessionState.splitPreviewController.onJumpToSourceLine = {
+      [weak editorSessionState] line in
+      editorSessionState?.jumpToMarkdownLineHandler?(line)
     }
   }
 
@@ -62,7 +72,13 @@ extension MacMarkdownComposerView {
         bodyMarkdown: editorBody,
         theme: splitPreviewTheme,
         attachments: draft.attachments,
-        isScrollSyncEnabled: $isSplitPreviewScrollSyncEnabled,
+        isScrollSyncEnabled: Binding(
+          get: { isSplitPreviewScrollSyncEnabled },
+          set: { newValue in
+            isSplitPreviewScrollSyncEnabled = newValue
+            editorSessionState.isSplitPreviewScrollSyncEnabledFlag = newValue
+          }
+        ),
         onClose: {
           if isSplitPreviewPresented {
             toggleSplitPreview()

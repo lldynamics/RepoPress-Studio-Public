@@ -265,6 +265,17 @@ validate_bundle_structure() {
     || fail "Sparkle.framework symlinks were not preserved"
   validate_authoritative_third_party_notices
   validate_packaged_third_party_notices "$app_bundle"
+  local app_resource_bundle="$app_bundle/Contents/Resources/${APP_NAME}_${APP_NAME}.bundle"
+  local app_resource_root="$app_resource_bundle"
+  if [[ -d "$app_resource_bundle/Contents" ]]; then
+    app_resource_root="$app_resource_bundle/Contents/Resources"
+  fi
+  [[ -d "$app_resource_bundle" ]] || fail "app SwiftPM resource bundle is missing"
+  local block_preview_asset=""
+  for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
+    [[ -s "$app_resource_root/$block_preview_asset" || -s "$app_resource_root/BlockPreview/$block_preview_asset" ]] \
+      || fail "BlockPreview resource is missing or empty: $block_preview_asset"
+  done
   [[ -s "$sparkle_license" ]] || fail "Sparkle third-party notice is missing"
   grep -Fq 'Copyright (c) 2006-2013 Andy Matuschak.' "$sparkle_license" \
     || fail "Sparkle third-party notice is incomplete"
@@ -712,10 +723,12 @@ validate_manifest_and_checksums() {
   "$PYTHON_TOOL" - \
     "$app_bundle" "$zip_path" "$dmg_path" "$manifest" "$checksums" "$appcast" \
     "$MARKETING_VERSION" "$BUILD_NUMBER" "$BUNDLE_ID" "$DIRECT_ENTITLEMENTS" <<'PY'
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -801,8 +814,74 @@ for item in items:
 if len(matches) != 1:
     raise SystemExit("direct release: appcast does not contain exactly one final ZIP enclosure")
 item, enclosure = matches[0]
-if not enclosure.attrib.get(f"{{{sparkle}}}edSignature"):
+zip_size = zip_path.stat().st_size
+if enclosure.attrib.get("length") != str(zip_size):
+    raise SystemExit("direct release: appcast enclosure length does not match final ZIP size")
+item_version = (
+    enclosure.attrib.get(f"{{{sparkle}}}version")
+    or (item.findtext(f"{{{sparkle}}}version") or "")
+).strip()
+if item_version != build:
+    raise SystemExit("direct release: appcast item version does not match build number")
+signature_b64 = (enclosure.attrib.get(f"{{{sparkle}}}edSignature") or "").strip()
+if not signature_b64:
     raise SystemExit("direct release: appcast enclosure has no EdDSA signature")
+app_info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+public_key_b64 = str(app_info.get("SUPublicEDKey") or "").strip()
+try:
+    pub32 = base64.b64decode(public_key_b64, validate=True)
+    sig64 = base64.b64decode(signature_b64, validate=True)
+except Exception as error:
+    raise SystemExit(f"direct release: malformed appcast EdDSA key or signature: {error}")
+Q = 2**255 - 19
+L = 2**252 + 27742317777372353535851937790883648493
+D = (-121665 * pow(121666, Q - 2, Q)) % Q
+I_SQRT = pow(2, (Q - 1) // 4, Q)
+def _xr(y):
+    xx = (y * y - 1) * pow(D * y * y + 1, Q - 2, Q) % Q
+    x = pow(xx, (Q + 3) // 8, Q)
+    if (x * x - xx) % Q: x = (x * I_SQRT) % Q
+    if (x * x - xx) % Q: raise ValueError("point not on curve")
+    return Q - x if x & 1 else x
+_BY = 4 * pow(5, Q - 2, Q) % Q
+_B = (_xr(_BY), _BY, 1, (_xr(_BY) * _BY) % Q)
+def _ed_add(P, R):
+    X1, Y1, Z1, T1 = P; X2, Y2, Z2, T2 = R
+    A = (Y1 - X1) * (Y2 - X2) % Q; Bv = (Y1 + X1) * (Y2 + X2) % Q
+    C = 2 * D * T1 * T2 % Q; Dv = 2 * Z1 * Z2 % Q
+    E, F, G, H = (Bv - A) % Q, (Dv - C) % Q, (Dv + C) % Q, (Bv + A) % Q
+    return (E * F % Q, G * H % Q, F * G % Q, E * H % Q)
+def _mul(P, e):
+    res = (0, 1, 1, 0); cur = P
+    while e:
+        if e & 1: res = _ed_add(res, cur)
+        cur = _ed_add(cur, cur); e >>= 1
+    return res
+def _enc(P):
+    X, Y, Z, _ = P; zi = pow(Z, Q - 2, Q); x, y = (X * zi) % Q, (Y * zi) % Q
+    b = bytearray(y.to_bytes(32, "little"))
+    if x & 1: b[31] |= 0x80
+    return bytes(b)
+def _dec(s):
+    if len(s) != 32: raise ValueError("invalid key")
+    y = int.from_bytes(s, "little") & ((1 << 255) - 1)
+    if y >= Q: raise ValueError("non-canonical")
+    x = _xr(y); sign = (s[31] >> 7) & 1
+    if x == 0 and sign: raise ValueError("invalid sign")
+    if (x & 1) != sign: x = Q - x
+    return (x, y, 1, (x * y) % Q)
+def _verify_ed25519(pk, msg, sig):
+    if len(pk) != 32 or len(sig) != 64: return False
+    S = int.from_bytes(sig[32:], "little")
+    if S >= L: return False
+    try:
+        R = _dec(sig[:32]); A = _dec(pk)
+    except ValueError:
+        return False
+    k = int.from_bytes(hashlib.sha512(sig[:32] + pk + msg).digest(), "little") % L
+    return _enc(_mul(_B, S)) == _enc(_ed_add(R, _mul(A, k)))
+if not _verify_ed25519(pub32, zip_path.read_bytes(), sig64):
+    raise SystemExit("direct release: appcast EdDSA signature does not match SUPublicEDKey and final ZIP")
 channel_element = item.find(f"{{{sparkle}}}channel")
 if channel == "stable":
     if channel_element is not None and (channel_element.text or "").strip():
@@ -1137,6 +1216,7 @@ submit_for_notarization "$notary_upload_zip" "$app_notary_receipt"
 
 "$DITTO_TOOL" -c -k --sequesterRsrc --keepParent "$signed_app" "$zip_path"
 REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="$UPDATE_DOWNLOAD_URL_PREFIX" \
+REPOPRESS_UPDATE_PUBLIC_ED_KEY="$UPDATE_PUBLIC_ED_KEY" \
 REPOPRESS_SPARKLE_KEY_ACCOUNT="$SPARKLE_KEY_ACCOUNT" \
 REPOPRESS_UPDATE_CHANNEL="$UPDATE_CHANNEL" \
   bash "$ROOT_DIR/script/generate_direct_appcast.sh" \

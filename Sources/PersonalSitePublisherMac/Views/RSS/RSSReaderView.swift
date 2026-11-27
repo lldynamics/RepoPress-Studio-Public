@@ -239,6 +239,7 @@ struct RSSReaderView: View {
       }
       .sheet(isPresented: $presentation.isAddSubscriptionPresented) {
         RSSAddSubscriptionView(
+          initialURL: presentation.subscriptionURLInput,
           onAdd: { value in presentation.addSubscription(value, to: store) }
         )
       }

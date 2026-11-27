@@ -159,7 +159,8 @@ extension WorkbenchStore {
           rssMediaDirectoryURL: rssMediaDirectoryURL,
           applicationVersion: resolvedApplicationVersion,
           currentApplicationVersion: resolvedApplicationVersion,
-          selectedCategories: selectedCategories
+          selectedCategories: selectedCategories,
+          allowsMissingAttachmentSources: true
         )
       }
       setLastSaveStatus(

@@ -24,7 +24,10 @@ extension AIPublishingAssistantService {
     }
 
     let source = limitedSource(title: title, body: body)
-    let taskConfig = AIChatModelCatalog.config(for: .textEditing, baseConfig: config)
+    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+      AIChatModelCatalog.config(for: .textEditing, baseConfig: config)
+    )
+    let modelBudget = await client.cachedModelBudgetSnapshot(for: taskConfig, apiKey: apiKey)
     let completion = AIChatCompletionRequest(
       model: taskConfig.normalizedModel,
       messages: [
@@ -33,19 +36,22 @@ extension AIPublishingAssistantService {
           role: "user",
           content: prompt(
             target: target,
-            title: source.title,
-            body: source.body
+            title: escapeRSSPromptXMLBoundary(source.title),
+            body: escapeRSSPromptXMLBoundary(source.body)
           )
         ),
       ],
       temperature: 0.2
     )
-    let response = try await client.complete(
-      request: completion,
+    let prepared = try client.prepareRequest(
+      completion,
       config: taskConfig,
-      apiKey: apiKey,
-      purpose: .utilityTask
+      purpose: .utilityTask,
+      mode: .nonStreaming,
+      modelBudget: modelBudget,
+      transformMessages: Self.transportMessageSanitizer
     )
+    let response = try await client.completePrepared(prepared, config: taskConfig, apiKey: apiKey)
     guard !response.isTruncated else { throw AIPublishingTruncatedResultError.incomplete }
     let providerName = taskConfig.normalizedDisplayName
     let model = response.rawModel?.nilIfEmpty ?? taskConfig.normalizedModel

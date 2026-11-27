@@ -502,6 +502,7 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
         sender.reply(toApplicationShouldTerminate: false)
         return
       }
+      guard await prepareWorkbenchTermination(sender: sender) else { return }
       guard let workbenchStore = self.workbenchStore else {
         finishTerminationRequest(sender, mayExit: true)
         return
@@ -548,29 +549,12 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
           panel.nameFieldStringValue = "RepoPress-Recovery.psworkspacebackup"
           panel.canCreateDirectories = true
           if await WindowSheetPresenter.response(to: panel) == .OK, let url = panel.url {
-            do {
-              let savedURL = try await workbenchStore.exportSafeTerminationRecovery(at: url)
-              let confirmation = NSAlert()
-              confirmation.messageText = String(localized: "恢复包已保存并校验")
-              confirmation.informativeText =
-                String(localized: "原保存位置仍有问题。下次打开软件后，可从工作区备份中导入此恢复包继续编辑。") + "\n" + savedURL.path
-              if workbenchStore.safeTerminationRecoveryOmittedRSS {
-                confirmation.messageText = String(localized: "草稿恢复包已校验，RSS 未包含")
-                confirmation.informativeText +=
-                  "\n"
-                  + String(
-                    localized: "RSS 数据库确实缺失，恢复包未包含 RSS 订阅与阅读数据；草稿和可用附件已保全。此包不是完整工作区备份。")
-              }
-              confirmation.addButton(withTitle: String(localized: "退出"))
-              confirmation.addButton(withTitle: String(localized: "继续编辑"))
-              mayExit =
-                await WindowSheetPresenter.response(to: confirmation) == .alertFirstButtonReturn
-              usedRecoveryExport = mayExit
-            } catch {
-              let failure = SafeTerminationFailurePresentation.recoveryExport(error).makeAlert()
-              failure.addButton(withTitle: String(localized: "继续编辑"))
-              _ = await WindowSheetPresenter.response(to: failure)
-            }
+            let exported = await exportTerminationRecoveryPackage(
+              at: url,
+              omittedRSS: workbenchStore.safeTerminationRecoveryOmittedRSS
+            ) { try await workbenchStore.exportSafeTerminationRecovery(at: $0) }
+            mayExit = exported
+            usedRecoveryExport = exported
           }
         }
       }
@@ -591,7 +575,11 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     }
     return .terminateLater
   }
-  private func finishTerminationRequest(_ sender: NSApplication, mayExit: Bool) {
+  func finishTerminationRequest(_ sender: NSApplication, mayExit: Bool) {
+    if mayExit {
+      WorkspaceTerminationCoordinator.shared.cancelUnconfirmedPublishWork()
+      WorkspaceTerminationCoordinator.shared.discardSecondaryEditorsOnConfirmedQuit()
+    }
     isWaitingForTerminationLedgerFlush = false
     sender.reply(toApplicationShouldTerminate: mayExit)
   }

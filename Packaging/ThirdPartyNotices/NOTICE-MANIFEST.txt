@@ -63,8 +63,8 @@ components. They do not change the project's MPL-2.0 license or trademark
 policy. Existing license texts, including Sparkle's external-license notices,
 remain authoritative and are retained unchanged.
 
-- Sparkle 2.9.5, MIT (including the external licenses in the same file):
-  https://github.com/sparkle-project/Sparkle/blob/79bc9e872948e47877e76f194cb0c8e0412b0b90/LICENSE
+- Sparkle 2.10.1, MIT (including the external licenses in the same file):
+  https://github.com/sparkle-project/Sparkle/blob/ab7d71291238df6e0492143b120c9b696a35f603/LICENSE
 - SwiftTreeSitter 0.25.0, BSD-3-Clause:
   https://github.com/tree-sitter/swift-tree-sitter/blob/08ef81eb8620617b55b08868126707ad72bf754f/LICENSE
 - tree-sitter 0.25.10, MIT:

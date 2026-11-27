@@ -63,20 +63,92 @@ public enum LocalSitePreviewExecutionFingerprint {
   private static func manifestRelativePaths(rootPath: String, siteKind: SiteKind) throws -> [String]
   {
     var paths = manifestRelativePaths(for: siteKind)
-    guard siteKind == .jinfang else { return paths }
     let root = URL(fileURLWithPath: rootPath, isDirectory: true)
-    var pending = ["engine", "scripts"]
+    switch siteKind {
+    case .astro:
+      paths.append(contentsOf: [
+        ".npmrc", ".yarnrc.yml",
+        "astro.config.mjs", "astro.config.js", "astro.config.ts",
+        "astro.config.mts", "astro.config.cjs",
+      ])
+    case .nextJS:
+      paths.append(contentsOf: [
+        ".npmrc", ".yarnrc.yml",
+        "next.config.mjs", "next.config.js", "next.config.ts", "next.config.cjs",
+        "velite.config.js", "velite.config.ts", "velite.config.mjs",
+        "contentlayer.config.js", "contentlayer.config.ts", "contentlayer.config.mjs",
+      ])
+    case .vitePress:
+      paths.append(contentsOf: [
+        ".npmrc", ".yarnrc.yml",
+        ".vitepress/config.js", ".vitepress/config.ts",
+        ".vitepress/config.mjs", ".vitepress/config.mts",
+      ])
+    case .docusaurus:
+      paths.append(contentsOf: [
+        ".npmrc", ".yarnrc.yml",
+        "docusaurus.config.js", "docusaurus.config.ts",
+        "docusaurus.config.mjs", "docusaurus.config.cjs",
+      ])
+    case .hexo:
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml", "_config.yml"])
+      try collectBoundedTree(
+        under: root,
+        directories: ["scripts"],
+        allowedExtensions: ["js", "mjs", "cjs"],
+        optionalMissingDirectories: ["scripts"],
+        into: &paths
+      )
+    case .quartz:
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml"])
+      try collectBoundedTree(
+        under: root,
+        directories: ["quartz"],
+        allowedExtensions: ["ts", "tsx", "mjs", "js"],
+        optionalMissingDirectories: ["quartz"],
+        into: &paths
+      )
+    case .jinfang:
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml"])
+      try collectBoundedTree(
+        under: root,
+        directories: ["engine", "scripts"],
+        allowedExtensions: ["mjs", "js", "cjs", "ts", "mts", "cts", "sh", "py"],
+        optionalMissingDirectories: ["scripts"],
+        into: &paths
+      )
+    case .jekyll, .zola, .hugo, .foam, .mkDocs:
+      break
+    }
+    return Array(Set(paths)).sorted()
+  }
+
+  private static func collectBoundedTree(
+    under root: URL,
+    directories: [String],
+    allowedExtensions: Set<String>,
+    optionalMissingDirectories: Set<String>,
+    into paths: inout [String]
+  ) throws {
+    var pending = directories
     var visitedCount = 0
     while let relativeDirectory = pending.popLast() {
       let directory = root.appendingPathComponent(relativeDirectory, isDirectory: true)
+      if optionalMissingDirectories.contains(relativeDirectory),
+        !pathExistsWithoutFollowing(at: directory)
+      {
+        continue
+      }
       let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
       guard values.isDirectory == true, values.isSymbolicLink != true else {
         throw CocoaError(.fileReadNoPermission)
       }
       for entry in try FileManager.default.contentsOfDirectory(
-        at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-        options: [.skipsHiddenFiles]
+        at: directory,
+        includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+        options: []
       ) {
+        if entry.lastPathComponent == ".DS_Store" { continue }
         visitedCount += 1
         guard visitedCount <= 512 else { throw CocoaError(.fileReadTooLarge) }
         let relative = relativeDirectory + "/" + entry.lastPathComponent
@@ -84,12 +156,11 @@ public enum LocalSitePreviewExecutionFingerprint {
         guard entryValues.isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
         if entryValues.isDirectory == true {
           pending.append(relative)
-        } else if ["mjs", "js", "cjs", "sh", "py"].contains(entry.pathExtension) {
+        } else if allowedExtensions.contains(entry.pathExtension.lowercased()) {
           paths.append(relative)
         }
       }
     }
-    return Array(Set(paths)).sorted()
   }
 
   public static func captureManifest(

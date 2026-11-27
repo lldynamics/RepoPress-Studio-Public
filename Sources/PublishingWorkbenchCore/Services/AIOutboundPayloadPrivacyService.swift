@@ -318,6 +318,10 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
       stripped.insert(.credentialLikeSecret)
       sensitive.insert(.credentialLikeSecret)
     }
+    sanitized = sanitizedStandaloneCredentials(in: sanitized) {
+      stripped.insert(.credentialLikeSecret)
+      sensitive.insert(.credentialLikeSecret)
+    }
     sanitized = replacingMatches(
       in: sanitized,
       pattern:
@@ -457,43 +461,6 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
     components.query = nil
     components.fragment = nil
     return components.string ?? "invalid-destination"
-  }
-
-  private func replacingMatches(
-    in value: String,
-    pattern: String,
-    replacement: String,
-    onMatch: (String) -> Void
-  ) -> String {
-    guard let expression = try? NSRegularExpression(pattern: pattern) else { return value }
-    let range = NSRange(value.startIndex..<value.endIndex, in: value)
-    for match in expression.matches(in: value, range: range).reversed() {
-      guard let swiftRange = Range(match.range, in: value) else { continue }
-      onMatch(String(value[swiftRange]))
-    }
-    return expression.stringByReplacingMatches(
-      in: value,
-      range: range,
-      withTemplate: replacement
-    )
-  }
-
-  private func replacingMatches(
-    in value: String,
-    pattern: String,
-    replacementForMatch: (String) -> String,
-    onMatch: (String) -> Void
-  ) -> String {
-    guard let expression = try? NSRegularExpression(pattern: pattern) else { return value }
-    let source = value as NSString
-    let mutable = NSMutableString(string: value)
-    let range = NSRange(location: 0, length: source.length)
-    for match in expression.matches(in: value, range: range).reversed() {
-      let matched = source.substring(with: match.range)
-      onMatch(matched)
-      mutable.replaceCharacters(in: match.range, with: replacementForMatch(matched))
-    }
-    return mutable as String
   }
 
   private func commandRemovalMarker(_ matched: String) -> String {
@@ -658,7 +625,6 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
   private func isLoopback(_ endpoint: URL) -> Bool {
     guard let host = endpoint.host?.lowercased() else { return false }
     return host == "localhost" || host == "127.0.0.1" || host == "::1"
-      || host.hasSuffix(".localhost")
   }
 }
 

@@ -334,4 +334,17 @@ final class MarkdownEmbeddedHTMLServiceTests: XCTestCase {
         $0.title == CoreL10n.text("HTML 链接已拦截")
       })
   }
+
+  func testProtocolRelativeURLIsRejected() throws {
+    let prepared = MarkdownEmbeddedHTMLService.prepare(
+      markdown: #"<img src="//evil.example/tracker.png" alt="图">"#
+    )
+    let replacement = try XCTUnwrap(prepared.replacements.first)
+
+    XCTAssertFalse(replacement.html.contains("src="))
+    XCTAssertTrue(
+      prepared.issues.contains {
+        $0.title == CoreL10n.text("HTML 链接已拦截")
+      })
+  }
 }

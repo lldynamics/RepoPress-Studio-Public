@@ -220,8 +220,7 @@ public enum RPNotesPackageCodec {
                 throw RPNotesPackageError.invalidStructure("missing body contents at \(entry.bodyPath)")
             }
             try checkSize(bodyData.count, limit: Limits.maxMarkdownBytes, subject: entry.bodyPath)
-            totalBytes += bodyData.count
-            try checkSize(totalBytes, limit: Limits.maxPackageBytes, subject: "package")
+            try addToEncodedPackageSize(bodyData.count, total: &totalBytes)
             guard digest(bodyData) == entry.bodySHA256.lowercased() else {
                 throw RPNotesPackageError.integrityMismatch(entry.bodyPath)
             }
@@ -251,14 +250,13 @@ public enum RPNotesPackageCodec {
                     expectedAttachments.insert(attachmentID)
                     let file = try requiredChild(attachmentFiles, attachmentID, at: attachment.path)
                     try requireRegularFile(file, path: attachment.path)
+                    guard attachment.byteCount >= 0 else { throw RPNotesPackageError.invalidMetadata("negative attachment size") }
+                    try checkSize(attachment.byteCount, limit: Limits.maxAttachmentBytes, subject: attachment.path)
+                    try addToEncodedPackageSize(attachment.byteCount, total: &totalBytes)
                     guard let data = file.regularFileContents else {
                         throw RPNotesPackageError.invalidStructure("missing attachment contents at \(attachment.path)")
                     }
-                    guard attachment.byteCount >= 0 else { throw RPNotesPackageError.invalidMetadata("negative attachment size") }
                     guard data.count == attachment.byteCount else { throw RPNotesPackageError.integrityMismatch(attachment.path) }
-                    try checkSize(data.count, limit: Limits.maxAttachmentBytes, subject: attachment.path)
-                    totalBytes += data.count
-                    try checkSize(totalBytes, limit: Limits.maxPackageBytes, subject: "package")
                     guard digest(data) == attachment.sha256.lowercased() else {
                         throw RPNotesPackageError.integrityMismatch(attachment.path)
                     }
@@ -330,6 +328,7 @@ private struct ManifestAttachment: Codable {
 
 private extension RPNotesPackageCodec {
     static func validate(package: RPNotePackage) throws {
+        try validateDate(package.createdAt, field: "createdAt")
         try checkCount(package.notes.count, limit: Limits.maxNotes, subject: "notes")
         var noteIDs = Set<UUID>()
         var attachmentIDs = Set<UUID>()
@@ -337,6 +336,8 @@ private extension RPNotesPackageCodec {
         var totalBytes = 0
         for note in package.notes {
             guard noteIDs.insert(note.id).inserted else { throw RPNotesPackageError.duplicateID(note.id.uuidString) }
+            try validateDate(note.createdAt, field: "note createdAt")
+            try validateDate(note.updatedAt, field: "note updatedAt")
             try validateText(note.title, limit: Limits.maxTitleBytes, field: "title")
             try checkCount(note.tags.count, limit: Limits.maxTagsPerNote, subject: "tags")
             for tag in note.tags { try validateText(tag, limit: Limits.maxTagBytes, field: "tag") }
@@ -382,13 +383,29 @@ private extension RPNotesPackageCodec {
         return "\(formatter.string(from: Date(timeIntervalSince1970: wholeSeconds))).\(String(format: "%09d", nanoseconds))Z"
     }
 
+    static func validateDate(_ date: Date, field: String) throws {
+        let seconds = date.timeIntervalSince1970
+        guard seconds.isFinite, seconds >= -62_135_596_800, seconds <= 253_402_300_799 else {
+            throw RPNotesPackageError.invalidMetadata("invalid ISO-8601 date for \(field)")
+        }
+    }
+
     static func parseDate(_ string: String, field: String) throws -> Date {
-        if let preciseDate = parsePreciseUTCDate(string) { return preciseDate }
+        if let preciseDate = parsePreciseUTCDate(string) {
+            try validateDate(preciseDate, field: field)
+            return preciseDate
+        }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: string) { return date }
+        if let date = formatter.date(from: string) {
+            try validateDate(date, field: field)
+            return date
+        }
         formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: string) { return date }
+        if let date = formatter.date(from: string) {
+            try validateDate(date, field: field)
+            return date
+        }
         throw RPNotesPackageError.invalidMetadata("invalid ISO-8601 date for \(field)")
     }
 

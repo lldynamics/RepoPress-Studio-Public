@@ -70,6 +70,24 @@ final class WorkbenchLostSourceRecoveryTests: XCTestCase {
     XCTAssertTrue(fixture.store.validatePreparedSafeTermination())
   }
 
+  func testManualBackupAllowsMissingHistoricalAttachmentWhenRequested() async throws {
+    let fixture = try await makeFixture(withHistoricalAttachment: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let historicalURL = fixture.dataRoot.appendingPathComponent("historical-only.png")
+    try FileManager.default.removeItem(at: historicalURL)
+
+    let destination = fixture.root.appendingPathComponent("manual.psworkspacebackup")
+    let snapshot = fixture.store.persistenceStore.persistence.snapshot(from: fixture.store)
+    let preview = try WorkspaceBackupService().createBackup(
+      at: destination,
+      snapshot: snapshot,
+      knowledgeRootURL: fixture.dataRoot.appendingPathComponent("KnowledgeLibrary"),
+      applicationVersion: "test",
+      allowsMissingAttachmentSources: true
+    )
+    XCTAssertEqual(preview.unresolvedAttachmentCount, 1)
+  }
+
   private struct Fixture {
     let root: URL
     let dataRoot: URL

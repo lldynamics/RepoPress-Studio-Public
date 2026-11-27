@@ -4,6 +4,9 @@ import PublishingDomainContracts
 #if canImport(Darwin)
   import Darwin
 #endif
+#if canImport(CoreServices)
+  import CoreServices
+#endif
 
 public struct LocalSitePreviewFileChange: Equatable, Sendable {
   /// True only when the execution manifest set (for example package.json or
@@ -44,6 +47,10 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   private var changeDeliveryScheduled = false
   private var sources: [Int32: DispatchSourceFileSystemObject] = [:]
   private var directorySourceDescriptors: Set<Int32> = []
+  private var cachedWatchedDirectoryCount = 0
+  #if canImport(CoreServices)
+    private var fsEventStream: FSEventStreamRef?
+  #endif
   private var executionConfigurationSnapshot: ExecutionConfigurationSnapshot
 
   public convenience init(
@@ -87,14 +94,35 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   }
 
   deinit {
-    cancelSources()
+    let currentSources = sources.values
+    sources.removeAll()
+    directorySourceDescriptors.removeAll()
+    for source in currentSources {
+      source.cancel()
+    }
+    #if canImport(CoreServices)
+      if let stream = fsEventStream {
+        fsEventStream = nil
+        let rawStream = Int(bitPattern: UnsafeRawPointer(stream))
+        queue.async {
+          guard let pointer = UnsafeMutableRawPointer(bitPattern: rawStream) else { return }
+          let stream = FSEventStreamRef(pointer)
+          FSEventStreamStop(stream)
+          FSEventStreamInvalidate(stream)
+          FSEventStreamRelease(stream)
+        }
+      }
+    #endif
   }
 
   public var watchedDirectoryCount: Int {
-    queue.sync { directorySourceDescriptors.count }
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return cachedWatchedDirectoryCount
   }
 
   public func start() {
+    let startedAt = Date()
     stateLock.lock()
     guard !isActive else {
       stateLock.unlock()
@@ -111,7 +139,7 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
       // Register directory sources before capturing the current manifest. A
       // change after registration is therefore either caught by the initial
       // comparison or by a queued file-system event.
-      self.rebuildSources(generation: generation)
+      self.rebuildSources(generation: generation, startedAt: startedAt)
       guard self.isActive(generation: generation) else { return }
       let updatedSnapshot = self.captureExecutionConfigurationSnapshot()
       let configurationChanged =
@@ -144,12 +172,18 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     return isActive && activationGeneration == generation
   }
 
-  private func rebuildSources(generation: UInt64) {
+  private func rebuildSources(generation: UInt64, startedAt: Date) {
     guard isActive(generation: generation) else { return }
     cancelSources()
+    #if canImport(CoreServices)
+      installFSEventStream(generation: generation, startedAt: startedAt)
+    #endif
     for directoryPath in directoryPaths() {
       installSource(at: directoryPath, isDirectory: true, generation: generation)
     }
+    stateLock.lock()
+    cachedWatchedDirectoryCount = directorySourceDescriptors.count
+    stateLock.unlock()
     guard let siteKind else { return }
     let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
     for relativePath in LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: siteKind) {
@@ -197,7 +231,7 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
       guard let self else { return }
       guard self.isActive(generation: generation) else { return }
       self.rebuildScheduled = false
-      self.rebuildSources(generation: generation)
+      self.rebuildSources(generation: generation, startedAt: Date())
     }
   }
 
@@ -249,10 +283,93 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     let currentSources = sources.values
     sources.removeAll()
     directorySourceDescriptors.removeAll()
+    stateLock.lock()
+    cachedWatchedDirectoryCount = 0
+    stateLock.unlock()
     for source in currentSources {
       source.cancel()
     }
+    #if canImport(CoreServices)
+      if let stream = fsEventStream {
+        fsEventStream = nil
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+      }
+    #endif
   }
+
+  #if canImport(CoreServices)
+    private func installFSEventStream(generation: UInt64, startedAt: Date) {
+      guard fsEventStream == nil else { return }
+      let box = FSEventWatcherBox(
+        watcher: self,
+        rootPath: rootPath,
+        excludedDirectoryNames: excludedDirectoryNames,
+        generation: generation,
+        startedAt: startedAt
+      )
+      var context = FSEventStreamContext(
+        version: 0,
+        info: Unmanaged.passRetained(box).toOpaque(),
+        retain: nil,
+        release: { pointer in
+          guard let pointer else { return }
+          Unmanaged<FSEventWatcherBox>.fromOpaque(pointer).release()
+        },
+        copyDescription: nil
+      )
+      let paths = [rootPath] as CFArray
+      let flags = FSEventStreamCreateFlags(
+        kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
+          | kFSEventStreamCreateFlagUseCFTypes
+      )
+      let stream = withExtendedLifetime(box) {
+        FSEventStreamCreate(
+          kCFAllocatorDefault,
+          { _, clientCallBackInfo, numEvents, eventPaths, _, _ in
+            guard let clientCallBackInfo, numEvents > 0 else { return }
+            let box = Unmanaged<FSEventWatcherBox>.fromOpaque(clientCallBackInfo)
+              .takeUnretainedValue()
+            let pathsArray = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue()
+            var relevant = false
+            for index in 0..<CFArrayGetCount(pathsArray) {
+              guard let raw = CFArrayGetValueAtIndex(pathsArray, index) else { continue }
+              let cfPath = unsafeBitCast(raw, to: CFString.self)
+              if box.shouldNotify(for: cfPath as String) {
+                relevant = true
+                break
+              }
+            }
+            if relevant {
+              box.watcher?.handleFSEvent(generation: box.generation)
+            }
+          },
+          &context,
+          paths,
+          FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+          0.08,
+          flags
+        )
+      }
+      guard let stream else {
+        Unmanaged<FSEventWatcherBox>.fromOpaque(context.info!).release()
+        return
+      }
+      FSEventStreamSetDispatchQueue(stream, queue)
+      if FSEventStreamStart(stream) {
+        fsEventStream = stream
+      } else {
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+      }
+    }
+
+    private func handleFSEvent(generation: UInt64) {
+      guard isActive(generation: generation) else { return }
+      scheduleChangeDelivery(generation: generation)
+    }
+  #endif
 
   private func directoryPaths() -> [String] {
     var isDirectory: ObjCBool = false
@@ -333,3 +450,64 @@ private enum ExecutionConfigurationSnapshot: Equatable {
     self == .unreadable
   }
 }
+
+#if canImport(CoreServices)
+  private final class FSEventWatcherBox {
+    weak var watcher: LocalSitePreviewFileWatcher?
+    let rootPath: String
+    let excludedDirectoryNames: Set<String>
+    let generation: UInt64
+    let startedAtTimestamp: TimeInterval
+
+    init(
+      watcher: LocalSitePreviewFileWatcher,
+      rootPath: String,
+      excludedDirectoryNames: Set<String>,
+      generation: UInt64,
+      startedAt: Date
+    ) {
+      self.watcher = watcher
+      self.rootPath = rootPath
+      self.excludedDirectoryNames = excludedDirectoryNames
+      self.generation = generation
+      // Allow same-second mtime comparisons cleanly on filesystems with coarse mtimes,
+      // while rejecting pre-start kernel events flushed after stop()/start().
+      self.startedAtTimestamp = startedAt.timeIntervalSince1970
+    }
+
+    func shouldNotify(for rawPath: String) -> Bool {
+      let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+      guard standardized == rootPath || standardized.hasPrefix(rootPath + "/") else {
+        return false
+      }
+      if standardized != rootPath {
+        let relative = String(standardized.dropFirst(rootPath.count + 1))
+        let components = relative.split(separator: "/").map(String.init)
+        guard !components.contains(where: { excludedDirectoryNames.contains($0) }) else {
+          return false
+        }
+      }
+      var probePath = standardized
+      while true {
+        var metadata = stat()
+        if Darwin.lstat(probePath, &metadata) == 0 {
+          if (metadata.st_mode & S_IFMT) == S_IFLNK {
+            return false
+          }
+          let modifiedAt =
+            TimeInterval(metadata.st_mtimespec.tv_sec)
+            + TimeInterval(metadata.st_mtimespec.tv_nsec) / 1_000_000_000
+          return modifiedAt >= startedAtTimestamp
+        }
+        if probePath == rootPath {
+          return false
+        }
+        let parent = (probePath as NSString).deletingLastPathComponent
+        if parent.isEmpty || parent == probePath {
+          return false
+        }
+        probePath = parent
+      }
+    }
+  }
+#endif

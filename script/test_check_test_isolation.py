@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 import sys
 
+sys.dont_write_bytecode = True
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_test_isolation import (
     credential_parameters,
@@ -22,10 +24,13 @@ class TestCheckTestIsolation(unittest.TestCase):
             root = Path(directory)
             (root / "Tests").mkdir()
             (root / "Tests" / "Fixture.swift").write_text(
-                "let store = WorkbenchStore()\nlet persistence = WorkbenchPersistence()\n",
+                "let store = WorkbenchStore()\nlet persistence = WorkbenchPersistence()\n"
+                "let lib = KnowledgeLibraryService()\nlet files = ManagedAttachmentFileStore()\n"
+                "let consent = AIDataSharingConsentStore()\nlet noPersistence = WorkbenchStore(safeMode: true)\n",
                 encoding="utf-8",
             )
-            self.assertEqual(len(violations(root)), 2)
+            found = violations(root)
+            self.assertEqual(len(found), 6, found)
 
     def test_multiline_bare_call_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

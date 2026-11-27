@@ -244,7 +244,16 @@ extension RemoteRepositoryPublishService {
   func remoteRepository(from profile: SiteProfile) throws -> RemoteRepository {
     let owner = profile.repoOwner.trimmedForPublishing
     let name = profile.repoName.trimmedForPublishing
-    guard !owner.isEmpty, !name.isEmpty else {
+    let ownerSegments = owner.split(separator: "/", omittingEmptySubsequences: false).map(
+      String.init)
+    guard !owner.isEmpty,
+      !name.isEmpty,
+      !name.contains("/"),
+      name != ".",
+      name != "..",
+      ownerSegments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+      profile.repositoryProvider != .github || ownerSegments.count == 1
+    else {
       throw RemoteRepositoryPublishError.missingRepositoryConfiguration
     }
 
@@ -466,6 +475,9 @@ extension RemoteRepositoryPublishService {
   func encodedPathComponent(_ value: String) -> String {
     var allowed = CharacterSet.urlPathAllowed
     allowed.remove(charactersIn: "/")
+    if value == "." || value == ".." {
+      allowed.remove(charactersIn: ".")
+    }
     return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
   }
 }

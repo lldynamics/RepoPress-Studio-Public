@@ -16,8 +16,10 @@ struct MarkdownComposerSSGDerivedData: Sendable {
   let key: MarkdownComposerSSGDerivedDataKey?
   let snippets: [MarkdownSnippet]
   let occurrences: [MarkdownSSGComponentOccurrence]
+  let hasGalleryArrangementCandidates: Bool
 
-  static let empty = Self(key: nil, snippets: [], occurrences: [])
+  static let empty = Self(
+    key: nil, snippets: [], occurrences: [], hasGalleryArrangementCandidates: false)
 
   static func make(
     key: MarkdownComposerSSGDerivedDataKey,
@@ -40,7 +42,9 @@ struct MarkdownComposerSSGDerivedData: Sendable {
       snippets: snippets,
       occurrences: MarkdownSSGComponentLibraryService.occurrences(
         in: draft.bodyMarkdown
-      )
+      ),
+      hasGalleryArrangementCandidates: JinfangGalleryDocument.hasMinimumImages(
+        2, in: draft.bodyMarkdown)
     )
   }
 }
@@ -146,7 +150,8 @@ extension MacMarkdownComposerView {
     {
       return true
     }
-    return JinfangGalleryDocument(source: editorBody).images.count >= 2
+    guard markdownSSGDerivedData.key == markdownSSGDerivedDataKey else { return false }
+    return markdownSSGDerivedData.hasGalleryArrangementCandidates
   }
 
   private func makeGalleryEditorSession() -> JinfangGalleryEditorSession? {

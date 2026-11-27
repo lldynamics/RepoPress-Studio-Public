@@ -399,7 +399,11 @@ def main() -> int:
         selected = check_selection("multiple-explicit-manifest", manifest)
         assert selected["summary"]["status"] == "passed", selected
         selected_app = selected["artifacts"]["packagedApp"]
-        assert selected_app["appBundle"] == str(app), selected_app
+        assert selected_app["appBundle"] == runner.evidence_path(app), selected_app
+        assert selected_app["expectedAppBundle"] == runner.evidence_path(
+            expected_bundle
+        ) if "expected_bundle" in locals() else selected_app["expectedAppBundle"] is None or not str(selected_app["expectedAppBundle"]).startswith("/"), selected_app
+        assert not str(selected_app["appBundle"]).startswith("/"), selected_app
         assert selected_app["provenance"] == "explicit-release-manifest", selected_app
 
         invalid = check_selection("missing-explicit-manifest", fixture / "missing.json", "identity_mismatch")

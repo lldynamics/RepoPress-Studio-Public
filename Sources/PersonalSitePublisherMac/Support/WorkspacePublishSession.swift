@@ -90,6 +90,7 @@ final class WorkspacePublishSession: ObservableObject {
   @Published private(set) var fieldReview: FieldReview?
   private var operationTask: Task<Void, Never>?
   private var generation: UInt64 = 0
+  private let terminationRegistrationID = UUID()
   private var repairTask: (id: UUID, task: Task<Void, Never>)?
   private var repairGeneration: UInt64 = 0
   private var observedWindowID: UUID?
@@ -121,7 +122,18 @@ final class WorkspacePublishSession: ObservableObject {
     }
   }
 
+  init() {
+    let id = terminationRegistrationID
+    WorkspaceTerminationCoordinator.shared.registerPublishSession(
+      id: id,
+      isPublishing: { [weak self] in self?.isPublishing ?? false },
+      cancelUnconfirmed: { [weak self] in self?.cancel() }
+    )
+  }
+
   deinit {
+    let id = terminationRegistrationID
+    Task { @MainActor in WorkspaceTerminationCoordinator.shared.unregisterPublishSession(id: id) }
     buildAuthorizationContinuation?.resume(returning: nil)
     operationTask?.cancel()
     repairTask?.task.cancel()
@@ -569,29 +581,5 @@ final class WorkspacePublishSession: ObservableObject {
     let repair = repairTask?.task
     await operation?.value
     await repair?.value
-  }
-}
-
-/// A draft whose flag was cleared for a formal publish. It returns to a draft
-/// unless that publish is confirmed.
-struct PublishDraftFlagRestoration {
-  private(set) var draftID: UUID?
-
-  @MainActor
-  mutating func clearDraftFlag(of draftID: UUID, in store: WorkbenchStore) {
-    guard store.draft(for: draftID)?.articleState == .draft else { return }
-    store.setArticleState(.ready, for: draftID)
-    self.draftID = draftID
-  }
-
-  mutating func commit() { draftID = nil }
-
-  @MainActor
-  mutating func restore(in store: WorkbenchStore) {
-    guard let draftID else { return }
-    self.draftID = nil
-    if store.draft(for: draftID)?.articleState == .ready {
-      store.setArticleState(.draft, for: draftID)
-    }
   }
 }

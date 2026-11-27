@@ -115,12 +115,38 @@ PY
 )"
 mkdir -p "$(dirname "$OUTPUT")"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/repopress-appcast.XXXXXX")"
+VERSION_VALUES="$(bash "$ROOT_DIR/script/check_build_version.sh" --print-values)"
+IFS=$'\t' read -r _MARKETING_VERSION BUILD_NUMBER <<<"$VERSION_VALUES"
+
 archive_name="$(basename "$ARCHIVE")"
 appcast_name="$CHANNEL-appcast.xml"
 generated="$TMP_DIR/$appcast_name"
 /usr/bin/ditto "$ARCHIVE" "$TMP_DIR/$archive_name"
 if [[ -f "$OUTPUT" ]]; then
   /usr/bin/ditto "$OUTPUT" "$generated"
+  python3 - "$generated" "$BUILD_NUMBER" "${DOWNLOAD_URL_PREFIX%/}/$archive_name" <<'PY'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+path = Path(sys.argv[1])
+build_number = sys.argv[2]
+expected_url = sys.argv[3]
+sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+tree = ET.parse(path)
+channel = tree.getroot().find("./channel")
+if channel is not None:
+    for item in list(channel.findall("item")):
+        enclosure = item.find("enclosure")
+        version = (
+            (enclosure.attrib.get(f"{{{sparkle}}}version") if enclosure is not None else None)
+            or (item.findtext(f"{{{sparkle}}}version") or "")
+        ).strip()
+        url = enclosure.attrib.get("url") if enclosure is not None else None
+        if version == build_number or url == expected_url:
+            channel.remove(item)
+tree.write(path, encoding="utf-8", xml_declaration=True)
+PY
 fi
 
 generate_arguments=(
@@ -134,7 +160,7 @@ if [[ "$CHANNEL" == "beta" ]]; then
 fi
 "$GENERATE_APPCAST_TOOL" "${generate_arguments[@]}" "$TMP_DIR" >/dev/null
 [[ -f "$generated" ]] || fail "Sparkle did not create $appcast_name"
-python3 - "$generated" "$archive_name" "$DOWNLOAD_URL_PREFIX" "$CHANNEL" <<'PY'
+python3 - "$generated" "$archive_name" "$DOWNLOAD_URL_PREFIX" "$CHANNEL" "$ARCHIVE" "$BUILD_NUMBER" <<'PY'
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -143,6 +169,8 @@ path = Path(sys.argv[1])
 archive_name = sys.argv[2]
 prefix = sys.argv[3].rstrip("/") + "/"
 channel = sys.argv[4]
+archive_size = Path(sys.argv[5]).stat().st_size
+build_number = sys.argv[6]
 sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 root = ET.parse(path).getroot()
 items = root.findall("./channel/item")
@@ -158,6 +186,14 @@ for item in items:
 if len(matching) != 1:
     raise SystemExit("direct appcast: final ZIP URL is missing or duplicated")
 item, enclosure = matching[0]
+if enclosure.attrib.get("length") != str(archive_size):
+    raise SystemExit("direct appcast: final ZIP enclosure length does not match archive byte size")
+item_version = (
+    enclosure.attrib.get(f"{{{sparkle}}}version")
+    or (item.findtext(f"{{{sparkle}}}version") or "")
+).strip()
+if item_version != build_number:
+    raise SystemExit(f"direct appcast: final ZIP version {item_version!r} does not match build {build_number!r}")
 if not enclosure.attrib.get(f"{{{sparkle}}}edSignature"):
     raise SystemExit("direct appcast: final ZIP has no EdDSA signature")
 channel_element = item.find(f"{{{sparkle}}}channel")

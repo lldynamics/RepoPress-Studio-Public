@@ -193,10 +193,12 @@ extension WorkspaceBackupService {
 
     var snapshot: WorkbenchSnapshot?
     if manifest.formatVersion < 4 || selectedCategories.contains(.workbench) {
-      let workbenchData = try boundedData(
-        at: packageURL.appendingPathComponent(Self.workbenchRelativePath),
-        maximumByteCount: Int(limits.maximumWorkbenchByteCount),
-        relativePath: Self.workbenchRelativePath
+      let workbenchData = try verifiedPayloadData(
+        relativePath: Self.workbenchRelativePath,
+        under: packageURL,
+        fileSystem: fileSystem,
+        manifest: manifest,
+        maximumByteCount: Int(clamping: limits.maximumWorkbenchByteCount)
       )
       do {
         let decoded = try JSONDecoder.workbench.decode(WorkbenchSnapshot.self, from: workbenchData)
@@ -246,10 +248,12 @@ extension WorkspaceBackupService {
       else {
         throw WorkspaceBackupError.missingFile(Self.operationHistoryRelativePath)
       }
-      let operationHistoryData = try boundedData(
-        at: packageURL.appendingPathComponent(Self.operationHistoryRelativePath),
-        maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount,
-        relativePath: Self.operationHistoryRelativePath
+      let operationHistoryData = try verifiedPayloadData(
+        relativePath: Self.operationHistoryRelativePath,
+        under: packageURL,
+        fileSystem: fileSystem,
+        manifest: manifest,
+        maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount
       )
       do {
         _ = try WorkbenchOperationLedgerPersistence.decodedDocument(
@@ -552,6 +556,31 @@ extension WorkspaceBackupService {
       byteCount: byteCount,
       sha256: try sha256(of: url, relativePath: relativePath)
     )
+  }
+
+  func verifiedPayloadData(
+    relativePath: String,
+    under rootURL: URL,
+    fileSystem: WorkspaceRestoreFileSystem,
+    manifest: WorkspaceBackupManifest,
+    maximumByteCount: Int
+  ) throws -> Data {
+    guard
+      let expected = manifest.files.first(where: { $0.relativePath == relativePath })
+    else {
+      throw WorkspaceBackupError.missingFile(relativePath)
+    }
+    let data = try fileSystem.read(
+      rootURL.appendingPathComponent(relativePath),
+      maximumByteCount: maximumByteCount
+    )
+    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    guard digest == expected.sha256.lowercased(),
+      Int64(data.count) == expected.byteCount
+    else {
+      throw WorkspaceBackupError.checksumMismatch(relativePath)
+    }
+    return data
   }
 
 }

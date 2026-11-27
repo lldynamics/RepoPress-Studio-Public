@@ -49,6 +49,61 @@ final class WorkbenchSafeTerminationTests: XCTestCase {
     )
   }
 
+  func testInstalledRecoverySnapshotPendingRelaunchSkipsOverwriteAndPassesTermination()
+    async throws
+  {
+    let fixture = try await makeFixture(prefix: "safe-termination-installed-snapshot")
+    defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
+    fixture.store.createDraft()
+    XCTAssertTrue(fixture.store.flushPendingChanges())
+
+    let recoverySourceURL = fixture.baseURL.appendingPathComponent("recovery-source.json")
+    let snapshot = fixture.persistence.snapshot(from: fixture.store)
+    try JSONEncoder.workbench.encode(snapshot).write(to: recoverySourceURL)
+
+    _ = try fixture.store.persistenceStore.installRecoverySnapshot(from: recoverySourceURL)
+    XCTAssertTrue(fixture.store.persistenceStore.hasInstalledRecoverySnapshotPendingRelaunch)
+    let installedData = try Data(contentsOf: fixture.persistence.fileURL)
+
+    fixture.store.createDraft()
+    let result = await fixture.store.prepareForSafeTermination()
+    XCTAssertEqual(result, .saved)
+    XCTAssertNil(fixture.store.preparedSafeTerminationFailure())
+    XCTAssertEqual(try Data(contentsOf: fixture.persistence.fileURL), installedData)
+  }
+
+  func testCustomPersistenceDerivesIsolatedSiblingPathsAndEphemeralDefaults() throws {
+    let baseURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "custom-persistence-isolation-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: baseURL) }
+    try FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
+
+    let persistence = WorkbenchPersistence(
+      fileURL: baseURL.appendingPathComponent("workbench.json"))
+    let store = WorkbenchStore(
+      persistence: persistence,
+      keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment()
+    )
+    let standardizedRoot = baseURL.standardizedFileURL
+    XCTAssertEqual(
+      store.managedAttachmentFileStore.rootDirectoryURL.deletingLastPathComponent()
+        .standardizedFileURL,
+      standardizedRoot)
+    XCTAssertEqual(
+      store.rssReaderFileURL?.deletingLastPathComponent().deletingLastPathComponent()
+        .standardizedFileURL,
+      standardizedRoot)
+    XCTAssertEqual(
+      store.workspaceBackupDirectoryURL?.deletingLastPathComponent().standardizedFileURL,
+      standardizedRoot)
+    XCTAssertEqual(
+      store.knowledge.service.rootURL.deletingLastPathComponent().standardizedFileURL,
+      standardizedRoot)
+    XCTAssertFalse(store.knowledge.allowsCloudTransfers)
+  }
+
   func testPrimarySnapshotFailurePreventsSafeTermination() async throws {
     let baseURL = FileManager.default.temporaryDirectory.appendingPathComponent(
       "safe-termination-primary-failure-\(UUID().uuidString)")

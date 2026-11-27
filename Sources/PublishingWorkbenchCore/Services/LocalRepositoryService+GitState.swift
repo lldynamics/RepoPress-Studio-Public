@@ -48,9 +48,15 @@ extension LocalRepositoryService {
     guard
       let plan = policy.plan(
         for: RepositoryRemoteDiffCommandInput(upstreamName: upstreamName)
-      ),
-      let output = runGitOutput(plan.changedFilesArguments, rootURL: rootURL)
+      )
     else {
+      return []
+    }
+    var safeArguments = plan.changedFilesArguments
+    if safeArguments.first == "diff" {
+      safeArguments.insert(contentsOf: ["--no-ext-diff", "--no-textconv"], at: 1)
+    }
+    guard let output = runGitOutput(safeArguments, rootURL: rootURL) else {
       return []
     }
 

@@ -173,6 +173,11 @@ extension LocalRepositoryService {
 
     do {
       try finalData.write(to: fileURL, options: [.atomic])
+      if conflict.stageEntries.contains(where: {
+        ($0.stage == .ours || $0.stage == .theirs) && $0.mode == "100755"
+      }) {
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileURL.path)
+      }
     } catch {
       throw RepositoryMergeConflictError.writeFailed(error.localizedDescription)
     }

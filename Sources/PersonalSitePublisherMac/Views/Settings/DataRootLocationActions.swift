@@ -7,6 +7,7 @@ struct DataRootLocationActions: View {
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
   @Binding var isBusy: Bool
   let onCopy: () -> Void
+  var onRequestExit: @MainActor () -> Void = { NSApp.terminate(nil) }
   @State private var pendingRootURL: URL?
 
   var body: some View {
@@ -51,7 +52,7 @@ struct DataRootLocationActions: View {
         isBusy = false
         return
       }
-      NSApp.terminate(nil)
+      onRequestExit()
     }
   }
 }

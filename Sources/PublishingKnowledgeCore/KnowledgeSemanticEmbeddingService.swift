@@ -325,50 +325,61 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     )
   }
 
+  private static let nlEmbeddingLock = NSLock()
+
   private func sentenceVector(
     for text: String,
     language: NLLanguage
   ) -> KnowledgeSemanticVector? {
-    guard !Task.isCancelled,
-      let embedding = NLEmbedding.sentenceEmbedding(for: language),
-      let values = embedding.vector(for: clipped(text, maximumCharacters: 1_600))
-    else {
-      return nil
-    }
     guard !Task.isCancelled else { return nil }
+    let clippedText = clipped(text, maximumCharacters: 1_600)
+    let resolved: (values: [Double], revision: Int, dimension: Int)? =
+      Self.nlEmbeddingLock.withLock {
+        guard let embedding = NLEmbedding.sentenceEmbedding(for: language),
+          let values = embedding.vector(for: clippedText)
+        else { return nil }
+        return (values, embedding.revision, embedding.dimension)
+      }
+    guard let resolved, !Task.isCancelled else { return nil }
     return KnowledgeSemanticVector(
       modelIdentifier:
-        "apple-sentence-\(language.rawValue)-r\(embedding.revision)-d\(embedding.dimension)",
-      values: values.map(Float.init),
+        "apple-sentence-\(language.rawValue)-r\(resolved.revision)-d\(resolved.dimension)",
+      values: resolved.values.map(Float.init),
       minimumSimilarity: 0.25
     )
   }
 
   private func englishWordVector(for text: String) -> KnowledgeSemanticVector? {
-    guard !Task.isCancelled,
-      let embedding = NLEmbedding.wordEmbedding(for: .english)
-    else { return nil }
+    guard !Task.isCancelled else { return nil }
     let normalized = text.lowercased()
     let tokenizer = NLTokenizer(unit: .word)
     tokenizer.string = normalized
-    var aggregate = [Double](repeating: 0, count: embedding.dimension)
-    var count = 0
+    var tokens: [String] = []
     tokenizer.enumerateTokens(in: normalized.startIndex..<normalized.endIndex) { range, _ in
       guard !Task.isCancelled else { return false }
-      let token = String(normalized[range])
-      guard let vector = embedding.vector(for: token), vector.count == aggregate.count else {
-        return true
-      }
-      for index in aggregate.indices {
-        aggregate[index] += vector[index]
-      }
-      count += 1
-      return count < 160
+      tokens.append(String(normalized[range]))
+      return tokens.count < 160
     }
-    guard !Task.isCancelled, count > 0 else { return nil }
+    guard !tokens.isEmpty, !Task.isCancelled else { return nil }
+    let resolved: (aggregate: [Double], count: Int, revision: Int)? =
+      Self.nlEmbeddingLock.withLock {
+        guard let embedding = NLEmbedding.wordEmbedding(for: .english) else { return nil }
+        var aggregate = [Double](repeating: 0, count: embedding.dimension)
+        var count = 0
+        for token in tokens {
+          guard !Task.isCancelled else { return nil }
+          guard let vector = embedding.vector(for: token), vector.count == aggregate.count else {
+            continue
+          }
+          for index in aggregate.indices { aggregate[index] += vector[index] }
+          count += 1
+        }
+        return (aggregate, count, embedding.revision)
+      }
+    guard let resolved, resolved.count > 0, !Task.isCancelled else { return nil }
     return KnowledgeSemanticVector(
-      modelIdentifier: "apple-word-en-r\(embedding.revision)-mean-v1",
-      values: aggregate.map { Float($0 / Double(count)) },
+      modelIdentifier: "apple-word-en-r\(resolved.revision)-mean-v1",
+      values: resolved.aggregate.map { Float($0 / Double(resolved.count)) },
       minimumSimilarity: 0.2
     )
   }

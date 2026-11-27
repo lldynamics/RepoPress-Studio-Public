@@ -77,7 +77,7 @@ public final class AIDataSharingConsentStore: @unchecked Sendable {
     let destinationState: AIDataSharingDestinationState
     if destination.isEmpty {
       destinationState = .unconfigured
-    } else if config.isLocalEndpoint {
+    } else if config.isLocalEndpoint && !config.requiresAPIKey {
       destinationState = .local
     } else {
       destinationState = .remote
@@ -121,7 +121,7 @@ public final class AIDataSharingConsentStore: @unchecked Sendable {
   public func grant(for config: AIProviderConfig) -> Bool {
     guard !config.isRetiredAccountConnection else { return false }
     guard !config.dataSharingDestination.isEmpty else { return false }
-    guard !config.isLocalEndpoint else { return true }
+    guard !(config.isLocalEndpoint && !config.requiresAPIKey) else { return true }
     // The first explicit destination grant is also the first explicit remote
     // opt-in for older installs. An explicit false can only be changed from
     // the dedicated master switch, never by a destination grant.

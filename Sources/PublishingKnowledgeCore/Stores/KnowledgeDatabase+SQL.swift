@@ -337,9 +337,10 @@ extension KnowledgeDatabase {
   }
 
   func ftsQuery(_ query: String) -> String {
-    let escaped = query.replacingOccurrences(of: "\"", with: "\"\"")
+    let sanitized = query.replacingOccurrences(of: "\0", with: "")
+    let escaped = sanitized.replacingOccurrences(of: "\"", with: "\"\"")
     let terms =
-      query
+      sanitized
       .split { !$0.isLetter && !$0.isNumber }
       .map(String.init)
       .filter { !$0.isEmpty }
@@ -455,7 +456,10 @@ extension KnowledgeDatabase {
   }
 
   func bind(_ value: String, at index: Int32, to statement: OpaquePointer?) {
-    sqlite3_bind_text(statement, index, value, -1, knowledgeSQLiteTransient)
+    let byteCount = Int32(clamping: value.utf8.count)
+    _ = value.withCString { pointer in
+      sqlite3_bind_text(statement, index, pointer, byteCount, knowledgeSQLiteTransient)
+    }
   }
 
   func bind(_ value: Data, at index: Int32, to statement: OpaquePointer?) {

@@ -570,11 +570,6 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
         fallbackSystemImage: "circle.dashed",
         fallbackTint: .gray
       )
-      RSSFeedIconView.asyncPhaseContent(
-        .success(Image(systemName: "star")),
-        fallback: Image(systemName: "circle")
-      )
-      RSSFeedIconView.asyncPhaseContent(.empty, fallback: Image(systemName: "circle"))
       RSSFullTextFailureBanner(
         failure: RSSFullTextFailurePresentation(error: RSSReaderError.privateNetworkAccessDenied),
         onRetry: { retried = true },

@@ -770,6 +770,36 @@ final class KnowledgeNoteCloudSyncAdapterTests: XCTestCase {
     XCTAssertEqual(notes.first?.markdown, "unremoved body")
   }
 
+  func testUnseenRemoteLiveEditAgainstPendingTombstoneCreatesConflictCopy() async throws {
+    let (root, service, adapter) = try makeAdapter()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = try service.createNote(KnowledgeNote(title: "Local", markdown: "v1"))
+    try await adapter.savePersistentState(
+      .init(boundAccountID: "account", initialFetchComplete: true))
+    let initial = try await adapter.localChanges()
+    let upsert = try XCTUnwrap(initial.first)
+    await adapter.prepareForSend(upsert)
+    try await adapter.markSent(id: note.id, revision: upsert.revision, systemFields: Data([1]))
+    try await adapter.prepareLocalDeletion(ids: [note.id])
+    _ = try service.deleteDocument(id: note.id)
+    var unseenRemote = KnowledgeNoteCloudSyncAdapter.portableNote(note)
+    unseenRemote.markdown = "unseen remote v2"
+    unseenRemote.updatedAt = note.updatedAt.addingTimeInterval(60)
+    let result = try await adapter.applyRemote(
+      .note(unseenRemote, sha256: try noteRevision(unseenRemote), systemFields: Data([2])))
+    XCTAssertEqual(result, .keptLocalWithConflictCopy)
+    let notes = try service.notes()
+    XCTAssertEqual(notes.count, 1)
+    XCTAssertNotEqual(notes.first?.id, note.id)
+    XCTAssertEqual(notes.first?.markdown, "unseen remote v2")
+    let pending = try await adapter.localChanges()
+    XCTAssertTrue(
+      pending.contains(where: {
+        if case .tombstone(let id, _, _, _) = $0 { return id == note.id }
+        return false
+      }))
+  }
+
   private func makeAdapter() throws -> (URL, KnowledgeLibraryService, KnowledgeNoteCloudSyncAdapter)
   {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(

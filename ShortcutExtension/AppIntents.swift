@@ -1,5 +1,6 @@
 import AppIntents
 import AppKit
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -60,10 +61,8 @@ struct QueueDocumentForRepoPressIntent: AppIntent {
   }
 
   func perform() async throws -> some IntentResult & ProvidesDialog {
-    let data = try ShortcutIntakeStore.validatedData(from: file)
-    try await ShortcutIntakeStore.stage(
-      .file(data: data, fileName: file.filename)
-    )
+    let payload = try ShortcutIntakeStore.validatedFilePayload(from: file)
+    try await ShortcutIntakeStore.stage(payload)
     return .result(dialog: "已放入 RepoPress 待导入收件箱。")
   }
 }
@@ -287,27 +286,30 @@ private enum ShortcutIntakeStore {
     "jpg", "jpeg", "png", "heic", "heif", "webp",
   ]
 
-  static func validatedData(from file: IntentFile) throws -> Data {
-    _ = try validatedFileName(file.filename)
+  static func validatedFilePayload(from file: IntentFile) throws -> ShortcutIntakePayload {
+    let safeName = try validatedFileName(file.filename)
     guard isSupported(file) else {
       throw ShortcutIntakeError.unsupportedFile
     }
+    let maximumByteCount = isImage(file) ? maximumImageByteCount : maximumFileByteCount
 
     if let fileURL = file.fileURL {
-      let values = try fileURL.resourceValues(forKeys: [.fileSizeKey])
-      if let fileSize = values.fileSize,
-        fileSize > (isImage(file) ? maximumImageByteCount : maximumFileByteCount)
-      {
+      let values = try fileURL.resourceValues(
+        forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+      )
+      guard values.isRegularFile == true, values.isSymbolicLink != true,
+        let fileSize = values.fileSize, fileSize > 0, fileSize <= maximumByteCount
+      else {
         throw ShortcutIntakeError.fileLimitExceeded
       }
+      return .fileURL(url: fileURL, fileName: safeName, maximumByteCount: maximumByteCount)
     }
 
     let data = file.data
-    let maximumByteCount = isImage(file) ? maximumImageByteCount : maximumFileByteCount
     guard !data.isEmpty, data.count <= maximumByteCount else {
       throw ShortcutIntakeError.fileLimitExceeded
     }
-    return data
+    return .file(data: data, fileName: safeName)
   }
 
   static func validateNote(_ text: String) throws {
@@ -366,11 +368,22 @@ private enum ShortcutIntakeStore {
     else {
       throw ShortcutIntakeError.appGroupUnavailable
     }
-    let digestURL = groupURL
-      .appendingPathComponent("RSSReader", isDirectory: true)
-      .appendingPathComponent("unread_digest.json", isDirectory: false)
+    let rssDirectoryURL = groupURL.appendingPathComponent("RSSReader", isDirectory: true)
+    let digestURL = rssDirectoryURL.appendingPathComponent("unread_digest.json", isDirectory: false)
     guard fileManager.fileExists(atPath: digestURL.path) else {
       return nil
+    }
+    let dirValues = try rssDirectoryURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    let fileValues = try digestURL.resourceValues(
+      forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+    )
+    guard dirValues.isDirectory == true, dirValues.isSymbolicLink != true,
+      fileValues.isRegularFile == true, fileValues.isSymbolicLink != true
+    else {
+      throw ShortcutIntakeError.appGroupUnavailable
+    }
+    if let fileSize = fileValues.fileSize, fileSize > maximumTextByteCount {
+      throw ShortcutIntakeError.digestTooLarge
     }
     let data = try Data(contentsOf: digestURL)
     guard data.count <= maximumTextByteCount else {
@@ -429,6 +442,20 @@ private enum ShortcutIntakeStore {
           fileName: safeName,
           storedFileName: storedFileName
         )
+      case .fileURL(let sourceURL, let fileName, let maximumByteCount):
+        let safeName = try validatedFileName(fileName)
+        let storedFileName = "payload.\((safeName as NSString).pathExtension.lowercased())"
+        let destinationURL = pendingURL.appendingPathComponent(storedFileName, isDirectory: false)
+        try copyRegularFileStream(
+          from: sourceURL,
+          to: destinationURL,
+          maximumByteCount: maximumByteCount
+        )
+        manifest = .init(
+          kind: .file,
+          fileName: safeName,
+          storedFileName: storedFileName
+        )
       }
 
       let encoder = JSONEncoder()
@@ -447,9 +474,71 @@ private enum ShortcutIntakeStore {
         deliverImmediately: true
       )
     } catch {
-      try? fileManager.removeItem(at: pendingURL)
+      do {
+        try fileManager.removeItem(at: pendingURL)
+      } catch {
+        // Best-effort temporary cleanup on failure.
+      }
       throw error
     }
+  }
+
+  private static func copyRegularFileStream(
+    from sourceURL: URL,
+    to destinationURL: URL,
+    maximumByteCount: Int
+  ) throws {
+    let sourceFD = sourceURL.path.withCString {
+      Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+    guard sourceFD >= 0 else { throw ShortcutIntakeError.unsupportedFile }
+    defer { Darwin.close(sourceFD) }
+
+    var sourceInfo = stat()
+    guard Darwin.fstat(sourceFD, &sourceInfo) == 0,
+      (sourceInfo.st_mode & S_IFMT) == S_IFREG,
+      sourceInfo.st_size > 0,
+      sourceInfo.st_size <= Int64(maximumByteCount)
+    else {
+      throw ShortcutIntakeError.fileLimitExceeded
+    }
+
+    let destFD = destinationURL.path.withCString {
+      Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    }
+    guard destFD >= 0 else { throw ShortcutIntakeError.appGroupUnavailable }
+    defer { Darwin.close(destFD) }
+
+    var totalWritten = 0
+    var buffer = [UInt8](repeating: 0, count: 65_536)
+    while true {
+      let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> ssize_t in
+        guard let base = rawBuffer.baseAddress else { return -1 }
+        return Darwin.read(sourceFD, base, rawBuffer.count)
+      }
+      if bytesRead < 0 {
+        if errno == EINTR { continue }
+        throw ShortcutIntakeError.unsupportedFile
+      }
+      if bytesRead == 0 { break }
+      guard totalWritten + bytesRead <= maximumByteCount else {
+        throw ShortcutIntakeError.fileLimitExceeded
+      }
+      var writtenOffset = 0
+      while writtenOffset < bytesRead {
+        let count = buffer.withUnsafeBytes { rawBuffer -> ssize_t in
+          guard let base = rawBuffer.baseAddress else { return -1 }
+          return Darwin.write(destFD, base.advanced(by: writtenOffset), bytesRead - writtenOffset)
+        }
+        if count < 0 {
+          if errno == EINTR { continue }
+          throw ShortcutIntakeError.appGroupUnavailable
+        }
+        writtenOffset += count
+      }
+      totalWritten += bytesRead
+    }
+    guard totalWritten > 0 else { throw ShortcutIntakeError.fileLimitExceeded }
   }
 
   private static func isSupported(_ file: IntentFile) -> Bool {
@@ -493,6 +582,7 @@ private enum ShortcutIntakeStore {
 private enum ShortcutIntakePayload: Sendable {
   case webURL(url: URL, title: String?)
   case file(data: Data, fileName: String)
+  case fileURL(url: URL, fileName: String, maximumByteCount: Int)
   case note(text: String, title: String?)
 }
 

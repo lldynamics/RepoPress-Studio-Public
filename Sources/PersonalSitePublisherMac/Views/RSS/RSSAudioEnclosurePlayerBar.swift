@@ -255,7 +255,7 @@ struct RSSAudioEnclosurePlayerBar: View {
           queuePopoverContent
         }
 
-        if enclosure.url.isFileURL {
+        if enclosure.url.isFileURL, isPlayableEnclosureURL {
           Button {
             showsTranscriptPopover.toggle()
           } label: {
@@ -339,6 +339,7 @@ struct RSSAudioEnclosurePlayerBar: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(!isPlayableEnclosureURL)
         .accessibilityIdentifier("rss-audio-enqueue-button")
       }
       Divider()
@@ -434,6 +435,7 @@ struct RSSAudioEnclosurePlayerBar: View {
   }
 
   private func startTranscription() {
+    guard isPlayableEnclosureURL else { return }
     isTranscribing = true
     transcriptError = nil
     let url = enclosure.url

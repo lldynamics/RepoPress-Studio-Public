@@ -422,8 +422,13 @@ struct RSSExcerptNoteSheet: View {
 
 struct RSSAddSubscriptionView: View {
   @Environment(\.dismiss) private var dismiss
-  @State private var value = ""
+  @State private var value: String
   let onAdd: (String) -> Void
+
+  init(initialURL: String = "", onAdd: @escaping (String) -> Void) {
+    _value = State(initialValue: initialURL)
+    self.onAdd = onAdd
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {

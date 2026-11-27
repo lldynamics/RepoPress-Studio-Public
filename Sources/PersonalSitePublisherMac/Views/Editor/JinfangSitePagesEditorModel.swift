@@ -56,7 +56,14 @@ final class JinfangSitePagesEditorModel: ObservableObject {
     }
   }
 
+  private let terminationRegistrationID = UUID()
+
   func start() {
+    WorkspaceTerminationCoordinator.shared.registerSecondaryEditor(
+      id: terminationRegistrationID,
+      hasUnsavedChanges: { [weak self] in self?.hasUnsavedChanges ?? false },
+      saveAllIfPossible: { [weak self] in self?.saveAll() ?? true }
+    )
     guard watcher == nil else { return }
     let watcher = LocalSitePreviewFileWatcher(
       rootPath: repositoryRoot.appendingPathComponent(
@@ -71,6 +78,7 @@ final class JinfangSitePagesEditorModel: ObservableObject {
   }
 
   func stop() {
+    WorkspaceTerminationCoordinator.shared.unregisterSecondaryEditor(id: terminationRegistrationID)
     watcher?.stop()
     watcher = nil
   }

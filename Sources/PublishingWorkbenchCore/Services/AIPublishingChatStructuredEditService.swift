@@ -112,17 +112,19 @@ public enum AIPublishingChatStructuredEditService {
     prepared.automationPlan = nil
 
     do {
+      let sourceDraft = request.unredactedBaselineDraft ?? request.draft
+      let sourceSelection = request.unredactedEditorSelection ?? request.editorSelection
       let parsed: AIStructuredEditDocument
       switch kind {
       case .proofreadArticle:
         parsed = try AIStructuredEditParser.parse(
           message.content,
-          sourceBody: request.draft.bodyMarkdown
+          sourceBody: sourceDraft.bodyMarkdown
         )
       case .polishSelection:
         guard
-          let selection = request.editorSelection,
-          let sourceRange = selection.validatedRange(in: request.draft)
+          let selection = sourceSelection,
+          let sourceRange = selection.validatedRange(in: sourceDraft)
         else {
           prepared.content = "当前选区已经变化，结构化润色结果未采用，请重新选择后再试。"
           return prepared
@@ -134,15 +136,26 @@ public enum AIPublishingChatStructuredEditService {
         parsed = shiftedDocument(selectionDocument, by: sourceRange.location)
         try AIStructuredEditValidator.validate(
           parsed,
-          against: request.draft.bodyMarkdown
+          against: sourceDraft.bodyMarkdown
         )
       default:
         return nil
       }
 
+      if parsed.changes.contains(where: {
+        AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          $0.replacementText,
+          relativeTo: $0.originalText
+        )
+      }) {
+        prepared.structuredEditPayload = nil
+        prepared.content = "AI 返回的结构化修改未通过安全校验，软件没有生成可应用修改。"
+        return prepared
+      }
+
       prepared.structuredEditPayload = AIPublishingChatStructuredEditPayload(
-        sourceDraftID: request.draft.id,
-        sourceContentFingerprint: request.draft.repositoryContentFingerprint,
+        sourceDraftID: sourceDraft.id,
+        sourceContentFingerprint: sourceDraft.repositoryContentFingerprint,
         goal: kind.goal,
         document: parsed
       )

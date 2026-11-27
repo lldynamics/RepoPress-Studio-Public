@@ -51,6 +51,12 @@ extension MacMarkdownComposerView {
 
   func handleComposerDisappear() {
     editorSessionState.liveEditingController.detach()
+    editorSessionState.splitPreviewController.onPreviewScroll = nil
+    editorSessionState.splitPreviewController.onJumpToSourceLine = nil
+    editorSessionState.jumpToMarkdownLineHandler = nil
+    if let splitWebView = editorSessionState.splitPreviewController.webView {
+      editorSessionState.splitPreviewController.detach(splitWebView)
+    }
     let recoveryOwnerID = frontMatterRecoveryOwnerID
     let windowID = workspaceWindowSession?.windowID
     sceneCommandRouter.unregisterMarkdownEditor(owner: sceneCommandOwnerID)

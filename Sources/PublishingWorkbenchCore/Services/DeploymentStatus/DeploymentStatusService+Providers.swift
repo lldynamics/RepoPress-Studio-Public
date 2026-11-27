@@ -73,7 +73,9 @@ extension DeploymentStatusService {
     releaseRecord: ReleaseRecord?,
     token: String?
   ) async -> [DeploymentStatusSignal] {
-    guard let siteID = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty else {
+    guard let siteID = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty,
+      isValidPathSegment(siteID)
+    else {
       return []
     }
     guard let token = token?.trimmedForPublishing, !token.isEmpty else {
@@ -97,7 +99,9 @@ extension DeploymentStatusService {
     releaseRecord: ReleaseRecord?,
     token: String?
   ) async -> [DeploymentStatusSignal] {
-    guard let projectID = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty else {
+    guard let projectID = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty,
+      isValidPathSegment(projectID)
+    else {
       return []
     }
     guard let token = token?.trimmedForPublishing, !token.isEmpty else {
@@ -122,7 +126,9 @@ extension DeploymentStatusService {
     token: String?
   ) async -> [DeploymentStatusSignal] {
     guard let accountID = profile.deploymentAccountID?.trimmedForPublishing.nilIfEmpty,
-      let projectName = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty
+      let projectName = profile.deploymentProjectID?.trimmedForPublishing.nilIfEmpty,
+      isValidPathSegment(accountID),
+      isValidPathSegment(projectName)
     else {
       return []
     }
@@ -148,12 +154,21 @@ extension DeploymentStatusService {
   }
 
   func githubPagesSignal(profile: SiteProfile, token: String) async -> DeploymentStatusSignal {
+    let owner = profile.repoOwner.trimmedForPublishing
+    let repo = profile.repoName.trimmedForPublishing
+    guard isValidPathSegment(owner), isValidPathSegment(repo) else {
+      return DeploymentStatusSignal(
+        level: .unknown,
+        title: "GitHub Pages",
+        message: CoreL10n.text("缺少有效仓库配置。")
+      )
+    }
     do {
       let response: GitHubPagesStatusResponse = try await send(
         githubRequest(
           profile: profile,
           path:
-            "/repos/\(encodedPathComponent(profile.repoOwner))/\(encodedPathComponent(profile.repoName))/pages",
+            "/repos/\(encodedPathComponent(owner))/\(encodedPathComponent(repo))/pages",
           token: token
         )
       )
@@ -393,12 +408,21 @@ extension DeploymentStatusService {
     releaseRecord: ReleaseRecord?,
     token: String
   ) async -> DeploymentStatusSignal {
+    let owner = profile.repoOwner.trimmedForPublishing
+    let repo = profile.repoName.trimmedForPublishing
+    guard isValidOwnerSegments(owner), isValidPathSegment(repo) else {
+      return DeploymentStatusSignal(
+        level: .unknown,
+        title: "GitLab Pipeline",
+        message: CoreL10n.text("缺少有效仓库配置。")
+      )
+    }
     do {
       let response: [GitLabPipelineStatusResponse] = try await send(
         gitLabRequest(
           profile: profile,
           path:
-            "/projects/\(encodedPathComponent(profile.repoOwner + "/" + profile.repoName))/pipelines",
+            "/projects/\(encodedPathComponent(owner + "/" + repo))/pipelines",
           token: token,
           queryItems: [
             URLQueryItem(
@@ -858,58 +882,6 @@ extension DeploymentStatusService {
       return conclusion?.lowercased() == "success" ? .success : .failed
     case "queued", "in_progress", "requested", "waiting", "pending":
       return .running
-    default:
-      return .unknown
-    }
-  }
-
-  func gitLabPipelineLevel(_ status: String?) -> DeploymentStatusLevel {
-    switch status?.lowercased() {
-    case "success":
-      return .success
-    case "created", "waiting_for_resource", "preparing", "pending", "running":
-      return .running
-    case "failed", "canceled", "skipped":
-      return .failed
-    default:
-      return .unknown
-    }
-  }
-
-  func netlifyDeployLevel(_ state: String?) -> DeploymentStatusLevel {
-    switch state?.lowercased() {
-    case "ready", "current", "uploaded":
-      return .success
-    case "new", "pending_review", "accepted", "enqueued", "building", "uploading", "retrying":
-      return .running
-    case "error", "failed", "canceled", "cancelled":
-      return .failed
-    default:
-      return .unknown
-    }
-  }
-
-  func vercelDeploymentLevel(_ state: String?) -> DeploymentStatusLevel {
-    switch state?.lowercased() {
-    case "ready":
-      return .success
-    case "queued", "building", "initializing", "analyzing", "deploying", "pending":
-      return .running
-    case "error", "canceled", "cancelled":
-      return .failed
-    default:
-      return .unknown
-    }
-  }
-
-  func cloudflarePagesDeploymentLevel(_ status: String?) -> DeploymentStatusLevel {
-    switch status?.lowercased() {
-    case "success", "succeeded", "complete", "completed":
-      return .success
-    case "queued", "running", "active", "building", "deploying", "waiting":
-      return .running
-    case "failure", "failed", "error", "canceled", "cancelled":
-      return .failed
     default:
       return .unknown
     }

@@ -165,6 +165,9 @@ extension WorkbenchStore {
   public var isLocalRepositoryBranchOperationRunning: Bool {
     repositoryStore.isLocalRepositoryBranchOperationRunning
   }
+  public var isRepositorySafeSyncOperationRunning: Bool {
+    repositoryStore.isRepositorySafeSyncOperationRunning
+  }
   public var repositoryAutoSyncSettings: RepositoryAutoSyncSettings {
     repositoryStore.repositoryAutoSyncSettings
   }

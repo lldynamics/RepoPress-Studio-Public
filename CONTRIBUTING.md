@@ -6,8 +6,11 @@ and safe for a public repository.
 ## Before opening a pull request
 
 1. Create a focused branch and avoid unrelated formatting or generated files.
-2. Run `./script/check_release_gate.sh --quick` on macOS 14 or later; it includes
-   the Swift behavior tests and shared development checks.
+2. Run `./script/check_release_gate.sh --quick` on macOS 14 or later for
+   lightweight shared development checks (excluding the complete Swift behavior
+   test suite and tooling self-tests); run `./script/check_release_gate.sh --check swift-tests`
+   (or targeted `swift test`) when changing Swift behavior, and
+   `./script/check_release_gate.sh --tooling` when changing scripts or tooling.
 3. Confirm that no credential, personal data, private repository name, local
    home path, release artifact, or real user screenshot is included.
 4. Describe the user impact and the checks you ran.

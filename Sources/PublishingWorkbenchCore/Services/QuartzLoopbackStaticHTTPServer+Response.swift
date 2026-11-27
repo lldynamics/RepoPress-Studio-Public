@@ -334,6 +334,7 @@ extension QuartzLoopbackStaticHTTPServer {
     for (name, value) in headers {
       head += "\(name): \(value)\r\n"
     }
+    head += "X-Content-Type-Options: nosniff\r\n"
     head += "Cache-Control: no-store\r\n"
     head += "Connection: close\r\n\r\n"
     var response = Data(head.utf8)

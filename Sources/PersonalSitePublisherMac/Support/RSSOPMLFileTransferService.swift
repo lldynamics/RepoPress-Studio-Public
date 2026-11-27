@@ -1,4 +1,5 @@
 import AppKit
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import UniformTypeIdentifiers
 
@@ -31,11 +32,12 @@ enum RSSOPMLFileTransferService {
       return nil
     }
 
-    let values = try url.resourceValues(forKeys: [.fileSizeKey])
-    guard (values.fileSize ?? 0) <= 5 * 1024 * 1024 else {
+    let originalData: Data
+    do {
+      originalData = try BoundedFileReader.data(at: url, maximumByteCount: 5 * 1024 * 1024)
+    } catch BoundedFileReadError.exceedsByteLimit(_, _) {
       throw RSSReaderError.invalidOPML(String(localized: "文件超过 5 MB"))
     }
-    let originalData = try Data(contentsOf: url)
     let subscriptions = try RSSOPMLParser.parse(data: originalData)
     let riskReport = RSSOPMLWriter.scanExportRisks(subscriptions: subscriptions)
     let importData: Data

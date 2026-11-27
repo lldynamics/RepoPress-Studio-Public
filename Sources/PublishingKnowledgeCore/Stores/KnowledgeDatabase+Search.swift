@@ -2,7 +2,7 @@ import Foundation
 import PublishingCoreSupport
 import SQLite3
 
-private struct KnowledgeSemanticTopKCandidate {
+struct KnowledgeSemanticTopKCandidate {
   let row: Int
   let score: Double
 }
@@ -630,6 +630,22 @@ extension KnowledgeDatabase {
     onlyRemoteAIAllowed: Bool,
     documentIDs: Set<UUID>?
   ) throws -> [KnowledgeSearchResult] {
+    if let documentIDs, documentIDs.count > Self.maxSQLiteParameterBatchSize {
+      return try fetchBatchedSemanticSearchResults(
+        winners: winners, index: index, onlyRemoteAIAllowed: onlyRemoteAIAllowed,
+        documentIDs: documentIDs)
+    }
+    return try fetchSemanticSearchResultsSingleBatch(
+      winners: winners, index: index, onlyRemoteAIAllowed: onlyRemoteAIAllowed,
+      documentIDs: documentIDs)
+  }
+
+  func fetchSemanticSearchResultsSingleBatch(
+    winners: [KnowledgeSemanticTopKCandidate],
+    index: KnowledgeSemanticVectorFlatIndex,
+    onlyRemoteAIAllowed: Bool,
+    documentIDs: Set<UUID>?
+  ) throws -> [KnowledgeSearchResult] {
     let winnerIDs = winners.map { index.entries[$0.row].chunkID }
     let placeholders = Array(repeating: "?", count: winnerIDs.count).joined(separator: ", ")
     let idClause = documentIDClause(documentIDs)
@@ -775,7 +791,21 @@ extension KnowledgeDatabase {
   ) throws {
     invalidateSemanticFlatVectorIndexesUnlocked()
     guard !documentIDs.isEmpty else { return }
-    let sortedIDs = documentIDs.sorted { $0.uuidString < $1.uuidString }
+    if documentIDs.count > Self.maxSQLiteParameterBatchSize {
+      try deleteBatchedSemanticEmbeddingsUnlocked(
+        documentIDs: documentIDs, preservingModelIdentifiers: preservingModelIdentifiers)
+      return
+    }
+    try deleteSemanticEmbeddingsSingleBatchUnlocked(
+      documentIDs: documentIDs.sorted { $0.uuidString < $1.uuidString },
+      preservingModelIdentifiers: preservingModelIdentifiers)
+  }
+
+  func deleteSemanticEmbeddingsSingleBatchUnlocked(
+    documentIDs sortedIDs: [UUID],
+    preservingModelIdentifiers: Set<String>
+  ) throws {
+    guard !sortedIDs.isEmpty else { return }
     let placeholders = Array(repeating: "?", count: sortedIDs.count).joined(separator: ", ")
     let sortedModelIdentifiers = preservingModelIdentifiers.sorted()
     let modelClause =
@@ -851,104 +881,14 @@ extension KnowledgeDatabase {
     onlyRemoteAIAllowed: Bool,
     documentIDs: Set<UUID>?
   ) throws -> [KnowledgeSearchResult] {
-    let idClause = documentIDClause(documentIDs)
-    let sql = """
-      SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
-             d.tags_json, d.source_url, d.source_name, d.folder_id,
-             d.source_byte_count, d.allows_ai_use, d.allows_local_semantic_index,
-             d.is_archived,
-             d.imported_at, d.updated_at, d.current_revision_id,
-             c.id, c.document_id, c.revision_id, c.ordinal, c.heading_path,
-             c.locator, c.content, c.token_estimate, c.content_hash, c.visual_anchor_json,
-             bm25(knowledge_chunks_fts, 0.0, 0.0, 5.0, 3.0, 2.0, 1.0)
-      FROM knowledge_chunks_fts
-      JOIN knowledge_chunks c ON c.id = knowledge_chunks_fts.chunk_id
-      JOIN knowledge_documents d ON d.id = c.document_id
-      WHERE knowledge_chunks_fts MATCH ?
-        AND c.revision_id = d.current_revision_id
-        AND d.is_archived = 0
-        AND (d.kind <> 'note' OR NOT EXISTS (
-          SELECT 1 FROM knowledge_note_metadata m
-          WHERE m.document_id = d.id AND m.is_archived = 1
-        ))
-        AND (? = 0 OR d.allows_ai_use = 1)
-        \(idClause.sql)
-      ORDER BY bm25(knowledge_chunks_fts, 0.0, 0.0, 5.0, 3.0, 2.0, 1.0) ASC
-      LIMIT ?;
-      """
-    return try withCachedStatementUnlocked(sql) { statement in
-      var index: Int32 = 1
-      bind(ftsQuery(query), at: index, to: statement)
-      index += 1
-      sqlite3_bind_int(statement, index, onlyRemoteAIAllowed ? 1 : 0)
-      index += 1
-      for id in idClause.ids {
-        bind(id.uuidString, at: index, to: statement)
-        index += 1
-      }
-      sqlite3_bind_int64(statement, index, sqlite3_int64(limit))
-      return try collectSearchResults(statement)
+    if let documentIDs, documentIDs.count > Self.maxSQLiteParameterBatchSize {
+      return try searchBatchedFTS(
+        query: query, limit: limit, onlyRemoteAIAllowed: onlyRemoteAIAllowed,
+        documentIDs: documentIDs)
     }
-  }
-
-  func searchLike(
-    query: String,
-    limit: Int,
-    onlyRemoteAIAllowed: Bool,
-    documentIDs: Set<UUID>?
-  ) throws -> [KnowledgeSearchResult] {
-    let idClause = documentIDClause(documentIDs)
-    let sql = """
-      SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
-             d.tags_json, d.source_url, d.source_name, d.folder_id,
-             d.source_byte_count, d.allows_ai_use, d.allows_local_semantic_index,
-             d.is_archived,
-             d.imported_at, d.updated_at, d.current_revision_id,
-             c.id, c.document_id, c.revision_id, c.ordinal, c.heading_path,
-             c.locator, c.content, c.token_estimate, c.content_hash, c.visual_anchor_json,
-             CASE
-               WHEN d.title LIKE ? ESCAPE '\\' THEN -3.0
-               WHEN c.heading_path LIKE ? ESCAPE '\\' THEN -2.0
-               ELSE -1.0
-             END
-      FROM knowledge_chunks c
-      JOIN knowledge_documents d ON d.id = c.document_id
-      WHERE c.revision_id = d.current_revision_id
-        AND d.is_archived = 0
-        AND (d.kind <> 'note' OR NOT EXISTS (
-          SELECT 1 FROM knowledge_note_metadata m
-          WHERE m.document_id = d.id AND m.is_archived = 1
-        ))
-        AND (? = 0 OR d.allows_ai_use = 1)
-        AND (d.title LIKE ? ESCAPE '\\'
-          OR c.heading_path LIKE ? ESCAPE '\\'
-          OR c.content LIKE ? ESCAPE '\\')
-        \(idClause.sql)
-      ORDER BY 28 ASC, d.updated_at DESC, c.ordinal ASC
-      LIMIT ?;
-      """
-    return try withCachedStatementUnlocked(sql) { statement in
-      let like = "%\(escapedLike(query))%"
-      var index: Int32 = 1
-      bind(like, at: index, to: statement)
-      index += 1
-      bind(like, at: index, to: statement)
-      index += 1
-      sqlite3_bind_int(statement, index, onlyRemoteAIAllowed ? 1 : 0)
-      index += 1
-      bind(like, at: index, to: statement)
-      index += 1
-      bind(like, at: index, to: statement)
-      index += 1
-      bind(like, at: index, to: statement)
-      index += 1
-      for id in idClause.ids {
-        bind(id.uuidString, at: index, to: statement)
-        index += 1
-      }
-      sqlite3_bind_int64(statement, index, sqlite3_int64(limit))
-      return try collectSearchResults(statement)
-    }
+    return try searchFTSSingleBatch(
+      query: query, limit: limit, onlyRemoteAIAllowed: onlyRemoteAIAllowed,
+      documentIDs: documentIDs)
   }
 
   func collectSearchResults(_ statement: OpaquePointer?) throws -> [KnowledgeSearchResult] {

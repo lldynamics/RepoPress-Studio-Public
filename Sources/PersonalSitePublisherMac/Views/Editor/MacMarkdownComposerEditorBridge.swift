@@ -461,8 +461,9 @@ extension MacMarkdownComposerView {
     let after = source.substring(
       with: NSRange(location: afterStart, length: source.length - afterStart)
     )
-    let leadingSeparator = before.isEmpty || before.hasSuffix("\n") ? "" : "\n\n"
-    let trailingSeparator = after.isEmpty || after.hasPrefix("\n") ? "" : "\n\n"
+    let nl = draft.bodyMarkdown.contains("\r\n") ? "\r\n" : "\n"
+    let leadingSeparator = before.isEmpty || before.last?.isNewline == true ? "" : nl + nl
+    let trailingSeparator = after.isEmpty || after.first?.isNewline == true ? "" : nl + nl
     let replacement = leadingSeparator + normalized + trailingSeparator
     var updated = draft
     updated.bodyMarkdown = source.replacingCharacters(in: range, with: replacement)

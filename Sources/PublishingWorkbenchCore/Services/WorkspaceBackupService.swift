@@ -125,7 +125,8 @@ public final class WorkspaceBackupService: Sendable {
     rssMediaDirectoryURL: URL? = nil,
     applicationVersion: String,
     currentApplicationVersion: String? = nil,
-    selectedCategories requestedCategories: Set<WorkspaceBackupCategory>? = nil
+    selectedCategories requestedCategories: Set<WorkspaceBackupCategory>? = nil,
+    allowsMissingAttachmentSources: Bool = false
   ) throws -> WorkspaceBackupPreview {
     try Task.checkCancellation()
     let packageURL = normalizedPackageURL(destinationURL)
@@ -156,7 +157,10 @@ public final class WorkspaceBackupService: Sendable {
     let includesWorkbench = selectedCategories.contains(.workbench)
     let preparedAttachments =
       includesWorkbench
-      ? try prepareAttachmentSnapshot(snapshot)
+      ? try prepareAttachmentSnapshot(
+        snapshot,
+        allowsMissingSources: allowsMissingAttachmentSources
+      )
       : PreparedAttachmentSnapshot(snapshot: snapshot, references: [], unresolvedAttachmentCount: 0)
     try Task.checkCancellation()
     var sanitizedSnapshot = preparedAttachments.snapshot

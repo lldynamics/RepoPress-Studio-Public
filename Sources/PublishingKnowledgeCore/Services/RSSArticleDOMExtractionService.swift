@@ -109,15 +109,14 @@ public struct RSSArticleDOMExtractionService: Sendable {
     }
 
     let normalizedHTML = normalizedHTMLForDOM(html)
+    guard !normalizedHTML.localizedCaseInsensitiveContains("<!ENTITY") else {
+      throw RSSArticleDOMExtractionError.invalidHTML
+    }
     let document: XMLDocument
     do {
       document = try XMLDocument(
-        xmlString: normalizedHTML,
-        options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]
-      )
-    } catch {
-      throw RSSArticleDOMExtractionError.invalidHTML
-    }
+        xmlString: normalizedHTML, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
+    } catch { throw RSSArticleDOMExtractionError.invalidHTML }
     guard let root = document.rootElement() else {
       throw RSSArticleDOMExtractionError.invalidHTML
     }

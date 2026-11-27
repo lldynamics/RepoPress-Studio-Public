@@ -183,7 +183,7 @@ final class MarkdownTreeSitterEngine {
     let changed = layer.didChangeContent(
       Self.content(for: newSourceUTF16),
       using: inputEdit,
-      resolveSublayers: !lineOffsetsAreUnchanged
+      resolveSublayers: true
     )
     source = newSource
     sourceRevision = revision

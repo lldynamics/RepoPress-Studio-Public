@@ -101,7 +101,7 @@ extension MarkdownCodeSyntaxHighlighter {
 
   static func trimLineEnding(_ text: String) -> String {
     var result = text
-    while result.last == "\n" || result.last == "\r" {
+    while result.last?.isNewline == true {
       result.removeLast()
     }
     return result

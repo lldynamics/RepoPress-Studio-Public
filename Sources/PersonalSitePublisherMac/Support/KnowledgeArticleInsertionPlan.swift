@@ -36,8 +36,9 @@ enum KnowledgeArticleInsertionPlan {
     let after = bodyNSString.substring(
       with: NSRange(location: afterStart, length: bodyNSString.length - afterStart)
     )
-    let leadingSeparator = before.isEmpty || before.hasSuffix("\n") ? "" : "\n\n"
-    let trailingSeparator = after.isEmpty || after.hasPrefix("\n") ? "" : "\n\n"
+    let nl = body.contains("\r\n") ? "\r\n" : "\n"
+    let leadingSeparator = before.isEmpty || before.last?.isNewline == true ? "" : nl + nl
+    let trailingSeparator = after.isEmpty || after.first?.isNewline == true ? "" : nl + nl
     let normalizedFragment = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
     let replacement = leadingSeparator + normalizedFragment + trailingSeparator
     return (

@@ -82,11 +82,11 @@ extension WorkspaceBackupService {
 
     var hasStagedOperationHistory = false
     if includesOperationHistory && validated.manifest.formatVersion >= 3 {
-      let data = try boundedData(
-        at: pendingURL.appendingPathComponent(Self.operationHistoryRelativePath),
-        maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount,
-        relativePath: Self.operationHistoryRelativePath
-      )
+      let pendingFS = try WorkspaceRestoreFileSystem(rootURL: pendingURL)
+      let data = try verifiedPayloadData(
+        relativePath: Self.operationHistoryRelativePath, under: pendingURL,
+        fileSystem: pendingFS, manifest: validated.manifest,
+        maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount)
       _ = try WorkbenchOperationLedgerPersistence.decodedDocument(from: data)
       try restoreFS.write(data, to: stagingURL.appendingPathComponent("operation-log.json"))
       try restoreFS.write(

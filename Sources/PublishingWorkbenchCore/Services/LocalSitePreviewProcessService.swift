@@ -8,12 +8,13 @@ import os
 #endif
 
 public final class LocalSitePreviewProcessService: Sendable {
-  private struct RuntimeState: Sendable {
+  struct RuntimeState: Sendable {
     var process: ManagedPOSIXProcessGroup?
     var quartzSession: QuartzStaticPreviewSession?
     var activePlan: LocalSitePreviewPlan?
     var startedAt: Date?
     var quartzProbeToken: String?
+    var isStarting = false
   }
 
   typealias ProcessLauncher =
@@ -26,9 +27,9 @@ public final class LocalSitePreviewProcessService: Sendable {
       _ onError: @escaping @Sendable (Data) -> Void
     ) throws -> ManagedPOSIXProcessGroup
 
-  private let state = OSAllocatedUnfairLock(initialState: RuntimeState())
+  let state = OSAllocatedUnfairLock(initialState: RuntimeState())
   private let logCollector = LocalSitePreviewLogCollector(maximumLineCount: 80)
-  private let stopExecutor = LocalSitePreviewStopExecutor()
+  let stopExecutor = LocalSitePreviewStopExecutor()
   private let trustStore: LocalSitePreviewTrustStore
   private let isPortAvailable: @Sendable (Int) -> Bool
   private let verifyAuthorized: (@Sendable (LocalSitePreviewExecutionIdentity) -> Bool)?
@@ -297,71 +298,91 @@ public final class LocalSitePreviewProcessService: Sendable {
 
   @discardableResult
   public func start(plan: LocalSitePreviewPlan) throws -> LocalSitePreviewRuntimeStatus {
-    try state.withLock { current in
-      guard plan.diagnostics.isReadyToStart else {
-        throw LocalSitePreviewError.dependencyDiagnostics(plan.diagnostics)
-      }
-      let identity = try validatedCurrentIdentity(for: plan)
-      guard trustStore.isAuthorized(identity) else {
-        throw LocalSitePreviewError.authorizationRequired
-      }
+    guard plan.diagnostics.isReadyToStart else {
+      throw LocalSitePreviewError.dependencyDiagnostics(plan.diagnostics)
+    }
+    let identity = try validatedCurrentIdentity(for: plan)
+    guard trustStore.isAuthorized(identity) else {
+      throw LocalSitePreviewError.authorizationRequired
+    }
+
+    let preflight = try state.withLock { current -> LocalSitePreviewRuntimeStatus? in
+      guard !current.isStarting else { throw LocalSitePreviewError.executionPlanChanged }
       if current.process?.isRunning == true || current.quartzSession?.isRunning == true {
-        guard current.activePlan == plan else {
-          throw LocalSitePreviewError.executionPlanChanged
-        }
+        guard current.activePlan == plan else { throw LocalSitePreviewError.executionPlanChanged }
         return statusLocked(current)
       }
-      if current.process != nil || current.quartzSession != nil {
-        clearState(&current)
+      current.isStarting = true
+      return nil
+    }
+    if let existingStatus = preflight { return existingStatus }
+
+    var committed = false
+    defer {
+      if !committed { state.withLock { $0.isStarting = false } }
+    }
+
+    let (staleQuartz, staleProcess) = state.withLock {
+      current -> (QuartzStaticPreviewSession?, ManagedPOSIXProcessGroup?) in
+      let old = (current.quartzSession, current.process)
+      clearState(&current)
+      return old
+    }
+    staleQuartz?.stop()
+    staleProcess?.terminate(gracePeriod: 1)
+
+    if plan.siteKind == .quartz {
+      // Consume confirmation for this build attempt before any failure path.
+      try trustStore.consume(identity)
+    }
+    if let port = plan.port, !isPortAvailable(port) {
+      throw LocalSitePreviewError.portUnavailable(port)
+    }
+    if plan.siteKind == .quartz, let port = plan.port {
+      let probeToken = UUID().uuidString
+      logCollector.reset()
+      let session = QuartzStaticPreviewSession(
+        sourceRootPath: plan.rootPath,
+        nodeExecutablePath: plan.executablePath,
+        port: port,
+        probeToken: probeToken,
+        baseEnvironment: Self.launchEnvironment()
+      ) { [logCollector] line in
+        logCollector.append(Data(line.utf8), stream: .standardOutput)
       }
-      if plan.siteKind == .quartz {
-        // Consume confirmation for this build attempt before any failure path.
-        try trustStore.consume(identity)
-      }
-      if let port = plan.port, !isPortAvailable(port) {
-        throw LocalSitePreviewError.portUnavailable(port)
-      }
-      if plan.siteKind == .quartz, let port = plan.port {
-        let probeToken = UUID().uuidString
-        let logCollector = logCollector
-        logCollector.reset()
-        let session = QuartzStaticPreviewSession(
-          sourceRootPath: plan.rootPath,
-          nodeExecutablePath: plan.executablePath,
-          port: port,
-          probeToken: probeToken,
-          baseEnvironment: Self.launchEnvironment()
-        ) { line in
-          logCollector.append(Data(line.utf8), stream: .standardOutput)
-        }
-        session.start()
+      session.start()
+      committed = true
+      return state.withLock { current in
         current.quartzSession = session
         current.activePlan = plan
         current.quartzProbeToken = probeToken
         current.startedAt = Date()
+        current.isStarting = false
         return statusLocked(current)
       }
+    }
 
-      let logCollector = logCollector
-      logCollector.reset()
-      let managed: ManagedPOSIXProcessGroup
-      do {
-        managed = try processLauncher(
-          plan.executablePath,
-          plan.arguments,
-          Self.launchEnvironment(for: plan),
-          plan.rootPath,
-          { data in logCollector.append(data, stream: .standardOutput) },
-          { data in logCollector.append(data, stream: .standardError) }
-        )
-      } catch {
-        throw LocalSitePreviewError.launchFailed(error.localizedDescription)
-      }
-
+    logCollector.reset()
+    let managed: ManagedPOSIXProcessGroup
+    do {
+      managed = try processLauncher(
+        plan.executablePath,
+        plan.arguments,
+        Self.launchEnvironment(for: plan),
+        plan.rootPath,
+        { [logCollector] data in logCollector.append(data, stream: .standardOutput) },
+        { [logCollector] data in logCollector.append(data, stream: .standardError) }
+      )
+    } catch {
+      throw LocalSitePreviewError.launchFailed(error.localizedDescription)
+    }
+    committed = true
+    return state.withLock { current in
       current.process = managed
       current.activePlan = plan
       current.quartzProbeToken = nil
       current.startedAt = Date()
+      current.isStarting = false
       return statusLocked(current)
     }
   }
@@ -534,35 +555,7 @@ public final class LocalSitePreviewProcessService: Sendable {
     #endif
   }
 
-  public func stop() {
-    let (session, proc) = state.withLock { current in
-      let snapshot = (current.quartzSession, current.process)
-      clearState(&current)
-      return snapshot
-    }
-    session?.stop()
-    proc?.terminate(gracePeriod: 1)
-  }
-
-  /// Detach only the session owned at request time. A queued termination must
-  /// never reach back into mutable state and stop a subsequently launched server.
-  func makeStopTask() -> Task<Void, Never> {
-    let (session, process) = state.withLock { current in
-      let snapshot = (current.quartzSession, current.process)
-      clearState(&current)
-      return snapshot
-    }
-    let executor = stopExecutor
-    return Task {
-      await executor.stop(session: session, process: process)
-    }
-  }
-
-  public func stopAsync() async {
-    await makeStopTask().value
-  }
-
-  private func clearState(_ current: inout RuntimeState) {
+  func clearState(_ current: inout RuntimeState) {
     current.quartzSession = nil
     current.process = nil
     current.activePlan = nil
@@ -579,15 +572,5 @@ public final class LocalSitePreviewProcessService: Sendable {
       lines: logCollector.lines(includePendingLine: true),
       rootPath: rootPath
     )
-  }
-}
-
-/// Runs the blocking process termination path away from the caller's actor.
-/// The service remains lock-protected because synchronous start/status/stop
-/// calls and the application termination hook still share the same instance.
-private actor LocalSitePreviewStopExecutor {
-  func stop(session: QuartzStaticPreviewSession?, process: ManagedPOSIXProcessGroup?) {
-    session?.stop()
-    process?.terminate(gracePeriod: 1)
   }
 }

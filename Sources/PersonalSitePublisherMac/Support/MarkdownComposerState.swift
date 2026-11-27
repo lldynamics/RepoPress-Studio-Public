@@ -8,6 +8,9 @@ final class MarkdownComposerEditorSessionState: ObservableObject {
   let commandTarget = MarkdownEditorCommandTarget()
   let liveEditingController = MacLiveEditingController()
   let splitPreviewController = MarkdownSplitPreviewController()
+  var isSplitPreviewPresentedFlag = false
+  var isSplitPreviewScrollSyncEnabledFlag = true
+  var jumpToMarkdownLineHandler: ((Int) -> Void)?
   let findReplacePlanningCoordinator = MarkdownFindReplacePlanningCoordinator()
   /// The cursor service lives for the lifetime of the editor session so
   /// selection changes can reuse the index for the current body revision.

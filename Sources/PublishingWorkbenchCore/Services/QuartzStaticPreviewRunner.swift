@@ -181,7 +181,8 @@ final class QuartzStaticPreviewSession: Sendable {
       return server
     }
     server?.stop()
-    _ = lifecycleGroup.wait(timeout: .now() + .seconds(5))
+    let exited = lifecycleGroup.wait(timeout: .now() + .seconds(5)) == .success
+    guard exited else { return }
     let workspace = state.withLock { current -> URL? in
       let url = current.workspaceURL
       current.workspaceURL = nil
@@ -302,7 +303,11 @@ final class QuartzStaticPreviewSession: Sendable {
     let directoryName =
       "RepoPress-Quartz-Preview-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
     let workspace = resolvedTemp.appendingPathComponent(directoryName, isDirectory: true)
-    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: workspace,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
     let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath()
     state.withLock { current in
       current.workspaceURL = resolvedWorkspace

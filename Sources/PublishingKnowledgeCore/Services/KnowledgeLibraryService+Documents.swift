@@ -273,9 +273,7 @@ extension KnowledgeLibraryService {
         at: url,
         maximumByteCount: KnowledgeLibraryFileReadLimits.binaryDocumentByteCount
       )
-    else {
-      return nil
-    }
+    else { return nil }
     return webContentSanitizer.readableOriginalText(from: data)
   }
 
@@ -298,22 +296,23 @@ extension KnowledgeLibraryService {
   }
 
   public func normalizedText(revisionID: UUID) throws -> String {
-    guard let revision = try database().revision(id: revisionID) else {
+    guard let rev = try database().revision(id: revisionID) else {
       throw KnowledgeLibraryError.missingRevision
     }
-    return try normalizedText(storageReference: revision.normalizedStorageReference)
+    return try normalizedText(storageReference: rev.normalizedStorageReference)
   }
 
   private func normalizedText(storageReference: String) throws -> String {
-    let url = rootURL.appendingPathComponent(storageReference)
+    guard let url = safeStorageFileURL(for: storageReference) else {
+      throw KnowledgeLibraryError.unsafeStorageReference(storageReference)
+    }
     do {
       return try BoundedFileReader.utf8String(
-        at: url,
-        maximumByteCount: KnowledgeLibraryFileReadLimits.textDocumentByteCount
-      )
+        at: url, maximumByteCount: KnowledgeLibraryFileReadLimits.textDocumentByteCount)
     } catch {
-      logger.warning(
-        "无法读取文件 \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+      let path = url.path
+      let reason = error.localizedDescription
+      logger.warning("无法读取文件 \(path, privacy: .public): \(reason, privacy: .public)")
       throw KnowledgeLibraryError.unreadableSource(url.path)
     }
   }

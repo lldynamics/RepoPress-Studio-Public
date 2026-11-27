@@ -91,4 +91,16 @@ final class RPNoteCloudPayloadTests: XCTestCase {
     XCTAssertThrowsError(try RPNoteCloudPayload.encode(note))
   }
 
+  func testRejectsNonFiniteAndOutOfRangeDates() throws {
+    for badDate in [
+      Date(timeIntervalSince1970: .nan),
+      Date(timeIntervalSince1970: .infinity),
+      Date.distantPast,
+      Date(timeIntervalSince1970: 300_000_000_000),
+    ] {
+      XCTAssertThrowsError(try RPNoteCloudPayload.encode(RPNote(createdAt: badDate, markdown: "body")))
+      XCTAssertThrowsError(try RPNoteCloudPayload.encode(RPNote(updatedAt: badDate, markdown: "body")))
+    }
+  }
+
 }

@@ -752,24 +752,23 @@ enum RSSArticleHTMLRenderer {
     guard localURL.path == root.path || localURL.path.hasPrefix(root.path + "/"),
       FileManager.default.fileExists(atPath: localURL.path)
     else { return nil }
+    if localURL.pathExtension.lowercased() == "svg" {
+      do {
+        let svgData = try BoundedFileReader.data(
+          at: localURL, maximumByteCount: RSSArticleMediaCacheService.maximumImageByteCount)
+        guard RSSStaticSVGPolicy.accepts(svgData) else { return nil }
+      } catch { return nil }
+    }
     return localURL
   }
 
   private static func escapeText(_ value: String) -> String {
-    replacingMatches(
-      in: value,
-      using: unsafeAmpersandExpression,
-      with: "&amp;"
-    )
-    .replacingOccurrences(of: "<", with: "&lt;")
-    .replacingOccurrences(of: ">", with: "&gt;")
+    replacingMatches(in: value, using: unsafeAmpersandExpression, with: "&amp;")
+      .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
   }
 
   private static func escapeAttribute(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
+    [("&", "&amp;"), ("\"", "&quot;"), ("<", "&lt;"), (">", "&gt;")]
+      .reduce(value) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
   }
 }

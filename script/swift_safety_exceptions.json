@@ -84,7 +84,7 @@
     {
       "file": "Sources/PublishingCoreSupport/SendableFoundationDependencies.swift",
       "declaration": "SendableFileManager",
-      "rationale": "Wrapper exposes only documented thread-safe FileManager operations and has no mutable state."
+      "rationale": "Wrapper enforces delegate == nil in init, exposes only documented thread-safe FileManager operations, and has no mutable state."
     },
     {
       "file": "Sources/PublishingCoreSupport/SendableFoundationDependencies.swift",
@@ -104,7 +104,7 @@
     {
       "file": "Sources/PublishingPreviewCore/Services/LocalSitePreviewFileWatcher.swift",
       "declaration": "LocalSitePreviewFileWatcher",
-      "rationale": "Mutable watcher sources are confined to its serial queue and lifecycle flags are protected by the state lock."
+      "rationale": "Mutable watcher sources and FSEventStream lifecycle are confined to its serial queue, and lifecycle/count state is protected by the state lock."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/Services/AICredentialStore.swift",
@@ -823,6 +823,24 @@
       "category": "debugSupport",
       "contains": "try?",
       "rationale": "Screenshot/demo data is an explicitly enabled diagnostic fixture and is outside the production save/publish path."
+    },
+    {
+      "file": "UITests/*",
+      "category": "testSupport",
+      "contains": "try?",
+      "rationale": "UI accessibility tests clean up isolated temporary containers or inspect optional fixture status files outside production runtime paths."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/ImportedFrontMatter.swift",
+      "category": "serializationFallback",
+      "contains": "let data = (try? encoder.encode(value))",
+      "rationale": "Fallback encodes an empty quoted string literal if JSON string encoding unexpectedly fails for a scalar value."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Sources/RepoPressCore/ImportedFrontMatter.swift",
+      "category": "parsing",
+      "contains": "return try? JSONDecoder().decode(String.self",
+      "rationale": "Double-quoted YAML/TOML scalar decoding safely returns nil on malformed input so callers handle parse errors."
     }
   ]
 }

@@ -220,6 +220,98 @@ final class WorkspacePublishSessionTests: XCTestCase {
     XCTAssertTrue(session.presentsSheet)
   }
 
+  func testTerminationCoordinatorTracksActivePublishCancelsPreparationAndGuardsSecondaryEditors()
+    async throws
+  {
+    let coordinator = WorkspaceTerminationCoordinator.shared
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "termination-coordinator-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    do {
+      let preparingSession = WorkspacePublishSession()
+      let activeSession = WorkspacePublishSession()
+      let context = context(draftID: nil)
+      let gate = SuspendedOperation()
+
+      XCTAssertTrue(
+        preparingSession.prepare(
+          .all, context: context, currentContext: { context },
+          operation: { .review(self.review(.all)) }))
+      await preparingSession.waitUntilIdle()
+      XCTAssertNotNil(preparingSession.pendingReview)
+
+      XCTAssertTrue(
+        activeSession.prepare(
+          .all, context: context, currentContext: { context },
+          operation: { .review(self.review(.all)) }))
+      await activeSession.waitUntilIdle()
+      let review = try XCTUnwrap(activeSession.pendingReview)
+      XCTAssertTrue(
+        activeSession.publish(review: review) {
+          await gate.run()
+          return .init(message: "Done", status: .success, recordID: UUID(), offersPushRetry: false)
+        })
+      await gate.waitUntilStarted()
+
+      XCTAssertTrue(coordinator.hasActivePublish)
+      coordinator.cancelUnconfirmedPublishWork()
+      XCTAssertNil(preparingSession.pendingReview)
+      XCTAssertTrue(activeSession.isPublishing)
+
+      gate.resume()
+      await activeSession.waitUntilIdle()
+    }
+    XCTAssertFalse(coordinator.hasActivePublish)
+
+    let pageFile = tempDir.appendingPathComponent("content/about.md")
+    try FileManager.default.createDirectory(
+      at: pageFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("# About\n".utf8).write(to: pageFile)
+    let pageModel = JinfangSitePagesEditorModel(
+      repositoryRoot: tempDir,
+      configuration: .init(contentRoot: "content")
+    )
+    pageModel.start()
+    defer { pageModel.stop() }
+    if let first = pageModel.pages.first {
+      pageModel.open(first)
+      pageModel.updateSource("# About\n\nUpdated body\n")
+      XCTAssertTrue(pageModel.hasUnsavedChanges)
+      XCTAssertTrue(coordinator.prepareSecondaryEditorsForTermination())
+      XCTAssertFalse(pageModel.hasUnsavedChanges)
+      XCTAssertTrue(try String(contentsOf: pageFile, encoding: .utf8).contains("Updated body"))
+    } else {
+      XCTFail("Expected discovered site page")
+    }
+
+    var discarded = false
+    let gallerySession = JinfangGalleryEditorSession(
+      snapshot: .init(
+        draftID: UUID(),
+        title: "Gallery",
+        bodyMarkdown: "![a](/images/a.png)\n![b](/images/b.png)\n",
+        bodyRevision: 1,
+        editorMetadataRevision: 1
+      ),
+      originalAttachments: [],
+      repositoryRootURL: tempDir,
+      sourcePath: "content/posts/a.md",
+      publicRoute: "/posts/a/",
+      importAttachment: { _, _ in fatalError("unused") },
+      validateAttachments: { _, _ in },
+      pathConflictError: { _ in CocoaError(.fileWriteUnknown) },
+      discardAttachments: { _ in discarded = true },
+      applyChanges: { _, _, _ in false }
+    )
+    gallerySession.move(try XCTUnwrap(gallerySession.images.first?.id), by: 1)
+    XCTAssertTrue(gallerySession.hasChanges)
+    XCTAssertFalse(coordinator.prepareSecondaryEditorsForTermination())
+    coordinator.discardSecondaryEditorsOnConfirmedQuit()
+    XCTAssertTrue(discarded)
+  }
+
   func testCancellationBeforeSchedulingDoesNotStartPreparationOrRepair() async {
     let session = WorkspacePublishSession()
     let context = context(draftID: nil)

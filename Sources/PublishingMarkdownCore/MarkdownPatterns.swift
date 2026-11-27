@@ -15,10 +15,10 @@ public enum MarkdownPatterns {
   /// - URL 路径被 `< >` 包裹
   /// - URL 后可能带有用引号或括号包裹的 title
   public static let complexImagePattern =
-    #"!\[((?:\\.|[^\]])*)\]\((?:<([^>]+)>|(.+?))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)"#
+    #"!\[((?:\\.|[^\]\\])*)\]\((?:<([^>]+)>|(.+?))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)"#
 
   /// 用于动态构建带有特定图片路径正则的公共前缀模式，用于匹配 alt 文本
-  public static let imagePrefixPattern = #"!\[((?:\\.|[^\]])*)\]\("#
+  public static let imagePrefixPattern = #"!\[((?:\\.|[^\]\\])*)\]\("#
 
   /// 用于动态构建带有特定图片路径正则的公共后缀模式，用于匹配 title 及闭合括号
   public static let imageSuffixPattern = #"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)"#

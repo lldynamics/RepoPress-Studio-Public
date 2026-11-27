@@ -240,9 +240,11 @@ extension WorkspaceBackupService {
   }
 
   func prepareAttachmentSnapshot(
-    _ originalSnapshot: WorkbenchSnapshot
+    _ originalSnapshot: WorkbenchSnapshot,
+    allowsMissingSources: Bool = false
   ) throws -> PreparedAttachmentSnapshot {
     var sourceURLsByPath: [String: URL] = [:]
+    var missingSourcePaths = Set<String>()
     var unresolvedAttachmentCount = 0
     for attachment in allAttachments(in: originalSnapshot) {
       guard
@@ -260,10 +262,20 @@ extension WorkspaceBackupService {
       do {
         values = try sourceURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
       } catch {
+        if allowsMissingSources {
+          missingSourcePaths.insert(sourceURL.path)
+          unresolvedAttachmentCount += 1
+          continue
+        }
         throw WorkspaceBackupError.attachmentSourceUnavailable(
           sourcePath + "\n" + error.localizedDescription)
       }
       guard values.isRegularFile == true, values.isSymbolicLink != true else {
+        if allowsMissingSources {
+          missingSourcePaths.insert(sourceURL.path)
+          unresolvedAttachmentCount += 1
+          continue
+        }
         throw WorkspaceBackupError.attachmentSourceUnavailable(sourcePath)
       }
       sourceURLsByPath[sourceURL.path] = sourceURL
@@ -290,16 +302,19 @@ extension WorkspaceBackupService {
 
     var sanitizedSnapshot = originalSnapshot
     sanitizedSnapshot.drafts = try sanitizedSnapshot.drafts.map {
-      try sanitizedDraft($0, referenceByPath: referenceByPath)
+      try sanitizedDraft(
+        $0, referenceByPath: referenceByPath, missingSourcePaths: missingSourcePaths)
     }
     sanitizedSnapshot.recycledDrafts = try sanitizedSnapshot.recycledDrafts.map { recycled in
       var copy = recycled
-      copy.draft = try sanitizedDraft(copy.draft, referenceByPath: referenceByPath)
+      copy.draft = try sanitizedDraft(
+        copy.draft, referenceByPath: referenceByPath, missingSourcePaths: missingSourcePaths)
       return copy
     }
     sanitizedSnapshot.draftVersions = try sanitizedSnapshot.draftVersions.map { version in
       var copy = version
-      copy.draft = try sanitizedDraft(copy.draft, referenceByPath: referenceByPath)
+      copy.draft = try sanitizedDraft(
+        copy.draft, referenceByPath: referenceByPath, missingSourcePaths: missingSourcePaths)
       return copy
     }
     return PreparedAttachmentSnapshot(
@@ -311,7 +326,8 @@ extension WorkspaceBackupService {
 
   func sanitizedDraft(
     _ draft: ArticleDraft,
-    referenceByPath: [String: WorkspaceBackupAttachmentReference]
+    referenceByPath: [String: WorkspaceBackupAttachmentReference],
+    missingSourcePaths: Set<String> = []
   ) throws -> ArticleDraft {
     var copy = draft
     for index in copy.attachments.indices {
@@ -323,6 +339,10 @@ extension WorkspaceBackupService {
         continue
       }
       let key = URL(fileURLWithPath: sourcePath).standardizedFileURL.path
+      if missingSourcePaths.contains(key) {
+        copy.attachments[index].sourceFilePath = nil
+        continue
+      }
       guard let reference = referenceByPath[key] else {
         throw WorkspaceBackupError.invalidAttachmentReference(sourcePath)
       }

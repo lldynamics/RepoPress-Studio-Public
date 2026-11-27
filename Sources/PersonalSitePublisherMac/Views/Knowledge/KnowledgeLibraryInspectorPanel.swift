@@ -290,9 +290,13 @@ struct KnowledgeLibraryMetadataSummaryView: View {
             if sourceURL.isFileURL {
               Label(document.sourceName, systemImage: "link").textSelection(.enabled)
             } else {
-              Link(destination: sourceURL) { Label(sourceURL.absoluteString, systemImage: "link") }
-                .buttonStyle(WorkbenchFocusRingButtonStyle())
-                .foregroundStyle(.tint)
+              Button {
+                _ = ExternalURLOpener.open(sourceURL)
+              } label: {
+                Label(sourceURL.absoluteString, systemImage: "link")
+              }
+              .buttonStyle(WorkbenchFocusRingButtonStyle())
+              .foregroundStyle(.tint)
             }
           } else if !document.sourceName.isEmpty {
             Label(document.sourceName, systemImage: "archivebox")

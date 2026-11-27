@@ -13,6 +13,28 @@ struct ReaderJustifiedText: NSViewRepresentable {
   let foregroundColor: NSColor
   let highlightTerms: [String]
 
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    func textView(
+      _ textView: NSTextView,
+      clickedOnLink link: Any,
+      at charIndex: Int
+    ) -> Bool {
+      let url: URL?
+      if let typed = link as? URL {
+        url = typed
+      } else if let text = link as? String {
+        url = URL(string: text)
+      } else {
+        url = nil
+      }
+      guard let url else { return true }
+      _ = ExternalURLOpener.open(url)
+      return true
+    }
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
   func makeNSView(context: Context) -> ReaderIntrinsicTextView {
     let textStorage = NSTextStorage()
     let layoutManager = NSLayoutManager()
@@ -25,6 +47,7 @@ struct ReaderJustifiedText: NSViewRepresentable {
     textStorage.addLayoutManager(layoutManager)
 
     let textView = ReaderIntrinsicTextView(frame: .zero, textContainer: textContainer)
+    textView.delegate = context.coordinator
     textView.drawsBackground = false
     textView.isEditable = false
     textView.isSelectable = true

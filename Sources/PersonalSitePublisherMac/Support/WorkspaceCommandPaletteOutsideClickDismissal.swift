@@ -50,18 +50,21 @@ struct WorkspaceCommandPaletteOutsideClickDismissal: NSViewRepresentable {
   }
 
   final class ObservationView: NSView {
-    nonisolated(unsafe) private var monitor: Any?
+    private var monitor: Any?
     private var isEnabled = false
     private var dismiss: (() -> Void)?
     private var isDismissing = false
 
     var isMonitoring: Bool { monitor != nil }
 
-    deinit {
-      if let monitor { NSEvent.removeMonitor(monitor) }
-    }
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if newWindow == nil {
+        stopMonitoring()
+      }
+      super.viewWillMove(toWindow: newWindow)
+    }
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()

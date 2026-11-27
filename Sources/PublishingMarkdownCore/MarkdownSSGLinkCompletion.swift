@@ -156,7 +156,9 @@ extension MarkdownCursorCompletionService {
     }
 
     let afterOpen = ns.substring(from: openLocation + 3)
-    if afterOpen.contains(">}}") || afterOpen.contains("%}}") || afterOpen.contains("\n") {
+    if afterOpen.contains(">}}") || afterOpen.contains("%}}")
+      || afterOpen.contains(where: \.isNewline)
+    {
       return nil
     }
 
@@ -202,7 +204,9 @@ extension MarkdownCursorCompletionService {
   ) -> Int? {
     guard let markerRange = tail.range(of: closingMarker) else { return nil }
     let beforeMarker = tail[..<markerRange.lowerBound]
-    guard !beforeMarker.contains("{{"), !beforeMarker.contains("\n") else { return nil }
+    guard !beforeMarker.contains("{{"), !beforeMarker.contains(where: \.isNewline) else {
+      return nil
+    }
     return (String(tail[..<markerRange.upperBound]) as NSString).length
   }
 

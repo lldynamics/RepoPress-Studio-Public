@@ -23,7 +23,10 @@ extension WorkbenchAIStore {
 
     do {
       return try aiCredentialStore.availability(
-        forConnectionProfileID: connection.id, legacyProfile: legacyProfile)
+        forConnectionProfileID: connection.id,
+        legacyProfile: legacyProfile,
+        endpointIdentifier: config.dataSharingConsentIdentifier
+      )
     } catch {
       return KeychainTokenAvailability(accessFailure: error)
     }

@@ -202,4 +202,11 @@ struct ImportedFrontMatterTests {
     #expect(try original.replacing(["title": "Changed"])
       == raw.replacingOccurrences(of: "title: Original", with: "title: Changed"))
   }
+
+  @Test func yamlBlockListsAllowQuotedColonsAndStopAtNonListIndentedLines() throws {
+    let raw = "---\nauthors:\n  - \"First: Quoted\"\n  nested: value\n  - IgnoredAfterNested\ntags:\n  - Swift\n---"
+    let original = try #require(ImportedFrontMatter.split(raw).frontMatter)
+    #expect(original.strings(for: "authors") == ["First: Quoted"])
+    #expect(original.strings(for: "tags") == ["Swift"])
+  }
 }

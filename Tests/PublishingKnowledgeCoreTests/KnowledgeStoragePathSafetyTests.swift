@@ -85,4 +85,31 @@ final class KnowledgeStoragePathSafetyTests: XCTestCase {
     XCTAssertTrue(store.lastImportFailure?.contains("非法的内容存储路径") == true)
     XCTAssertTrue(try manager.contentsOfDirectory(atPath: outside.path).isEmpty)
   }
+
+  func testNormalizedTextRejectsTraversalStorageReference() throws {
+    let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("knowledge-path-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let root = base.appendingPathComponent("library", isDirectory: true)
+    let service = KnowledgeLibraryService(rootURL: root)
+    let db = try service.database()
+    let docID = UUID()
+    let revID = UUID()
+    let now = Date()
+    let doc = KnowledgeDocument(
+      id: docID, kind: .markdown, title: "Test", authors: [], language: nil, summary: "",
+      tags: [], sourceURL: nil, sourceName: "test.md", folderID: nil, sourceByteCount: 10,
+      allowsLocalSemanticIndex: true, allowsRemoteAIUse: true, isArchived: false,
+      importedAt: now, updatedAt: now, currentRevisionID: revID)
+    let rev = KnowledgeDocumentRevision(
+      id: revID, documentID: docID, originalContentHash: "h", normalizedContentHash: "h",
+      parserVersion: 1, importedAt: now, normalizedStorageReference: "../outside.txt")
+    try db.upsertDocument(doc)
+    try db.insertRevision(rev)
+    XCTAssertThrowsError(try service.normalizedText(documentID: docID)) { error in
+      guard case .unsafeStorageReference = error as? KnowledgeLibraryError else {
+        return XCTFail("Expected unsafeStorageReference, got \(error)")
+      }
+    }
+  }
 }

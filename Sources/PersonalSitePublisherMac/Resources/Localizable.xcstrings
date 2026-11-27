@@ -23153,6 +23153,22 @@
         }
       }
     },
+    "保存到 RepoPress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to RepoPress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存到 RepoPress"
+          }
+        }
+      }
+    },
     "保存到资料库": {
       "localizations": {
         "en": {
@@ -68057,6 +68073,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法使用此项目目录"
+          }
+        }
+      }
+    },
+    "无法保存共享内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to save shared content"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存共享内容"
           }
         }
       }

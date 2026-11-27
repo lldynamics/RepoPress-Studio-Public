@@ -75,12 +75,17 @@ sparkle_version="$sparkle/Versions/B"
 mkdir -p \
   "$app/Contents/MacOS" \
   "$app/Contents/Resources/ThirdPartyNotices" \
+  "$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle" \
   "$app/Contents/PlugIns/RepoPressShareExtension.appex/Contents/MacOS" \
   "$app/Contents/Extensions/RepoPressShortcutExtension.appex/Contents/MacOS" \
   "$app/Contents/Extensions/RepoPressShortcutExtension.appex/Contents/Resources/Metadata.appintents" \
   "$sparkle_version/XPCServices/Installer.xpc" \
   "$sparkle_version/XPCServices/Downloader.xpc" \
   "$sparkle_version/Updater.app"
+for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
+  printf 'fixture %s\n' "$block_preview_asset" \
+    >"$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/$block_preview_asset"
+done
 printf '#!/usr/bin/env bash\nexit 0\n' >"$app/Contents/MacOS/PersonalSitePublisherMac"
 chmod +x "$app/Contents/MacOS/PersonalSitePublisherMac"
 share_extension="$app/Contents/PlugIns/RepoPressShareExtension.appex"
@@ -280,10 +285,54 @@ while [[ "$#" -gt 0 ]]; do
 done
 zip_path="$(find "$archive_dir" -maxdepth 1 -name '*.zip' -print -quit)"
 zip_name="$(basename "$zip_path")"
+zip_size="$(wc -c < "$zip_path" | tr -d ' ')"
 [[ "$output" == /* ]] || {
   echo "generate_appcast output must be absolute" >&2
   exit 3
 }
+signature_b64="$(python3 - "$zip_path" <<'PY'
+import base64, hashlib, sys
+from pathlib import Path
+
+Q = 2**255 - 19
+L = 2**252 + 27742317777372353535851937790883648493
+D = (-121665 * pow(121666, Q - 2, Q)) % Q
+I = pow(2, (Q - 1) // 4, Q)
+def xr(y):
+    xx = (y*y - 1) * pow(D*y*y + 1, Q - 2, Q) % Q
+    x = pow(xx, (Q + 3) // 8, Q)
+    if (x*x - xx) % Q: x = (x * I) % Q
+    return Q - x if x & 1 else x
+BY = 4 * pow(5, Q - 2, Q) % Q
+B = (xr(BY), BY, 1, xr(BY) * BY % Q)
+def add(P, R):
+    X1,Y1,Z1,T1=P; X2,Y2,Z2,T2=R
+    A=(Y1-X1)*(Y2-X2)%Q; Bv=(Y1+X1)*(Y2+X2)%Q; C=2*D*T1*T2%Q; Dv=2*Z1*Z2%Q
+    E,F,G,H=(Bv-A)%Q,(Dv-C)%Q,(Dv+C)%Q,(Bv+A)%Q
+    return (E*F%Q,G*H%Q,F*G%Q,E*H%Q)
+def mul(P, e):
+    res=(0,1,1,0); cur=P
+    while e:
+        if e & 1: res=add(res,cur)
+        cur=add(cur,cur); e>>=1
+    return res
+def enc(P):
+    X,Y,Z,_=P; zi=pow(Z,Q-2,Q); x,y=(X*zi)%Q,(Y*zi)%Q
+    b=bytearray(y.to_bytes(32,"little"))
+    if x & 1: b[31]|=0x80
+    return bytes(b)
+msg = Path(sys.argv[1]).read_bytes()
+h = bytearray(hashlib.sha512(b"\x42" * 32).digest())
+h[0] &= 248; h[31] &= 127; h[31] |= 64
+a = int.from_bytes(h[:32], "little")
+pub = enc(mul(B, a))
+r = int.from_bytes(hashlib.sha512(bytes(h[32:]) + msg).digest(), "little") % L
+R_enc = enc(mul(B, r))
+k = int.from_bytes(hashlib.sha512(R_enc + pub + msg).digest(), "little") % L
+S = (r + k * a) % L
+print(base64.b64encode(R_enc + S.to_bytes(32, "little")).decode())
+PY
+)"
 if [[ "$channel" == "beta" ]]; then
   channel_xml='<sparkle:channel>beta</sparkle:channel>'
 else
@@ -292,7 +341,7 @@ fi
 cat >"$output" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
-<channel><item>${channel_xml}<enclosure url="${prefix}${zip_name}" sparkle:version="3" sparkle:edSignature="fixture-signature" /></item></channel>
+<channel><item>${channel_xml}<enclosure url="${prefix}${zip_name}" length="${zip_size}" sparkle:version="3" sparkle:edSignature="${signature_b64}" /></item></channel>
 </rss>
 XML
 STUB
@@ -301,7 +350,7 @@ cat >"$BIN_DIR/generate_keys" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ " $* " == *" -p "* ]] || exit 2
-printf '%s\n' "${FIXTURE_SPARKLE_PUBLIC_KEY:-fixture-public-ed-key}"
+printf '%s\n' "${FIXTURE_SPARKLE_PUBLIC_KEY:-IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=}"
 STUB
 
 chmod +x "$FIXTURE_ROOT/script/"*.sh "$BIN_DIR/"*
@@ -394,7 +443,7 @@ if share_principal_output="$(env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
   DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
   REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --release --output-dir "$FIXTURE_ROOT/artifacts/rejected-share-principal" 2>&1)"; then
@@ -408,7 +457,7 @@ if shortcut_extension_output="$(env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
   DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
   REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --release --output-dir "$FIXTURE_ROOT/artifacts/rejected-shortcut-extension-point" 2>&1)"; then
@@ -423,7 +472,7 @@ env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
   DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
   REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --release --output-dir "$release_output" >/dev/null
@@ -454,7 +503,7 @@ if sandbox_output="$(env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
   DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
   REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --release --output-dir "$sandbox_rejected_output" 2>&1)"; then
@@ -585,7 +634,7 @@ grep -Fq "app and DMG signatures use different teams" <<<"$dmg_team_output" \
 beta_appcast="$FIXTURE_ROOT/artifacts/beta-appcast.xml"
 env "${common_environment[@]}" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_CHANNEL="beta" \
   bash "$ROOT_DIR/script/generate_direct_appcast.sh" \
     --archive "$zip_path" --output "$beta_appcast" >/dev/null
@@ -595,12 +644,57 @@ if grep -Fq '<sparkle:channel>stable</sparkle:channel>' "$appcast_path"; then
   fail "stable appcast incorrectly carries a stable channel"
 fi
 
+rerun_appcast="$FIXTURE_ROOT/artifacts/rerun-appcast.xml"
+cp "$appcast_path" "$rerun_appcast"
+env "${common_environment[@]}" \
+  REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
+  bash "$ROOT_DIR/script/generate_direct_appcast.sh" \
+    --archive "$zip_path" --output "$rerun_appcast" >/dev/null
+
+tampered_dir="$FIXTURE_ROOT/artifacts/tampered-appcast"
+mkdir -p "$tampered_dir"
+cp "$manifest_path" "$tampered_dir/manifest.json"
+cp "$appcast_path" "$tampered_dir/appcast.xml"
+python3 - "$tampered_dir/appcast.xml" "$tampered_dir/manifest.json" "$tampered_dir/sums.sha256" "$zip_path" "$dmg_path" <<'PY'
+import base64, hashlib, json, re, sys
+from pathlib import Path
+
+appcast_p, manifest_p, sums_p, zip_p, dmg_p = [Path(a) for a in sys.argv[1:6]]
+xml = appcast_p.read_text(encoding="utf-8")
+bad_sig = base64.b64encode(b"\x00" * 64).decode()
+xml = re.sub(r'sparkle:edSignature="[^"]+"', f'sparkle:edSignature="{bad_sig}"', xml)
+appcast_p.write_text(xml, encoding="utf-8")
+data = json.loads(manifest_p.read_text(encoding="utf-8"))
+def h(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+data["artifacts"]["appcast"]["sha256"] = h(appcast_p)
+data["artifacts"]["appcast"]["sizeBytes"] = appcast_p.stat().st_size
+manifest_p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+sums_p.write_text(
+    "\n".join(f"{h(p)}  {p.name}" for p in (zip_p, dmg_p, manifest_p, appcast_p)) + "\n",
+    encoding="utf-8",
+)
+PY
+if tampered_output="$(env "${common_environment[@]}" \
+  DIRECT_DISTRIBUTION_APP_BUNDLE_PATH="$signed_app" \
+  DIRECT_DISTRIBUTION_DMG_PATH="$dmg_path" \
+  DIRECT_DISTRIBUTION_ZIP_PATH="$zip_path" \
+  DIRECT_DISTRIBUTION_MANIFEST_PATH="$tampered_dir/manifest.json" \
+  DIRECT_DISTRIBUTION_CHECKSUM_PATH="$tampered_dir/sums.sha256" \
+  DIRECT_DISTRIBUTION_APPCAST_PATH="$tampered_dir/appcast.xml" \
+  bash "$ROOT_DIR/script/package_direct_release.sh" \
+    --validate --output-dir "$release_output" 2>&1)"; then
+  fail "validate mode accepted a tampered appcast EdDSA signature"
+fi
+grep -Fq "EdDSA signature does not match" <<<"$tampered_output" \
+  || fail "tampered appcast signature failed without an explicit diagnostic"
+
 invalid_output="$FIXTURE_ROOT/artifacts/rejected"
 if rejection_output="$(env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
   DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
   REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
-  REPOPRESS_UPDATE_PUBLIC_ED_KEY="fixture-public-ed-key" \
+  REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
   REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
   NOTARY_STATUS="Invalid" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \

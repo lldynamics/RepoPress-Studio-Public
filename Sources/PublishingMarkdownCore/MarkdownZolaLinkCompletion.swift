@@ -40,7 +40,8 @@ extension MarkdownCursorCompletionService {
     }
 
     let rawQuery = prefix.substring(from: NSMaxRange(atSlashRange))
-    guard !rawQuery.contains(")"), !rawQuery.contains(">"), !rawQuery.contains("\n") else {
+    guard !rawQuery.contains(")"), !rawQuery.contains(">"), !rawQuery.contains(where: \.isNewline)
+    else {
       return nil
     }
     if !openedWithAngleBracket && !insideMarkdownLinkDest && rawQuery.contains(" ") {
@@ -121,7 +122,9 @@ extension MarkdownCursorCompletionService {
             replacement = consumesClosingParen ? "\(formattedDest))" : formattedDest
           } else {
             let linkDest = fullTarget.contains(" ") ? "<\(fullTarget)>" : fullTarget
-            replacement = "[\(entry.article.title) · \(heading.title)](\(linkDest))"
+            let label = MarkdownCompletionCache.escapedLinkLabel(
+              "\(entry.article.title) · \(heading.title)")
+            replacement = "[\(label)](\(linkDest))"
           }
           candidates.append(
             MarkdownCompletionCandidate(
@@ -152,7 +155,8 @@ extension MarkdownCursorCompletionService {
           replacement = consumesClosingParen ? "\(formattedDest))" : formattedDest
         } else {
           let linkDest = rawRef.contains(" ") ? "<\(rawRef)>" : rawRef
-          replacement = "[\(entry.article.title)](\(linkDest))"
+          let title = MarkdownCompletionCache.escapedLinkLabel(entry.article.title)
+          replacement = "[\(title)](\(linkDest))"
         }
         candidates.append(
           MarkdownCompletionCandidate(

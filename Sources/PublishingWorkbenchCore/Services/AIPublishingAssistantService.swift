@@ -159,13 +159,18 @@ public struct AIPublishingAssistantService: Sendable {
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatMessage {
-    let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let result = try await client.complete(
-      request: chatCompletionRequest(for: request, taskConfig: taskConfig),
+    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+      try chatTaskConfig(for: request, config: config, apiKey: apiKey))
+    let modelBudget = await client.cachedModelBudgetSnapshot(for: taskConfig, apiKey: apiKey)
+    let prepared = try client.prepareRequest(
+      chatCompletionRequest(for: request, taskConfig: taskConfig),
       config: taskConfig,
-      apiKey: apiKey,
-      purpose: .interactiveChat
+      purpose: .interactiveChat,
+      mode: .nonStreaming,
+      modelBudget: modelBudget,
+      transformMessages: Self.transportMessageSanitizer
     )
+    let result = try await client.completePrepared(prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingChatMessage(
       role: .assistant,
       content: result.content,
@@ -182,13 +187,18 @@ public struct AIPublishingAssistantService: Sendable {
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatReplyStream {
-    let taskConfig = try chatTaskConfig(for: request, config: config, apiKey: apiKey)
-    let updates = try await client.stream(
-      request: chatCompletionRequest(for: request, taskConfig: taskConfig),
+    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+      try chatTaskConfig(for: request, config: config, apiKey: apiKey))
+    let modelBudget = await client.cachedModelBudgetSnapshot(for: taskConfig, apiKey: apiKey)
+    let prepared = try client.prepareRequest(
+      chatCompletionRequest(for: request, taskConfig: taskConfig),
       config: taskConfig,
-      apiKey: apiKey,
-      purpose: .interactiveChat
+      purpose: .interactiveChat,
+      mode: .streaming,
+      modelBudget: modelBudget,
+      transformMessages: Self.transportMessageSanitizer
     )
+    let updates = try await client.streamPrepared(prepared, config: taskConfig, apiKey: apiKey)
     return AIPublishingChatReplyStream(
       initialMessage: AIPublishingChatMessage(
         role: .assistant,

@@ -232,6 +232,8 @@ public enum RPNoteCloudPayload {
   }
 
   private static func validate(_ note: RPNote) throws {
+    try validateDate(note.createdAt, field: "createdAt")
+    try validateDate(note.updatedAt, field: "updatedAt")
     try validateText(note.title, max: 8 * 1024, field: "title")
     guard note.tags.count <= 100 else { throw PayloadError.limitExceeded("tags") }
     for tag in note.tags { try validateText(tag, max: 1024, field: "tag") }
@@ -249,6 +251,14 @@ public enum RPNoteCloudPayload {
       let (sum, overflow) = total.addingReportingOverflow(item.data.count)
       guard !overflow, sum <= maximumNoteBytes else { throw PayloadError.limitExceeded("note") }
       total = sum
+    }
+  }
+
+  private static func validateDate(_ date: Date, field: String) throws {
+    let seconds = date.timeIntervalSince1970
+    // Enforce finite 4-digit UTC years [0001-01-01T00:00:00Z, 9999-12-31T23:59:59.999999999Z].
+    guard seconds.isFinite, seconds >= -62_135_596_800, seconds <= 253_402_300_799 else {
+      throw PayloadError.invalidMetadata(field)
     }
   }
 
@@ -294,7 +304,9 @@ public enum RPNoteCloudPayload {
       if (1...9).contains(fraction.count), fraction.allSatisfy(\.isNumber),
         let whole = iso8601(String(parts[0]) + "Z") {
         let nanos = Double("0." + fraction) ?? 0
-        return whole.addingTimeInterval(nanos)
+        let parsed = whole.addingTimeInterval(nanos)
+        try validateDate(parsed, field: field)
+        return parsed
       }
     }
     throw PayloadError.invalidMetadata(field)

@@ -369,17 +369,23 @@ extension MarkdownSyntaxHighlightParser {
       }
       destinationStart += 1
       guard
-        let uri = uriCaptures.first(where: { uriRange in
-          isValid(uriRange, length: source.length)
-            && uriRange.location >= destinationStart
-            && uriRange.location < source.length
-        }),
         let closingParenthesis = closingParenthesis(
-          after: NSMaxRange(uri),
+          after: destinationStart,
           source: source
         )
       else {
         continue
+      }
+      if closingParenthesis > destinationStart {
+        guard
+          uriCaptures.contains(where: { uriRange in
+            isValid(uriRange, length: source.length)
+              && uriRange.location >= destinationStart
+              && NSMaxRange(uriRange) <= closingParenthesis
+          })
+        else {
+          continue
+        }
       }
       let linkRange = NSRange(
         location: openingBracket,

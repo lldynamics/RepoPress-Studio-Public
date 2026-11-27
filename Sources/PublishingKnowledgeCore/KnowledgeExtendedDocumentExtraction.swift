@@ -40,15 +40,21 @@ package enum KnowledgeExtendedDocumentExtraction {
     let summary = firstTagText(in: opfXML, tagNames: ["dc:description", "description"]) ?? ""
 
     let manifest = parseOPFManifest(opfXML)
-    let spineIDs = parseOPFSpineIDRefs(opfXML)
+    let spineIDs = Array(parseOPFSpineIDRefs(opfXML).prefix(1_000))
     var sections: [KnowledgeExtractedSection] = []
     var warnings: [String] = []
+    var totalExtractedBytes = 0
 
     for idRef in spineIDs {
+      try Task.checkCancellation()
       guard let href = manifest[idRef] else { continue }
       let resolvedPath = opfDirectory.isEmpty ? href : opfDirectory + "/" + href
       let normalized = normalizeZipPath(resolvedPath)
       guard let chapterData = try archive.data(forEntryNamed: normalized) else { continue }
+      totalExtractedBytes += chapterData.count
+      guard totalExtractedBytes <= maxZipTotalBytes else {
+        throw KnowledgeLibraryError.sourceLimitExceeded("压缩文档解压体积超过上限。")
+      }
       do {
         let extracted = try htmlExtractor(chapterData, normalized)
         for section in extracted.sections {
@@ -352,7 +358,12 @@ package enum KnowledgeExtendedDocumentExtraction {
       let dataEnd = dataStart + entry.compressedSize
       guard dataStart >= 0, dataEnd <= bytes.count else { return nil }
       let payload = Data(bytes[dataStart..<dataEnd])
-      if entry.compressionMethod == 0 { return payload }
+      if entry.compressionMethod == 0 {
+        guard entry.compressedSize == entry.uncompressedSize,
+          entry.compressedSize <= KnowledgeExtendedDocumentExtraction.maxZipEntryBytes
+        else { return nil }
+        return payload
+      }
       if entry.compressionMethod == 8 {
         return try Self.inflateRawDeflate(
           payload,

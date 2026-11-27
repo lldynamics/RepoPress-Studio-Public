@@ -4,11 +4,13 @@ public struct LocalKaTeXPreviewReplacement: Hashable, Sendable {
   public var token: String
   public var html: String
   public var isBlock: Bool
+  public var source: String
 
-  public init(token: String, html: String, isBlock: Bool) {
+  public init(token: String, html: String, isBlock: Bool, source: String = "") {
     self.token = token
     self.html = html
     self.isBlock = isBlock
+    self.source = source
   }
 }
 
@@ -80,11 +82,13 @@ public enum LocalKaTeXPreviewService {
     for (index, candidate) in selected.sorted(by: { $0.range.location > $1.range.location }).enumerated() {
       let token = "REPOPRESSLOCALMATH\(nonce)\(index)"
       let html = render(candidate.source, displayMode: candidate.isBlock)
-      replacements.append(LocalKaTeXPreviewReplacement(
-        token: token,
-        html: html,
-        isBlock: candidate.isBlock
-      ))
+      replacements.append(
+        LocalKaTeXPreviewReplacement(
+          token: token,
+          html: html,
+          isBlock: candidate.isBlock,
+          source: candidate.source
+        ))
       prepared = (prepared as NSString).replacingCharacters(in: candidate.range, with: token)
     }
     return LocalKaTeXPreviewPreparation(markdown: prepared, replacements: replacements)
@@ -106,14 +110,86 @@ public enum LocalKaTeXPreviewService {
           with: replacement.html
         )
     }
-    for replacement in replacements where !replacement.isBlock {
-      restored = restored.replacingOccurrences(of: replacement.token, with: replacement.html)
+    let inline = replacements.filter { !$0.isBlock }.map {
+      (token: $0.token, html: $0.html, source: $0.source)
     }
-    return restored
+    return restoreInlineTokens(in: restored, replacements: inline)
+  }
+
+  public static func restoreInlineTokens(
+    in renderedHTML: String,
+    replacements: [(token: String, html: String, source: String)]
+  ) -> String {
+    guard !replacements.isEmpty else { return renderedHTML }
+    let source = renderedHTML as NSString
+    var result = ""
+    result.reserveCapacity(renderedHTML.utf8.count)
+    var cursor = 0
+    while cursor < source.length {
+      let remaining = NSRange(location: cursor, length: source.length - cursor)
+      let opener = source.range(of: "<", options: [], range: remaining)
+      guard opener.location != NSNotFound else {
+        result += replaceMathTokens(
+          in: source.substring(from: cursor), replacements: replacements, insideTag: false)
+        break
+      }
+      if opener.location > cursor {
+        let segment = source.substring(
+          with: NSRange(location: cursor, length: opener.location - cursor))
+        result += replaceMathTokens(in: segment, replacements: replacements, insideTag: false)
+      }
+      guard let tagEnd = renderedTagEnd(from: opener.location + 1, source: source) else {
+        result += replaceMathTokens(
+          in: source.substring(from: opener.location), replacements: replacements, insideTag: false)
+        break
+      }
+      let tagRange = NSRange(location: opener.location, length: tagEnd + 1 - opener.location)
+      let rawTag = source.substring(with: tagRange)
+      result += replaceMathTokens(in: rawTag, replacements: replacements, insideTag: true)
+      cursor = NSMaxRange(tagRange)
+    }
+    return result
+  }
+
+  private static func replaceMathTokens(
+    in text: String,
+    replacements: [(token: String, html: String, source: String)],
+    insideTag: Bool
+  ) -> String {
+    replacements.reduce(text) { partial, item in
+      guard partial.contains(item.token) else { return partial }
+      let value =
+        insideTag
+        ? MarkupEscaping.htmlDoubleQuotedAttribute(item.source.nilIfEmpty ?? item.html)
+        : item.html
+      return partial.replacingOccurrences(of: item.token, with: value)
+    }
+  }
+
+  private static func renderedTagEnd(from start: Int, source: NSString) -> Int? {
+    var quote: unichar?
+    var cursor = start
+    while cursor < source.length {
+      let character = source.character(at: cursor)
+      if let activeQuote = quote {
+        if character == activeQuote { quote = nil }
+      } else if character == 34 || character == 39 {
+        quote = character
+      } else if character == 62 {
+        return cursor
+      }
+      cursor += 1
+    }
+    return nil
   }
 
   public static func render(_ formula: String, displayMode: Bool = false) -> String {
-    let content = renderExpression(Array(formula), index: 0, stopAtClosingBrace: false)
+    var startIndex = 0
+    let content = renderExpression(
+      Array(formula),
+      index: &startIndex,
+      stopAtClosingBrace: false
+    )
     let safeContent = content.nilIfEmpty ?? MarkupEscaping.html(formula)
     let className = displayMode ? "local-katex-display" : "local-katex-inline"
     let label = MarkupEscaping.html(
@@ -141,10 +217,10 @@ private extension LocalKaTeXPreviewService {
 
   static func renderExpression(
     _ characters: [Character],
-    index: Int,
-    stopAtClosingBrace: Bool
+    index: inout Int,
+    stopAtClosingBrace: Bool,
+    depth: Int = 0
   ) -> String {
-    var index = index
     var output = ""
     while index < characters.count {
       let character = characters[index]
@@ -155,13 +231,14 @@ private extension LocalKaTeXPreviewService {
       }
       if character == "{" {
         index += 1
-        output += renderExpression(
-          characters,
-          index: index,
-          stopAtClosingBrace: true
-        )
-        while index < characters.count, characters[index] != "}" { index += 1 }
-        if index < characters.count { index += 1 }
+        if depth < 64 {
+          output += renderExpression(
+            characters,
+            index: &index,
+            stopAtClosingBrace: true,
+            depth: depth + 1
+          )
+        }
         continue
       }
       if character == "\\" {
@@ -229,10 +306,12 @@ private extension LocalKaTeXPreviewService {
     }
     guard depth == 0 else { return nil }
     let end = index - 1
+    var nestedIndex = 0
     return renderExpression(
       Array(characters[start ..< end]),
-      index: 0,
-      stopAtClosingBrace: false
+      index: &nestedIndex,
+      stopAtClosingBrace: false,
+      depth: 0
     )
   }
 

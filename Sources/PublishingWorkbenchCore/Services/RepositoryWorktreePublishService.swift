@@ -315,7 +315,7 @@ public struct RepositoryWorktreePublishService: Sendable {
     root: URL,
     pathScope: [String]?
   ) throws -> RepositoryWorktreePublishSnapshot {
-    let standardizedRoot = root.standardizedFileURL
+    let standardizedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
     guard FileManager.default.fileExists(atPath: standardizedRoot.path) else {
       throw RepositoryWorktreePublishError.invalidRepository("本地仓库目录不存在。")
     }
@@ -323,8 +323,8 @@ public struct RepositoryWorktreePublishService: Sendable {
     let topLevel = try output(["rev-parse", "--show-toplevel"], root: standardizedRoot)
       .trimmedForPublishing
     guard
-      URL(fileURLWithPath: topLevel, isDirectory: true).standardizedFileURL.path
-        == standardizedRoot.path
+      URL(fileURLWithPath: topLevel, isDirectory: true).standardizedFileURL
+        .resolvingSymlinksInPath().path == standardizedRoot.path
     else {
       throw RepositoryWorktreePublishError.invalidRepository(
         "配置目录不是 Git 工作树根目录。"
@@ -365,9 +365,9 @@ public struct RepositoryWorktreePublishService: Sendable {
       throw RepositoryWorktreePublishError.missingOrigin
     }
     let originRaw = try output(
-      ["remote", "get-url", "origin"],
+      ["remote", "get-url", "--all", "origin"],
       root: standardizedRoot
-    ).trimmedForPublishing
+    )
     let safeOrigin = try validatedOrigin(
       originRaw,
       profile: profile,

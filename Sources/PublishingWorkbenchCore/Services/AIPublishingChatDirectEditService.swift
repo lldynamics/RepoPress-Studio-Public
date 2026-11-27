@@ -147,6 +147,8 @@ public enum AIPublishingChatDirectEditService {
     prepared.allowsDraftAppend = false
     prepared.knowledgeCitations = []
     let response = cleanedResponse(message.content)
+    let sourceDraft = request.unredactedBaselineDraft ?? request.draft
+    let sourceSelection = request.unredactedEditorSelection ?? request.editorSelection
 
     let step: WorkbenchAutomationStep?
     switch kind {
@@ -164,31 +166,34 @@ public enum AIPublishingChatDirectEditService {
       step = WorkbenchAutomationStep(
         command: .updateMetadata,
         arguments: WorkbenchAutomationArguments(
-          draftID: request.draft.id,
-          expectedDraftUpdatedAt: expectedUpdatedAt(request),
+          draftID: sourceDraft.id,
+          expectedDraftUpdatedAt: expectedUpdatedAt(request, sourceDraft: sourceDraft),
           metadataField: .summary,
           value: summary
         )
       )
     case .polishSelection, .translateSelectionToChinese, .translateSelectionToEnglish:
-      guard let selection = request.editorSelection,
-        let range = selection.validatedRange(in: request.draft),
-        !response.isEmpty
+      guard let selection = sourceSelection,
+        let range = selection.validatedRange(in: sourceDraft),
+        !response.isEmpty,
+        !containsIntroducedPrivacyPlaceholder(response, relativeTo: selection.selectedText)
       else {
         step = nil
         break
       }
-      let updated = (request.draft.bodyMarkdown as NSString).replacingCharacters(
+      let updated = (sourceDraft.bodyMarkdown as NSString).replacingCharacters(
         in: range,
         with: response
       )
-      step = replacementStep(content: updated, request: request)
+      step = replacementStep(content: updated, request: request, sourceDraft: sourceDraft)
     case .proofreadArticle, .repairHeadingHierarchy:
-      guard isPlausiblyComplete(response, comparedWith: request.draft.bodyMarkdown) else {
+      guard isPlausiblyComplete(response, comparedWith: sourceDraft.bodyMarkdown),
+        !containsIntroducedPrivacyPlaceholder(response, relativeTo: sourceDraft.bodyMarkdown)
+      else {
         step = nil
         break
       }
-      step = replacementStep(content: response, request: request)
+      step = replacementStep(content: response, request: request, sourceDraft: sourceDraft)
     }
 
     guard let step else {
@@ -210,22 +215,42 @@ public enum AIPublishingChatDirectEditService {
     return prepared
   }
 
+  private static let privacyPlaceholders = [
+    "[home path removed]",
+    "[local path removed]",
+    "[secret removed]",
+    "[local command removed]",
+    "[preview command removed]",
+    "[build command removed]",
+  ]
+
+  static func containsIntroducedPrivacyPlaceholder(
+    _ replacement: String,
+    relativeTo source: String
+  ) -> Bool {
+    privacyPlaceholders.contains { replacement.contains($0) && !source.contains($0) }
+  }
+
   private static func replacementStep(
     content: String,
-    request: AIPublishingChatRequest
+    request: AIPublishingChatRequest,
+    sourceDraft: ArticleDraft
   ) -> WorkbenchAutomationStep {
     WorkbenchAutomationStep(
       command: .replaceBody,
       arguments: WorkbenchAutomationArguments(
-        draftID: request.draft.id,
-        expectedDraftUpdatedAt: expectedUpdatedAt(request),
+        draftID: sourceDraft.id,
+        expectedDraftUpdatedAt: expectedUpdatedAt(request, sourceDraft: sourceDraft),
         content: content
       )
     )
   }
 
-  private static func expectedUpdatedAt(_ request: AIPublishingChatRequest) -> Date {
-    request.automationDraftVersions[request.draft.id] ?? request.draft.updatedAt
+  private static func expectedUpdatedAt(
+    _ request: AIPublishingChatRequest,
+    sourceDraft: ArticleDraft
+  ) -> Date {
+    request.automationDraftVersions[sourceDraft.id] ?? sourceDraft.updatedAt
   }
 
   private static func normalizedCommand(_ text: String) -> String {

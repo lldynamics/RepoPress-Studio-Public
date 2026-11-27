@@ -6,6 +6,7 @@ import os
 /// Loopback-only read-only HTTP/1.1 static file server for Quartz 4 snapshots.
 final class QuartzLoopbackStaticHTTPServer: Sendable {
   private static let maximumRequestHeaderBytes = 16 * 1_024
+  private static let maximumActiveConnections = 64
 
   private struct State: Sendable {
     var listener: NWListener?
@@ -25,8 +26,7 @@ final class QuartzLoopbackStaticHTTPServer: Sendable {
   )
   private let ioQueue = DispatchQueue(
     label: "PersonalSitePublisherMac.QuartzLoopbackHTTPServer.IO",
-    qos: .userInitiated,
-    attributes: .concurrent
+    qos: .userInitiated
   )
   private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -135,7 +135,9 @@ final class QuartzLoopbackStaticHTTPServer: Sendable {
   func accept(_ connection: NWConnection) {
     let identifier = ObjectIdentifier(connection)
     let accepted = state.withLock { current -> Bool in
-      guard !current.isStopped else { return false }
+      guard !current.isStopped,
+        current.activeConnections.count < Self.maximumActiveConnections
+      else { return false }
       current.activeConnections[identifier] = connection
       return true
     }

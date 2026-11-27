@@ -67,12 +67,13 @@ struct MarkdownComposerSelectionEditingService {
     var updated = draft
     let source = updated.bodyMarkdown as NSString
     let range = editingRange(in: source, selectedRange: selectedRange)
-    let needsLeadingBreak =
-      range.location > 0 && !source.substring(to: range.location).hasSuffix("\n")
+    let nl = updated.bodyMarkdown.contains("\r\n") ? "\r\n" : "\n"
+    let before = source.substring(to: range.location)
+    let after = source.substring(from: range.location + range.length)
+    let needsLeadingBreak = range.location > 0 && before.last?.isNewline != true
     let needsTrailingBreak =
-      range.location + range.length < source.length
-      && !source.substring(from: range.location + range.length).hasPrefix("\n")
-    let insertion = "\(needsLeadingBreak ? "\n" : "")\(markdown)\(needsTrailingBreak ? "\n" : "")"
+      range.location + range.length < source.length && after.first?.isNewline != true
+    let insertion = "\(needsLeadingBreak ? nl : "")\(markdown)\(needsTrailingBreak ? nl : "")"
     updated.bodyMarkdown = source.replacingCharacters(in: range, with: insertion)
     return MarkdownComposerSelectionMutation(
       draft: updated,

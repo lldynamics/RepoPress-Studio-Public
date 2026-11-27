@@ -87,6 +87,31 @@ if RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
   fail "gate accepted a failing Release build"
 fi
 
+stale_root="$TMP_DIR/stale-implicit-manifest"
+mkdir -p "$stale_root/.build" "$stale_root/script"
+ln -s "$ROOT_DIR/script/release_artifact_manifest.py" "$stale_root/script/release_artifact_manifest.py"
+cp "$ROOT_DIR/script/check_swift_release_build.sh" "$stale_root/script/check_swift_release_build.sh"
+printf '{"invalid": true}\n' >"$stale_root/.build/release-artifact-manifest.json"
+: >"$ARGS_FILE"
+RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
+RELEASE_BUILD_ENV_FILE="$ENV_FILE" \
+RELEASE_BUILD_STUB_BIN_DIR="$stale_root/.build/arm64-apple-macosx/release" \
+PATH="$BIN_DIR:$PATH" \
+SWIFT_BUILD_HOME="$TMP_DIR/swift-home-stale" \
+  bash "$stale_root/script/check_swift_release_build.sh" >/dev/null 2>&1 \
+  || fail "stale implicit manifest should fall back to swift build"
+grep -Fxq "build" "$ARGS_FILE" \
+  || fail "stale implicit manifest fallback did not invoke swift build"
+if RELEASE_BUILD_ARGS_FILE="$ARGS_FILE" \
+  RELEASE_BUILD_ENV_FILE="$ENV_FILE" \
+  RELEASE_BUILD_STUB_BIN_DIR="$stale_root/.build/arm64-apple-macosx/release" \
+  RELEASE_ARTIFACT_MANIFEST="$stale_root/.build/release-artifact-manifest.json" \
+  PATH="$BIN_DIR:$PATH" \
+  SWIFT_BUILD_HOME="$TMP_DIR/swift-home-explicit-stale" \
+  bash "$stale_root/script/check_swift_release_build.sh" >/dev/null 2>&1; then
+  fail "explicit invalid RELEASE_ARTIFACT_MANIFEST must fail closed"
+fi
+
 # Exercise the actual packaging guard with SwiftPM native and Swift Build paths.
 python3 - "$ROOT_DIR/script/build_and_run.sh" <<'PY'
 import pathlib
@@ -232,6 +257,40 @@ for layout in ('flat', 'macos'):
             check(app, False)
             misplaced.unlink()
             query.write_text('(paragraph) @text\n')
+    check(app, True)
+PY
+
+# Exercise the BlockPreview bundle check against both SwiftPM bundle layouts.
+python3 - "$ROOT_DIR/script/check_ui_runtime.sh" "$TMP_DIR/block-preview-fixtures" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = source.index('app_resource_bundle="$APP_BUNDLE/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle"')
+end = source.index('\nfor grammar in TreeSitterMarkdown', start)
+guard = 'fail() { echo "$*" >&2; exit 1; };\n' + source[start:end]
+root = Path(sys.argv[2])
+assets = ('mermaid.min.js', 'katex.min.js', 'mermaid-LICENSE.txt', 'katex-LICENSE.txt')
+
+def check(app, expected):
+    result = subprocess.run(
+        ['bash', '-c', guard], env={**os.environ, 'APP_BUNDLE': str(app)},
+        text=True, capture_output=True)
+    assert (result.returncode == 0) == expected, (app, result.stderr)
+
+for layout in ('flat', 'macos'):
+    app = root / layout / 'Fixture App.app'
+    bundle = app / 'Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle'
+    resources = bundle / 'Contents/Resources' if layout == 'macos' else bundle
+    resources.mkdir(parents=True)
+    for asset in assets:
+        (resources / asset).write_text(f'// {asset}\n')
+    check(app, True)
+    (resources / 'mermaid.min.js').unlink()
+    check(app, False)
+    (resources / 'mermaid.min.js').write_text('// mermaid\n')
     check(app, True)
 PY
 

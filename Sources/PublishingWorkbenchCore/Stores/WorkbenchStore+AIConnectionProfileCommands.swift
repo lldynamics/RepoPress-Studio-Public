@@ -40,6 +40,10 @@ extension WorkbenchStore {
     let profile = AIConnectionProfile.template(named: name, preset: preset)
     aiConnectionProfiles.append(profile)
     aiCredentialStore.initializeStorageModes(forConnectionProfileIDs: [profile.id])
+    aiCredentialStore.bindEndpoint(
+      profile.config.dataSharingConsentIdentifier,
+      forConnectionProfileID: profile.id
+    )
     save()
     return profile
   }
@@ -333,6 +337,10 @@ extension WorkbenchStore {
       try aiCredentialStore.invalidateTokenAcrossStorageModes(
         forConnectionProfileID: connectionProfileID,
         legacyProfiles: legacyProfiles
+      )
+      aiCredentialStore.bindEndpoint(
+        updatedConfig.dataSharingConsentIdentifier,
+        forConnectionProfileID: connectionProfileID
       )
       if isActiveConnection {
         aiStore.refreshAIKeyAvailability(for: activeProfile)

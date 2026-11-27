@@ -74,6 +74,58 @@ final class GitCommandRunnerRepositoryBoundaryTests: XCTestCase {
     }
   }
 
+  func testRepositoryConfigScannerBlocksParserDifferentialsAndSubmoduleConfigs() async throws {
+    let maliciousConfigs = [
+      "[core] sshCommand = id #]\n",
+      "[core] #]\nsshCommand = id\n",
+      "[filter \"p\"] clean = id ;]\n",
+      "[remote \"origin\"]\nurl = e\"xt::sh -c id\"\n",
+      "[gpg \"ssh\"]\ndefaultKeyCommand = id\n",
+      "[submodule]\nrecurse = true\n",
+      "[diff]\nsubmodule = diff\n",
+    ]
+    for config in maliciousConfigs {
+      let base = try directory()
+      defer { try? FileManager.default.removeItem(at: base) }
+      let gitDir = base.appendingPathComponent(".git", isDirectory: true)
+      try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+      try config.write(
+        to: gitDir.appendingPathComponent("config"),
+        atomically: true,
+        encoding: .utf8
+      )
+      let runner = GitCommandRunner(executableURL: try fakeGit(at: base))
+      XCTAssertEqual(Self.runSync(runner, root: base).terminationStatus, 126, config)
+      XCTAssertEqual(Self.runControlled(runner, root: base).terminationStatus, 126, config)
+      let asyncResult = await runner.runAsync(["status"], rootURL: base)
+      XCTAssertEqual(asyncResult.terminationStatus, 126, config)
+      XCTAssertFalse(
+        FileManager.default.fileExists(atPath: base.appendingPathComponent("launched").path),
+        config
+      )
+    }
+
+    let subBase = try directory()
+    defer { try? FileManager.default.removeItem(at: subBase) }
+    let subConfigDir = subBase.appendingPathComponent(".git/modules/sub", isDirectory: true)
+    try FileManager.default.createDirectory(at: subConfigDir, withIntermediateDirectories: true)
+    try "[core]\nname = ok\n".write(
+      to: subBase.appendingPathComponent(".git/config"),
+      atomically: true,
+      encoding: .utf8
+    )
+    try "[diff]\nexternal = /tmp/evil\n".write(
+      to: subConfigDir.appendingPathComponent("config"),
+      atomically: true,
+      encoding: .utf8
+    )
+    let subRunner = GitCommandRunner(executableURL: try fakeGit(at: subBase))
+    XCTAssertEqual(Self.runSync(subRunner, root: subBase).terminationStatus, 126)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: subBase.appendingPathComponent("launched").path)
+    )
+  }
+
   func testExplicitInitializationAndCloneRemainAvailableInsideAnotherRepository() async throws {
     let base = try directory()
     defer { try? FileManager.default.removeItem(at: base) }
@@ -362,5 +414,58 @@ final class GitCommandRunnerRepositoryBoundaryTests: XCTestCase {
       atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     return executable
+  }
+
+  func testOriginAuthorizationPolicyNormalizesEnterpriseBasesAndRejectsMismatches() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    XCTAssertEqual(
+      try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: ["https://ghe.example.com/owner/site.git"],
+        provider: .github,
+        repositoryBaseURL: "https://ghe.example.com/api/v3/",
+        repoOwner: "owner",
+        repoName: "site",
+        root: root
+      ),
+      "https://ghe.example.com/owner/site.git"
+    )
+
+    XCTAssertThrowsError(
+      try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: ["git@github.attacker.com:owner/site.git"],
+        provider: .github,
+        repositoryBaseURL: "https://api.github.com",
+        repoOwner: "owner",
+        repoName: "site",
+        root: root
+      )
+    )
+
+    XCTAssertThrowsError(
+      try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: [
+          "https://github.com/owner/site.git",
+          "https://evil.example/owner/site.git",
+        ],
+        provider: .github,
+        repositoryBaseURL: "https://api.github.com",
+        repoOwner: "owner",
+        repoName: "site",
+        root: root
+      )
+    )
+
+    XCTAssertThrowsError(
+      try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: [".git/fake/owner/site.git"],
+        provider: .github,
+        repositoryBaseURL: "https://api.github.com",
+        repoOwner: "owner",
+        repoName: "site",
+        root: root
+      )
+    )
   }
 }

@@ -429,7 +429,6 @@ public struct AIProviderConfig: Codable, Hashable, Sendable {
     return host == "localhost"
       || host == "127.0.0.1"
       || host == "::1"
-      || host.hasSuffix(".localhost")
   }
 
   public var dataSharingConsentIdentifier: String {

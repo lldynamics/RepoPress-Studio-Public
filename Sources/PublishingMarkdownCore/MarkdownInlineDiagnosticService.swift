@@ -87,18 +87,30 @@ public enum MarkdownInlineDiagnosticService {
   private static func headingDiagnostics(in markdown: String, codeRanges: [NSRange])
     -> [MarkdownInlineDiagnostic]
   {
-    let lines = markdown.components(separatedBy: "\n")
-    var location = 0
+    let source = markdown as NSString
+    var offset = 0
+    var lineIndex = 0
     var previousLevel: Int?
     var seen = Set<String>()
     var result: [MarkdownInlineDiagnostic] = []
 
-    for (index, line) in lines.enumerated() {
-      let lineLength = (line as NSString).length
+    while offset < source.length {
+      var lineStart = 0
+      var lineEnd = 0
+      var contentsEnd = 0
+      source.getLineStart(
+        &lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
+        for: NSRange(location: offset, length: 0)
+      )
+      defer {
+        offset = lineEnd
+        lineIndex += 1
+      }
+      let range = NSRange(location: lineStart, length: contentsEnd - lineStart)
+      let line = source.substring(with: range)
       let hashes = line.prefix { $0 == "#" }.count
       let isHeading = hashes > 0 && hashes <= 6 && line.dropFirst(hashes).first == " "
-      let range = NSRange(location: location, length: lineLength)
-      let markerRange = NSRange(location: location, length: hashes)
+      let markerRange = NSRange(location: lineStart, length: hashes)
       if isHeading
         && !codeRanges.contains(where: { NSIntersectionRange($0, markerRange).length > 0 })
       {
@@ -106,8 +118,9 @@ public enum MarkdownInlineDiagnosticService {
         if let previousLevel, hashes > previousLevel + 1 {
           let replacementLevel = previousLevel + 1
           let replacement = String(repeating: "#", count: replacementLevel) + " " + title
-          result.append(MarkdownInlineDiagnostic(
-            id: "heading-jump-\(index)",
+          result.append(
+            MarkdownInlineDiagnostic(
+              id: "heading-jump-\(lineIndex)",
             severity: .warning,
             title: "标题层级跳跃",
             message: "H\(previousLevel) 后直接使用 H\(hashes)，建议调整为 H\(replacementLevel)。",
@@ -117,8 +130,9 @@ public enum MarkdownInlineDiagnosticService {
         }
         let normalized = title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         if !normalized.isEmpty && !seen.insert(normalized).inserted {
-          result.append(MarkdownInlineDiagnostic(
-            id: "duplicate-heading-\(index)",
+          result.append(
+            MarkdownInlineDiagnostic(
+              id: "duplicate-heading-\(lineIndex)",
             severity: .warning,
             title: "标题重复",
             message: "相同章节名会生成冲突锚点，建议改成更具体的标题。",
@@ -127,7 +141,6 @@ public enum MarkdownInlineDiagnosticService {
         }
         previousLevel = hashes
       }
-      location += lineLength + (index + 1 < lines.count ? 1 : 0)
     }
     return result
   }

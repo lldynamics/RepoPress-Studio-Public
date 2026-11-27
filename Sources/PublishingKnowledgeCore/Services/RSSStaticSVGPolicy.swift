@@ -2,8 +2,8 @@ import Foundation
 
 /// Accepts a deliberately small, static SVG subset. It is not a general SVG sanitizer.
 /// Rejected documents are not rewritten or executed; callers may keep their remote placeholder.
-enum RSSStaticSVGPolicy {
-  static func accepts(_ data: Data) -> Bool {
+package enum RSSStaticSVGPolicy {
+  package static func accepts(_ data: Data) -> Bool {
     guard !data.isEmpty, data.count <= RSSArticleMediaCacheService.maximumImageByteCount,
       let text = String(data: data, encoding: .utf8), !text.contains("\0")
     else { return false }

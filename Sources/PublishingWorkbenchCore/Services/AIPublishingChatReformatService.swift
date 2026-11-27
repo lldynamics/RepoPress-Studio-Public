@@ -79,12 +79,18 @@ public enum AIPublishingChatReformatService {
     prepared.allowsDraftAppend = false
     prepared.knowledgeCitations = []
 
+    let sourceDraft = request.unredactedBaselineDraft ?? request.draft
     guard
       let replacement = replacementMarkdown(
         from: message.content,
-        draft: request.draft,
+        draft: sourceDraft,
         draftVersions: request.automationDraftVersions
-      ), isPlausiblyComplete(replacement, comparedWith: request.draft.bodyMarkdown)
+      ),
+      isPlausiblyComplete(replacement, comparedWith: sourceDraft.bodyMarkdown),
+      !AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+        replacement,
+        relativeTo: sourceDraft.bodyMarkdown
+      )
     else {
       prepared.content = CoreL10n.text(
         "AI 未返回完整的重新排版正文。为避免误删内容，软件已阻止替换；请重试或缩短文章后再试。"
@@ -96,9 +102,9 @@ public enum AIPublishingChatReformatService {
     let step = WorkbenchAutomationStep(
       command: .replaceBody,
       arguments: WorkbenchAutomationArguments(
-        draftID: request.draft.id,
-        expectedDraftUpdatedAt: request.automationDraftVersions[request.draft.id]
-          ?? request.draft.updatedAt,
+        draftID: sourceDraft.id,
+        expectedDraftUpdatedAt: request.automationDraftVersions[sourceDraft.id]
+          ?? sourceDraft.updatedAt,
         content: replacement
       )
     )

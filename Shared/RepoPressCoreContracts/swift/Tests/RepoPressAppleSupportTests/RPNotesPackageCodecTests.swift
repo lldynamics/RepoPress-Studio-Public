@@ -99,6 +99,22 @@ final class RPNotesPackageCodecTests: XCTestCase {
         }
     }
 
+    func testRejectsOversizedDeclaredAttachmentByteCountAndDistantDates() throws {
+        var manifest = fixtureManifest(body: Data("body".utf8), attachment: Data([1]))
+        var notes = try XCTUnwrap(manifest["notes"] as? [[String: Any]])
+        var attachments = try XCTUnwrap(notes[0]["attachments"] as? [[String: Any]])
+        attachments[0]["byteCount"] = 128 * 1024 * 1024 + 1
+        notes[0]["attachments"] = attachments
+        manifest["notes"] = notes
+        let badWrapper = wrapper(manifest: manifest, body: Data("body".utf8), attachment: Data([1]))
+        assertError(.limitExceeded("attachments/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb exceeds byte limit")) {
+            _ = try RPNotesPackageCodec.decode(badWrapper)
+        }
+        for badDate in [Date.distantPast, Date(timeIntervalSince1970: 300_000_000_000), Date(timeIntervalSince1970: .nan)] {
+            XCTAssertThrowsError(try RPNotesPackageCodec.encode(RPNotePackage(createdAt: badDate, notes: [])))
+        }
+    }
+
     func testRejectsSymbolicLinkInDeclaredBodyPath() throws {
         let manifest = fixtureManifest()
         let link = FileWrapper(symbolicLinkWithDestinationURL: URL(fileURLWithPath: "/private/tmp/elsewhere.md"))

@@ -121,10 +121,16 @@ extension RemoteRepositoryPublishService {
     }
     try validate(response)
     let file = try decoder.decode(GitHubContentResponse.self, from: response.data)
+    var content = file.decodedContent
+    if file.encoding?.lowercased() == "none", content == nil,
+      let sha = file.sha?.trimmedForPublishing.nilIfEmpty
+    {
+      content = try await githubBlobContent(repository: repository, sha: sha, token: token)
+    }
     return GitHubFileRemoteState(
       exists: true,
       sha: file.sha,
-      content: file.decodedContent
+      content: content
     )
   }
 

@@ -75,6 +75,23 @@ final class CredentialSafeRedirectDelegateTests: XCTestCase {
     ))
   }
 
+  func testAdditionalCredentialHeadersAndHttpsDowngradeAreBlocked() {
+    for header in ["X-Auth-Token", "X-GitHub-Token", "Proxy-Authorization", "Cookie"] {
+      XCTAssertNil(redirect(
+        request("https://api.example/v1", header: header),
+        to: request("https://collector.example/v1")
+      ), header)
+    }
+    XCTAssertNil(redirect(
+      request("https://example.com/start"),
+      to: request("http://example.com/downgrade")
+    ))
+    XCTAssertNil(redirect(
+      request("https://example.com/start"),
+      to: request("https://user@example.com/leak")
+    ))
+  }
+
   private func request(_ value: String, header: String? = nil) -> URLRequest {
     var request = URLRequest(url: URL(string: value)!)
     if let header { request.setValue("test-only-token", forHTTPHeaderField: header) }

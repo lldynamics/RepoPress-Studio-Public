@@ -2779,3 +2779,6 @@
 "RSS 文章正文最多提取前 12,000 字与 12 条批注。" = "RSS articles include up to the first 12,000 characters and 12 annotations.";
 "请选择当前站点有正文的文章。" = "Select articles in the current site that have body text.";
 "已准备 %lld 篇文章（Apple 本机模型离线运行）。点击开始后才执行生成。" = "Prepared %lld articles for offline Apple on-device generation. Generation starts only after you click Start.";
+"origin 必须只有一个经过审阅的仓库地址。" = "origin must resolve to a single reviewed repository URL.";
+"缺少有效仓库配置。" = "Valid repository configuration is missing.";
+"origin 必须只有一个经过审阅的推送地址。" = "origin must resolve to a single reviewed push URL.";

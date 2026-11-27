@@ -37,6 +37,7 @@ final class JinfangGalleryEditorSession: ObservableObject, Identifiable {
   private(set) var wasApplied = false
   private var importTask: Task<Void, Never>?
   private var isClosed = false
+  private let terminationRegistrationID = UUID()
   private let repositoryAccessURL: URL?
   private let hasRepositoryAccess: Bool
   private let importAttachment: (URL, [DraftAttachment]) async throws -> DraftAttachment
@@ -67,6 +68,14 @@ final class JinfangGalleryEditorSession: ObservableObject, Identifiable {
     self.pathConflictError = pathConflictError
     self.discardAttachments = discardAttachments
     self.applyChanges = applyChanges
+    WorkspaceTerminationCoordinator.shared.registerSecondaryEditor(
+      id: terminationRegistrationID,
+      hasUnsavedChanges: { [weak self] in
+        guard let self else { return false }
+        return self.hasChanges || self.isBusy
+      },
+      discardAndCleanup: { [weak self] in self?.close() }
+    )
   }
 
   var isBusy: Bool { isImporting || isApplying }
@@ -161,6 +170,7 @@ final class JinfangGalleryEditorSession: ObservableObject, Identifiable {
   func close() {
     guard !isClosed else { return }
     isClosed = true
+    WorkspaceTerminationCoordinator.shared.unregisterSecondaryEditor(id: terminationRegistrationID)
     importTask?.cancel()
     if !wasApplied { discardAttachments(attachments) }
     if hasRepositoryAccess { repositoryAccessURL?.stopAccessingSecurityScopedResource() }

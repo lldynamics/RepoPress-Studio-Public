@@ -42,7 +42,9 @@ extension WorkbenchAIStore {
     guard config.requiresAPIKey else { return nil }
     guard
       let credential = try aiCredentialStore.resolvedToken(
-        forConnectionProfileID: connection.id, legacyProfile: settingsLegacyProfile(for: connection)
+        forConnectionProfileID: connection.id,
+        legacyProfile: settingsLegacyProfile(for: connection),
+        endpointIdentifier: config.dataSharingConsentIdentifier
       )
     else {
       throw AIPublishingAssistantError.missingAPIKey
@@ -96,7 +98,8 @@ extension WorkbenchAIStore {
       try aiCredentialStore.saveToken(
         token.trimmedForPublishing,
         forConnectionProfileID: connection.id,
-        legacyProfile: settingsLegacyProfile(for: connection)
+        legacyProfile: settingsLegacyProfile(for: connection),
+        endpointIdentifier: connection.config.dataSharingConsentIdentifier
       )
       cancelStreamingAuthorization(connectionID: connection.id, requiresCapturedCredential: true)
       cancelNonStreamingAuthorization(connectionID: connection.id, requiresCapturedCredential: true)
@@ -258,7 +261,8 @@ extension WorkbenchAIStore {
     guard
       let token = try aiCredentialStore.token(
         forConnectionProfileID: connection.id,
-        legacyProfile: connection.canUseLegacyCredentials ? profile : nil
+        legacyProfile: connection.canUseLegacyCredentials ? profile : nil,
+        endpointIdentifier: config.dataSharingConsentIdentifier
       )?.nilIfEmpty
     else {
       throw AIPublishingAssistantError.missingAPIKey
@@ -298,7 +302,8 @@ extension WorkbenchAIStore {
     guard
       let token = try aiCredentialStore.token(
         forConnectionProfileID: expectedConnectionID,
-        legacyProfile: connection.canUseLegacyCredentials ? currentProfile : nil
+        legacyProfile: connection.canUseLegacyCredentials ? currentProfile : nil,
+        endpointIdentifier: connection.config.dataSharingConsentIdentifier
       )?.nilIfEmpty
     else {
       throw AIPublishingAssistantError.missingAPIKey
@@ -320,8 +325,10 @@ extension WorkbenchAIStore {
     }
     guard config.requiresAPIKey else { return nil }
     guard
-      let token = try aiCredentialStore
-        .token(forConnectionProfileID: connection.id)?.nilIfEmpty
+      let token = try aiCredentialStore.token(
+        forConnectionProfileID: connection.id,
+        endpointIdentifier: config.dataSharingConsentIdentifier
+      )?.nilIfEmpty
     else {
       throw AIPublishingAssistantError.missingAPIKey
     }

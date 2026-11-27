@@ -7,6 +7,8 @@ import argparse
 import json
 import re
 import sys
+
+sys.dont_write_bytecode = True
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -14,12 +16,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXCEPTIONS = ROOT / "script" / "swift_safety_exceptions.json"
-SWIFT_ROOTS = ("Sources", "Tests", "script")
+SWIFT_ROOTS = (
+    "Sources",
+    "Tests",
+    "ShareExtension",
+    "ShortcutExtension",
+    "Shared/RepoPressCoreContracts/swift/Sources",
+    "UITests",
+    "script",
+)
 DECLARATION_RE = re.compile(
     r"\b(?:class|struct|actor|enum|extension)\s+"
     r"([A-Za-z_][A-Za-z0-9_.]*)[^{};]*?@unchecked\s+Sendable",
     re.MULTILINE,
 )
+NONISOLATED_UNSAFE_RE = re.compile(r"\bnonisolated\s*\(\s*unsafe\s*\)")
 FORCED_OPERATION_RE = re.compile(r"\b(?:try!|as!)")
 OPTIONAL_OPERATION_RE = re.compile(r"\btry\?")
 CONVERSION_CALL_RE = re.compile(r"(?<![\w.])(?:Foundation\.|Swift\.)?(URL|Range)\s*\(")
@@ -292,6 +303,12 @@ def scan(root: Path) -> list[Finding]:
                     line_source,
                 )
             )
+        for unsafe_decl in NONISOLATED_UNSAFE_RE.finditer(masked):
+            finding_line = line_number(source, unsafe_decl.start())
+            line_source = source_lines[finding_line - 1].strip()
+            findings.append(
+                Finding(relative, finding_line, "nonisolated(unsafe)", line_source, line_source)
+            )
         for operation in FORCED_OPERATION_RE.finditer(masked):
             finding_line = line_number(source, operation.start())
             line_source = source_lines[finding_line - 1].strip()
@@ -391,7 +408,7 @@ def validated_exception_keys(
         kind = item.get("kind")
         contains = item.get("contains")
         rationale = item.get("rationale")
-        if kind not in {"try!", "as!"}:
+        if kind not in {"try!", "as!", "nonisolated(unsafe)"}:
             fail(f"invalid forced operation kind: {kind}")
         if not all(isinstance(value, str) and value.strip() for value in (file, contains, rationale)):
             fail("each forcedOperations exception requires file, kind, contains, and rationale")

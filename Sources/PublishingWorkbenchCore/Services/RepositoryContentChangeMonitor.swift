@@ -234,8 +234,34 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
   }
 
   deinit {
-    stopStream()
-    cancelDebounce()
+    let currentStream = stream
+    let currentContext = eventContext
+    stream = nil
+    eventContext = nil
+    debounceWorkItem?.cancel()
+    debounceWorkItem = nil
+    if let currentStream {
+      let rawStream = Int(bitPattern: UnsafeRawPointer(currentStream))
+      let rawContext = currentContext.map { Int(bitPattern: UnsafeRawPointer($0)) }
+      queue.async {
+        if let pointer = UnsafeMutableRawPointer(bitPattern: rawStream) {
+          let stream = FSEventStreamRef(pointer)
+          FSEventStreamStop(stream)
+          FSEventStreamInvalidate(stream)
+          FSEventStreamRelease(stream)
+        }
+        if let rawContext,
+          let ctxPtr = UnsafeMutableRawPointer(bitPattern: rawContext)?
+            .assumingMemoryBound(to: FSEventStreamContext.self)
+        {
+          ctxPtr.deinitialize(count: 1)
+          ctxPtr.deallocate()
+        }
+      }
+    } else if let currentContext {
+      currentContext.deinitialize(count: 1)
+      currentContext.deallocate()
+    }
   }
 
   private func startStream(
@@ -271,15 +297,19 @@ public final class RepositoryContentChangeMonitor: @unchecked Sendable {
         | kFSEventStreamCreateFlagNoDefer
     )
     guard
-      let stream = FSEventStreamCreate(
-        nil,
-        Self.eventCallback,
-        context,
-        [watchedPath] as CFArray,
-        FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-        0.15,
-        flags
-      )
+      let stream = withExtendedLifetime(
+        box,
+        {
+          FSEventStreamCreate(
+            nil,
+            Self.eventCallback,
+            context,
+            [watchedPath] as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.15,
+            flags
+          )
+        })
     else {
       context.deinitialize(count: 1)
       context.deallocate()

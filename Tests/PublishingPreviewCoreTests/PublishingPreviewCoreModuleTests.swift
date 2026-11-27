@@ -226,6 +226,41 @@ final class PublishingPreviewCoreModuleTests: XCTestCase {
     XCTAssertEqual(probeCount, 0)
   }
 
+  func testExecutionFingerprintCoversConfigExtensionsAndOptionalJinfangScripts() throws {
+    let rootURL = try makeTemporaryDirectory(prefix: "preview-framework-configs")
+    defer { removeTemporaryDirectory(rootURL) }
+    try FileManager.default.createDirectory(
+      at: rootURL.appendingPathComponent("engine", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    try Data("{\"name\":\"site\"}\n".utf8).write(to: rootURL.appendingPathComponent("package.json"))
+    try Data("export default {}\n".utf8).write(
+      to: rootURL.appendingPathComponent("astro.config.mjs"))
+    try Data("console.log('dev')\n".utf8).write(
+      to: rootURL.appendingPathComponent("engine/dev.mjs"))
+
+    let astroID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: UUID(),
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "dev"],
+      command: "npm run dev"
+    )
+    XCTAssertTrue(astroID.manifestRelativePaths.contains("astro.config.mjs"))
+    XCTAssertTrue(astroID.manifestRelativePaths.contains(".npmrc"))
+
+    let jinfangID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: UUID(),
+      rootPath: rootURL.path,
+      siteKind: .jinfang,
+      executablePath: "/usr/bin/env",
+      arguments: ["node", "engine/dev.mjs"],
+      command: "node engine/dev.mjs"
+    )
+    XCTAssertTrue(jinfangID.manifestRelativePaths.contains("engine/dev.mjs"))
+  }
+
   private func makeTemporaryDirectory(prefix: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

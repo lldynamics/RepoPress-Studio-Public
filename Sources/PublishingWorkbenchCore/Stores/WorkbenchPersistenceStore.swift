@@ -156,6 +156,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   @Published private(set) var lastSaveError: String?
   @Published private(set) var recoveryMessage: String?
   @Published private(set) var isRecoveryWriteProtected = false
+  private(set) var hasInstalledRecoverySnapshotPendingRelaunch = false
   @Published private(set) var successfulSaveSequence: UInt64 = 0
   @Published var status = "尚未保存"
 
@@ -205,6 +206,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
     let archiveURL = try persistence.archiveUnrecoverableSnapshotFiles()
     advanceRevision()
     isRecoveryWriteProtected = false
+    hasInstalledRecoverySnapshotPendingRelaunch = false
     recoveryMessage = nil
     lastSaveError = nil
     status = "已归档故障数据，正在保存空白工作台…"
@@ -222,6 +224,7 @@ final class WorkbenchPersistenceStore: ObservableObject {
   func installRecoverySnapshot(from sourceURL: URL) throws -> URL {
     let archiveURL = try persistence.installRecoverySnapshot(from: sourceURL)
     advanceRevision()
+    hasInstalledRecoverySnapshotPendingRelaunch = true
     recoveryMessage = "恢复文件已安装。应用将重新启动并载入该快照。"
     lastSaveError = nil
     status = "恢复文件已安装，等待重新启动"

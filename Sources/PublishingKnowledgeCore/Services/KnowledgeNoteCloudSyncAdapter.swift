@@ -23,12 +23,12 @@ private actor KnowledgeNoteAdapterMutationGate {
 /// lives beside (not inside) the library so existing whole-library backups
 /// keep their established content semantics.
 public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
-  private enum RecordKind: String, Codable {
+  enum RecordKind: String, Codable {
     case note
     case tombstone
   }
 
-  private struct Entry: Codable {
+  struct Entry: Codable {
     var baselineKind: RecordKind? = nil
     var baselineRevision: String? = nil
     var baselineDeletedAt: Date? = nil
@@ -45,7 +45,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     var deletedAt: Date?
   }
 
-  private struct SidecarState: Codable {
+  struct SidecarState: Codable {
     var engineState: Data?
     var boundAccountID: String?
     var libraryRestoreID: UUID?
@@ -102,13 +102,13 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     }
   }
 
-  private let service: KnowledgeLibraryService
+  let service: KnowledgeLibraryService
   private let stateDirectoryURL: URL
   private let stateFileURL: URL
-  private var state: SidecarState?
+  var state: SidecarState?
   private let mutationGate = KnowledgeNoteAdapterMutationGate()
-  private var remoteApplyHandler: (@Sendable () async -> Void)?
-  private var beforeRemoteApplyCommit: (@Sendable () async -> Void)?
+  var remoteApplyHandler: (@Sendable () async -> Void)?
+  var beforeRemoteApplyCommit: (@Sendable () async -> Void)?
   private var stagedAssetsPruned = false
   // Only the engine's accepted send batches register acknowledgements. A
   // local scan can run many times while a single older save is in flight.
@@ -266,19 +266,9 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       let localRevision = try localNote.map(Self.revision)
 
       if entry.pendingKind == .tombstone {
-        // A remote live record cannot cancel an explicit local deletion. Keep
-        // its server change tag as the base for the pending tombstone save.
-        // If the local row still exists, localChanges() will reconcile whether
-        // the deletion completed or became a restore/update.
-        entry.baselineKind = .note
-        entry.baselineRevision = sha256
-        entry.baselineDeletedAt = nil
-        entry.currentRevision = localRevision
-        entry.systemFields = systemFields
-        updated.entries[key] = entry
-        try persist(updated)
-        state = updated
-        return .ignoredStale
+        return try await handleRemoteLiveAgainstPendingTombstone(
+          note: note, sha256: sha256, systemFields: systemFields,
+          localRevision: localRevision, key: key, entry: &entry, updated: &updated)
       }
 
       if localRevision == sha256 {
@@ -672,7 +662,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     Task { await mutationGate.release() }
   }
 
-  private func persist(_ updated: SidecarState) throws {
+  func persist(_ updated: SidecarState) throws {
     try FileManager.default.createDirectory(
       at: stateDirectoryURL, withIntermediateDirectories: true)
     let encoder = JSONEncoder()

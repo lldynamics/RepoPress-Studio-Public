@@ -36,6 +36,7 @@ public final class AICredentialStore: @unchecked Sendable {
   private struct StoredCredential: Codable {
     var token: String
     var updatedAt: Date
+    var endpointIdentifier: String?
   }
 
   private struct LocalCredentialDocument: Codable {
@@ -47,22 +48,27 @@ public final class AICredentialStore: @unchecked Sendable {
 
   private let keychainTokenStore: KeychainTokenStore
   private let localFileURL: URL
-  private let userDefaults: UserDefaults?
-  private let preferenceKey: String
+  let userDefaults: UserDefaults?
+  let preferenceKey: String
   private let defaultMode: AICredentialStorageMode
   private let fileManager: FileManager
   private let backupExclusionHandler: (URL) throws -> Void
   private let lock = NSRecursiveLock()
   private var transientMode: AICredentialStorageMode?
   private var transientConnectionModes: [String: String] = [:]
+  var transientConnectionEndpoints: [String: String] = [:]
   private var sessionCredentials: [UUID: StoredCredential] = [:]
   private var transientGenerations: [String: Int] = [:]
 
   public convenience init(keychainTokenStore: KeychainTokenStore) {
     if keychainTokenStore.usesInMemoryBackend {
+      let dirName = "PersonalSitePublisherMac-InMemoryAICredentials-\(UUID().uuidString)"
+      let isolatedFileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(dirName)
+        .appendingPathComponent("credentials.json", isDirectory: false)
       self.init(
         keychainTokenStore: keychainTokenStore,
-        localFileURL: Self.defaultLocalFileURL(),
+        localFileURL: isolatedFileURL,
         userDefaults: nil,
         defaultMode: .keychain
       )
@@ -159,29 +165,41 @@ public final class AICredentialStore: @unchecked Sendable {
       var modes = connectionStorageModes()
       modes.removeValue(forKey: id.uuidString.lowercased())
       setConnectionStorageModes(modes)
+      clearBoundEndpoint(forConnectionProfileID: id)
     }
   }
 
   public func token(
     forConnectionProfileID id: UUID,
-    legacyProfile: SiteProfile? = nil
+    legacyProfile: SiteProfile? = nil,
+    endpointIdentifier: String? = nil
   ) throws -> String? {
-    try resolvedToken(forConnectionProfileID: id, legacyProfile: legacyProfile)?.value
+    try resolvedToken(
+      forConnectionProfileID: id,
+      legacyProfile: legacyProfile,
+      endpointIdentifier: endpointIdentifier
+    )?.value
   }
 
   func resolvedToken(
     forConnectionProfileID id: UUID,
-    legacyProfile: SiteProfile? = nil
+    legacyProfile: SiteProfile? = nil,
+    endpointIdentifier: String? = nil
   ) throws -> ResolvedToken? {
     try synchronized {
       let mode = resolvedStorageMode(for: id)
-      // A generation mismatch also blocks legacy Keychain credentials after
-      // an endpoint or identity change.
-      guard selectedModeHasCurrentGeneration(for: id) else { return nil }
+      // A generation or endpoint mismatch blocks stale Keychain, file, and session credentials.
+      guard selectedModeHasCurrentGeneration(for: id),
+        endpointMatches(endpointIdentifier, forConnectionProfileID: id)
+      else { return nil }
       let token: String?
       switch mode {
       case .localFile:
-        token = try localDocument().credentials[id.uuidString]?.token.nilIfEmpty
+        guard let credential = try localDocument().credentials[id.uuidString],
+          storedCredentialEndpointMatches(
+            credential.endpointIdentifier, expected: endpointIdentifier)
+        else { return nil }
+        token = credential.token.nilIfEmpty
       case .keychain:
         token = try keychainTokenStore.aiToken(forConnectionProfileID: id)?.nilIfEmpty
         if token == nil, var legacyProfile {
@@ -192,7 +210,11 @@ public final class AICredentialStore: @unchecked Sendable {
           }
         }
       case .session:
-        token = sessionCredentials[id]?.token.nilIfEmpty
+        guard let credential = sessionCredentials[id],
+          storedCredentialEndpointMatches(
+            credential.endpointIdentifier, expected: endpointIdentifier)
+        else { return nil }
+        token = credential.token.nilIfEmpty
       }
       return token.map { ResolvedToken(value: $0, source: .connection(mode)) }
     }
@@ -200,15 +222,20 @@ public final class AICredentialStore: @unchecked Sendable {
 
   public func availability(
     forConnectionProfileID id: UUID,
-    legacyProfile: SiteProfile? = nil
+    legacyProfile: SiteProfile? = nil,
+    endpointIdentifier: String? = nil
   ) throws -> KeychainTokenAvailability {
     try synchronized {
       switch resolvedStorageMode(for: id) {
       case .localFile:
-        guard selectedModeHasCurrentGeneration(for: id) else {
+        guard selectedModeHasCurrentGeneration(for: id),
+          endpointMatches(endpointIdentifier, forConnectionProfileID: id)
+        else {
           return KeychainTokenAvailability(hasToken: false)
         }
         guard let credential = try localDocument().credentials[id.uuidString],
+          storedCredentialEndpointMatches(
+            credential.endpointIdentifier, expected: endpointIdentifier),
           credential.token.nilIfEmpty != nil
         else {
           return KeychainTokenAvailability(hasToken: false)
@@ -216,7 +243,9 @@ public final class AICredentialStore: @unchecked Sendable {
         return KeychainTokenAvailability(hasToken: true, updatedAt: credential.updatedAt)
       case .keychain:
         // Match token() and fail closed before consulting any legacy source.
-        guard selectedModeHasCurrentGeneration(for: id) else {
+        guard selectedModeHasCurrentGeneration(for: id),
+          endpointMatches(endpointIdentifier, forConnectionProfileID: id)
+        else {
           return KeychainTokenAvailability(hasToken: false)
         }
         let shared = try keychainTokenStore.aiTokenAvailability(
@@ -231,10 +260,14 @@ public final class AICredentialStore: @unchecked Sendable {
         legacyProfile.aiConnectionProfileID = nil
         return try keychainTokenStore.aiTokenAvailability(for: legacyProfile)
       case .session:
-        guard selectedModeHasCurrentGeneration(for: id) else {
+        guard selectedModeHasCurrentGeneration(for: id),
+          endpointMatches(endpointIdentifier, forConnectionProfileID: id)
+        else {
           return KeychainTokenAvailability(hasToken: false)
         }
         guard let credential = sessionCredentials[id],
+          storedCredentialEndpointMatches(
+            credential.endpointIdentifier, expected: endpointIdentifier),
           credential.token.nilIfEmpty != nil
         else {
           return KeychainTokenAvailability(hasToken: false)
@@ -247,14 +280,22 @@ public final class AICredentialStore: @unchecked Sendable {
   public func saveToken(
     _ token: String,
     forConnectionProfileID id: UUID,
-    legacyProfile: SiteProfile? = nil
+    legacyProfile: SiteProfile? = nil,
+    endpointIdentifier: String? = nil
   ) throws {
     try synchronized {
       let normalizedToken = token.trimmedForPublishing
       guard !normalizedToken.isEmpty else {
         throw AICredentialStoreError.emptyToken
       }
-      let credential = StoredCredential(token: normalizedToken, updatedAt: Date())
+      let resolvedEndpoint =
+        endpointIdentifier?.trimmedForPublishing.nilIfEmpty
+        ?? legacyProfile?.aiProviderConfig.dataSharingConsentIdentifier.nilIfEmpty
+      let credential = StoredCredential(
+        token: normalizedToken,
+        updatedAt: Date(),
+        endpointIdentifier: resolvedEndpoint
+      )
       switch resolvedStorageMode(for: id, persistIfMissing: true) {
       case .localFile:
         var document = try localDocument()
@@ -270,6 +311,9 @@ public final class AICredentialStore: @unchecked Sendable {
         }
       case .session:
         sessionCredentials[id] = credential
+      }
+      if let resolvedEndpoint {
+        setBoundEndpoint(resolvedEndpoint, forConnectionProfileID: id)
       }
       markSelectedModeCurrent(for: id)
     }
@@ -343,6 +387,7 @@ public final class AICredentialStore: @unchecked Sendable {
         )
       }
       setCredentialGeneration(credentialGeneration(for: id) + 1, for: id)
+      clearBoundEndpoint(forConnectionProfileID: id)
     }
   }
 
@@ -353,7 +398,7 @@ public final class AICredentialStore: @unchecked Sendable {
       && AIConnectionEndpointValidation.validate(config: config).isUsable
   }
 
-  private func synchronized<T>(_ operation: () throws -> T) rethrows -> T {
+  func synchronized<T>(_ operation: () throws -> T) rethrows -> T {
     lock.lock()
     defer { lock.unlock() }
     return try operation()
@@ -465,16 +510,16 @@ public final class AICredentialStore: @unchecked Sendable {
   }
 
   private func localDocument() throws -> LocalCredentialDocument {
-    guard fileManager.fileExists(atPath: localFileURL.path) else {
-      return LocalCredentialDocument()
-    }
     do {
-      // Tighten permissions and backup metadata when an explicitly selected
-      // legacy file is read. This is a compatibility repair only; it never
-      // migrates, copies, or removes the user's existing credential file.
-      try Self.ensureRegularNonSymlinkFile(at: localFileURL)
-      try applyRestrictedPermissionsToExistingFile()
-      let data = try Data(contentsOf: localFileURL)
+      guard
+        let data = try Self.readRestrictedLocalFile(
+          at: localFileURL,
+          fileManager: fileManager,
+          excludeFromBackup: excludeFromBackup
+        )
+      else {
+        return LocalCredentialDocument()
+      }
       let document = try JSONDecoder().decode(LocalCredentialDocument.self, from: data)
       guard document.version == LocalCredentialDocument.currentVersion else {
         throw AICredentialStoreError.unsupportedLocalFileVersion(document.version)
@@ -519,20 +564,6 @@ public final class AICredentialStore: @unchecked Sendable {
     }
   }
 
-  private func applyRestrictedPermissionsToExistingFile() throws {
-    let directoryURL = localFileURL.deletingLastPathComponent()
-    try fileManager.setAttributes(
-      [.posixPermissions: NSNumber(value: 0o700)],
-      ofItemAtPath: directoryURL.path
-    )
-    try excludeFromBackup(directoryURL)
-    try fileManager.setAttributes(
-      [.posixPermissions: NSNumber(value: 0o600)],
-      ofItemAtPath: localFileURL.path
-    )
-    try excludeFromBackup(localFileURL)
-  }
-
   private func excludeFromBackup(_ url: URL) throws {
     try backupExclusionHandler(url)
   }
@@ -557,25 +588,5 @@ public final class AICredentialStore: @unchecked Sendable {
       .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
       .appendingPathComponent("AI", isDirectory: true)
       .appendingPathComponent("credentials.json", isDirectory: false)
-  }
-}
-
-public enum AICredentialStoreError: LocalizedError, Equatable {
-  case emptyToken
-  case unreadableLocalFile(String)
-  case unwritableLocalFile(String)
-  case unsupportedLocalFileVersion(Int)
-
-  public var errorDescription: String? {
-    switch self {
-    case .emptyToken:
-      return CoreL10n.text("API Key 不能为空。")
-    case .unreadableLocalFile:
-      return CoreL10n.text("本地 AI 凭据配置无法读取，请检查权限或选择其他保存位置。")
-    case .unwritableLocalFile:
-      return CoreL10n.text("本地 AI 凭据配置无法写入，请检查权限或选择其他保存位置。")
-    case .unsupportedLocalFileVersion(let version):
-      return CoreL10n.format("本地 AI 凭据配置版本不受支持：%@", String(version))
-    }
   }
 }

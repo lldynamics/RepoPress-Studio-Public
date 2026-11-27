@@ -56,27 +56,71 @@ package enum UntrustedXMLParserGuard {
       encoding = .utf16LittleEndian
     } else if data.starts(with: [0xFE, 0xFF]) {
       encoding = .utf16BigEndian
-    } else if data.count >= 4 {
-      let prefix = Array(data.prefix(4))
-      if prefix == [0x3C, 0x00, 0x00, 0x00] {
-        encoding = .utf32LittleEndian
-      } else if prefix == [0x00, 0x00, 0x00, 0x3C] {
-        encoding = .utf32BigEndian
-      } else if prefix[0] == 0x3C, prefix[1] == 0x00 {
-        encoding = .utf16LittleEndian
-      } else if prefix[0] == 0x00, prefix[1] == 0x3C {
-        encoding = .utf16BigEndian
-      } else {
-        encoding = nil
-      }
     } else {
-      encoding = nil
+      encoding = detectBOMlessUnicodeEncoding(in: data)
     }
 
     guard let encoding,
       let document = String(data: data, encoding: encoding)
     else { return false }
     return containsForbiddenDeclaration(in: document)
+  }
+
+  private static func detectBOMlessUnicodeEncoding(in data: Data) -> String.Encoding? {
+    let whitespace: Set<UInt8> = [0x20, 0x09, 0x0A, 0x0D]
+    let bytes = [UInt8](data.prefix(256))
+    if bytes.count >= 4 {
+      var offset = 0
+      var le32Matched = true
+      while offset + 3 < bytes.count {
+        if bytes[offset + 1] == 0, bytes[offset + 2] == 0, bytes[offset + 3] == 0,
+          whitespace.contains(bytes[offset])
+        {
+          offset += 4
+        } else {
+          le32Matched =
+            bytes[offset] == 0x3C && bytes[offset + 1] == 0 && bytes[offset + 2] == 0
+            && bytes[offset + 3] == 0
+          break
+        }
+      }
+      if offset + 3 < bytes.count, le32Matched { return .utf32LittleEndian }
+
+      offset = 0
+      var be32Matched = true
+      while offset + 3 < bytes.count {
+        if bytes[offset] == 0, bytes[offset + 1] == 0, bytes[offset + 2] == 0,
+          whitespace.contains(bytes[offset + 3])
+        {
+          offset += 4
+        } else {
+          be32Matched =
+            bytes[offset] == 0 && bytes[offset + 1] == 0 && bytes[offset + 2] == 0
+            && bytes[offset + 3] == 0x3C
+          break
+        }
+      }
+      if offset + 3 < bytes.count, be32Matched { return .utf32BigEndian }
+    }
+
+    if bytes.count >= 2 {
+      var offset = 0
+      while offset + 1 < bytes.count, bytes[offset + 1] == 0, whitespace.contains(bytes[offset]) {
+        offset += 2
+      }
+      if offset + 1 < bytes.count, bytes[offset] == 0x3C, bytes[offset + 1] == 0 {
+        return .utf16LittleEndian
+      }
+
+      offset = 0
+      while offset + 1 < bytes.count, bytes[offset] == 0, whitespace.contains(bytes[offset + 1]) {
+        offset += 2
+      }
+      if offset + 1 < bytes.count, bytes[offset] == 0, bytes[offset + 1] == 0x3C {
+        return .utf16BigEndian
+      }
+    }
+    return nil
   }
 
   private static func containsASCIIDeclaration(in data: Data) -> Bool {

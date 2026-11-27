@@ -7,8 +7,11 @@ extension RepositoryStore {
   ) async -> RepositoryWorktreePushRetryConfirmation? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
+      !isRepositorySafeSyncOperationRunning,
       !isLocalRepositoryBranchOperationRunning,
-      !store.isLocalRepositoryMutationRunning
+      !store.isLocalRepositoryMutationRunning,
+      store.publishingStore.remoteRepositoryMutationContext == nil,
+      store.publishingStore.localRepositoryMutationContext == nil
     else {
       store.setGitActionMessage(
         CoreL10n.text("已有仓库操作正在运行，请等待完成。"),
@@ -16,6 +19,7 @@ extension RepositoryStore {
       )
       return nil
     }
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
 
     let profile = store.activeProfile
     let service = RepositoryWorktreePushRetryService()
@@ -24,10 +28,12 @@ extension RepositoryStore {
       status: .inProgress
     )
     do {
+      let resolvedProfileRoot =
+        profile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath().path
       let receipts = try store.worktreePushRecoveryStore.records(profileID: profile.id)
       for receipt in receipts
       where receipt.repositoryIdentity == DraftRepositoryIdentity(profile: profile)
-        && receipt.repositoryRoot == profile.localRepositoryRootURL?.standardizedFileURL.path
+        && receipt.repositoryRoot == resolvedProfileRoot
       {
         let result = try await Task.detached(priority: .userInitiated) {
           try service.confirmedRecordedPush(receipt, profile: profile)
@@ -85,8 +91,11 @@ extension RepositoryStore {
   ) async -> RepositoryWorktreePublishResult? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
+      !isRepositorySafeSyncOperationRunning,
       !isLocalRepositoryBranchOperationRunning,
-      !store.isLocalRepositoryMutationRunning
+      !store.isLocalRepositoryMutationRunning,
+      store.publishingStore.remoteRepositoryMutationContext == nil,
+      store.publishingStore.localRepositoryMutationContext == nil
     else {
       store.setGitActionMessage(
         CoreL10n.text("已有仓库操作正在运行，请等待完成。"),
@@ -94,6 +103,7 @@ extension RepositoryStore {
       )
       return nil
     }
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
 
     let profile = store.activeProfile
     let service = RepositoryWorktreePushRetryService()
@@ -108,8 +118,11 @@ extension RepositoryStore {
     defer { isRemoteRepositoryPublishing = false }
 
     do {
-      let receipt = try store.worktreePushRecoveryStore.records(profileID: profile.id).first {
-        $0.commitSHA == confirmation.snapshot.localHeadSHA
+      let pushedSHAs = Set(
+        confirmation.snapshot.commitReviews.map(\.commitSHA) + [confirmation.snapshot.localHeadSHA]
+      )
+      let receipts = try store.worktreePushRecoveryStore.records(profileID: profile.id).filter {
+        pushedSHAs.contains($0.commitSHA)
           && $0.repositoryIdentity == DraftRepositoryIdentity(profile: profile)
       }
       let result = try await RepositoryPublishBuildConsent.perform(
@@ -118,10 +131,24 @@ extension RepositoryStore {
         try service.push(
           profile: profile, confirmation: confirmation, buildAuthorization: authorization)
       }
-      store.recordConfirmedWorktreePush(
-        result, profile: profile, article: receipt?.article,
-        trackingRequest: receipt?.articleTrackingRequest)
-      let recoverySaved = receipt.map { store.finishWorktreePushRecovery($0) } ?? true
+      var recoverySaved = true
+      if receipts.isEmpty {
+        store.recordConfirmedWorktreePush(result, profile: profile, article: nil)
+      } else {
+        for receipt in receipts {
+          let receiptResult = RepositoryWorktreePublishResult(
+            commitSHA: receipt.commitSHA,
+            branch: result.branch,
+            pushed: result.pushed,
+            remoteCommitSHA: receipt.commitSHA,
+            committedPaths: receipt.committedPaths
+          )
+          store.recordConfirmedWorktreePush(
+            receiptResult, profile: profile, article: receipt.article,
+            trackingRequest: receipt.articleTrackingRequest)
+          recoverySaved = store.finishWorktreePushRecovery(receipt) && recoverySaved
+        }
+      }
       store.setGitActionMessage(
         CoreL10n.format(
           "Git 推送已确认：本地提交 %@ 已到达 %@。网站部署与线上页面仍需另行验证。",

@@ -23,20 +23,9 @@ extension ContentView {
     case .subscribeRSSFeed, .openRSSArticle:
       handleRSSShortcut(request)
     case .quickNote(let text, let title, let isPrivate):
-      let resolvedTitle =
-        title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? text.components(separatedBy: .newlines)
-        .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48)) }
-        ?? String(localized: "快捷笔记")
-      let tags = isPrivate ? ["private"] : []
-      let note = KnowledgeNote(title: resolvedTitle, tags: tags, markdown: text)
-      selectWorkspaceSection(.library)
-      Task { @MainActor in
-        if let saved = await store.knowledge.createNote(note) {
-          store.knowledge.selectDocument(saved.id)
-        }
-      }
+      ShortcutExecutionPromptCenter.shared.requestConfirmation(
+        .quickNote(text: text, title: title, isPrivate: isPrivate)
+      )
     case .search(let query):
       commandPaletteArticleRequest = DraftFullTextSearchRequest(query: query, scope: .allDrafts)
       commandPaletteDraftID = windowSession.selectedDraftID
@@ -46,15 +35,7 @@ extension ContentView {
       selectWorkspaceSection(.library)
       store.knowledge.selectDocument(noteID)
     case .saveWeb(let url, let title):
-      selectWorkspaceSection(.library)
-      Task { @MainActor in
-        do {
-          _ = try await ExternalKnowledgeImportCoordinator.shared.importWebURL(
-            url, preferredTitle: title)
-        } catch {
-          // Import coordinator records or surfaces user-visible import errors.
-        }
-      }
+      ShortcutExecutionPromptCenter.shared.requestConfirmation(.saveWeb(url: url, title: title))
     case .openSection(let identifier):
       guard
         let target = WorkbenchSectionShortcutResolver.section(

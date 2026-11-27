@@ -418,7 +418,8 @@ struct StorageManagementView: View {
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
       DataRootLocationActions(
-        coordinator: coordinator, isBusy: $isRelocating, onCopy: chooseRelocationDestination)
+        coordinator: coordinator, isBusy: $isRelocating, onCopy: chooseRelocationDestination,
+        onRequestExit: onRestorePreviewDismissed)
       if isRelocating {
         ProgressView(String(localized: "正在复制并校验，请勿断开硬盘…"))
           .controlSize(.small)
@@ -587,14 +588,10 @@ struct StorageManagementView: View {
 
   private var backupSchedulerStatusSeverity: AccessibleStatusSeverity {
     switch backupScheduler.statusLevel {
-    case .success:
-      return .success
-    case .warning:
-      return .warning
-    case .error:
-      return .error
-    case .info, .none:
-      return .info
+    case .success: .success
+    case .warning: .warning
+    case .error: .error
+    case .info, .none: .info
     }
   }
 
@@ -628,7 +625,7 @@ struct StorageManagementView: View {
         ),
         for: .relocation
       )
-      NSApp.terminate(nil)
+      onRestorePreviewDismissed()
     }
   }
 }

@@ -251,12 +251,16 @@ private struct FrontMatterSourceScan {
       let suffix = String(clean.dropFirst(2))
       var state = LexicalState()
       let value = String(suffix.prefix(state.consume(suffix)))
-      if let decoded = ImportedFrontMatter.decodeString(value), !value.contains(": ") {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isQuoted = trimmed.hasPrefix("\"") || trimmed.hasPrefix("'")
+      if let decoded = ImportedFrontMatter.decodeString(value),
+        isQuoted || (!trimmed.contains(": ") && !trimmed.hasSuffix(":")) {
         yamlList.append(decoded)
       } else { finishYAMLList() }
       return true
     }
     guard line.first?.isWhitespace == true else { return false }
+    finishYAMLList()
     guard yamlParent == "taxonomies" else {
       entries[yamlParent]?[0].editable = false
       return true
@@ -353,7 +357,7 @@ private struct FrontMatterSourceScan {
   }
 
   private func leadingWhitespaceLength(_ value: String) -> Int {
-    (String(value.prefix(while: { $0 == " " || $0 == "\t" })) as NSString).length
+    value.utf16.prefix(while: { $0 == 0x20 || $0 == 0x09 }).count
   }
 }
 

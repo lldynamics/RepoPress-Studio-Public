@@ -43,4 +43,15 @@ final class AIPublishingChatParagraphServiceTests: XCTestCase {
     XCTAssertEqual(paragraphs.last?.title, "段落 40 内容足够长")
     XCTAssertFalse(paragraphs.contains { $0.text == "短" })
   }
+
+  func testDraftParagraphParserHandlesCRLFWithoutIncludingLineEndingsInRange() throws {
+    let markdown = "# 第一段标题\r\n第一段正文。\r\n\r\n> 第二段引用\r\n继续说明内容。\r\n"
+    let paragraphs = AIPublishingChatDraftParagraphParser.extract(from: markdown)
+
+    XCTAssertEqual(paragraphs.count, 2)
+    let firstRange = try XCTUnwrap(Range(paragraphs[0].range, in: markdown))
+    let secondRange = try XCTUnwrap(Range(paragraphs[1].range, in: markdown))
+    XCTAssertEqual(String(markdown[firstRange]), "# 第一段标题\r\n第一段正文。")
+    XCTAssertEqual(String(markdown[secondRange]), "> 第二段引用\r\n继续说明内容。")
+  }
 }

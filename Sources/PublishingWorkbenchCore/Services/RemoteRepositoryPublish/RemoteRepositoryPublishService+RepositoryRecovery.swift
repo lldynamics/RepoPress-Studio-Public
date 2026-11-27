@@ -59,7 +59,7 @@ extension RemoteRepositoryPublishService {
       rollbackCommitSHA: rollbackCommit.sha,
       changedPaths: draft.changedPaths,
       remoteURL:
-        "https://github.com/\(repository.owner)/\(repository.name)/commit/\(rollbackCommit.sha)"
+        "\(webBaseURL(for: repository))/commit/\(rollbackCommit.sha)"
     )
   }
 
@@ -86,8 +86,33 @@ extension RemoteRepositoryPublishService {
       rolledBackCommitSHA: draft.commitSHA,
       rollbackCommitSHA: reverted.id,
       changedPaths: draft.changedPaths,
-      remoteURL: "https://gitlab.com/\(repository.projectPath)/-/commit/\(reverted.id)"
+      remoteURL: "\(webBaseURL(for: repository))/-/commit/\(reverted.id)"
     )
+  }
+
+  private func webBaseURL(for repository: RemoteRepository) -> String {
+    var components = URLComponents(url: repository.apiBaseURL, resolvingAgainstBaseURL: false)
+    let rawHost = components?.host?.lowercased()
+    let webHost: String
+    switch repository.profile.repositoryProvider {
+    case .github:
+      webHost = rawHost == "api.github.com" ? "github.com" : (rawHost ?? "github.com")
+    case .gitlab:
+      webHost = rawHost ?? "gitlab.com"
+    }
+    components?.host = webHost
+    components?.path = ""
+    let trimmedHostBase = components?.string?.trimmingCharacters(
+      in: CharacterSet(charactersIn: "/"))
+    let hostBase = trimmedHostBase ?? "https://\(webHost)"
+    switch repository.profile.repositoryProvider {
+    case .github:
+      let ownerPart = encodedPathComponent(repository.owner)
+      let namePart = encodedPathComponent(repository.name)
+      return "\(hostBase)/\(ownerPart)/\(namePart)"
+    case .gitlab:
+      return "\(hostBase)/\(encodedRepositoryPath(repository.projectPath))"
+    }
   }
 
   func withdrawGitHubReview(

@@ -75,6 +75,9 @@ enum QuartzStaticPreviewStaging {
       }
       for name in names {
         try checkBudget()
+        if currentSource.standardizedFileURL == source.standardizedFileURL, name == ".git" {
+          continue
+        }
         let origin = currentSource.appendingPathComponent(name)
         let target = currentDestination.appendingPathComponent(name)
         var info = stat()
@@ -201,7 +204,7 @@ enum QuartzStaticPreviewStaging {
     maximumBytes: Int64 = QuartzStaticPreviewRunner.maximumCopiedBytes,
     checkBudget: () throws -> Void
   ) throws -> Int64 {
-    let sourceFD = Darwin.open(origin.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    let sourceFD = Darwin.open(origin.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard sourceFD >= 0 else {
       throw QuartzStaticPreviewError.copyLimitExceeded("Could not open source file for copy")
     }

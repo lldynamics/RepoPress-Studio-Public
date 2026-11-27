@@ -4,6 +4,9 @@ import RepoPressCore
 #if canImport(FoundationNetworking)
   import FoundationNetworking
 #endif
+#if canImport(Network)
+  import Network
+#endif
 
 package final class CredentialSafeURLSessionDelegate: NSObject, URLSessionTaskDelegate {
   package static func redirectedRequest(
@@ -247,6 +250,22 @@ package enum CredentialSafeURLSession {
           kCFNetworkProxiesHTTPSProxy as String: proxyConfiguration.host,
           kCFNetworkProxiesHTTPSPort as String: proxyConfiguration.port,
         ]
+        #if canImport(Network)
+          if proxyConfiguration.scheme == "https",
+            let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: proxyConfiguration.port))
+          {
+            let endpoint = NWEndpoint.hostPort(
+              host: NWEndpoint.Host(proxyConfiguration.host),
+              port: nwPort
+            )
+            configuration.proxyConfigurations = [
+              ProxyConfiguration(
+                httpCONNECTProxy: endpoint,
+                tlsOptions: NWProtocolTLS.Options()
+              )
+            ]
+          }
+        #endif
       }
     }
 

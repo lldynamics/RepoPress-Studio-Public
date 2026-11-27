@@ -21,6 +21,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
   @Published private(set) var activeEnclosure: RSSArticleEnclosure?
   @Published private(set) var episodeContext = RSSPodcastEpisodeContext()
   @Published private(set) var upNextQueue: [RSSPodcastQueuedEpisode] = []
+  private(set) var activeAllowedLocalDirectoryURL: URL?
+  private(set) var activeEnforcesManagedLocalDirectory = false
 
   var activeArticleTitle: String? { episodeContext.articleTitle }
   var activeArticleID: String? { episodeContext.articleID }
@@ -146,6 +148,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
       return
     }
     stop()
+    activeAllowedLocalDirectoryURL = allowedLocalDirectoryURL
+    activeEnforcesManagedLocalDirectory = enforcesManagedLocalDirectory
     guard
       let validatedURL = RSSAudioEnclosureURLPolicy.syntacticallyValidatedPlaybackURL(
         url,
@@ -189,7 +193,10 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     elapsedSeconds = 0
     player?.seek(to: .zero)
     if !upNextQueue.isEmpty {
-      _ = playNextInQueue()
+      _ = playNextInQueue(
+        allowedLocalDirectoryURL: activeAllowedLocalDirectoryURL,
+        enforcesManagedLocalDirectory: activeEnforcesManagedLocalDirectory
+      )
     }
   }
 
@@ -354,6 +361,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
       return
     }
     stop()
+    activeAllowedLocalDirectoryURL = allowedLocalDirectoryURL
+    activeEnforcesManagedLocalDirectory = enforcesManagedLocalDirectory
     activeEnclosure =
       enclosure ?? RSSArticleEnclosure(url: url, durationSeconds: knownDuration, kind: .audio)
     episodeContext = RSSPodcastEpisodeContext(
@@ -425,6 +434,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     errorMessage = nil
     activeEnclosure = nil
     episodeContext = RSSPodcastEpisodeContext()
+    activeAllowedLocalDirectoryURL = nil
+    activeEnforcesManagedLocalDirectory = false
     lastPersistedElapsedSeconds = -100
     elapsedSeconds = 0
     durationSeconds = 0

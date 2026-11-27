@@ -21,6 +21,16 @@ fi
 [[ -f "$APP_BUNDLE/Contents/Resources/en.lproj/Localizable.strings" ]] || fail "app English localization is missing"
 [[ -f "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj/Localizable.strings" ]] || fail "app Simplified Chinese localization is missing"
 [[ -d "$APP_BUNDLE/Contents/Resources/PersonalSitePublisherMac_PublishingCoreSupport.bundle" ]] || fail "core SwiftPM resource bundle is missing"
+app_resource_bundle="$APP_BUNDLE/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle"
+[[ -d "$app_resource_bundle" ]] || fail "app SwiftPM resource bundle is missing"
+app_resource_root="$app_resource_bundle"
+if [[ -d "$app_resource_bundle/Contents" ]]; then
+  app_resource_root="$app_resource_bundle/Contents/Resources"
+fi
+for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
+  [[ -s "$app_resource_root/$block_preview_asset" || -s "$app_resource_root/BlockPreview/$block_preview_asset" ]] \
+    || fail "BlockPreview resource is missing or empty: $block_preview_asset"
+done
 for grammar in TreeSitterMarkdown TreeSitterMarkdownInline; do
   query_bundle="$APP_BUNDLE/Contents/Resources/TreeSitterMarkdown_${grammar}.bundle"
   # SwiftPM's native driver emits flat bundles; Swift Build emits macOS bundles.

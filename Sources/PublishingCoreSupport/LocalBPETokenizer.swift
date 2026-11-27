@@ -405,14 +405,15 @@ private final class VocabularyCache: Sendable {
     // SwiftPM's `.process("Resources")` currently flattens this directory in
     // the built bundle, while source/resource inspection tools may preserve
     // `Tokenizers/`. Accept both layouts so the app and focused tests use the
-    // same exact vocabulary.
+    // same exact vocabulary, and enter byte-count fallback safely if absent.
+    let bundle = CoreL10n.resourceBundleIfAvailable
     let loaded =
-      (Bundle.module.url(
+      (bundle?.url(
         forResource: encoding.rawValue,
         withExtension: "tiktoken",
         subdirectory: "Tokenizers"
       )
-      ?? Bundle.module.url(
+      ?? bundle?.url(
         forResource: encoding.rawValue,
         withExtension: "tiktoken"
       ))

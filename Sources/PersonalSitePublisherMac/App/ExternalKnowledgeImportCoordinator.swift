@@ -365,7 +365,6 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
       inboxError = String(localized: "系统共享暂存区不可用。请检查 RepoPress 的 App Group 签名。")
       return
     }
-    let fileManager = FileManager.default
     let inboxURL = container.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL
     var remainingFailures: Set<String> = []
     var deletionFailure: String?
@@ -374,9 +373,8 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
       guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
       let entryURL = inboxURL.appendingPathComponent(name, isDirectory: true).standardizedFileURL
       guard entryURL.deletingLastPathComponent().path == inboxURL.path else { continue }
-      guard fileManager.fileExists(atPath: entryURL.path) else { continue }
       do {
-        try fileManager.removeItem(at: entryURL)
+        try SharedInboxFileSystem.removeEntry(named: name, inContainer: container)
       } catch {
         remainingFailures.insert(name)
         if deletionFailure == nil {
@@ -397,7 +395,6 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
 
   private func drainInbox() async {
     guard isSharedInboxEnabled else { return }
-    let fileManager = FileManager.default
     guard let container = inboxContainerURL() else {
       failedInboxEntryNames = []
       inboxError = String(localized: "系统共享暂存区不可用。请检查 RepoPress 的 App Group 签名。")
@@ -406,15 +403,8 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
     let inboxURL = container.appendingPathComponent("Inbox", isDirectory: true)
     let entryURLs: [URL]
     do {
-      entryURLs = try fileManager.contentsOfDirectory(
-        at: inboxURL,
-        includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-        options: [.skipsHiddenFiles]
-      ).sorted { $0.lastPathComponent < $1.lastPathComponent }
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-      failedInboxEntryNames = []
-      inboxError = nil
-      return
+      let entryNames = try SharedInboxFileSystem.listEntryNames(inContainer: container)
+      entryURLs = entryNames.map { inboxURL.appendingPathComponent($0, isDirectory: true) }
     } catch {
       failedInboxEntryNames = []
       inboxError = String(
@@ -433,7 +423,8 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
     for entryURL in entryURLs {
       do {
         try await importInboxEntry(at: entryURL, under: container)
-        try fileManager.removeItem(at: entryURL)
+        try SharedInboxFileSystem.removeEntry(
+          named: entryURL.lastPathComponent, inContainer: container)
       } catch ExternalKnowledgeImportError.dataRootUnavailable {
         if firstFailure == nil {
           firstFailure = String(
@@ -535,34 +526,25 @@ final class ExternalKnowledgeImportCoordinator: NSObject, ObservableObject {
         throw ExternalKnowledgeImportError.invalidInboxItem
       }
       let fileURL = entryURL.appendingPathComponent(safeName, isDirectory: false)
-      let fileValues = try fileURL.resourceValues(
-        forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-      )
-      guard fileValues.isRegularFile == true, fileValues.isSymbolicLink != true,
-        let byteCount = fileValues.fileSize,
-        byteCount > 0,
-        byteCount <= Self.maximumFileByteCount
-      else { throw ExternalKnowledgeImportError.fileLimitExceeded }
+      let relativePath = "Inbox/\(entryURL.lastPathComponent)/\(safeName)"
+      let maximumByteCount = Self.maximumFileByteCount
+      let payload = try await Task.detached(priority: .userInitiated) {
+        try SharedInboxFileSystem.verifySingleHardlinkRegularFile(
+          relativePath: relativePath, under: containerURL, maximumByteCount: maximumByteCount)
+        return try BoundedFileReader.data(
+          relativePath: relativePath, under: containerURL, maximumByteCount: maximumByteCount)
+      }.value
+      guard !payload.isEmpty else { throw ExternalKnowledgeImportError.fileLimitExceeded }
       let identity: KnowledgeSharedImportIdentity?
-      let stagedData: Data?
       if metadata.annotation != nil {
-        let relativePath = "Inbox/\(entryURL.lastPathComponent)/\(safeName)"
-        let maximumByteCount = Self.maximumFileByteCount
-        let payload = try await Task.detached(priority: .userInitiated) {
-          try BoundedFileReader.data(
-            relativePath: relativePath, under: containerURL, maximumByteCount: maximumByteCount)
-        }.value
-        guard !payload.isEmpty else { throw ExternalKnowledgeImportError.fileLimitExceeded }
-        stagedData = payload
         identity = try await Self.sharedImportIdentity(
           inboxID: noteID, manifest: manifestData, fileData: payload)
       } else {
         identity = nil
-        stagedData = nil
       }
       _ = try await importFile(
         at: fileURL, displayName: manifest.fileName, metadata: metadata,
-        sharedIdentity: identity, stagedData: stagedData)
+        sharedIdentity: identity, stagedData: payload)
     }
   }
 }

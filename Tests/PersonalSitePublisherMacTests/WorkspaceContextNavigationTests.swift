@@ -179,6 +179,9 @@ final class WorkspaceContextNavigationTests: XCTestCase {
       selectRSSSection: { switchedCount += 1 }
     )
     XCTAssertEqual(switchedCount, 1)
+    XCTAssertTrue(shortcutPresentation.isAddSubscriptionPresented)
+    XCTAssertEqual(shortcutPresentation.subscriptionURLInput, subscribeTarget.absoluteString)
+    XCTAssertTrue(rssStore.feeds.allSatisfy { $0.url != subscribeTarget })
 
     RSSShortcutRouting.applyOpenRSS(
       articleID: "missing-id",

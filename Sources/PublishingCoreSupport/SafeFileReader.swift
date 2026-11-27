@@ -212,10 +212,10 @@ extension SafeFileReader {
           if errno == EINTR { continue }
           throw SafeFileReadError.cannotRead(displayPath, errno)
         }
-        totalBytes += bytesRead
-        guard totalBytes <= maximumByteCount else {
+        guard bytesRead <= maximumByteCount - totalBytes else {
           throw SafeFileReadError.exceedsByteLimit(displayPath, maximumByteCount)
         }
+        totalBytes += bytesRead
         digest.update(data: Data(buffer.prefix(bytesRead)))
       }
       return Data(digest.finalize())
@@ -241,7 +241,8 @@ extension SafeFileReader {
 
       var result = Data()
       result.reserveCapacity(Int(metadata.st_size))
-      var buffer = [UInt8](repeating: 0, count: min(64 * 1_024, maximumByteCount + 1))
+      let probeLimit = maximumByteCount == .max ? 64 * 1_024 : min(64 * 1_024, maximumByteCount + 1)
+      var buffer = [UInt8](repeating: 0, count: probeLimit)
       while true {
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer in
           Darwin.read(descriptor, rawBuffer.baseAddress, rawBuffer.count)
@@ -251,7 +252,7 @@ extension SafeFileReader {
           if errno == EINTR { continue }
           throw SafeFileReadError.cannotRead(displayPath, errno)
         }
-        guard result.count + bytesRead <= maximumByteCount else {
+        guard bytesRead <= maximumByteCount - result.count else {
           throw SafeFileReadError.exceedsByteLimit(displayPath, maximumByteCount)
         }
         result.append(contentsOf: buffer.prefix(bytesRead))

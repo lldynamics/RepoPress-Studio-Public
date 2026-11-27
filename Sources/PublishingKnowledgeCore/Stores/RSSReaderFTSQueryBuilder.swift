@@ -232,6 +232,7 @@ enum RSSReaderFTSQueryBuilder {
   private static func sanitizedLiteral(_ value: String) -> String? {
     let cleaned =
       value
+      .replacingOccurrences(of: "\0", with: "")
       .replacingOccurrences(of: "\"", with: "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return cleaned.isEmpty ? nil : cleaned

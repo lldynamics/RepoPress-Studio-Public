@@ -254,6 +254,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
   private let outputCollector: BoundedOutputCollector
   private var processID: pid_t?
   private var exitSource: DispatchSourceProcess?
+  private var drainSources: [DispatchSourceRead] = []
   private var timeoutTask: Task<Void, Never>?
   private var continuation: CheckedContinuation<GitCommandResult, Never>?
   private var inputWriteCompleted: Bool
@@ -336,6 +337,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     }
 
     processID = launched.processID
+    drainSources = launched.drainSources
     exitSource = GitCommandExecution.startExitMonitor(
       processID: launched.processID,
       queue: lifecycleQueue
@@ -411,7 +413,12 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     let continuation = self.continuation
     self.continuation = nil
 
-    _ = drainGroup.wait(timeout: .now() + .seconds(1))
+    if drainGroup.wait(timeout: .now() + .seconds(1)) != .success {
+      for source in drainSources {
+        source.cancel()
+      }
+    }
+    drainSources.removeAll()
     continuation?.resume(
       returning: GitCommandExecution.buildResult(
         collected: outputCollector.result(),
@@ -524,22 +531,9 @@ private enum GitCommandLogRedactor {
       .lowercased()
       .replacingOccurrences(of: "_", with: "-")
     let exactOptions: Set<String> = [
-      "--token",
-      "--access-token",
-      "--auth-token",
-      "--api-key",
-      "--api-token",
-      "--private-token",
-      "--refresh-token",
-      "--client-secret",
-      "--password",
-      "--passwd",
-      "--secret",
-      "--authorization",
-      "--username",
-      "--user",
-      "--header",
-      "--extra-header",
+      "--token", "--access-token", "--auth-token", "--api-key", "--api-token",
+      "--private-token", "--refresh-token", "--client-secret", "--password", "--passwd",
+      "--secret", "--authorization", "--username", "--user", "--header", "--extra-header",
     ]
     return exactOptions.contains(normalized)
   }

@@ -21,8 +21,11 @@ extension RepositoryStore {
   ) async -> RepositoryWorktreePublishConfirmation? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
+      !isRepositorySafeSyncOperationRunning,
       !isLocalRepositoryBranchOperationRunning,
-      !store.isLocalRepositoryMutationRunning
+      !store.isLocalRepositoryMutationRunning,
+      store.publishingStore.remoteRepositoryMutationContext == nil,
+      store.publishingStore.localRepositoryMutationContext == nil
     else {
       store.setGitActionMessage(
         CoreL10n.text("已有仓库操作正在运行，请等待完成。"),
@@ -30,6 +33,7 @@ extension RepositoryStore {
       )
       return nil
     }
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
 
     let profile = store.activeProfile
     let draftIDs = reviewDraftIDs(
@@ -100,8 +104,11 @@ extension RepositoryStore {
   ) async -> RepositoryWorktreePublishResult? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
+      !isRepositorySafeSyncOperationRunning,
       !isLocalRepositoryBranchOperationRunning,
-      !store.isLocalRepositoryMutationRunning
+      !store.isLocalRepositoryMutationRunning,
+      store.publishingStore.remoteRepositoryMutationContext == nil,
+      store.publishingStore.localRepositoryMutationContext == nil
     else {
       store.setGitActionMessage(
         CoreL10n.text("已有仓库操作正在运行，请等待完成。"),
@@ -109,6 +116,7 @@ extension RepositoryStore {
       )
       return nil
     }
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
 
     let profile = store.activeProfile
     let draftIDs = reviewDraftIDs(

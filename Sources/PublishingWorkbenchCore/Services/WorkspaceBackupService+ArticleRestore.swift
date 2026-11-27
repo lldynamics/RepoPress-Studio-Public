@@ -63,7 +63,11 @@ extension WorkspaceBackupService {
     let destinationURL =
       attachmentRootURL
       .appendingPathComponent("article-restore-\(operationID)", isDirectory: true)
-    try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: false)
+    let restoreFS = try WorkspaceRestoreFileSystem(
+      rootURL: stagingParentURL,
+      additionalRoots: [preview.backupURL]
+    )
+    try restoreFS.createDirectory(at: stagingURL, exclusive: true)
     do {
       let references = Dictionary(
         uniqueKeysWithValues: validated.manifest.attachmentReferences.map { ($0.marker, $0) }
@@ -104,7 +108,8 @@ extension WorkspaceBackupService {
                 from: preview.backupURL.appendingPathComponent(reference.archiveRelativePath),
                 to: stagingURL.appendingPathComponent(name),
                 relativePath: reference.archiveRelativePath,
-                component: .draftAttachments
+                component: .draftAttachments,
+                restoreFileSystem: restoreFS
               )
               guard copied.sha256 == expected.sha256.lowercased(),
                 copied.byteCount == expected.byteCount
@@ -148,7 +153,7 @@ extension WorkspaceBackupService {
         drafts: restoredDrafts, stagingURL: stagingURL, destinationURL: destinationURL
       )
     } catch {
-      try? fileManager.removeItem(at: stagingURL)
+      do { try restoreFS.remove(stagingURL) } catch {}
       throw error
     }
   }

@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 
 extension AICredentialStore {
+  static let maximumLocalFileByteCount = 1_048_576
+
   static func writeRestrictedAtomicFile(
     _ data: Data,
     to destinationURL: URL,
@@ -59,12 +61,91 @@ extension AICredentialStore {
     needsTemporaryCleanup = false
   }
 
-  static func ensureRegularNonSymlinkFile(at url: URL) throws {
+  /// Opens the local credential file with `O_NOFOLLOW` so validation, permission
+  /// tightening, and reading stay pinned to the exact regular file inode.
+  static func readRestrictedLocalFile(
+    at url: URL,
+    fileManager: FileManager,
+    excludeFromBackup: (URL) throws -> Void
+  ) throws -> Data? {
+    let unreadable = AICredentialStoreError.unreadableLocalFile("读取失败")
+    let directoryURL = url.deletingLastPathComponent()
+    var dirInfo = stat()
+    if directoryURL.path.withCString({ Darwin.lstat($0, &dirInfo) }) == 0 {
+      guard (dirInfo.st_mode & S_IFMT) == S_IFDIR, dirInfo.st_uid == Darwin.getuid() else {
+        throw unreadable
+      }
+    }
+
+    let descriptor = url.path.withCString {
+      Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+    guard descriptor >= 0 else {
+      if errno == ENOENT { return nil }
+      throw unreadable
+    }
+    defer { Darwin.close(descriptor) }
+
     var info = stat()
-    guard url.path.withCString({ Darwin.lstat($0, &info) }) == 0,
-      (info.st_mode & S_IFMT) == S_IFREG
+    guard Darwin.fstat(descriptor, &info) == 0,
+      (info.st_mode & S_IFMT) == S_IFREG,
+      info.st_uid == Darwin.getuid(),
+      info.st_size >= 0,
+      info.st_size <= maximumLocalFileByteCount
     else {
-      throw AICredentialStoreError.unreadableLocalFile("读取失败")
+      throw unreadable
+    }
+
+    if (info.st_mode & 0o777) != 0o600 {
+      guard Darwin.fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else {
+        throw unreadable
+      }
+    }
+    try fileManager.setAttributes(
+      [.posixPermissions: NSNumber(value: 0o700)],
+      ofItemAtPath: directoryURL.path
+    )
+    try excludeFromBackup(directoryURL)
+    try excludeFromBackup(url)
+
+    var data = Data()
+    data.reserveCapacity(Int(info.st_size))
+    var buffer = [UInt8](repeating: 0, count: 16_384)
+    while true {
+      let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> ssize_t in
+        guard let base = rawBuffer.baseAddress else { return -1 }
+        return Darwin.read(descriptor, base, rawBuffer.count)
+      }
+      if bytesRead < 0 {
+        if errno == EINTR { continue }
+        throw unreadable
+      }
+      if bytesRead == 0 { break }
+      guard data.count + bytesRead <= maximumLocalFileByteCount else {
+        throw unreadable
+      }
+      data.append(buffer, count: bytesRead)
+    }
+    return data
+  }
+}
+
+public enum AICredentialStoreError: LocalizedError, Equatable {
+  case emptyToken
+  case unreadableLocalFile(String)
+  case unwritableLocalFile(String)
+  case unsupportedLocalFileVersion(Int)
+
+  public var errorDescription: String? {
+    switch self {
+    case .emptyToken:
+      return CoreL10n.text("API Key 不能为空。")
+    case .unreadableLocalFile:
+      return CoreL10n.text("本地 AI 凭据配置无法读取，请检查权限或选择其他保存位置。")
+    case .unwritableLocalFile:
+      return CoreL10n.text("本地 AI 凭据配置无法写入，请检查权限或选择其他保存位置。")
+    case .unsupportedLocalFileVersion(let version):
+      return CoreL10n.format("本地 AI 凭据配置版本不受支持：%@", String(version))
     }
   }
 }

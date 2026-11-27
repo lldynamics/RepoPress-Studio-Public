@@ -1211,6 +1211,39 @@ final class AIConnectionCredentialStorageModeTests: XCTestCase {
     XCTAssertEqual(reply.content, "Hello")
   }
 
+  func testEndpointBindingFailsClosedWhenEndpointIdentifierDrifts() throws {
+    let fixture = try makeFixture(legacyMode: .localFile)
+    defer { fixture.remove() }
+    let connectionID = UUID()
+    let originalEndpoint = "custom|https|api-a.example|443|v1"
+    let driftedEndpoint = "custom|https|attacker.example|443|v1"
+
+    try fixture.credentials.saveToken(
+      "sk-bound-secret",
+      forConnectionProfileID: connectionID,
+      endpointIdentifier: originalEndpoint
+    )
+    XCTAssertEqual(
+      try fixture.credentials.token(
+        forConnectionProfileID: connectionID,
+        endpointIdentifier: originalEndpoint
+      ),
+      "sk-bound-secret"
+    )
+    XCTAssertNil(
+      try fixture.credentials.token(
+        forConnectionProfileID: connectionID,
+        endpointIdentifier: driftedEndpoint
+      )
+    )
+    XCTAssertFalse(
+      try fixture.credentials.availability(
+        forConnectionProfileID: connectionID,
+        endpointIdentifier: driftedEndpoint
+      ).hasToken
+    )
+  }
+
   private func makeFixture(
     legacyMode: AICredentialStorageMode = .keychain,
     connectionTestService: AIConnectionTestService = AIConnectionTestService(),

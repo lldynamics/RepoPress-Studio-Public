@@ -139,4 +139,20 @@ extension AppUpdateConfigurationTests {
     XCTAssertEqual(AppUpdateConfiguration(bundle: bundle), declared)
     XCTAssertFalse(AppUpdateConfiguration(bundle: bundle).isReady)
   }
+
+  @MainActor
+  func testUpdateControllerFeedURLDelegateLocksToDeclaredFeed() {
+    let configuration = AppUpdateConfiguration(
+      infoDictionary: [
+        "SUFeedURL": "https://updates.example.com/appcast.xml",
+        "SUPublicEDKey": "public-key",
+        "RepoPressUpdateChannel": "stable",
+      ]
+    )
+    let controller = AppUpdateController(configuration: configuration, startsUpdater: false)
+    XCTAssertEqual(
+      controller.effectiveLockedFeedURLString,
+      "https://updates.example.com/appcast.xml"
+    )
+  }
 }

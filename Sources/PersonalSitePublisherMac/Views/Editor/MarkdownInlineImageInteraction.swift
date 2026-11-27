@@ -140,9 +140,15 @@ extension DroppableMarkdownTextView {
     guard inlineImageToolsProvider != nil else { return nil }
     let point = convert(event.locationInWindow, from: nil)
     let index = characterIndexForInsertion(at: point)
+    let nsString = string as NSString
+    guard index <= nsString.length else { return nil }
+    let clampedLocation = min(index, max(0, nsString.length - 1))
+    let lineRange = nsString.lineRange(for: NSRange(location: clampedLocation, length: 0))
+    let lineText = nsString.substring(with: lineRange)
+    let lineOffset = index - lineRange.location
     guard
-      MarkdownImageSource.occurrences(in: string).contains(where: {
-        NSLocationInRange(index, $0.range)
+      MarkdownImageSource.occurrences(in: lineText).contains(where: {
+        NSLocationInRange(lineOffset, $0.range)
       })
     else { return nil }
     setSelectedRange(NSRange(location: index, length: 0))

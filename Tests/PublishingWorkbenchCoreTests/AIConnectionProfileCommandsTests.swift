@@ -554,9 +554,9 @@ extension AIModelDiscoveryServiceTests {
     var connection = store.activeAIConnectionProfile
     let expectedProxy = "socks5://127.0.0.1:1080"
     connection.config = AIProviderConfig(
-      preset: .local,
-      baseURL: "http://127.0.0.1:11434/v1",
-      model: "llama3.2",
+      preset: .custom,
+      baseURL: "https://models.example/v1",
+      model: "gpt-test",
       requiresAPIKey: false,
       advancedSettings: AIProviderAdvancedSettings(proxyURL: expectedProxy)
     )
@@ -564,12 +564,13 @@ extension AIModelDiscoveryServiceTests {
       XCTFail("The isolated fixture must apply the proxy configuration")
       return
     }
+    store.aiStore.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
 
     var requestedConfig = connection.config
     requestedConfig.advancedSettings = nil
-    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
+    let endpoint = URL(string: "https://models.example/v1/models")!
     let transport = ModelDiscoveryStubTransport(
-      data: Data(#"{"models":[{"name":"proxy-model"}]}"#.utf8),
+      data: Data(#"{"data":[{"id":"proxy-model"}]}"#.utf8),
       response: httpResponse(url: endpoint)
     )
     let service = AIModelDiscoveryService(
@@ -598,9 +599,9 @@ extension AIModelDiscoveryServiceTests {
     var connection = store.activeAIConnectionProfile
     let initialProxy = "socks5://127.0.0.1:1080"
     connection.config = AIProviderConfig(
-      preset: .local,
-      baseURL: "http://127.0.0.1:11434/v1",
-      model: "llama3.2",
+      preset: .custom,
+      baseURL: "https://models.example/v1",
+      model: "gpt-test",
       requiresAPIKey: false,
       advancedSettings: AIProviderAdvancedSettings(proxyURL: initialProxy)
     )
@@ -608,14 +609,15 @@ extension AIModelDiscoveryServiceTests {
       XCTFail("The isolated fixture must apply the initial proxy configuration")
       return
     }
+    store.aiStore.grantAIDataSharingConsent(for: connection.config, enablingRemoteAI: true)
 
     var requestedConfig = connection.config
     requestedConfig.advancedSettings = nil
-    let endpoint = URL(string: "http://127.0.0.1:11434/api/tags")!
+    let endpoint = URL(string: "https://models.example/v1/models")!
     let barrier = ModelDiscoveryRequestBarrier()
     let transport = BlockingModelDiscoveryStubTransport(
       barrier: barrier,
-      data: Data(#"{"models":[{"name":"stale-proxy-result"}]}"#.utf8),
+      data: Data(#"{"data":[{"id":"stale-proxy-result"}]}"#.utf8),
       response: httpResponse(url: endpoint)
     )
     let service = AIModelDiscoveryService(
@@ -655,8 +657,13 @@ extension AIModelDiscoveryServiceTests {
 
   @MainActor
   private func makeStore(prefix: String) throws -> WorkbenchStore {
+    let suiteName = "PersonalSitePublisherMac.Tests.\(prefix).\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    addTeardownBlock {
+      UserDefaults.standard.removePersistentDomain(forName: suiteName)
+    }
     let tokenStore = KeychainTokenStore(
-      service: "PersonalSitePublisherMac.Tests.\(prefix).\(UUID().uuidString)",
+      service: suiteName,
       accountPrefix: "ai-model-discovery-tests",
       inMemory: true
     )
@@ -665,7 +672,8 @@ extension AIModelDiscoveryServiceTests {
       persistence: try TestWorkbenchFactory.persistence(prefix: prefix),
       keychainTokenStore: tokenStore,
       aiCredentialStore: credentialStore, repositoryTokenStore: .inMemoryRepository(),
-      deploymentTokenStore: .inMemoryDeployment()
+      deploymentTokenStore: .inMemoryDeployment(),
+      aiDataSharingConsentStore: AIDataSharingConsentStore(defaults: defaults)
     )
   }
 }

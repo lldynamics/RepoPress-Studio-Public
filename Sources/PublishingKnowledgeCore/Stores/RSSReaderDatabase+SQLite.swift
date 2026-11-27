@@ -221,8 +221,9 @@ extension RSSReaderDatabase {
   }
 
   func bind(_ value: String, at index: Int32, to statement: OpaquePointer?) {
+    let byteCount = Int32(clamping: value.utf8.count)
     _ = value.withCString { pointer in
-      sqlite3_bind_text(statement, index, pointer, -1, rssSQLiteTransient)
+      sqlite3_bind_text(statement, index, pointer, byteCount, rssSQLiteTransient)
     }
   }
 

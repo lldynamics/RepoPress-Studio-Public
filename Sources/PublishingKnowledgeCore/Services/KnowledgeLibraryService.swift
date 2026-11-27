@@ -147,10 +147,7 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
     _ configuration: KnowledgeLocalEmbeddingConfiguration
   ) {
     semanticEmbeddingService.updateProviders(configuration.makeProviders())
-    semanticBackfillLock.lock()
-    backfilledSemanticModelIDs.removeAll()
-    semanticBackfillGeneration &+= 1
-    semanticBackfillLock.unlock()
+    cancelSemanticBackfillTasks()
   }
 
   /// Changes only rebuildable in-memory snapshots; this never opens the database.

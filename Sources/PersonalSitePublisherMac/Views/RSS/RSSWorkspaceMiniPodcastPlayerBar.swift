@@ -64,7 +64,9 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
               articleID: playback.activeArticleID,
               articleTitle: playback.activeArticleTitle,
               articleLink: playback.activeArticleLink,
-              feedTitle: playback.activeFeedTitle
+              feedTitle: playback.activeFeedTitle,
+              allowedLocalDirectoryURL: playback.activeAllowedLocalDirectoryURL,
+              enforcesManagedLocalDirectory: playback.activeEnforcesManagedLocalDirectory
             )
           } label: {
             if playback.isLoading {

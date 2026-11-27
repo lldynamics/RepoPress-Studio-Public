@@ -676,21 +676,19 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     case .tombstone(let id, let deletedAt, let fields):
       bufferedRemoteChanges.append(.tombstone(id: id, deletedAt: deletedAt, systemFields: fields))
     case .note(let id, let sourceURL, let sha256, let fields):
+      let staged = try Self.copyAssetToStaging(sourceURL)
       bufferedRemoteChanges.append(
-        .note(
-          id: id, envelopeURL: try Self.copyAssetToStaging(sourceURL), sha256: sha256,
-          systemFields: fields
-        ))
+        .note(id: id, envelopeURL: staged, sha256: sha256, systemFields: fields))
     }
   }
 
+  @discardableResult
   func applyRemoteNote(id: UUID, envelopeURL: URL, sha256: String, systemFields: Data)
-    async throws
+    async throws -> RPNoteCloudApplyResult
   {
     let values = try envelopeURL.resourceValues(forKeys: [.fileSizeKey])
-    guard let fileSize = values.fileSize, fileSize <= RPNoteCloudPayload.maximumEnvelopeBytes else {
-      throw SyncError.remotePayloadTooLarge
-    }
+    guard let fileSize = values.fileSize, fileSize <= RPNoteCloudPayload.maximumEnvelopeBytes
+    else { throw SyncError.remotePayloadTooLarge }
     let payload = try Data(contentsOf: envelopeURL)
     let envelope = try withRecordCodec {
       try RPNoteCloudRecordCodec.envelope(payload, noteID: id, sha256: sha256)
@@ -705,14 +703,14 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
       }
       return data
     }
-    _ = try await adapter.applyRemote(.note(note, sha256: sha256, systemFields: systemFields))
+    return try await adapter.applyRemote(.note(note, sha256: sha256, systemFields: systemFields))
   }
 
   /// Unchanged attachments are not re-sent, so a note's bytes come from this fetch or,
   /// when their digest still matches, from the local copy.
-  private func attachmentBytes(noteID: UUID, descriptor: RPNoteCloudAttachmentDescriptor)
-    async throws -> Data
-  {
+  private func attachmentBytes(
+    noteID: UUID, descriptor: RPNoteCloudAttachmentDescriptor
+  ) async throws -> Data {
     let name = RPNoteCloudAttachmentPlan.recordName(noteID: noteID, attachmentID: descriptor.id)
     if let staged = stagedRemoteAttachments[name], staged.sha256 == descriptor.sha256 {
       return try Data(contentsOf: staged.url)
@@ -999,7 +997,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
 
   private static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
 
-  private static func recordID(_ id: UUID, zoneID: CKRecordZone.ID) -> CKRecord.ID {
+  static func recordID(_ id: UUID, zoneID: CKRecordZone.ID) -> CKRecord.ID {
     CKRecord.ID(recordName: key(id), zoneID: zoneID)
   }
 

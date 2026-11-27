@@ -178,10 +178,11 @@ extension SiteImageWorkbenchService {
     }
 
     let range = NSRange(markdown.startIndex..<markdown.endIndex, in: markdown)
+    let escapedReplacement = NSRegularExpression.escapedTemplate(for: newPath)
     let replaced = regex.stringByReplacingMatches(
       in: markdown,
       range: range,
-      withTemplate: "$1\(newPath)$2"
+      withTemplate: "$1\(escapedReplacement)$2"
     )
     return MarkdownImageSource.replacingHTMLImages(in: replaced) { image in
       guard image.reference == oldPath else { return image }

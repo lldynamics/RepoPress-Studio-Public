@@ -364,8 +364,8 @@ def artifact_failure(
 ) -> dict[str, object]:
     result: dict[str, object] = {
         "status": status,
-        "appBundle": str(app_bundle) if app_bundle else None,
-        "expectedAppBundle": str(expected_bundle) if expected_bundle else None,
+        "appBundle": evidence_path(app_bundle) if app_bundle else None,
+        "expectedAppBundle": evidence_path(expected_bundle) if expected_bundle else None,
         "provenance": provenance,
         "identity": None,
         "codeSignature": None,
@@ -510,8 +510,8 @@ def packaged_artifact_metadata(
     if not identity_matches:
         return {
             "status": "identity_mismatch",
-            "appBundle": str(app_bundle),
-            "expectedAppBundle": str(expected_bundle),
+            "appBundle": evidence_path(app_bundle),
+            "expectedAppBundle": evidence_path(expected_bundle),
             "provenance": provenance,
             "verificationCheck": verification_check,
             "observedAt": observed_at,
@@ -532,8 +532,8 @@ def packaged_artifact_metadata(
         )
     return {
         "status": "hashed",
-        "appBundle": str(app_bundle),
-        "expectedAppBundle": str(expected_bundle),
+        "appBundle": evidence_path(app_bundle),
+        "expectedAppBundle": evidence_path(expected_bundle),
         "provenance": provenance,
         "verificationCheck": verification_check,
         "observedAt": observed_at,

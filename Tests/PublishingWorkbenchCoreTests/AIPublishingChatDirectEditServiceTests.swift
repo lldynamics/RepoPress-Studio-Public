@@ -68,6 +68,66 @@ final class AIPublishingChatDirectEditServiceTests: XCTestCase {
     XCTAssertEqual(step.arguments.value, summary)
   }
 
+  func testSelectionEditSplicesIntoUnredactedBaselineAndRejectsPlaceholderLeakage() throws {
+    let body = "本地路径 `/Users/alice/secret`。\n\n这是一段需要润色的文字。"
+    let target = "这是一段需要润色的文字。"
+    let range = (body as NSString).range(of: target)
+    let unredacted = ArticleDraft(
+      id: fixedDraftID,
+      siteProfileID: SiteProfile.defaultProfile.id,
+      title: "测试",
+      slug: "test",
+      bodyMarkdown: body,
+      updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+    )
+    let unredactedSelection = ActiveEditorSelection(
+      draftID: fixedDraftID,
+      range: range,
+      selectedText: target,
+      bodyUTF16Count: (body as NSString).length
+    )
+    let redacted = ArticleDraft(
+      id: fixedDraftID,
+      siteProfileID: SiteProfile.defaultProfile.id,
+      title: "测试",
+      slug: "test",
+      bodyMarkdown: "本地路径 `[home path removed]`。\n\n这是一段需要润色的文字。",
+      updatedAt: unredacted.updatedAt
+    )
+    let request = AIPublishingChatRequest(
+      draft: redacted,
+      profile: .defaultProfile,
+      messages: [AIPublishingChatMessage(role: .user, content: "请帮我把这段翻译成英文")],
+      editorSelection: ActiveEditorSelection(
+        draftID: fixedDraftID,
+        range: (redacted.bodyMarkdown as NSString).range(of: target),
+        selectedText: target,
+        bodyUTF16Count: (redacted.bodyMarkdown as NSString).length
+      ),
+      unredactedBaselineDraft: unredacted,
+      unredactedEditorSelection: unredactedSelection
+    )
+
+    let prepared = try XCTUnwrap(
+      AIPublishingChatDirectEditService.prepareReply(
+        AIPublishingChatMessage(role: .assistant, content: "This is polished English text."),
+        request: request
+      )
+    )
+    XCTAssertEqual(
+      prepared.automationPlan?.steps.first?.arguments.content,
+      "本地路径 `/Users/alice/secret`。\n\nThis is polished English text."
+    )
+
+    let placeholderReply = try XCTUnwrap(
+      AIPublishingChatDirectEditService.prepareReply(
+        AIPublishingChatMessage(role: .assistant, content: "Keep [home path removed]."),
+        request: request
+      )
+    )
+    XCTAssertNil(placeholderReply.automationPlan)
+  }
+
   private let fixedDraftID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
 
   private func makeRequest(

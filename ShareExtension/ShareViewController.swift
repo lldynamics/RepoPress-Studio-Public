@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
+import os
 
 final class ShareViewController: NSViewController {
   private let titleLabel = NSTextField(labelWithString: ShareL10n.text("速存到 RepoPress"))
@@ -181,6 +182,7 @@ final class ShareViewController: NSViewController {
 
   @MainActor
   private func prepareSharedItemsForEditing() async {
+    Self.sweepStaleTemporaryShares()
     let extensionItems = extensionContext?.inputItems as? [NSExtensionItem] ?? []
     let providers = extensionItems.flatMap { $0.attachments ?? [] }
 
@@ -369,10 +371,39 @@ final class ShareViewController: NSViewController {
     doneButton.isHidden = false
   }
 
+  private static func sweepStaleTemporaryShares() {
+    let fileManager = FileManager.default
+    let cutoff = Date().addingTimeInterval(-3_600)
+    let tempItems: [URL]
+    do {
+      tempItems = try fileManager.contentsOfDirectory(
+        at: fileManager.temporaryDirectory,
+        includingPropertiesForKeys: [.contentModificationDateKey],
+        options: []
+      )
+    } catch {
+      return
+    }
+    for url in tempItems where url.lastPathComponent.hasPrefix("RepoPressShare-") {
+      do {
+        let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
+        if let modifiedAt = values.contentModificationDate, modifiedAt < cutoff {
+          try fileManager.removeItem(at: url)
+        }
+      } catch {
+        continue
+      }
+    }
+  }
+
   private func cleanupUnstagedFiles(in payloads: [IntakePayload]) {
     for payload in payloads {
       if case .file(let sourceURL, _, _) = payload {
-        try? FileManager.default.removeItem(at: sourceURL)
+        do {
+          try FileManager.default.removeItem(at: sourceURL)
+        } catch {
+          // Best-effort temporary cleanup.
+        }
       }
     }
   }
@@ -715,7 +746,13 @@ private enum IntakeLoader {
   ) throws -> IntakePayload {
     var transferredOwnership = false
     defer {
-      if !transferredOwnership { try? FileManager.default.removeItem(at: url) }
+      if !transferredOwnership {
+        do {
+          try FileManager.default.removeItem(at: url)
+        } catch {
+          // Best-effort temporary cleanup.
+        }
+      }
     }
     let needsSecurityScope = url.startAccessingSecurityScopedResource()
     defer {
@@ -817,18 +854,22 @@ private enum IntakeStagingStore {
       return []
     }
     let snapshotURL = groupURL.appendingPathComponent("LibraryFolders.json", isDirectory: false)
-    guard
-      let values = try? snapshotURL.resourceValues(
+    let decoded: [SyncedLibraryFolderEntry]
+    do {
+      let values = try snapshotURL.resourceValues(
         forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-      ),
-      values.isRegularFile == true,
-      values.isSymbolicLink != true,
-      let size = values.fileSize,
-      size > 0,
-      size <= maximumFolderSnapshotBytes,
-      let data = try? Data(contentsOf: snapshotURL, options: [.mappedIfSafe]),
-      let decoded = try? JSONDecoder().decode([SyncedLibraryFolderEntry].self, from: data)
-    else {
+      )
+      guard values.isRegularFile == true,
+        values.isSymbolicLink != true,
+        let size = values.fileSize,
+        size > 0,
+        size <= maximumFolderSnapshotBytes
+      else {
+        return []
+      }
+      let data = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
+      decoded = try JSONDecoder().decode([SyncedLibraryFolderEntry].self, from: data)
+    } catch {
       return []
     }
     return decoded.compactMap { entry in
@@ -841,7 +882,11 @@ private enum IntakeStagingStore {
   static func stage(_ payload: IntakePayload, edits: IntakeUserEdits) async throws {
     defer {
       if case .file(let sourceURL, _, _) = payload {
-        try? FileManager.default.removeItem(at: sourceURL)
+        do {
+          try FileManager.default.removeItem(at: sourceURL)
+        } catch {
+          // Best-effort temporary cleanup.
+        }
       }
     }
     try Task.checkCancellation()
@@ -972,7 +1017,7 @@ private enum IntakeStagingStore {
       )
 
       try cancellation.commit {
-        try fileManager.moveItem(at: pendingURL, to: finalURL)
+        try FileManager.default.moveItem(at: pendingURL, to: finalURL)
       }
       DistributedNotificationCenter.default().postNotificationName(
         Notification.Name("com.jinfang.repopress.intake.ready"),
@@ -981,7 +1026,11 @@ private enum IntakeStagingStore {
         deliverImmediately: true
       )
     } catch {
-      try? fileManager.removeItem(at: pendingURL)
+      do {
+        try fileManager.removeItem(at: pendingURL)
+      } catch {
+        // Best-effort temporary cleanup.
+      }
       throw error
     }
   }
@@ -989,23 +1038,22 @@ private enum IntakeStagingStore {
 
 // Cancellation and the atomic Inbox publication share one lock. Already published items
 // remain delivered; cancellation wins whenever it acquires the lock before publication.
-private final class IntakeStagingCancellation: @unchecked Sendable {
-  private let lock = NSLock()
-  private var isCancelled = false
+private final class IntakeStagingCancellation: Sendable {
+  private let isCancelled = OSAllocatedUnfairLock(initialState: false)
 
   func cancel() {
-    lock.withLock { isCancelled = true }
+    isCancelled.withLock { $0 = true }
   }
 
   func check() throws {
-    try lock.withLock {
-      if isCancelled || Task.isCancelled { throw CancellationError() }
+    try isCancelled.withLock { cancelled in
+      if cancelled || Task.isCancelled { throw CancellationError() }
     }
   }
 
-  func commit(_ publish: () throws -> Void) throws {
-    try lock.withLock {
-      if isCancelled || Task.isCancelled { throw CancellationError() }
+  func commit(_ publish: @Sendable () throws -> Void) throws {
+    try isCancelled.withLock { cancelled in
+      if cancelled || Task.isCancelled { throw CancellationError() }
       try publish()
     }
   }

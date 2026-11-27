@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+
+sys.dont_write_bytecode = True
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,7 +21,10 @@ from check_swift_safety import mask_comments_and_strings
 
 
 ROOT = Path(__file__).resolve().parent.parent
-BARE_CONSTRUCTOR = re.compile(r"\bWorkbench(?:Store|Persistence)\s*\(\s*\)")
+BARE_CONSTRUCTOR = re.compile(
+    r"\b(?:Workbench(?:Store|Persistence)|KnowledgeLibraryService|ManagedAttachmentFileStore|AIDataSharingConsentStore)\s*\(\s*\)"
+)
+WORKBENCH_STORE_CONSTRUCTOR = re.compile(r"\bWorkbenchStore\s*\(")
 KEYCHAIN_DEFAULT_PARAMETER = re.compile(
     r"\b([A-Za-z_]\w*)\s*:\s*KeychainTokenStore\s*=\s*KeychainTokenStore\s*\("
 )
@@ -156,6 +161,12 @@ def violations(root: Path) -> list[str]:
         for match in BARE_CONSTRUCTOR.finditer(sanitized):
             bare_starts.add(match.start())
             report(match, f"bare {match.group().strip()} is not allowed")
+        for match, labels in calls(sanitized, WORKBENCH_STORE_CONSTRUCTOR):
+            if match.start() not in bare_starts and "persistence" not in labels:
+                report(
+                    match,
+                    "WorkbenchStore(...) must pass an isolated persistence parameter",
+                )
         for name, required in sorted(credential_callables.items()):
             for match, labels in calls(sanitized, call_pattern(name)):
                 missing = sorted(required - labels.keys())

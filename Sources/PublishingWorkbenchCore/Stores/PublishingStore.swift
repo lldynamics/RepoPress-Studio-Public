@@ -79,7 +79,8 @@ extension PublishingStore {
       remoteConflictResolutionOperationID == nil
         || remoteConflictResolutionOperationID == conflictResolutionOperationID,
       !store.isLocalRepositoryBranchOperationRunning,
-      !store.isRemoteRepositoryChecking
+      !store.isRemoteRepositoryChecking,
+      !store.isRepositorySafeSyncOperationRunning
     else { return nil }
     let context = RemoteRepositoryOperationContext(profile: profile)
     remoteRepositoryMutationContext = context

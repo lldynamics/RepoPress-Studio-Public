@@ -17,8 +17,8 @@ ROOT_INPUT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 }
 ROOT_DIR="$(cd "$ROOT_INPUT" && pwd -P)"
 
-command -v rg >/dev/null 2>&1 || {
-  echo "public snapshot gate: ripgrep (rg) is required" >&2
+command -v python3 >/dev/null 2>&1 || {
+  echo "public snapshot gate: python3 is required" >&2
   exit 1
 }
 command -v shasum >/dev/null 2>&1 || {
@@ -146,10 +146,10 @@ expected_license_sha256="3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3
 actual_license_sha256="$(shasum -a 256 "$ROOT_DIR/LICENSE" | awk '{print $1}')"
 [[ "$actual_license_sha256" == "$expected_license_sha256" ]] \
   || fail "LICENSE must be the unmodified Mozilla Public License 2.0 text"
-rg -Fq 'RepoPress is open-source software under the Mozilla Public License 2.0 (`MPL-2.0`).' \
+grep -Fq 'RepoPress is open-source software under the Mozilla Public License 2.0 (`MPL-2.0`).' \
   "$ROOT_DIR/README.md" \
   || fail "README.md must identify MPL-2.0 as the project license"
-rg -Fq '`TRADEMARKS.md`' "$ROOT_DIR/README.md" \
+grep -Fq '`TRADEMARKS.md`' "$ROOT_DIR/README.md" \
   || fail "README.md must link the trademark policy"
 
 forbidden_paths=(
@@ -180,9 +180,10 @@ while IFS= read -r -d '' directory; do
   blocked_directories+=("$(relative_path "$directory")")
 done < <(
   find "$ROOT_DIR" -path "$ROOT_DIR/.git" -prune -o -type d \
-    \( -name '.build' -o -name '.swiftpm' -o -name '.codex' -o -name '.vscode' \
-       -o -name 'DerivedData' -o -name 'node_modules' -o -name 'dist' \
-       -o -name 'audit' -o -name 'output' \) -print0
+    \( -name '.build' -o -name '.swiftpm' -o -name '.codex' -o -name '.codex-audit' \
+       -o -name '.claude' -o -name '.vscode' -o -name 'DerivedData' \
+       -o -name '.DerivedData' -o -name 'xcuserdata' -o -name '__pycache__' \
+       -o -name 'node_modules' -o -name 'dist' -o -name 'audit' -o -name 'output' \) -print0
 )
 if [[ "${#blocked_directories[@]}" -gt 0 ]]; then
   printf 'public snapshot gate: generated or private directory found:\n' >&2
@@ -220,10 +221,13 @@ done < <(
   find "$ROOT_DIR" -path "$ROOT_DIR/.git" -prune -o -type f \
     \( -name '.DS_Store' -o -name '._*' -o -name '.env' -o -name '.env.*' \
        -o -name '*.credentials' -o -name '*.pem' -o -name '*.key' -o -name '*.p8' \
-       -o -name '*.p12' -o -name '*.mobileprovision' -o -name '*.provisionprofile' \
+       -o -name '*.p12' -o -name '*.cer' -o -name '*.crt' -o -name '*.der' \
+       -o -name '*.mobileprovision' -o -name '*.provisionprofile' \
        -o -name '*.jks' -o -name '*.keystore' -o -name '*.sqlite' -o -name '*.sqlite3' \
        -o -name '*.db' -o -name '*.log' -o -name '*.dump' -o -name '*.har' \
-       -o -name '*.xcarchive' -o -name '*.dmg' -o -name '*.zip' -o -name '*.xpi' \) \
+       -o -name '*.pyc' -o -name '*.pyo' -o -name '*.pyd' -o -name '*.xcuserstate' \
+       -o -name '*.profraw' -o -name '*.xcarchive' -o -name '*.dSYM' \
+       -o -name '*.dmg' -o -name '*.zip' -o -name '*.xpi' \) \
     -print0
 )
 if [[ "${#blocked_files[@]}" -gt 0 ]]; then
@@ -255,55 +259,83 @@ if [[ "${#unexpected_images[@]}" -gt 0 ]]; then
 fi
 
 scan_allowlist="$ROOT_DIR/script/public-scan-fixture-allowlist.txt"
-unsafe_content_refs=()
-while IFS= read -r hit; do
-  [[ -n "$hit" ]] || continue
-  matched_file="${hit%%:*}"
-  remainder="${hit#*:}"
-  line_number="${remainder%%:*}"
-  relative="$(relative_path "$matched_file")"
-  line_text="$(sed -n "${line_number}p" "$matched_file")"
-  line_hash="$(printf '%s' "$line_text" | shasum -a 256 | awk '{print $1}')"
-  if grep -Fqx "$relative|$line_hash" "$scan_allowlist"; then
-    continue
-  fi
-  unsafe_content_refs+=("$relative:$line_number")
-done < <(
-  LC_ALL=C rg -n --hidden -g '!.git/**' \
-    -e '/Users/[A-Za-z0-9._-]+/' \
-    -e 'file:///Users/[A-Za-z0-9._-]+/' \
-    -e '/Volumes/[A-Za-z0-9._ -]+/' \
-    -e 'file:///Volumes/[A-Za-z0-9._ -]+/' \
-    -e 'github_pat_[A-Za-z0-9_]{20,}' \
-    -e 'ghp_[A-Za-z0-9]{20,}' \
-    -e 'glpat-[A-Za-z0-9_-]{20,}' \
-    -e 'sk-[A-Za-z0-9_-]{20,}' \
-    -e 'AKIA[0-9A-Z]{16}' \
-    -e 'AIza[0-9A-Za-z_-]{35}' \
-    -e 'xox[baprs]-[0-9A-Za-z-]{20,}' \
-    -e 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' \
-    -e 'Authorization:[[:space:]]*Bearer[[:space:]]+[A-Za-z0-9._-]{20,}' \
-    -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' \
-    "$ROOT_DIR" || true
-)
-if [[ "${#unsafe_content_refs[@]}" -gt 0 ]]; then
-  printf 'public snapshot gate: private path or credential-like content found:\n' >&2
-  printf '  - %s\n' "${unsafe_content_refs[@]}" >&2
-  exit 1
-fi
+python3 - "$ROOT_DIR" "$scan_allowlist" <<'PY' || exit 1
+import hashlib
+from pathlib import Path
+import re
+import sys
 
-credential_url_hits=()
-while IFS= read -r hit; do
-  [[ -n "$hit" ]] && credential_url_hits+=("$(reference_from_hit "$hit")")
-done < <(
-  LC_ALL=C rg -n \
-    -e 'https?://[^/@[:space:]]+:[^/@[:space:]]+@' \
-    "$ROOT_DIR/Sources" "$ROOT_DIR/Packaging" "$ROOT_DIR/ShareExtension" "$ROOT_DIR/ShortcutExtension" || true
-)
-if [[ "${#credential_url_hits[@]}" -gt 0 ]]; then
-  printf 'public snapshot gate: credential-bearing URL found in product source:\n' >&2
-  printf '  - %s\n' "${credential_url_hits[@]}" >&2
-  exit 1
-fi
+root = Path(sys.argv[1]).resolve()
+allowlist_path = Path(sys.argv[2])
+allowlist = set()
+if allowlist_path.is_file():
+    allowlist = {
+        line.strip()
+        for line in allowlist_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if line.strip()
+    }
+
+secret_patterns = [
+    re.compile(rb"(?<![A-Za-z0-9._/-])(?:/Users/|file:///Users/)[A-Za-z0-9._-]+/"),
+    re.compile(rb"(?<![A-Za-z0-9._/-])(?:/home/|file:///home/)[A-Za-z0-9._-]+/"),
+    re.compile(rb"(?<![A-Za-z0-9._/-])(?:/Volumes/|file:///Volumes/)[A-Za-z0-9._ -]+/"),
+    re.compile(rb"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(rb"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(rb"glpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(rb"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(rb"AKIA[0-9A-Z]{16}"),
+    re.compile(rb"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(rb"xox[baprs]-[0-9A-Za-z-]{20,}"),
+    re.compile(rb"AGE-SECRET-KEY-[0-9A-Z]{20,}"),
+    re.compile(rb"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(rb"Authorization:[ \t]*Bearer[ \t]+[A-Za-z0-9._-]{20,}"),
+    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"),
+]
+credential_url_pattern = re.compile(rb"https?://[^/@\s]+:[^/@\s]+@")
+product_roots = {
+    "Sources",
+    "Packaging",
+    "ShareExtension",
+    "ShortcutExtension",
+    "Shared",
+    "script",
+    "docs",
+    ".github",
+}
+
+unsafe_content_refs = []
+credential_url_hits = []
+
+for path in sorted(root.rglob("*")):
+    if not path.is_file():
+        continue
+    relative = path.relative_to(root).as_posix()
+    if relative == ".git" or relative.startswith(".git/"):
+        continue
+    in_product_scope = (
+        relative.split("/", 1)[0] in product_roots
+        and not relative.startswith("Shared/RepoPressCoreContracts/swift/Tests/")
+    )
+    data = path.read_bytes()
+    for line_number, raw_line in enumerate(data.splitlines(), 1):
+        line_hash = hashlib.sha256(raw_line).hexdigest()
+        is_allowlisted = f"{relative}|{line_hash}" in allowlist
+        if not is_allowlisted and any(pattern.search(raw_line) for pattern in secret_patterns):
+            unsafe_content_refs.append(f"{relative}:{line_number}")
+        if in_product_scope and not is_allowlisted and credential_url_pattern.search(raw_line):
+            credential_url_hits.append(f"{relative}:{line_number}")
+
+if unsafe_content_refs:
+    sys.stderr.write("public snapshot gate: private path or credential-like content found:\n")
+    for ref in unsafe_content_refs:
+        sys.stderr.write(f"  - {ref}\n")
+    raise SystemExit(1)
+
+if credential_url_hits:
+    sys.stderr.write("public snapshot gate: credential-bearing URL found in product source:\n")
+    for ref in credential_url_hits:
+        sys.stderr.write(f"  - {ref}\n")
+    raise SystemExit(1)
+PY
 
 echo "public snapshot gate: public source boundary passed"

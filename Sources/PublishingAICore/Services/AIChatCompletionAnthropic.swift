@@ -232,25 +232,15 @@ func makeAnthropicMessagesRequest(
         throw AIChatCompletionClientError.invalidResponse
       }
       let resultText = try anthropicPlainText(from: message.content)
-      // A tool result is a user message in the native protocol.  Keeping the
-      // result block first is required when a caller also retains text around
-      // the tool result in its history.
-      messages.append(
-        AnthropicMessage(
-          role: "user",
-          content: [
-            .toolResult(toolUseID: toolUseID, content: resultText.nilIfEmpty)
-          ]
-        )
+      appendOrMergeAnthropicMessage(
+        role: "user",
+        blocks: [.toolResult(toolUseID: toolUseID, content: resultText.nilIfEmpty)],
+        into: &messages
       )
 
     case "user", "assistant":
       var blocks = try anthropicContentBlocks(from: message.content)
       if role == "assistant", let toolCalls = message.toolCalls {
-        // An empty text placeholder is common in the shared OpenAI model when
-        // the assistant turn consists only of tool calls.  Native Messages
-        // requires useful content blocks, so do not send that placeholder
-        // beside the actual tool_use blocks.
         blocks.removeAll { $0.type == "text" && $0.text?.isEmpty == true }
         for toolCall in toolCalls {
           let id = toolCall.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -260,17 +250,12 @@ func makeAnthropicMessagesRequest(
           }
           blocks.append(
             .toolUse(
-              id: id,
-              name: name,
-              input: try anthropicToolInput(from: toolCall.function.arguments)
-            )
+              id: id, name: name, input: try anthropicToolInput(from: toolCall.function.arguments))
           )
         }
       }
-      if blocks.isEmpty {
-        blocks = [.text("")]
-      }
-      messages.append(AnthropicMessage(role: role, content: blocks))
+      if blocks.isEmpty { blocks = [.text("")] }
+      appendOrMergeAnthropicMessage(role: role, blocks: blocks, into: &messages)
 
     default:
       throw AIChatCompletionClientError.invalidResponse
@@ -675,12 +660,7 @@ struct AnthropicStreamState: Sendable {
 
   var tokenUsage: AIChatTokenUsage? {
     guard inputTokens != nil || outputTokens != nil else { return nil }
-    let total: Int?
-    if let inputTokens, let outputTokens {
-      total = inputTokens + outputTokens
-    } else {
-      total = nil
-    }
+    let total = inputTokens.flatMap { input in outputTokens.map { input + $0 } }
     return AIChatTokenUsage(
       promptTokens: inputTokens,
       completionTokens: outputTokens,

@@ -629,6 +629,34 @@ final class AIChatCompletionAnthropicTests: XCTestCase {
     XCTAssertEqual(invalidResponseRequestCount, 1)
   }
 
+  func testAdjacentToolAndUserTurnsMergeWithToolResultBlocksFirst() throws {
+    let completionRequest = AIChatCompletionRequest(
+      model: "claude-test",
+      messages: [
+        AIChatMessage(role: "user", content: .text("Run two checks")),
+        AIChatMessage(
+          role: "assistant",
+          content: .text(""),
+          toolCalls: [
+            AIToolCall(
+              id: "call_1", function: AIToolFunctionCall(name: "check_a", arguments: "{}")),
+            AIToolCall(
+              id: "call_2", function: AIToolFunctionCall(name: "check_b", arguments: "{}")),
+          ]
+        ),
+        AIChatMessage(role: "tool", content: .text("result A"), toolCallID: "call_1"),
+        AIChatMessage(role: "tool", content: .text("result B"), toolCallID: "call_2"),
+        AIChatMessage(role: "user", content: .text("Follow-up note")),
+      ]
+    )
+
+    let request = try makeAnthropicMessagesRequest(from: completionRequest)
+    XCTAssertEqual(request.messages.map(\.role), ["user", "assistant", "user"])
+    let mergedUserBlocks = request.messages[2].content
+    XCTAssertEqual(mergedUserBlocks.map(\.type), ["tool_result", "tool_result", "text"])
+    XCTAssertEqual(mergedUserBlocks.compactMap(\.toolUseID), ["call_1", "call_2"])
+  }
+
   private func anthropicConfig(vision: Bool = false) -> AIProviderConfig {
     var config = AIProviderConfig(
       preset: .anthropic,

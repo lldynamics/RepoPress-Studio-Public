@@ -157,7 +157,7 @@ final class RepositoryGitExecutionPolicyServiceTests: XCTestCase {
       """
       #!/bin/sh
       printf '%s\\n' "$@"
-      printf '%s|%s|%s|%s|%s|%s\\n' "$GIT_CONFIG_VALUE_1" "$GIT_CONFIG_VALUE_2" "$GIT_CONFIG_VALUE_6" "$GIT_CONFIG_VALUE_7" "$GIT_CONFIG_VALUE_8" "$GIT_CONFIG_VALUE_9"
+      printf '%s|%s|%s|%s|%s|%s\\n' "$GIT_CONFIG_VALUE_1" "$GIT_CONFIG_VALUE_2" "$GIT_CONFIG_VALUE_9" "$GIT_CONFIG_VALUE_10" "$GIT_CONFIG_VALUE_11" "$GIT_CONFIG_VALUE_12"
       """, at: stub)
     let runner = GitCommandRunner(executableURL: stub)
     let service = RepositoryGitExecutionPolicyService(gitCommandRunner: runner)

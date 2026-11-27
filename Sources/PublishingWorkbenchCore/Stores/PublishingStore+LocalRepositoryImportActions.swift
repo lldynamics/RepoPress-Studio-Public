@@ -12,6 +12,11 @@ extension PublishingStore {
       return .empty(outcome: .recorded)
     }
 
+    guard localImportOperationContext == nil else {
+      setPublishActionMessage("已有从本地仓库导入文章的任务正在运行。", status: .warning)
+      return .empty(outcome: .cancelled)
+    }
+
     var draftBaselinesByRepositoryPath: [String: DraftOperationBaseline] = [:]
     for draft in drafts where draft.belongs(toSiteProfileID: profile.id) {
       guard let repositoryPath = draft.repositoryPath?.normalizedRelativePath().nilIfEmpty,

@@ -57,15 +57,21 @@ struct AppUpdateConfiguration: Equatable {
 }
 
 @MainActor
-private final class AppUpdateChannelDelegate: NSObject, SPUUpdaterDelegate {
+final class AppUpdateChannelDelegate: NSObject, SPUUpdaterDelegate {
   let channel: String
+  let feedURL: URL?
 
-  init(channel: String) {
+  init(channel: String, feedURL: URL?) {
     self.channel = channel
+    self.feedURL = feedURL
   }
 
   func allowedChannels(for updater: SPUUpdater) -> Set<String> {
     channel == "beta" ? ["beta"] : []
+  }
+
+  func feedURLString(for updater: SPUUpdater) -> String? {
+    feedURL?.absoluteString
   }
 }
 
@@ -77,15 +83,22 @@ final class AppUpdateController: ObservableObject {
   private let channelDelegate: AppUpdateChannelDelegate
   private let updaterController: SPUStandardUpdaterController
 
-  init(configuration: AppUpdateConfiguration = AppUpdateConfiguration()) {
+  init(
+    configuration: AppUpdateConfiguration = AppUpdateConfiguration(),
+    startsUpdater: Bool? = nil
+  ) {
     self.configuration = configuration
-    let channelDelegate = AppUpdateChannelDelegate(channel: configuration.channel)
+    let channelDelegate = AppUpdateChannelDelegate(
+      channel: configuration.channel,
+      feedURL: configuration.feedURL
+    )
     self.channelDelegate = channelDelegate
     updaterController = SPUStandardUpdaterController(
-      startingUpdater: configuration.isReady,
+      startingUpdater: startsUpdater ?? configuration.isReady,
       updaterDelegate: channelDelegate,
       userDriverDelegate: nil
     )
+    _ = updaterController.updater.clearFeedURLFromUserDefaults()
 
     if configuration.isReady {
       updaterController.updater.publisher(for: \.canCheckForUpdates)
@@ -97,6 +110,10 @@ final class AppUpdateController: ObservableObject {
   func checkForUpdates() {
     guard configuration.isReady else { return }
     updaterController.checkForUpdates(nil)
+  }
+
+  var effectiveLockedFeedURLString: String? {
+    channelDelegate.feedURLString(for: updaterController.updater)
   }
 }
 

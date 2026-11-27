@@ -60,6 +60,7 @@ struct KnowledgeNoteEditorView: View {
   @State private var baselineDraft: FormDraft
   @State private var isSaving = false
   @State private var isDiscardConfirmationPresented = false
+  @StateObject private var terminationBridge = KnowledgeNoteTerminationBridge()
 
   init(
     note: KnowledgeNote,
@@ -204,6 +205,13 @@ struct KnowledgeNoteEditorView: View {
       Text(attachmentErrorMessage ?? "")
     }
     .interactiveDismissDisabled(hasUnsavedChanges || isSaving || isUnprotectedConflict)
+    .onAppear {
+      terminationBridge.setHasUnsavedWork(hasUnsavedChanges || isSaving || isUnprotectedConflict)
+    }
+    .onChange(of: hasUnsavedChanges || isSaving || isUnprotectedConflict) { _, dirty in
+      terminationBridge.setHasUnsavedWork(dirty)
+    }
+    .onDisappear { terminationBridge.unregister() }
     .confirmationDialog(
       "放弃未保存的更改？",
       isPresented: $isDiscardConfirmationPresented,
@@ -233,6 +241,32 @@ struct KnowledgeNoteEditorView: View {
       }
     } message: {
       Text(saveErrorMessage ?? "")
+    }
+  }
+
+  @MainActor
+  private final class KnowledgeNoteTerminationBridge: ObservableObject {
+    private let registrationID = UUID()
+    private var hasUnsavedWork = false
+
+    func setHasUnsavedWork(_ dirty: Bool) {
+      hasUnsavedWork = dirty
+      WorkspaceTerminationCoordinator.shared.registerSecondaryEditor(
+        id: registrationID,
+        hasUnsavedChanges: { [weak self] in self?.hasUnsavedWork ?? false }
+      )
+    }
+
+    func unregister() {
+      hasUnsavedWork = false
+      WorkspaceTerminationCoordinator.shared.unregisterSecondaryEditor(id: registrationID)
+    }
+
+    deinit {
+      let id = registrationID
+      Task { @MainActor in
+        WorkspaceTerminationCoordinator.shared.unregisterSecondaryEditor(id: id)
+      }
     }
   }
 

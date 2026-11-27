@@ -184,6 +184,7 @@ final class CredentialSafeURLSessionTests: XCTestCase {
       dictionary[kCFNetworkProxiesHTTPSPort as String] as? Int,
       9443
     )
+    XCTAssertEqual(session.configuration.proxyConfigurations.count, 1)
   }
 
   func testValidatedSOCKSProxySelectsTheRequestedVersion() throws {

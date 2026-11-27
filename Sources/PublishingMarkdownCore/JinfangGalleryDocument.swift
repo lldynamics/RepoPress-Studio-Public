@@ -61,9 +61,40 @@ public struct JinfangGalleryDocument: Sendable {
   private let slots: [NSRange]
   private let newline: String
 
+  private static let fenceRegex = compiledRegex(#"^ {0,3}(`{3,}|~{3,})"#)
+  private static let markdownImageRegex = compiledRegex(
+    #"^\s*!\[([^\]]*)\]\((<[^>\n]+>|[^\s)]+)(?:\s+"([^"]*)")?\)\s*$"#
+  )
+  private static let shortcodeRegex = compiledRegex(#"^\s*\{\{\s*image\(([^)]*)\)\s*\}\}\s*$"#)
+  private static let shortcodeAttributeRegex = compiledRegex(
+    #"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#
+  )
+
+  private static func compiledRegex(_ pattern: String) -> NSRegularExpression? {
+    do {
+      return try NSRegularExpression(pattern: pattern)
+    } catch {
+      return nil
+    }
+  }
+
   public init(source: String) {
     self.source = source
     newline = source.contains("\r\n") ? "\r\n" : "\n"
+    let scanned = Self.scanImages(in: source, limit: nil)
+    self.images = scanned.images
+    self.slots = scanned.slots
+  }
+
+  public static func hasMinimumImages(_ minimum: Int = 2, in source: String) -> Bool {
+    guard minimum > 0 else { return true }
+    return scanImages(in: source, limit: minimum).images.count >= minimum
+  }
+
+  private static func scanImages(
+    in source: String,
+    limit: Int?
+  ) -> (images: [Image], slots: [NSRange]) {
     let raw = source as NSString
     var images: [Image] = []
     var slots: [NSRange] = []
@@ -97,7 +128,7 @@ public struct JinfangGalleryDocument: Sendable {
         if trimmed.allSatisfy({ $0 == current.0 }), trimmed.count >= current.1 { fence = nil }
         continue
       }
-      if let match = Self.match(#"^ {0,3}(`{3,}|~{3,})"#, in: line) {
+      if let match = match(fenceRegex, in: line) {
         let marker = (line as NSString).substring(with: match.range(at: 1))
         if let character = marker.first { fence = (character, marker.count) }
         continue
@@ -119,12 +150,12 @@ public struct JinfangGalleryDocument: Sendable {
         html = true
         continue
       }
-      guard let image = Self.parse(line) else { continue }
+      guard let image = parse(line) else { continue }
       images.append(image)
       slots.append(range)
+      if let limit, images.count >= limit { break }
     }
-    self.images = images
-    self.slots = slots
+    return (images, slots)
   }
 
   /// Imported images use the same standalone Markdown form as the normal editor.
@@ -147,7 +178,7 @@ public struct JinfangGalleryDocument: Sendable {
     let lines = try ordered.map { try $0.rendered() }
     guard !slots.isEmpty else {
       guard !lines.isEmpty else { return source }
-      return source + (source.isEmpty || source.hasSuffix("\n") ? "" : newline)
+      return source + (source.isEmpty || source.last?.isNewline == true ? "" : newline)
         + lines.joined(separator: newline) + newline
     }
     let result = NSMutableString(string: source)
@@ -163,9 +194,7 @@ public struct JinfangGalleryDocument: Sendable {
 
   private static func parse(_ line: String) -> Image? {
     let raw = line as NSString
-    if let match = match(
-      #"^\s*!\[([^\]]*)\]\((<[^>\n]+>|[^\s)]+)(?:\s+"([^"]*)")?\)\s*$"#, in: line)
-    {
+    if let match = match(markdownImageRegex, in: line) {
       var source = raw.substring(with: match.range(at: 2))
       if source.hasPrefix("<"), source.hasSuffix(">") {
         source = String(source.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
@@ -178,14 +207,12 @@ public struct JinfangGalleryDocument: Sendable {
         insertionOffset: NSMaxRange(match.range(at: 2)), quote: "\"", isShortcode: false
       )
     }
-    guard let shortcode = match(#"^\s*\{\{\s*image\(([^)]*)\)\s*\}\}\s*$"#, in: line) else {
+    guard let shortcode = match(shortcodeRegex, in: line),
+      let attributes = shortcodeAttributeRegex
+    else {
       return nil
     }
     let parameters = shortcode.range(at: 1)
-    guard
-      let attributes = try? NSRegularExpression(
-        pattern: #"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
-    else { return nil }
     var values: [String: (String, NSRange, String)] = [:]
     for attribute in attributes.matches(in: line, range: parameters) {
       let valueRange =
@@ -206,8 +233,9 @@ public struct JinfangGalleryDocument: Sendable {
     )
   }
 
-  private static func match(_ pattern: String, in value: String) -> NSTextCheckingResult? {
-    (try? NSRegularExpression(pattern: pattern))?.firstMatch(
-      in: value, range: NSRange(location: 0, length: (value as NSString).length))
+  private static func match(
+    _ regex: NSRegularExpression?, in value: String
+  ) -> NSTextCheckingResult? {
+    regex?.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length))
   }
 }

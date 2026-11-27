@@ -250,6 +250,13 @@ public enum AIStructuredEditValidator {
       else {
         throw AIStructuredEditValidationError.invalidRange(identifier)
       }
+      let utf16Start = sourceBody.utf16.index(sourceBody.utf16.startIndex, offsetBy: location)
+      let utf16End = sourceBody.utf16.index(utf16Start, offsetBy: length)
+      guard utf16Start.samePosition(in: sourceBody.unicodeScalars) != nil,
+        utf16End.samePosition(in: sourceBody.unicodeScalars) != nil
+      else {
+        throw AIStructuredEditValidationError.invalidRange(identifier)
+      }
       guard (proposal.originalText as NSString).length == length else {
         throw AIStructuredEditValidationError.originalLengthMismatch(identifier)
       }

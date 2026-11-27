@@ -151,12 +151,14 @@ public struct RepositoryWorktreePushRetryService: Sendable {
     guard let rootURL = profile.localRepositoryRootURL else {
       throw RepositoryWorktreePublishError.missingRepositoryRoot
     }
-    let root = rootURL.standardizedFileURL
+    let root = rootURL.standardizedFileURL.resolvingSymlinksInPath()
     try RepositoryWorktreePublishTransitionCoordinator(gitCommandRunner: git)
       .recoverIfNeeded(profile: profile, root: root)
     let topLevel = try output(["rev-parse", "--show-toplevel"], root: root)
       .trimmedForPublishing
-    guard URL(fileURLWithPath: topLevel, isDirectory: true).standardizedFileURL.path == root.path
+    guard
+      URL(fileURLWithPath: topLevel, isDirectory: true).standardizedFileURL
+        .resolvingSymlinksInPath().path == root.path
     else {
       throw RepositoryWorktreePublishError.invalidRepository("配置目录不是 Git 工作树根目录。")
     }
@@ -175,8 +177,7 @@ public struct RepositoryWorktreePushRetryService: Sendable {
         actual: branch.nilIfEmpty ?? "detached HEAD"
       )
     }
-    let originRaw = try output(["remote", "get-url", "origin"], root: root)
-      .trimmedForPublishing
+    let originRaw = try output(["remote", "get-url", "--all", "origin"], root: root)
     let originURL = try validatedOrigin(originRaw, profile: profile, root: root)
     let pushOriginURL = try validatedPushOrigin(profile: profile, root: root)
     let commonDirectoryOutput = try output(["rev-parse", "--git-common-dir"], root: root)
@@ -320,27 +321,50 @@ public struct RepositoryWorktreePushRetryService: Sendable {
           }
         }
       }
-      let parent = try output(["rev-parse", "--verify", "\(commit)^"], root: root)
+      let parentLine = try output(["rev-list", "--parents", "-n", "1", commit], root: root)
         .trimmedForPublishing
-      let reviewDiff = try output(
-        ["diff", "--name-status", "--no-renames", "-z", parent, commit, "--"], root: root,
-        preserveWhitespace: true
-      )
-      let entries = try parseDiff(reviewDiff).map { try frozenEntry($0, head: commit, root: root) }
-      let fileReviews = RepositoryWorktreeReviewService(git: git).capture(
-        entries: entries, root: root, baseRevision: parent, targetRevision: commit
-      )
-      guard RepositoryWorktreeFileReview.isComplete(entries: entries, reviews: fileReviews) else {
-        throw RepositoryWorktreePublishError.incompleteReview
+      let revTokens = parentLine.split(whereSeparator: \.isWhitespace).map(String.init)
+      let parents = Array(revTokens.dropFirst())
+      let emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+      let reviewParents = parents.isEmpty ? [emptyTreeSHA] : parents
+      var combinedEntries: [RepositoryWorktreePublishEntry] = []
+      var combinedReviews: [RepositoryWorktreeFileReview] = []
+      var seenEntryKeys = Set<String>()
+      var seenReviewKeys = Set<String>()
+      for reviewBase in reviewParents {
+        let reviewDiff = try output(
+          ["diff", "--name-status", "--no-renames", "-z", reviewBase, commit, "--"], root: root,
+          preserveWhitespace: true
+        )
+        let parentEntries = try parseDiff(reviewDiff).map {
+          try frozenEntry($0, head: commit, root: root)
+        }
+        let parentFileReviews = RepositoryWorktreeReviewService(git: git).capture(
+          entries: parentEntries, root: root, baseRevision: reviewBase, targetRevision: commit
+        )
+        guard
+          RepositoryWorktreeFileReview.isComplete(
+            entries: parentEntries, reviews: parentFileReviews)
+        else {
+          throw RepositoryWorktreePublishError.incompleteReview
+        }
+        for entry in parentEntries
+        where seenEntryKeys.insert("\(entry.kind.rawValue)|\(entry.path)").inserted {
+          combinedEntries.append(entry)
+        }
+        for review in parentFileReviews
+        where seenReviewKeys.insert("\(review.entryID)|\(review.patch)").inserted {
+          combinedReviews.append(review)
+        }
       }
-      remainingReviewBytes -= fileReviews.reduce(0) { $0 + $1.patch.utf8.count }
+      remainingReviewBytes -= combinedReviews.reduce(0) { $0 + $1.patch.utf8.count }
       guard remainingReviewBytes >= 0 else {
         throw RepositoryWorktreePublishError.incompleteReview
       }
       reviews.append(
         RepositoryWorktreePushRetryCommitReview(
-          commitSHA: commit, parentSHA: parent,
-          entries: entries, fileReviews: fileReviews))
+          commitSHA: commit, parentSHA: reviewParents[0],
+          entries: combinedEntries, fileReviews: combinedReviews))
     }
     return reviews
   }
@@ -477,36 +501,18 @@ public struct RepositoryWorktreePushRetryService: Sendable {
     profile: SiteProfile,
     root: URL
   ) throws -> String {
-    if let remote = GitRemoteParser.parseRepositoryRemote(rawOrigin) {
-      guard remote.provider == profile.repositoryProvider,
-        normalizedRepositoryBaseURL(remote.repositoryBaseURL)
-          == normalizedRepositoryBaseURL(profile.repositoryBaseURL),
-        remote.owner.caseInsensitiveCompare(profile.repoOwner.trimmedForPublishing) == .orderedSame,
-        remote.name.caseInsensitiveCompare(profile.repoName.trimmedForPublishing) == .orderedSame
-      else {
-        throw RepositoryWorktreePublishError.originMismatch(remote.displayName)
-      }
-      return remote.remoteURL
-    }
-    guard let localURL = localRemoteURL(rawOrigin, root: root) else {
-      throw RepositoryWorktreePublishError.originMismatch(
-        GitCommandRunner.redactedDiagnosticText(rawOrigin)
+    do {
+      return try GitOriginAuthorizationPolicy.validateOrigin(
+        rawOrigins: rawOrigin.split(whereSeparator: \.isNewline).map(String.init),
+        provider: profile.repositoryProvider,
+        repositoryBaseURL: profile.repositoryBaseURL,
+        repoOwner: profile.repoOwner,
+        repoName: profile.repoName,
+        root: root
       )
+    } catch GitOriginAuthorizationPolicy.ValidationError.mismatch(let detail) {
+      throw RepositoryWorktreePublishError.originMismatch(detail)
     }
-    let repositoryName = localURL.deletingPathExtension().lastPathComponent
-    let expectedName = profile.repoName.trimmedForPublishing
-    let expectedOwner =
-      profile.repoOwner.trimmedForPublishing
-      .split(separator: "/").last.map(String.init) ?? ""
-    guard !expectedName.isEmpty,
-      repositoryName.caseInsensitiveCompare(expectedName) == .orderedSame,
-      expectedOwner.isEmpty
-        || localURL.deletingLastPathComponent().lastPathComponent
-          .caseInsensitiveCompare(expectedOwner) == .orderedSame
-    else {
-      throw RepositoryWorktreePublishError.originMismatch(localURL.path)
-    }
-    return localURL.path
   }
 
   func validatedPushOrigin(profile: SiteProfile, root: URL) throws -> String {
@@ -515,18 +521,7 @@ public struct RepositoryWorktreePushRetryService: Sendable {
       root: root,
       preserveWhitespace: true
     )
-    let values = raw.split(whereSeparator: { $0.isNewline }).map(String.init)
-    guard values.count == 1, let value = values.first else {
-      throw RepositoryWorktreePublishError.originMismatch(
-        "origin 必须只有一个经过审阅的推送地址。"
-      )
-    }
-    return try validatedOrigin(value, profile: profile, root: root)
-  }
-
-  private func normalizedRepositoryBaseURL(_ value: String) -> String {
-    value.trimmedForPublishing.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-      .lowercased()
+    return try validatedOrigin(raw, profile: profile, root: root)
   }
 
   private func localRemoteURL(_ value: String, root: URL) -> URL? {

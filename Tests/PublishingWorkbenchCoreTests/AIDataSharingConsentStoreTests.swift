@@ -222,4 +222,22 @@ final class AIDataSharingConsentStoreTests: XCTestCase {
     XCTAssertFalse(presentation.isGranted)
     XCTAssertFalse(store.grant(for: config))
   }
+
+  func testLoopbackEndpointRequiringAPIKeyIsClassifiedAsRemoteAndRequiresConsent() {
+    let store = AIDataSharingConsentStore(defaults: defaults)
+    let config = AIProviderConfig(
+      preset: .custom,
+      baseURL: "https://localhost:8443/v1",
+      model: "proxy-model",
+      requiresAPIKey: true
+    )
+
+    let before = store.presentation(for: config)
+    XCTAssertEqual(before.destinationState, .remote)
+    XCTAssertTrue(before.requiresConsent)
+    XCTAssertFalse(before.isGranted)
+
+    XCTAssertTrue(store.grant(for: config))
+    XCTAssertTrue(store.presentation(for: config).isGranted)
+  }
 }

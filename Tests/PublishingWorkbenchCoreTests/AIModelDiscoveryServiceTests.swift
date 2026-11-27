@@ -722,6 +722,35 @@ final class AIModelDiscoveryServiceTests: XCTestCase {
     XCTAssertEqual(transport.requests.count, 2)
   }
 
+  func testLocalEndpointRejectsConfiguredProxyBeforeTransport() async {
+    let endpoint = URL(string: "http://127.0.0.1:11434/v1/models")!
+    let transport = ModelDiscoveryStubTransport(
+      data: openAIPage(ids: ["local-model"], hasMore: false),
+      response: httpResponse(url: endpoint)
+    )
+    let service = AIModelDiscoveryService(
+      cache: AIModelDiscoveryCache(),
+      defaultTransportFactory: { _ in transport }
+    )
+    let config = AIProviderConfig(
+      preset: .local,
+      baseURL: "http://127.0.0.1:11434/v1",
+      model: "llama3.1",
+      requiresAPIKey: false,
+      advancedSettings: AIProviderAdvancedSettings(proxyURL: "http://127.0.0.1:8888")
+    )
+
+    do {
+      _ = try await service.discoverModels(for: config, apiKey: nil)
+      XCTFail("Expected invalidProxyURL for local endpoint with proxy")
+    } catch let error as AIModelDiscoveryError {
+      XCTAssertEqual(error, .invalidProxyURL)
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+    XCTAssertTrue(transport.requests.isEmpty)
+  }
+
   func httpResponse(
     url: URL,
     statusCode: Int = 200,

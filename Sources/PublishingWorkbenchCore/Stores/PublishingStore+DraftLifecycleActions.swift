@@ -247,6 +247,30 @@ extension PublishingStore {
     else {
       return false
     }
+    guard let operation = beginLocalRepositoryMutation(profile: profile) else {
+      store.setPublishActionMessage(CoreL10n.text("已有仓库操作正在运行，请等待完成。"), status: .warning)
+      return false
+    }
+    defer { finishLocalRepositoryMutation(operation) }
+    return executeLocalRepositoryCleanup(requestID, preview: providedPreview, store: store)
+  }
+
+  @discardableResult
+  func executeLocalRepositoryCleanup(
+    _ requestID: UUID,
+    preview providedPreview: LocalPublishPreview? = nil,
+    store: WorkbenchStore
+  ) -> Bool {
+    guard
+      let requestIndex = draftRepositoryCleanupRequests.firstIndex(where: {
+        $0.id == requestID && $0.status == .pending
+      }),
+      let profile = profiles.first(where: {
+        $0.id == draftRepositoryCleanupRequests[requestIndex].siteProfileID
+      })
+    else {
+      return false
+    }
 
     let request = draftRepositoryCleanupRequests[requestIndex]
     let package = draftLifecycleService.cleanupPackage(for: request)

@@ -313,9 +313,10 @@ struct ContentView: View {
       .modifier(
         WorkbenchShortcutWindowModifier(
           windowID: windowSession.windowID, isKeyWindow: windowSession.isKeyWindow,
-          handler: handleWorkbenchShortcut
+          handler: handlePrimaryShortcut
         )
       )
+      .modifier(ShortcutExecutionPromptModifier(onConfirm: performConfirmedShortcutAction))
       .onAppear {
         restoreWindowSessionStorageIfNeeded()
         registerWindowTitle()
@@ -1161,31 +1162,6 @@ struct ContentView: View {
     }
   }
 
-  private func handleWorkbenchShortcut(_ request: WorkbenchShortcutRequest) {
-    switch request {
-    case .newArticle:
-      store.createDraft()
-      if let draftID = store.selectedDraftID { focusWindowDraft(draftID, section: .writing) }
-    case .siteChecks:
-      contentHealthFilter = .overview
-      selectWorkspaceSection(.contentHealth)
-    case .openArticle(let draftID):
-      guard store.draft(for: draftID) != nil else { return }
-      focusWindowDraft(draftID, section: .writing)
-    case .publishCurrentArticle:
-      guard publishCommandAction.canPublishCurrentArticle else {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "请先选择要发布的文章")
-        alert.informativeText = String(localized: "在写作页选择文章后，再运行发布当前文章快捷指令。")
-        alert.addButton(withTitle: String(localized: "完成"))
-        alert.runModal()
-        return
-      }
-      publishCommandAction.publishCurrentArticle()
-    default: handleExtendedShortcut(request)
-    }
-  }
-
   func focusWindowDraft(_ draftID: UUID, section: WorkspaceSection) {
     var transaction = Transaction(animation: nil)
     transaction.disablesAnimations = true
@@ -1250,7 +1226,7 @@ struct ContentView: View {
     return draftID
   }
 
-  private var publishCommandAction: PublishCommandAction {
+  var publishCommandAction: PublishCommandAction {
     let draftID = publishableArticleID
     var publishCurrent: (@MainActor @Sendable () -> Void)?
     if let draftID {

@@ -80,8 +80,10 @@ cleanup() {
   if [[ -n "$TEST_DIST_DIR" ]]; then
     test_app="$TEST_DIST_DIR/RepoPress Studio.app"
     test_binary="$test_app/Contents/MacOS/PersonalSitePublisherMac"
+    local escaped_test_binary=""
+    escaped_test_binary="$(printf '%s' "$test_binary" | sed 's/[][(){}.^$*+?|\\]/\\&/g')"
     local pids process_status=0 exited=0
-    pids="$(pgrep -f "^${test_binary}([[:space:]]|$)" 2>/dev/null)" || process_status=$?
+    pids="$(pgrep -f "^${escaped_test_binary}([[:space:]]|$)" 2>/dev/null)" || process_status=$?
     if [[ "$process_status" -le 1 ]]; then
       while IFS= read -r pid; do
         [[ -z "$pid" ]] || kill "$pid" >/dev/null 2>&1 || true
@@ -89,7 +91,7 @@ cleanup() {
       # A quit request can be refused by the save guard. Never remove a live
       # test app's data or bundle, including when process lookup is unavailable.
       for ((attempt = 0; attempt < 50; attempt++)); do
-        if pgrep -f "^${test_binary}([[:space:]]|$)" >/dev/null 2>&1; then
+        if pgrep -f "^${escaped_test_binary}([[:space:]]|$)" >/dev/null 2>&1; then
           sleep 0.1
         else
           process_status=$?

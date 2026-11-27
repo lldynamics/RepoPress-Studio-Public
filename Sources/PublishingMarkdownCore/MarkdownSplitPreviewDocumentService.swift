@@ -520,9 +520,9 @@ extension MarkdownSplitPreviewDocumentService {
         renderedHTML: rendered,
         replacements: embeddedPrepared.replacements
       )
-      for item in mathPrepared.replacements {
-        rendered = rendered.replacingOccurrences(of: item.token, with: item.html)
-      }
+      rendered = LocalKaTeXPreviewService.restoreInlineTokens(
+        in: rendered, replacements: mathPrepared.replacements
+      )
       rendered = restoreTaskListMarkers(in: rendered)
       guard let resolveAttachmentDataURL else { return rendered }
       return rewriteLocalAttachmentSources(in: rendered, resolve: resolveAttachmentDataURL)
@@ -530,13 +530,14 @@ extension MarkdownSplitPreviewDocumentService {
 
     private mutating func prepareInlineAndBlockMath(
       in markdown: String
-    ) -> (markdown: String, replacements: [(token: String, html: String)]) {
+    ) -> (markdown: String, replacements: [(token: String, html: String, source: String)]) {
       let prep = LocalKaTeXPreviewService.prepare(markdown: markdown)
       guard !prep.replacements.isEmpty else { return (markdown, []) }
       let rawPrep = extractMathSources(in: markdown)
-      var result: [(token: String, html: String)] = []
+      var result: [(token: String, html: String, source: String)] = []
       for (idx, replacement) in prep.replacements.enumerated() {
         let id = "repopress-math-\(mathItems.count)"
+        let formulaSource = idx < rawPrep.count ? rawPrep[idx].source : replacement.source
         if idx < rawPrep.count {
           mathItems.append(
             MarkdownSplitPreviewMathItem(
@@ -549,7 +550,7 @@ extension MarkdownSplitPreviewDocumentService {
         let tag = replacement.isBlock ? "div" : "span"
         let cls = replacement.isBlock ? "preview-math-block" : "preview-math-inline"
         let wrapped = "<\(tag) class=\"\(cls)\" id=\"\(id)\">\(replacement.html)</\(tag)>"
-        result.append((replacement.token, wrapped))
+        result.append((replacement.token, wrapped, formulaSource))
       }
       return (prep.markdown, result)
     }

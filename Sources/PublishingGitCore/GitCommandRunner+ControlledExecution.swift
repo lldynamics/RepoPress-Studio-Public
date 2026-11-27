@@ -136,7 +136,11 @@ extension GitCommandRunner {
       }
     }
 
-    _ = drainGroup.wait(timeout: .now() + .seconds(1))
+    if drainGroup.wait(timeout: .now() + .seconds(1)) != .success {
+      for source in launched.drainSources {
+        source.cancel()
+      }
+    }
     return GitCommandExecution.buildResult(
       collected: outputCollector.result(),
       arguments: arguments,
@@ -154,6 +158,7 @@ extension GitCommandRunner {
 struct GitLaunchedProcess: Sendable {
   let processID: pid_t
   let inputWriteFD: Int32?
+  let drainSources: [DispatchSourceRead]
 }
 
 enum GitCommandExecution {
@@ -232,21 +237,25 @@ enum GitCommandExecution {
     Darwin.close(errorPipe.writeFD)
     if let inputPipe { Darwin.close(inputPipe.readFD) }
 
-    startStreamDrain(
+    let outputSource = startStreamDrain(
       fd: outputPipe.readFD,
       stream: .standardOutput,
       collector: collector,
       queue: drainQueue,
       group: drainGroup
     )
-    startStreamDrain(
+    let errorSource = startStreamDrain(
       fd: errorPipe.readFD,
       stream: .standardError,
       collector: collector,
       queue: drainQueue,
       group: drainGroup
     )
-    return GitLaunchedProcess(processID: processID, inputWriteFD: inputPipe?.writeFD)
+    return GitLaunchedProcess(
+      processID: processID,
+      inputWriteFD: inputPipe?.writeFD,
+      drainSources: [outputSource, errorSource].compactMap { $0 }
+    )
   }
 
   static func startStreamDrain(
@@ -255,7 +264,7 @@ enum GitCommandExecution {
     collector: BoundedOutputCollector,
     queue: DispatchQueue,
     group: DispatchGroup
-  ) {
+  ) -> DispatchSourceRead? {
     #if canImport(Darwin)
       group.enter()
       let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
@@ -277,6 +286,9 @@ enum GitCommandExecution {
         group.leave()
       }
       source.resume()
+      return source
+    #else
+      return nil
     #endif
   }
 

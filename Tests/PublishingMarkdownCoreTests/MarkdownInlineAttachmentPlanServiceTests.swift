@@ -203,4 +203,11 @@ final class MarkdownInlineAttachmentPlanServiceTests: XCTestCase {
         MarkdownInlineAttachmentPlanService.plan(in: previous), previousMarkdown: previous,
         currentMarkdown: current, replacedRange: range, allowStructuralLineUpdates: false))
   }
+
+  func testUnclosedBackslashMathAndImageAltDoNotBacktrackExponentially() {
+    let unclosedMath = "$" + String(repeating: "\\alpha", count: 35)
+    let unclosedImage = "![" + String(repeating: "\\a", count: 35)
+    XCTAssertTrue(MarkdownInlineAttachmentPlanService.plan(in: unclosedMath).items.isEmpty)
+    XCTAssertTrue(MarkdownInlineAttachmentPlanService.plan(in: unclosedImage).items.isEmpty)
+  }
 }

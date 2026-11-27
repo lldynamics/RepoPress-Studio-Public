@@ -10,12 +10,37 @@ actor MarkdownLiveBlockResources {
 
   func script(named name: String) -> String? {
     if let script = scripts[name] { return script }
-    guard let url = Bundle.module.url(forResource: name, withExtension: "js"),
+    guard let url = Self.resourceURL(forScriptNamed: name),
       let script = try? String(contentsOf: url, encoding: .utf8)
     else { return nil }
     readCount += 1
     scripts[name] = script
     return script
+  }
+
+  private static func resourceURL(forScriptNamed name: String) -> URL? {
+    if let resourceRoot = Bundle.main.resourceURL {
+      let packagedBundleURL = resourceRoot.appendingPathComponent(
+        "PersonalSitePublisherMac_PersonalSitePublisherMac.bundle",
+        isDirectory: true
+      )
+      if let packagedBundle = Bundle(url: packagedBundleURL),
+        let url =
+          packagedBundle.url(forResource: name, withExtension: "js", subdirectory: "BlockPreview")
+          ?? packagedBundle.url(forResource: name, withExtension: "js")
+      {
+        return url
+      }
+      let directURL = resourceRoot.appendingPathComponent("BlockPreview/\(name).js")
+      if FileManager.default.isReadableFile(atPath: directURL.path) {
+        return directURL
+      }
+    }
+    guard Bundle.main.bundleURL.pathExtension != "app" else {
+      return nil
+    }
+    return Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "BlockPreview")
+      ?? Bundle.module.url(forResource: name, withExtension: "js")
   }
 }
 

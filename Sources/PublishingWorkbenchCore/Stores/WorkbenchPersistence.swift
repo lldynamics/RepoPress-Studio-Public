@@ -5,18 +5,18 @@ public struct WorkbenchPersistence: Sendable {
   public var fileURL: URL
   let baseline = WorkbenchPersistenceBaseline()
 
+  public static func defaultFileURL(fileManager: FileManager = .default) -> URL {
+    let supportURL =
+      fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? fileManager.temporaryDirectory
+    return
+      supportURL
+      .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
+      .appendingPathComponent("workbench.json")
+  }
+
   public init(fileURL: URL? = nil) {
-    if let fileURL {
-      self.fileURL = fileURL
-    } else {
-      let supportURL =
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ?? FileManager.default.temporaryDirectory
-      self.fileURL =
-        supportURL
-        .appendingPathComponent("PersonalSitePublisherMac", isDirectory: true)
-        .appendingPathComponent("workbench.json")
-    }
+    self.fileURL = fileURL ?? Self.defaultFileURL()
   }
 
   public func load() throws -> WorkbenchSnapshot? {

@@ -47,9 +47,14 @@ enum MarkdownDocumentExportExecutionError: LocalizedError {
 @MainActor
 enum MarkdownExportWebContentSecurity {
   static let contentRuleListIdentifier =
-    "com.jinfang.PersonalSitePublisherMac.markdown-export-network-isolation.v1"
-  static let contentRuleListJSON =
-    #"[{"trigger":{"url-filter":"^https?://","url-filter-is-case-sensitive":false},"action":{"type":"block"}}]"#
+    "com.jinfang.PersonalSitePublisherMac.markdown-export-network-isolation.v2"
+  static let contentRuleListJSON = #"""
+    [
+      {"trigger":{"url-filter":"^https?://","url-filter-is-case-sensitive":false},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^file://","url-filter-is-case-sensitive":false},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^wss?://","url-filter-is-case-sensitive":false},"action":{"type":"block"}}
+    ]
+    """#
 
   static func makeConfiguration(
     ruleListStore: WKContentRuleListStore = .default()

@@ -235,7 +235,11 @@ extension LocalRepositoryService {
   }
 
   func runGitDiff(_ arguments: [String], rootURL: URL) -> String? {
-    let result = gitCommandRunner.run(arguments, rootURL: rootURL)
+    var safeArguments = arguments
+    if safeArguments.first == "diff" {
+      safeArguments.insert(contentsOf: ["--no-ext-diff", "--no-textconv"], at: 1)
+    }
+    let result = gitCommandRunner.run(safeArguments, rootURL: rootURL)
     guard result.terminationStatus == 0 || result.terminationStatus == 1 else {
       return nil
     }

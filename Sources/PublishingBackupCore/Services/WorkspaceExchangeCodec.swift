@@ -129,7 +129,9 @@ public enum WorkspaceExchangeCodec {
         !containsControlCharacters(profile.name),
         !containsControlCharacters(profile.repoOwner),
         !containsControlCharacters(profile.repoName),
-        !containsControlCharacters(profile.branch)
+        !containsControlCharacters(profile.branch),
+        isValidRepoOwnerSegments(profile.repoOwner),
+        isValidSinglePathSegment(profile.repoName)
       else { throw WorkspaceExchangeError.invalidFormat }
     }
 
@@ -294,6 +296,19 @@ public enum WorkspaceExchangeCodec {
     } else if let array = value as? [Any] {
       for child in array { try validateDateStrings(in: child) }
     }
+  }
+
+  private static func isValidRepoOwnerSegments(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return true }
+    let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    return segments.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+  }
+
+  private static func isValidSinglePathSegment(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return true }
+    return !trimmed.contains("/") && trimmed != "." && trimmed != ".."
   }
 
   private static func sha256(_ data: Data) -> String {

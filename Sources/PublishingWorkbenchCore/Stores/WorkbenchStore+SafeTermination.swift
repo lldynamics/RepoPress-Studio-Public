@@ -35,6 +35,9 @@ extension WorkbenchStore {
   /// Exit has a different contract from publishing: every editor change must
   /// be recoverable locally, while a conflicted checkout is left untouched.
   public func prepareForSafeTermination() async -> WorkbenchTerminationSaveResult {
+    if persistenceStore.hasInstalledRecoverySnapshotPendingRelaunch {
+      return .saved
+    }
     guard !isPreparingSafeTermination, !isRetryingProjectFileWrites else {
       return .failed(CoreL10n.text("正在处理项目文件，请稍候再退出。"))
     }
@@ -206,6 +209,9 @@ extension WorkbenchStore {
   /// One authority for final exit validation. Callers can retain the returned
   /// reason instead of repeating disk checks just to choose an error message.
   public func preparedSafeTerminationFailure() -> WorkbenchSafeTerminationValidationFailure? {
+    if persistenceStore.hasInstalledRecoverySnapshotPendingRelaunch {
+      return nil
+    }
     flushDraftBodyEditorBuffers()
     guard let proof = safeTerminationProof else { return .notPrepared }
     guard !isPreparingSafeTermination, !isRetryingProjectFileWrites,

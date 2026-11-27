@@ -147,7 +147,72 @@ extension DeploymentStatusService {
   func encodedPathComponent(_ value: String) -> String {
     var allowed = CharacterSet.urlPathAllowed
     allowed.remove(charactersIn: "/")
+    if value == "." || value == ".." {
+      allowed.remove(charactersIn: ".")
+    }
     return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+  }
+
+  func isValidPathSegment(_ value: String) -> Bool {
+    !value.isEmpty && !value.contains("/") && value != "." && value != ".."
+  }
+
+  func isValidOwnerSegments(_ value: String) -> Bool {
+    let trimmed = value.trimmedForPublishing
+    let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    return !trimmed.isEmpty && segments.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+  }
+
+  func gitLabPipelineLevel(_ status: String?) -> DeploymentStatusLevel {
+    switch status?.lowercased() {
+    case "success":
+      return .success
+    case "created", "waiting_for_resource", "preparing", "pending", "running":
+      return .running
+    case "failed", "canceled", "skipped":
+      return .failed
+    default:
+      return .unknown
+    }
+  }
+
+  func netlifyDeployLevel(_ state: String?) -> DeploymentStatusLevel {
+    switch state?.lowercased() {
+    case "ready", "current", "uploaded":
+      return .success
+    case "new", "pending_review", "accepted", "enqueued", "building", "uploading", "retrying":
+      return .running
+    case "error", "failed", "canceled", "cancelled":
+      return .failed
+    default:
+      return .unknown
+    }
+  }
+
+  func vercelDeploymentLevel(_ state: String?) -> DeploymentStatusLevel {
+    switch state?.lowercased() {
+    case "ready":
+      return .success
+    case "queued", "building", "initializing", "analyzing", "deploying", "pending":
+      return .running
+    case "error", "canceled", "cancelled":
+      return .failed
+    default:
+      return .unknown
+    }
+  }
+
+  func cloudflarePagesDeploymentLevel(_ status: String?) -> DeploymentStatusLevel {
+    switch status?.lowercased() {
+    case "success", "succeeded", "complete", "completed":
+      return .success
+    case "queued", "running", "active", "building", "deploying", "waiting":
+      return .running
+    case "failure", "failed", "error", "canceled", "cancelled":
+      return .failed
+    default:
+      return .unknown
+    }
   }
 
 }

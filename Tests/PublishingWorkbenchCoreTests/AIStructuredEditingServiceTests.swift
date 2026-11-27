@@ -240,6 +240,24 @@ final class AIStructuredEditingServiceTests: XCTestCase {
     }
   }
 
+  func testValidatorRejectsMidSurrogatePairRange() {
+    let source = "前缀🚀后缀"
+    let proposal = AIStructuredEditProposal(
+      id: "bad-surrogate",
+      range: AIStructuredEditSourceRange(location: 2, length: 1),
+      originalText: String(utf16CodeUnits: [(source as NSString).character(at: 2)], count: 1),
+      replacementText: "星",
+      reason: "测试代理对边界",
+      category: .clarity,
+      confidence: 0.9
+    )
+    let document = AIStructuredEditDocument(schemaVersion: 1, changes: [proposal])
+    XCTAssertThrowsError(try AIStructuredEditValidator.validate(document, against: source)) {
+      error in
+      XCTAssertEqual(error as? AIStructuredEditValidationError, .invalidRange("bad-surrogate"))
+    }
+  }
+
   private func responseJSON(changes: [String]) -> String {
     #"{"schemaVersion":1,"changes":[\#(changes.joined(separator: ","))]}"#
   }

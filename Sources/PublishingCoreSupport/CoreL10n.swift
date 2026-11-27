@@ -26,7 +26,7 @@ public enum CoreL10n {
     String(format: text(key, locale: locale), locale: locale, arguments: arguments)
   }
 
-  private static let localizedBundle: Bundle = {
+  package static let resourceBundleIfAvailable: Bundle? = {
     let bundleNames = [
       "PersonalSitePublisherMac_PublishingCoreSupport.bundle",
       "PersonalSitePublisherMac_PublishingWorkbenchCore.bundle",
@@ -39,7 +39,14 @@ public enum CoreL10n {
         return packagedBundle
       }
     }
+    guard Bundle.main.bundleURL.pathExtension != "app" else {
+      return nil
+    }
     return Bundle.module
+  }()
+
+  private static let localizedBundle: Bundle = {
+    resourceBundleIfAvailable ?? .main
   }()
 
   private static let chineseBundle = bundle(forLanguage: "zh-Hans")

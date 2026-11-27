@@ -181,7 +181,9 @@ enum RSSFeedXMLEnclosureSupport {
       !raw.isEmpty,
       let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL,
       let scheme = url.scheme?.lowercased(),
-      scheme == "http" || scheme == "https"
+      scheme == "http" || scheme == "https",
+      url.user == nil,
+      url.password == nil
     else { return nil }
     return url
   }

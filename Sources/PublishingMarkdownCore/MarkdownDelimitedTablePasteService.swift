@@ -54,7 +54,7 @@ public struct MarkdownDelimitedTablePasteService: Sendable {
     let leadingPadding: String
     if prefix.isEmpty || prefix.hasSuffix("\n\n") || prefix.hasSuffix("\r\n\r\n") {
       leadingPadding = ""
-    } else if prefix.hasSuffix("\n") || prefix.hasSuffix("\r") {
+    } else if prefix.last?.isNewline == true {
       // If we are on a blank line right after document start, one newline is fine; otherwise ensure blank line.
       let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
       leadingPadding = trimmedPrefix.isEmpty ? "" : newline
@@ -65,7 +65,7 @@ public struct MarkdownDelimitedTablePasteService: Sendable {
     let trailingPadding: String
     if suffix.isEmpty || suffix.hasPrefix("\r\n\r\n") || suffix.hasPrefix("\n\n") {
       trailingPadding = ""
-    } else if suffix.hasPrefix("\r\n") || suffix.hasPrefix("\n") {
+    } else if suffix.first?.isNewline == true {
       trailingPadding = newline
     } else {
       trailingPadding = newline + newline
@@ -84,10 +84,7 @@ public struct MarkdownDelimitedTablePasteService: Sendable {
 
   public static func parseTabularRows(from rawText: String) -> [[String]]? {
     let trimmedOuter = rawText.trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
-    guard
-      trimmedOuter.contains("\n") || trimmedOuter.contains("\r")
-        || trimmedOuter.contains("\r\n")
-    else {
+    guard trimmedOuter.contains(where: \.isNewline) else {
       return nil
     }
     guard !looksLikeMarkdownOrStructuredCode(trimmedOuter) else {

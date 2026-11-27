@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -243,6 +246,19 @@ def main() -> int:
         rss_unmatched = run_gate(root, rss_exception)
         assert rss_unmatched.returncode != 0, rss_unmatched
         assert "unreviewed try?" in rss_unmatched.stderr, rss_unmatched.stderr
+
+        rss_source.write_text("nonisolated(unsafe) var globalState = 0\n", encoding="utf-8")
+        unsafe_result = run_gate(root, empty)
+        assert unsafe_result.returncode != 0, unsafe_result
+        assert "unreviewed nonisolated(unsafe)" in unsafe_result.stderr, unsafe_result.stderr
+        rss_source.write_text("struct SafeExtensionHelper {}\n", encoding="utf-8")
+
+        share_source = root / "ShareExtension" / "ShareExtensionFixture.swift"
+        share_source.parent.mkdir(parents=True)
+        share_source.write_text("func f() { _ = try? unreviewedCall() }\n", encoding="utf-8")
+        share_result = run_gate(root, empty)
+        assert share_result.returncode != 0, share_result
+        assert "ShareExtension/ShareExtensionFixture.swift:1" in share_result.stderr, share_result.stderr
 
     print("swift safety gate test: passed")
     return 0

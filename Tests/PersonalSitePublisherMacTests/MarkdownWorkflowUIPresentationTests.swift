@@ -71,6 +71,15 @@ final class MarkdownWorkflowUIPresentationTests: XCTestCase {
     XCTAssertEqual(String(decoding: data, as: UTF8.self), markdown)
   }
 
+  @MainActor
+  func testExportWebContentSecurityBlocksHTTPSFileAndWebSocketSchemes() {
+    XCTAssertTrue(MarkdownExportWebContentSecurity.contentRuleListIdentifier.hasSuffix(".v2"))
+    let json = MarkdownExportWebContentSecurity.contentRuleListJSON
+    XCTAssertTrue(json.contains(#""url-filter":"^https?://""#))
+    XCTAssertTrue(json.contains(#""url-filter":"^file://""#))
+    XCTAssertTrue(json.contains(#""url-filter":"^wss?://""#))
+  }
+
   func testCompletionTriggersExposeEveryDiscoverableWorkflow() {
     XCTAssertEqual(
       Set(MarkdownCompletionTrigger.allCases),

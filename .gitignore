@@ -2,6 +2,7 @@
 ._*
 .codex/
 .codex-audit/
+.claude/
 .vscode/
 .build/
 .swiftpm/

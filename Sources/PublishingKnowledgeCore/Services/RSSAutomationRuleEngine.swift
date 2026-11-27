@@ -278,7 +278,21 @@ public enum RSSAutomationRuleEngine {
     case .regex:
       guard let expression else { return false }
       let range = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
-      return expression.firstMatch(in: candidate, range: range) != nil
+      let deadline = ContinuousClock.now + .milliseconds(50)
+      var matched = false
+      expression.enumerateMatches(
+        in: candidate, options: [.reportProgress], range: range
+      ) { match, _, stop in
+        if match != nil {
+          matched = true
+          stop.pointee = true
+          return
+        }
+        if Task.isCancelled || ContinuousClock.now >= deadline {
+          stop.pointee = true
+        }
+      }
+      return matched
     }
   }
 }

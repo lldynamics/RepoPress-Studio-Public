@@ -140,21 +140,22 @@ struct KnowledgeLibraryDetailView: View {
                   .font(.workbenchTitle3)
                   .foregroundStyle(WorkbenchTheme.info)
                 VStack(alignment: .leading, spacing: 3) {
-                  Text(String(localized: "超长文档阅读保护"))
-                    .font(.workbenchBody.weight(.semibold))
-                  Text(contentLimitMessage)
-                    .font(.workbenchSupporting)
+                  Text(String(localized: "超长文档阅读保护")).font(.workbenchBody.weight(.semibold))
+                  Text(contentLimitMessage).font(.workbenchSupporting)
                     .foregroundStyle(.workbenchSecondary)
                 }
                 Spacer()
                 if let sourceURL = document.sourceURL {
                   Button {
-                    NSWorkspace.shared.open(sourceURL)
+                    if sourceURL.isFileURL {
+                      NSWorkspace.shared.activateFileViewerSelecting([sourceURL])
+                    } else {
+                      _ = ExternalURLOpener.open(sourceURL)
+                    }
                   } label: {
                     Label(String(localized: "在系统默认应用中打开完整源文件"), systemImage: "arrow.up.forward.app")
                   }
-                  .buttonStyle(.bordered)
-                  .controlSize(.small)
+                  .buttonStyle(.bordered).controlSize(.small)
                 }
               }
               .padding(WorkbenchSpacing.card)
@@ -696,13 +697,9 @@ struct KnowledgeLibraryDetailView: View {
       set: { readingCodeHighlightThemeRawValue = $0.rawValue }
     )
   }
-
 }
 
-private enum KnowledgeContentPresentation: Hashable {
-  case cleaned
-  case original
-}
+private enum KnowledgeContentPresentation: Hashable { case cleaned, original }
 
 private struct KnowledgeReaderBlockRequest: Hashable {
   let documentID: UUID?

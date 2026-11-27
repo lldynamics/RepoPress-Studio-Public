@@ -608,16 +608,15 @@ public final class ImageWorkbenchStore: ObservableObject {
   }
 
   public func fillMissingImageMetadataForSelectedDraft() {
+    if let id = store.selectedDraft?.id { store.flushDraftBodyEditorBuffer(for: id) }
     guard let selectedDraft = store.selectedDraft else {
       imageActionMessage = CoreL10n.text("请先选择一篇文章。")
       return
     }
 
     let result = imageWorkbenchService.fillMissingMetadata(draft: selectedDraft)
-    let changedCount = result.filledAltTextCount
-      + result.filledCaptionCount
-      + result.updatedMarkdownReferenceCount
-
+    let changedCount =
+      result.filledAltTextCount + result.filledCaptionCount + result.updatedMarkdownReferenceCount
     guard changedCount > 0 else {
       imageActionMessage = CoreL10n.text("没有需要补全的图片元数据。")
       scheduleImageWorkbenchCachesRefresh(force: true)
@@ -629,17 +628,14 @@ public final class ImageWorkbenchStore: ObservableObject {
     save()
     imageActionMessage = CoreL10n.format(
       "已补全 %d 个 alt、%d 个 caption，更新 %d 处正文引用。",
-      result.filledAltTextCount,
-      result.filledCaptionCount,
-      result.updatedMarkdownReferenceCount
+      result.filledAltTextCount, result.filledCaptionCount, result.updatedMarkdownReferenceCount
     )
   }
 
   public func fillMissingImageMetadataForVisibleDrafts() {
+    store.flushDraftBodyEditorBuffers()
     let selection = Dictionary(
-      uniqueKeysWithValues: store.visibleDrafts.map { draft in
-        (draft.id, Set(draft.attachments.map(\.id)))
-      }
+      uniqueKeysWithValues: store.visibleDrafts.map { ($0.id, Set($0.attachments.map(\.id))) }
     )
     fillMissingImageMetadataForVisibleDrafts(includedAttachmentIDsByDraftID: selection)
   }
@@ -647,21 +643,20 @@ public final class ImageWorkbenchStore: ObservableObject {
   public func fillMissingImageMetadataForVisibleDrafts(
     includedAttachmentIDsByDraftID: [UUID: Set<UUID>]
   ) {
+    store.flushDraftBodyEditorBuffers()
     var updatedDraftsByID: [UUID: ArticleDraft] = [:]
     var filledAltTextCount = 0
     var filledCaptionCount = 0
     var updatedMarkdownReferenceCount = 0
 
     for draft in store.visibleDrafts {
-      guard let includedAttachmentIDs = includedAttachmentIDsByDraftID[draft.id],
-            !includedAttachmentIDs.isEmpty else { continue }
+      guard let included = includedAttachmentIDsByDraftID[draft.id], !included.isEmpty else {
+        continue
+      }
       let result = imageWorkbenchService.fillMissingMetadata(
-        draft: draft,
-        includedAttachmentIDs: includedAttachmentIDs
-      )
-      let changedCount = result.filledAltTextCount
-        + result.filledCaptionCount
-        + result.updatedMarkdownReferenceCount
+        draft: draft, includedAttachmentIDs: included)
+      let changedCount =
+        result.filledAltTextCount + result.filledCaptionCount + result.updatedMarkdownReferenceCount
       guard changedCount > 0 else { continue }
 
       updatedDraftsByID[draft.id] = result.draft
@@ -683,9 +678,7 @@ public final class ImageWorkbenchStore: ObservableObject {
     scheduleImageWorkbenchCachesRefresh(force: true)
     imageActionMessage = CoreL10n.format(
       "已批量补全 %d 个 alt、%d 个 caption，更新 %d 处正文引用。",
-      filledAltTextCount,
-      filledCaptionCount,
-      updatedMarkdownReferenceCount
+      filledAltTextCount, filledCaptionCount, updatedMarkdownReferenceCount
     )
   }
 

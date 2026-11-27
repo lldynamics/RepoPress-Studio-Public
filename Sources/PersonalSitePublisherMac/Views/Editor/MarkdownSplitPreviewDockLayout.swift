@@ -24,6 +24,10 @@ private final class MarkdownSplitPreviewScriptProxy: NSObject, WKScriptMessageHa
 }
 
 struct MarkdownSplitPreviewHostView: NSViewRepresentable {
+  final class Coordinator {
+    weak var controller: MarkdownSplitPreviewController?
+  }
+
   let controller: MarkdownSplitPreviewController
   let draftID: UUID
   let title: String
@@ -31,7 +35,10 @@ struct MarkdownSplitPreviewHostView: NSViewRepresentable {
   let theme: MarkdownSplitPreviewTheme
   let attachments: [DraftAttachment]
 
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
   func makeNSView(context: Context) -> WKWebView {
+    context.coordinator.controller = controller
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -66,6 +73,7 @@ struct MarkdownSplitPreviewHostView: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: WKWebView, context: Context) {
+    context.coordinator.controller = controller
     controller.attach(nsView)
     controller.scheduleRender(
       draftID: draftID,
@@ -76,7 +84,8 @@ struct MarkdownSplitPreviewHostView: NSViewRepresentable {
     )
   }
 
-  static func dismantleNSView(_ nsView: WKWebView, coordinator: ()) {
+  static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+    coordinator.controller?.detach(nsView)
     nsView.configuration.userContentController.removeScriptMessageHandler(
       forName: MarkdownSplitPreviewController.scrollMessageHandlerName
     )

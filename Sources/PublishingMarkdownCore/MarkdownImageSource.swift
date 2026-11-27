@@ -33,7 +33,7 @@ public struct MarkdownImageSource: Equatable, Sendable {
   public static func parse(_ source: String) -> Self? {
     guard source.utf16.count <= 65_536 else { return nil }
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.contains("\n"), !trimmed.contains("\r") else { return nil }
+    guard !trimmed.contains(where: \.isNewline) else { return nil }
     if let html = parseHTML(trimmed) { return html }
     return parseMarkdown(trimmed)
   }
@@ -251,7 +251,10 @@ public struct MarkdownImageSource: Equatable, Sendable {
       }
       destination = String(destination[destination.index(after: destination.startIndex)..<end])
     }
-    guard !destination.isEmpty, !destination.contains("\n"), isSafeReference(destination) else {
+    guard !destination.isEmpty,
+      !destination.contains(where: \.isNewline),
+      isSafeReference(destination)
+    else {
       return nil
     }
     return (unescapeMarkdown(destination), title)

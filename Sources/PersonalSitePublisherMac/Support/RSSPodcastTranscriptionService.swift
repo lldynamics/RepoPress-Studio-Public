@@ -1,5 +1,6 @@
 import Foundation
-import Speech
+@preconcurrency import Speech
+import os
 
 struct RSSPodcastTranscriptSegment: Identifiable, Equatable, Sendable {
   let id: String
@@ -87,31 +88,65 @@ enum RSSPodcastTranscriptionService {
     request.shouldReportPartialResults = false
     request.addsPunctuation = true
 
-    return try await withCheckedThrowingContinuation { continuation in
-      var didResume = false
-      let task = recognizer.recognitionTask(with: request) { result, error in
-        guard !didResume else { return }
-        if let error {
-          didResume = true
-          continuation.resume(
-            throwing: RSSPodcastTranscriptionError.transcriptionFailed(error.localizedDescription)
+    let stateLock = OSAllocatedUnfairLock<(didResume: Bool, task: SFSpeechRecognitionTask?)>(
+      initialState: (false, nil)
+    )
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        // Capture `recognizer` strongly in the task callback so it stays alive until finished.
+        let task = recognizer.recognitionTask(with: request) { result, error in
+          _ = recognizer
+          let shouldResume: Bool
+          if let error {
+            shouldResume = stateLock.withLock { state in
+              guard !state.didResume else { return false }
+              state.didResume = true
+              return true
+            }
+            if shouldResume {
+              continuation.resume(
+                throwing: RSSPodcastTranscriptionError.transcriptionFailed(
+                  error.localizedDescription
+                )
+              )
+            }
+            return
+          }
+          guard let result, result.isFinal else { return }
+          shouldResume = stateLock.withLock { state in
+            guard !state.didResume else { return false }
+            state.didResume = true
+            return true
+          }
+          guard shouldResume else { return }
+          let grouped = groupSegments(result.bestTranscription.segments)
+          let output = RSSPodcastTranscriptResult(
+            episodeTitle: episodeTitle,
+            localeIdentifier: locale.identifier,
+            segments: grouped,
+            fullText: result.bestTranscription.formattedString
           )
-          return
+          continuation.resume(returning: output)
         }
-        guard let result, result.isFinal else { return }
-        didResume = true
-        let grouped = groupSegments(result.bestTranscription.segments)
-        let output = RSSPodcastTranscriptResult(
-          episodeTitle: episodeTitle,
-          localeIdentifier: locale.identifier,
-          segments: grouped,
-          fullText: result.bestTranscription.formattedString
-        )
-        continuation.resume(returning: output)
+        let cancelNow = stateLock.withLock { state -> Bool in
+          state.task = task
+          if Task.isCancelled, !state.didResume {
+            state.didResume = true
+            return true
+          }
+          return false
+        }
+        if cancelNow {
+          task.cancel()
+          continuation.resume(throwing: CancellationError())
+        }
       }
-      if Task.isCancelled {
-        task.cancel()
+    } onCancel: {
+      let toCancel: SFSpeechRecognitionTask? = stateLock.withLock { state in
+        guard !state.didResume else { return nil }
+        return state.task
       }
+      toCancel?.cancel()
     }
   }
 

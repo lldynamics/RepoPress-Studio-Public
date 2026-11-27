@@ -39,6 +39,14 @@ extension WorkbenchAIStore {
     guard !draft.isPrivate || authorization.config.isLocalEndpoint else {
       throw AILiveEditingError.privateRemoteContent
     }
+    if !authorization.config.isLocalEndpoint,
+      AIOutboundPayloadPrivacyService().sanitize(snapshot.text).text != snapshot.text
+    {
+      return AILiveEditingResult(
+        snapshot: snapshot,
+        document: AIStructuredEditDocument(schemaVersion: 1, changes: [])
+      )
+    }
     try checkAIRequest(lane, generation: generation)
     let consent = aiDataSharingConsentStore.presentation(for: authorization.config)
     guard consent.isGranted else {

@@ -367,6 +367,23 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
     XCTAssertEqual(broker.lastPreview(for: scopeID), preview)
   }
 
+  func testSanitizesStandaloneTokenFormatsAndPEMPrivateKeys() {
+    let service = AIOutboundPayloadPrivacyService()
+    let openAIToken = "sk-" + String(repeating: "aB3x", count: 6)
+    let githubToken = "ghp_" + String(repeating: "Zx9q", count: 6)
+    let pemLabel = "RSA PRIVATE KEY"
+    let fixtureBody = Data("synthetic test data".utf8).base64EncodedString()
+    let pemKey = "-----BEGIN \(pemLabel)-----\n\(fixtureBody)\n-----END \(pemLabel)-----"
+    let sample = "Keys: \(openAIToken) and \(githubToken)\n\(pemKey)"
+
+    let result = service.sanitize(sample)
+    XCTAssertFalse(result.text.contains(openAIToken))
+    XCTAssertFalse(result.text.contains(githubToken))
+    XCTAssertFalse(result.text.contains("BEGIN RSA PRIVATE KEY"))
+    XCTAssertFalse(result.text.contains(fixtureBody))
+    XCTAssertTrue(result.strippedFields.contains(.credentialLikeSecret))
+  }
+
   private func descriptor(
     text: String,
     imageData: Data? = nil

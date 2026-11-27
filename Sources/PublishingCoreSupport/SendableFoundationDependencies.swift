@@ -7,6 +7,10 @@ package final class SendableFileManager: @unchecked Sendable {
   package let value: FileManager
 
   package init(_ value: FileManager) {
+    precondition(
+      value.delegate == nil,
+      "SendableFileManager requires a FileManager with no shared delegate."
+    )
     self.value = value
   }
 }

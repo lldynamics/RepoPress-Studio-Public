@@ -14,10 +14,6 @@ struct RSSFeedIconView: View {
           .resizable()
           .interpolation(.high)
           .scaledToFill()
-      } else if let remoteURL {
-        AsyncImage(url: remoteURL) { phase in
-          Self.asyncPhaseContent(phase, fallback: fallbackIcon)
-        }
       } else {
         fallbackIcon
       }
@@ -25,20 +21,6 @@ struct RSSFeedIconView: View {
     .frame(width: WorkbenchIconSize.inline, height: WorkbenchIconSize.inline)
     .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge))
     .accessibilityHidden(true)
-  }
-
-  @ViewBuilder
-  static func asyncPhaseContent<Fallback: View>(
-    _ phase: AsyncImagePhase,
-    fallback: Fallback
-  ) -> some View {
-    if case .success(let image) = phase {
-      image
-        .resizable()
-        .scaledToFill()
-    } else {
-      fallback
-    }
   }
 
   private var fallbackIcon: some View {

@@ -21,68 +21,77 @@ struct KnowledgeDocumentReader: View {
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
-    if isLoading {
-      ProgressView("正在读取…")
-        .accessibilityLabel("正在读取…")
-    } else if let errorMessage {
-      VStack(alignment: .leading, spacing: 8) {
-        Label("正文读取失败", systemImage: "exclamationmark.triangle")
-          .font(.workbenchHeadline)
-          .foregroundStyle(WorkbenchTheme.risk)
-        Text(errorMessage)
-          .font(.workbenchBody)
-          .foregroundStyle(.workbenchSecondary)
-        Button("重新读取", action: retry)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-    } else if blocks.isEmpty {
-      EmptyStateView(
-        title: "没有可显示正文",
-        message: "资料已保存，但正文为空。可以检查来源版本或重新导入。",
-        systemImage: "doc.text.magnifyingglass",
-        density: .inline
-      )
-    } else {
-      LazyVStack(
-        alignment: .leading,
-        spacing: max(8, normalizedParagraphSpacing * normalizedFontSize)
-      ) {
-        ForEach(blocks) { block in
-          blockView(block)
-            .padding(.horizontal, block.id == highlightedBlockID ? 10 : 0)
-            .padding(.vertical, block.id == highlightedBlockID ? 7 : 0)
-            .background {
-              if block.id == highlightedBlockID {
-                RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-                  .fill(WorkbenchTheme.star.opacity(0.14))
-                  .overlay {
-                    RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-                      .stroke(workbenchAccentColor.opacity(0.45), lineWidth: 1)
-                  }
-              }
-            }
-            .accessibilityAddTraits(block.id == highlightedBlockID ? .isSelected : [])
-            .contextMenu {
-              Button {
-                onAnnotateBlock(block)
-              } label: {
-                Label("将本段添加为笔记…", systemImage: "note.text.badge.plus")
-              }
-              Button {
-                onCopyBlockCitation(block)
-              } label: {
-                Label("复制本段为引用", systemImage: "quote.opening")
-              }
-            }
-            .id(block.id)
+    Group {
+      if isLoading {
+        ProgressView("正在读取…")
+          .accessibilityLabel("正在读取…")
+      } else if let errorMessage {
+        VStack(alignment: .leading, spacing: 8) {
+          Label("正文读取失败", systemImage: "exclamationmark.triangle")
+            .font(.workbenchHeadline)
+            .foregroundStyle(WorkbenchTheme.risk)
+          Text(errorMessage)
+            .font(.workbenchBody)
+            .foregroundStyle(.workbenchSecondary)
+          Button("重新读取", action: retry)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      } else if blocks.isEmpty {
+        EmptyStateView(
+          title: "没有可显示正文",
+          message: "资料已保存，但正文为空。可以检查来源版本或重新导入。",
+          systemImage: "doc.text.magnifyingglass",
+          density: .inline
+        )
+      } else {
+        LazyVStack(
+          alignment: .leading,
+          spacing: max(8, normalizedParagraphSpacing * normalizedFontSize)
+        ) {
+          ForEach(blocks) { block in
+            blockView(block)
+              .padding(.horizontal, block.id == highlightedBlockID ? 10 : 0)
+              .padding(.vertical, block.id == highlightedBlockID ? 7 : 0)
+              .background {
+                if block.id == highlightedBlockID {
+                  RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+                    .fill(WorkbenchTheme.star.opacity(0.14))
+                    .overlay {
+                      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+                        .stroke(workbenchAccentColor.opacity(0.45), lineWidth: 1)
+                    }
+                }
+              }
+              .accessibilityAddTraits(block.id == highlightedBlockID ? .isSelected : [])
+              .contextMenu {
+                Button {
+                  onAnnotateBlock(block)
+                } label: {
+                  Label("将本段添加为笔记…", systemImage: "note.text.badge.plus")
+                }
+                Button {
+                  onCopyBlockCitation(block)
+                } label: {
+                  Label("复制本段为引用", systemImage: "quote.opening")
+                }
+              }
+              .id(block.id)
+          }
+        }
+        .tint(workbenchAccentColor)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("正文")
       }
-      .tint(workbenchAccentColor)
-      .textSelection(.enabled)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("正文")
     }
+    .environment(
+      \.openURL,
+      OpenURLAction { url in
+        _ = ExternalURLOpener.open(url)
+        return .handled
+      }
+    )
   }
 
   @ViewBuilder

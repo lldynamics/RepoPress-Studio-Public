@@ -3,7 +3,10 @@ import Foundation
 /// Pure redirect decision shared by app-owned URLSession delegates.
 /// Refusing an unsafe redirect leaves the original 3xx response with the caller.
 public enum CredentialSafeRedirectPolicy {
-  private static let credentialHeaders = ["Authorization", "PRIVATE-TOKEN", "X-API-Key"]
+  private static let credentialHeaders = [
+    "Authorization", "PRIVATE-TOKEN", "X-API-Key", "X-Auth-Token", "X-GitHub-Token",
+    "x-goog-api-key", "api-key", "Proxy-Authorization", "Cookie",
+  ]
 
   public static func redirectedRequest(
     originalRequest: URLRequest?,
@@ -18,6 +21,17 @@ public enum CredentialSafeRedirectPolicy {
       let method = request.httpMethod?.uppercased() ?? "GET"
       return method != "GET" && method != "HEAD"
         && (request.httpBody != nil || request.httpBodyStream != nil)
+    }
+    guard let destinationURL = proposedRequest.url,
+      let destinationScheme = destinationURL.scheme?.lowercased(),
+      ["http", "https"].contains(destinationScheme),
+      let destinationHost = destinationURL.host, !destinationHost.isEmpty,
+      destinationURL.user == nil, destinationURL.password == nil
+    else { return nil }
+    let startedSecure = [originalRequest?.url, responseURL].compactMap { $0?.scheme?.lowercased() }
+      .contains("https")
+    if startedSecure && destinationScheme != "https" {
+      return nil
     }
     guard hasCredentials || hasBody else { return proposedRequest }
     guard let originalURL = originalRequest?.url ?? responseURL,

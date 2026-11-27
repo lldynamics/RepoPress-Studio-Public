@@ -154,13 +154,32 @@ package enum POSIXProcessGroup {
       guard openPipe(&fds) == 0 else {
         throw POSIXProcessGroupError.pipeFailed(errno)
       }
-      for fd in fds where !configureCloseOnExec(fd) {
+      var safeFDs: [Int32] = []
+      safeFDs.reserveCapacity(fds.count)
+      for rawFD in fds {
+        if rawFD >= 3 {
+          safeFDs.append(rawFD)
+        } else {
+          let dupFD = Darwin.fcntl(rawFD, F_DUPFD_CLOEXEC, 3)
+          let savedErrno = errno
+          Darwin.close(rawFD)
+          guard dupFD >= 3 else {
+            for fd in safeFDs { Darwin.close(fd) }
+            for remainingFD in fds where remainingFD != rawFD && !safeFDs.contains(remainingFD) {
+              Darwin.close(remainingFD)
+            }
+            throw POSIXProcessGroupError.pipeFailed(savedErrno)
+          }
+          safeFDs.append(dupFD)
+        }
+      }
+      for fd in safeFDs where !configureCloseOnExec(fd) {
         let code = errno
-        Darwin.close(fds[0])
-        Darwin.close(fds[1])
+        Darwin.close(safeFDs[0])
+        Darwin.close(safeFDs[1])
         throw POSIXProcessGroupError.pipeFailed(code)
       }
-      return (fds[0], fds[1])
+      return (safeFDs[0], safeFDs[1])
     #else
       throw POSIXProcessGroupError.pipeFailed(ENOTSUP)
     #endif
@@ -173,7 +192,10 @@ package final class ManagedPOSIXProcessGroup: Sendable {
   private struct State: Sendable {
     var hasExited = false
     var hasClaimedReap = false
+    var drainSources: [DispatchSourceRead] = []
   }
+
+  private static let queueSpecificKey = DispatchSpecificKey<UInt8>()
 
   package let processIdentifier: pid_t
   private let queue: DispatchQueue
@@ -191,9 +213,13 @@ package final class ManagedPOSIXProcessGroup: Sendable {
   ) {
     self.processIdentifier = processIdentifier
     self.queue = queue
+    queue.setSpecific(key: Self.queueSpecificKey, value: 1)
     reapGroup.enter()
-    startStreamDrain(fd: outputReadFD, handler: onOutput)
-    startStreamDrain(fd: errorReadFD, handler: onError)
+    let outputSource = startStreamDrain(fd: outputReadFD, handler: onOutput)
+    let errorSource = startStreamDrain(fd: errorReadFD, handler: onError)
+    state.withLock { current in
+      current.drainSources = [outputSource, errorSource].compactMap { $0 }
+    }
     startExitMonitor()
   }
 
@@ -271,15 +297,18 @@ package final class ManagedPOSIXProcessGroup: Sendable {
   }
 
   package func terminate(gracePeriod: TimeInterval = 1.0) {
+    let onDrainQueue = DispatchQueue.getSpecific(key: Self.queueSpecificKey) != nil
     let shouldReap = state.withLock { current -> Bool in
       guard !current.hasClaimedReap else { return false }
       current.hasClaimedReap = true
       return true
     }
     guard shouldReap else {
-      _ = reapGroup.wait(timeout: .now() + max(0.5, gracePeriod + 0.5))
+      if !onDrainQueue {
+        _ = reapGroup.wait(timeout: .now() + max(0.5, gracePeriod + 0.5))
+      }
       state.withLock { $0.hasExited = true }
-      _ = outputDrainGroup.wait(timeout: .now() + .milliseconds(200))
+      awaitOrCancelDrainSources(onDrainQueue: onDrainQueue)
       return
     }
     _ = POSIXProcessGroup.terminateAndReap(
@@ -288,7 +317,23 @@ package final class ManagedPOSIXProcessGroup: Sendable {
       gracePeriod: gracePeriod
     )
     markReaped()
-    _ = outputDrainGroup.wait(timeout: .now() + .milliseconds(200))
+    awaitOrCancelDrainSources(onDrainQueue: onDrainQueue)
+  }
+
+  private func awaitOrCancelDrainSources(onDrainQueue: Bool) {
+    if !onDrainQueue {
+      if outputDrainGroup.wait(timeout: .now() + .milliseconds(200)) == .success {
+        return
+      }
+    }
+    let sources = state.withLock { current -> [DispatchSourceRead] in
+      let active = current.drainSources
+      current.drainSources.removeAll()
+      return active
+    }
+    for source in sources {
+      source.cancel()
+    }
   }
 
   private func reapIfAlreadyExited() {
@@ -318,7 +363,9 @@ package final class ManagedPOSIXProcessGroup: Sendable {
     reapGroup.leave()
   }
 
-  private func startStreamDrain(fd: Int32, handler: @escaping @Sendable (Data) -> Void) {
+  private func startStreamDrain(
+    fd: Int32, handler: @escaping @Sendable (Data) -> Void
+  ) -> DispatchSourceRead? {
     #if canImport(Darwin)
       let group = outputDrainGroup
       group.enter()
@@ -343,6 +390,9 @@ package final class ManagedPOSIXProcessGroup: Sendable {
         group.leave()
       }
       source.resume()
+      return source
+    #else
+      return nil
     #endif
   }
 

@@ -1,4 +1,5 @@
 import Foundation
+import PublishingBackupCore
 import PublishingCoreSupport
 import PublishingDomainContracts
 import PublishingKnowledgeCore
@@ -138,6 +139,9 @@ extension WorkbenchStore {
 
     switch item.kind {
     case "draft":
+      guard !isPersistenceRecoveryWriteProtected else {
+        throw WorkspaceExchangeError.unavailable
+      }
       let targetProfile =
         item.profileID.flatMap { id in profiles.first(where: { $0.id == id }) }
         ?? activeProfile
@@ -159,7 +163,9 @@ extension WorkbenchStore {
         created.visibility = .private
         updateDraft(created)
       }
-      _ = flushPendingChanges()
+      guard flushPendingChanges() else {
+        throw WorkspaceExchangeError.unavailable
+      }
       try service.removeEntry(at: entry.fileURL)
       return .draft(created.id)
 

@@ -148,19 +148,6 @@ public protocol RSSExternalSyncTransport: Sendable {
   func data(for request: URLRequest) async throws -> (Data, URLResponse)
 }
 
-private struct URLSessionRSSExternalSyncTransport: RSSExternalSyncTransport {
-  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 30
-    config.httpCookieStorage = nil
-    config.urlCredentialStorage = nil
-    let session = URLSession(configuration: config)
-    defer { session.invalidateAndCancel() }
-    return try await session.data(for: request)
-  }
-}
-
 /// Opt-in bidirectional sync adapter for Miniflux API v1 and FreshRSS / Google
 /// Reader API endpoints. Enforces strict HTTPS (or opt-in loopback HTTP),
 /// bounded payload sizes, and caller-owned Keychain token storage.

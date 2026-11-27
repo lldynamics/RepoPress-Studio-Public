@@ -41,7 +41,7 @@ public enum MarkdownInlineAttachmentPlanService {
   )
   private static let imageExpression = try? NSRegularExpression(
     pattern:
-      #"^[ \t]*!\[((?:\\.|[^\]])*)\]\((?:<([^>]+)>|(.+?))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)[ \t]*$"#,
+      #"^[ \t]*!\[((?:\\[^\r\n]|[^\]\\\r\n])*)\]\((?:<([^>]+)>|(.+?))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)[ \t]*$"#,
     options: [.anchorsMatchLines]
   )
   private static let formulaExpressions: [NSRegularExpression] = [
@@ -49,7 +49,7 @@ public enum MarkdownInlineAttachmentPlanService {
     try? NSRegularExpression(pattern: #"(?s)(?<!\\)\\\[(.+?)(?<!\\)\\\]"#),
   ].compactMap { $0 }
   private static let inlineFormulaExpression = try? NSRegularExpression(
-    pattern: #"(?<!\\)(?<!\$)\$(?![\s$])((?:\\.|[^$\r\n])+?)(?<![\s\\])\$(?!\$)"#
+    pattern: #"(?<!\\)(?<!\$)\$(?![\s$])((?:\\[^\r\n]|[^$\\\r\n])+?)(?<![\s\\])\$(?!\$)"#
   )
 
   public static func plan(in markdown: String) -> MarkdownInlineAttachmentPlan {

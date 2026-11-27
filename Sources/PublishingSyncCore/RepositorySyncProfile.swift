@@ -9,9 +9,11 @@ public protocol RepositorySyncProfile: Sendable {
   var repoOwner: String { get }
   var repoName: String { get }
   var repositoryProvider: RepositoryProvider { get }
+  var repositoryBaseURL: String { get }
   var requiresControlledCommitExecution: Bool { get }
 }
 
 extension RepositorySyncProfile {
+  public var repositoryBaseURL: String { repositoryProvider.defaultBaseURL }
   public var requiresControlledCommitExecution: Bool { false }
 }

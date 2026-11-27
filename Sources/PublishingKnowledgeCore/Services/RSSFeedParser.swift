@@ -698,13 +698,12 @@ public enum RSSFeedParser {
     }
 
     private func resolveURL(_ value: String) -> URL? {
-      guard !value.isEmpty else { return nil }
-      guard let url = URL(string: value, relativeTo: feedURL)?.absoluteURL,
+      guard !value.isEmpty,
+        let url = URL(string: value, relativeTo: feedURL)?.absoluteURL,
         let scheme = url.scheme?.lowercased(),
-        scheme == "http" || scheme == "https"
-      else {
-        return nil
-      }
+        scheme == "http" || scheme == "https",
+        url.user == nil, url.password == nil
+      else { return nil }
       return url
     }
 
