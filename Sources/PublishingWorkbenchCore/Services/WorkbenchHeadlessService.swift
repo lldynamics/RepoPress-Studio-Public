@@ -8,25 +8,49 @@ public struct WorkbenchHeadlessService: Sendable {
   public static let maximumResponseBytes = 8 * 1_024 * 1_024
   let dataRootURL: URL
   let allowsWrites: Bool
+  let allowsLocalBuild: Bool
+  let excludesPrivateDrafts: Bool
   let commitOperation:
     @Sendable (WorkbenchPersistence, WorkbenchPreparedPersistenceSave) throws
       -> WorkbenchPersistenceSaveResult
+  let preflightServiceFactory: @Sendable () -> RepositoryPublishPreflightService
 
-  public init(dataRootURL: URL, allowsWrites: Bool = false) {
-    self.dataRootURL = dataRootURL
-    self.allowsWrites = allowsWrites
-    self.commitOperation = { try $0.commit($1) }
+  public init(
+    dataRootURL: URL,
+    allowsWrites: Bool = false,
+    allowsLocalBuild: Bool = false,
+    excludesPrivateDrafts: Bool = false
+  ) {
+    self.init(
+      dataRootURL: dataRootURL,
+      allowsWrites: allowsWrites,
+      allowsLocalBuild: allowsLocalBuild,
+      excludesPrivateDrafts: excludesPrivateDrafts,
+      commitOperation: { try $0.commit($1) },
+      preflightServiceFactory: {
+        RepositoryPublishPreflightService(authorizationProvider: { $0.authorize() })
+      }
+    )
   }
 
   init(
-    dataRootURL: URL, allowsWrites: Bool,
+    dataRootURL: URL,
+    allowsWrites: Bool,
+    allowsLocalBuild: Bool = false,
+    excludesPrivateDrafts: Bool = false,
     commitOperation:
       @escaping @Sendable (WorkbenchPersistence, WorkbenchPreparedPersistenceSave) throws
-      -> WorkbenchPersistenceSaveResult
+      -> WorkbenchPersistenceSaveResult,
+    preflightServiceFactory: @escaping @Sendable () -> RepositoryPublishPreflightService = {
+      RepositoryPublishPreflightService(authorizationProvider: { $0.authorize() })
+    }
   ) {
     self.dataRootURL = dataRootURL
     self.allowsWrites = allowsWrites
+    self.allowsLocalBuild = allowsLocalBuild
+    self.excludesPrivateDrafts = excludesPrivateDrafts
     self.commitOperation = commitOperation
+    self.preflightServiceFactory = preflightServiceFactory
   }
 
   /// One JSON request produces one JSON response; errors never escape on stdout
@@ -115,20 +139,29 @@ public struct WorkbenchHeadlessService: Sendable {
       try arguments.allowing([])
       return .object([
         "protocolVersion": .number(1), "writesEnabled": .bool(allowsWrites),
-        "commands": .array(Self.commandNames.map(WorkbenchHeadlessJSON.string)),
+        "localBuildEnabled": .bool(allowsLocalBuild),
+        "excludesPrivateDrafts": .bool(excludesPrivateDrafts),
+        "repositoryWorktreeWriteSupported": .bool(true),
+        "commands": .array(
+          Self.commandNames.filter(isCommandAvailable).map(WorkbenchHeadlessJSON.string)),
         "publicationEnabled": .bool(false), "rssAccess": .string("local_cache_only"),
         "mcpSupported": .bool(true), "nonBlockingInboxSupported": .bool(true),
       ])
     }
-    guard Self.commandNames.contains(command) else {
+    guard Self.commandNames.contains(command), isCommandAvailable(command) else {
       throw WorkbenchHeadlessFailure(code: "unknown_command", message: "Command is not supported.")
     }
-    let isExclusiveWrite = command == "drafts.create" || command == "drafts.update"
+    let isExclusiveWrite = Self.exclusiveWriteCommandNames.contains(command)
     let requiresWritePermission = isExclusiveWrite || command == "inbox.stage"
     guard !requiresWritePermission || allowsWrites else {
       throw WorkbenchHeadlessFailure(
         code: "write_disabled",
         message: "Start with --allow-writes to edit drafts or stage inbox items.")
+    }
+    if command == "publish.build_check", !allowsLocalBuild {
+      throw WorkbenchHeadlessFailure(
+        code: "local_build_disabled",
+        message: "Start with --allow-local-build to run local SSG build checks.")
     }
     let layout = WorkbenchDataRootLayout(rootURL: dataRootURL)
     guard dataRootURL.isFileURL,
@@ -174,9 +207,38 @@ public struct WorkbenchHeadlessService: Sendable {
         code: "recovery_required", message: "Open the app to recover this workspace first.")
     }
     if isExclusiveWrite {
-      return try mutate(
-        command, arguments: arguments, snapshot: snapshot,
-        persistence: persistence, revision: revision)
+      try requireCleanRecoveryJournal(persistence: persistence)
+      switch command {
+      case "drafts.create", "drafts.update":
+        return try mutate(
+          command, arguments: arguments, snapshot: snapshot,
+          persistence: persistence, revision: revision)
+      case "drafts.batch_update":
+        return try batchUpdateDrafts(
+          arguments: arguments, snapshot: snapshot, persistence: persistence, revision: revision)
+      case "attachments.import", "attachments.update", "attachments.remove":
+        return try mutateAttachments(
+          command, arguments: arguments, snapshot: snapshot, persistence: persistence,
+          layout: layout, revision: revision)
+      case "translations.create", "translations.mark_synced":
+        return try mutateTranslations(
+          command, arguments: arguments, snapshot: snapshot, persistence: persistence,
+          revision: revision)
+      default:
+        return try writeDraftsToRepository(
+          arguments: arguments, snapshot: snapshot, persistence: persistence,
+          layout: layout, revision: revision)
+      }
+    }
+    if command == "publish.build_check" {
+      return try runLocalBuildCheck(
+        arguments: arguments, snapshot: snapshot, layout: layout, revision: revision)
+    }
+    if command == "site.rules" {
+      return try readSiteRules(arguments: arguments, snapshot: snapshot, revision: revision)
+    }
+    if command == "translations.status" {
+      return try readTranslationStatus(arguments: arguments, snapshot: snapshot, revision: revision)
     }
     if command == "site.health" || command == "site.links" || command == "attachments.list" {
       return try readExtendedWorkspace(
@@ -185,10 +247,26 @@ public struct WorkbenchHeadlessService: Sendable {
     return try readWorkspace(command, arguments: arguments, snapshot: snapshot, revision: revision)
   }
 
+  func isCommandAvailable(_ command: String) -> Bool {
+    !excludesPrivateDrafts || command != "translations.create"
+  }
+
+  static let exclusiveWriteCommandNames: Set<String> = [
+    "drafts.create", "drafts.update", "drafts.batch_update",
+    "attachments.import", "attachments.update", "attachments.remove",
+    "translations.create", "translations.mark_synced",
+    "repository.write_drafts",
+  ]
+
   static let commandNames = [
-    "capabilities", "workspace.describe", "articles.list", "articles.get",
-    "drafts.create", "drafts.update", "rss.feeds", "rss.articles", "rss.get",
-    "publish.preflight", "knowledge.search", "knowledge.get", "notes.list", "notes.get",
-    "site.health", "site.links", "attachments.list", "inbox.stage",
+    "capabilities", "workspace.describe", "site.rules",
+    "articles.list", "articles.get",
+    "drafts.create", "drafts.update", "drafts.batch_update",
+    "attachments.list", "attachments.import", "attachments.update", "attachments.remove",
+    "translations.status", "translations.create", "translations.mark_synced",
+    "rss.feeds", "rss.articles", "rss.get",
+    "publish.preflight", "publish.build_check", "repository.write_drafts",
+    "knowledge.search", "knowledge.get", "notes.list", "notes.get",
+    "site.health", "site.links", "inbox.stage",
   ]
 }

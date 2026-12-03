@@ -338,12 +338,12 @@ extension LocalContentImportService {
       return nil
     }
 
-    var components = DateComponents()
-    components.calendar = Calendar(identifier: .gregorian)
-    components.timeZone = TimeZone(secondsFromGMT: 0)
-    components.year = Int(stem[yearRange])
-    components.month = Int(stem[monthRange])
-    components.day = Int(stem[dayRange])
+    let components = DateComponents(
+      calendar: SiteProfile.repositoryPathCalendar,
+      year: Int(stem[yearRange]),
+      month: Int(stem[monthRange]),
+      day: Int(stem[dayRange])
+    )
     return components.date
   }
 

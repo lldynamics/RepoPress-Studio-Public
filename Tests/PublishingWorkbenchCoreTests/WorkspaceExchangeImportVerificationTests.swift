@@ -75,6 +75,87 @@ final class WorkspaceExchangeImportVerificationTests: XCTestCase {
     }
   }
 
+  func testExportNormalizesLeadingSlashAttachmentPathAndImportSetsRepositoryPathAndExtension()
+    async throws
+  {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(
+      prefix: "ExchangeAttachmentPathNormalization"
+    )
+    defer {
+      do {
+        try FileManager.default.removeItem(at: root)
+      } catch {}
+    }
+    let sourceAttachmentStore = ManagedAttachmentFileStore(
+      rootDirectoryURL: root.appendingPathComponent("SourceAttachments", isDirectory: true),
+      sanitizesSensitiveImageMetadata: false
+    )
+    let rawImageURL = root.appendingPathComponent("cover.png")
+    let rawBytes = Data("synthetic-png-bytes".utf8)
+    try rawBytes.write(to: rawImageURL)
+    let attachmentID = UUID()
+    let storedURL = try sourceAttachmentStore.storeFile(at: rawImageURL, attachmentID: attachmentID)
+
+    var sourceProfile = SiteProfile(name: "Source Site", siteKind: .zola)
+    sourceProfile.imagePathPattern = "static/images/{filename}"
+    sourceProfile.publicImagePathPattern = "/images/{filename}"
+    let attachment = DraftAttachment(
+      id: attachmentID,
+      originalFilename: "cover.png",
+      relativePublishPath: "/images/cover.png",
+      repositoryPath: "static/images/cover.png",
+      byteSize: Int64(rawBytes.count),
+      sourceFilePath: storedURL.path
+    )
+    let draft = ArticleDraft(
+      siteProfileID: sourceProfile.id,
+      scope: .site(sourceProfile.id),
+      title: "Attachment Path Normalization",
+      slug: "attachment-path-normalization",
+      bodyMarkdown: "![cover](/images/cover.png)",
+      attachments: [attachment]
+    )
+
+    let data = try WorkspaceExchangeTransferService.makeData(
+      profiles: [sourceProfile],
+      drafts: [draft],
+      attachmentRootURL: sourceAttachmentStore.rootDirectoryURL
+    )
+    let package = try WorkspaceExchangeCodec.decode(data)
+    let exportedAttachment = try XCTUnwrap(package.payload.drafts.first?.attachments.first)
+    XCTAssertEqual(exportedAttachment.relativePublishPath, "images/cover.png")
+
+    var targetProfile = SiteProfile(name: "Target Site", siteKind: .zola)
+    targetProfile.imagePathPattern = "static/images/{slug}/{filename}"
+    let targetAttachmentStore = ManagedAttachmentFileStore(
+      rootDirectoryURL: root.appendingPathComponent("TargetAttachments", isDirectory: true),
+      sanitizesSensitiveImageMetadata: false
+    )
+    let prepared = try WorkspaceExchangeTransferService.prepareImport(
+      package: package,
+      profileMappings: [sourceProfile.id: .existing(targetProfile.id)],
+      activeProfileID: targetProfile.id,
+      existingProfiles: [targetProfile],
+      attachmentStore: targetAttachmentStore,
+      temporaryDirectory: root
+    )
+    defer {
+      do {
+        try FileManager.default.removeItem(at: prepared.stagingURL)
+      } catch {}
+    }
+
+    let importedDraft = try XCTUnwrap(prepared.drafts.first)
+    let importedAttachment = try XCTUnwrap(importedDraft.attachments.first)
+    XCTAssertEqual(
+      importedAttachment.repositoryPath,
+      targetProfile.imageRepositoryPath(filename: "cover.png", draft: importedDraft)
+    )
+    XCTAssertFalse(importedAttachment.repositoryPath.isEmpty)
+    let importedFilePath = try XCTUnwrap(importedAttachment.sourceFilePath)
+    XCTAssertEqual(URL(fileURLWithPath: importedFilePath).pathExtension.lowercased(), "png")
+  }
+
   private func makeSourceData(attachmentRoot: URL) throws -> Data {
     let profile = SiteProfile.defaultProfile
     let draft = ArticleDraft(

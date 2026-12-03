@@ -1,9 +1,0 @@
-{
-  "等待上一请求结束后再发送。": "Waiting for the previous request to finish before sending.",
-  "遮挡私密预览与路径": "Mask private previews and paths",
-  "列表、搜索与概览会遮挡私密内容和路径；标题仍显示，本地文件不加密。": "Lists, search, and overviews mask private previews and paths. Titles stay visible; local files are not encrypted.",
-  "按发布日期归档；文章字数显示当前保存总数，编辑增删另计。": "Grouped by publication date. Article word counts show current saved totals; editing additions and removals are separate.",
-  "不使用修改或提交时间归档；当前总字数不是当日新增，发布日期不证明网站已上线。": "Modification and commit times do not determine the archive date. Current totals are not daily additions, and the publication date does not prove the page is live.",
-  "每次正文最多 16,384 个 UTF-16 单位，输出最多 1,024 tokens，可能消耗 API 额度。不自动重试；暂停会取消等待并拒绝迟到结果。": "Each request allows up to 16,384 UTF-16 body units and 1,024 output tokens and may use API quota. Requests do not retry automatically. Pausing cancels pending work and rejects late results.",
-  "重新开启会重置次数；这里不提供每日或金额上限，已发送的请求仍可能计费。": "Starting again resets the count. No daily or monetary cap is enforced here; sent requests may still incur charges."
-}

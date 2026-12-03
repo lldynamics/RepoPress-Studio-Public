@@ -192,8 +192,8 @@ grep -Fq 'APP_BUNDLE_NAME="${PERSONAL_SITE_PUBLISHER_BUNDLE_NAME:-$APP_DISPLAY_N
 if grep -Fq 'PersonalSitePublisherMac.app' "$ROOT_DIR/script/build_and_run.sh"; then
   fail "build_and_run.sh still uses the legacy executable-named app bundle"
 fi
-grep -Fq 'SUEnableInstallerLauncherService' "$ROOT_DIR/script/build_and_run.sh" \
-  || fail "Direct Release Info.plist omits Sparkle installer launcher support"
+grep -Fq 'SUVerifyUpdateBeforeExtraction' "$ROOT_DIR/script/build_and_run.sh" \
+  || fail "Direct Release Info.plist omits Sparkle verification before extraction"
 if [[ -e "$ROOT_DIR/Packaging/CodexRuntime" ]]; then
   fail "obsolete bundled Codex runtime packaging directory still exists"
 fi

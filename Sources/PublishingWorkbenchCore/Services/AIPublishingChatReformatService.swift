@@ -80,16 +80,26 @@ public enum AIPublishingChatReformatService {
     prepared.knowledgeCitations = []
 
     let sourceDraft = request.unredactedBaselineDraft ?? request.draft
+    let redactionMap = request.outboundRedactionState?.map
     guard
-      let replacement = replacementMarkdown(
+      let rawReplacement = replacementMarkdown(
         from: message.content,
         draft: sourceDraft,
         draftVersions: request.automationDraftVersions
-      ),
-      isPlausiblyComplete(replacement, comparedWith: sourceDraft.bodyMarkdown),
+      )
+    else {
+      prepared.content = CoreL10n.text(
+        "AI 未返回完整的重新排版正文。为避免误删内容，软件已阻止替换；请重试或缩短文章后再试。"
+      )
+      prepared.automationPlan = nil
+      return prepared
+    }
+    let replacement = redactionMap?.rehydrate(rawReplacement) ?? rawReplacement
+    guard isPlausiblyComplete(replacement, comparedWith: sourceDraft.bodyMarkdown),
       !AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
         replacement,
-        relativeTo: sourceDraft.bodyMarkdown
+        relativeTo: sourceDraft.bodyMarkdown,
+        redactionMap: redactionMap
       )
     else {
       prepared.content = CoreL10n.text(

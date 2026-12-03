@@ -94,41 +94,15 @@ extension WorkbenchAIFeatureFacade {
         plan, currentSource: source, profile: store.profile(for: source),
         existingDrafts: store.drafts
       )
-      guard !store.persistenceStore.isRecoveryWriteProtected else {
+      guard store.acceptsDraftEditorWrites else {
         store.setAIChatMessage(CoreL10n.text("工作台处于恢复保护中，译文未创建。"))
         return nil
       }
-      // Save a frozen proposed workspace before publishing either value into
-      // memory. A failed primary save therefore leaves drafts, versions,
-      // selection and project-file write queues exactly as they were.
-      var snapshot = store.persistenceStore.persistence.snapshot(from: store)
-      var updatedSource = creation.updatedSource
-      if var updated = updatedSource {
-        updated.markUpdated(replacing: source)
-        updatedSource = updated
-        snapshot.drafts = snapshot.drafts.map { $0.id == source.id ? updated : $0 }
-        snapshot.draftVersions = DraftLifecycleService().recordingVersion(
-          of: source, reason: .beforeBatchProcessing, in: snapshot.draftVersions)
-      }
-      let translated = creation.translatedDraft
-      snapshot.drafts.insert(translated, at: 0)
-      store.persistenceStore.markUnsavedChanges()
-      _ = store.persistenceStore.flush(snapshot: snapshot)
-      guard !store.persistenceStore.isRecoveryWriteProtected,
-        !store.persistenceStore.hasUnsavedChanges
-      else {
+      guard store.commitLinkedTranslationDraft(creation, replacing: source) else {
         store.setAIChatMessage(CoreL10n.text("工作台保存失败，译文未创建，原稿保持原样。"))
         return nil
       }
-      store.publishingStore.drafts = snapshot.drafts
-      store.publishingStore.draftVersions = snapshot.draftVersions
-      store.synchronizeDraftBodyEditorBuffer(with: translated)
-      store.scheduleDraftWordCountRefresh(
-        for: translated.id, bodyMarkdown: translated.bodyMarkdown)
-      if let updatedSource {
-        store.scheduleSiteDraftFileAutosave(for: updatedSource)
-      }
-      store.invalidateDraftDerivedCaches()
+      let translated = creation.translatedDraft
       store.selectDraft(translated.id)
       store.setAIChatMessage(CoreL10n.text("已创建关联翻译草稿；原稿文字保持不变。"))
       return translated
@@ -136,5 +110,36 @@ extension WorkbenchAIFeatureFacade {
       store.setAIChatMessage(CoreL10n.format("关联翻译草稿未创建：%@", error.localizedDescription))
       return nil
     }
+  }
+}
+
+extension WorkbenchStore {
+  func commitLinkedTranslationDraft(
+    _ creation: AITranslationDraftCreation, replacing source: ArticleDraft
+  ) -> Bool {
+    guard acceptsDraftEditorWrites else { return false }
+    // A failed primary save leaves drafts, versions, selection and file queues intact.
+    var snapshot = persistenceStore.persistence.snapshot(from: self)
+    var updatedSource = creation.updatedSource
+    if var updated = updatedSource {
+      updated.markUpdated(replacing: source)
+      updatedSource = updated
+      snapshot.drafts = snapshot.drafts.map { $0.id == source.id ? updated : $0 }
+      snapshot.draftVersions = DraftLifecycleService().recordingVersion(
+        of: source, reason: .beforeBatchProcessing, in: snapshot.draftVersions)
+    }
+    let translated = creation.translatedDraft
+    snapshot.drafts.insert(translated, at: 0)
+    persistenceStore.markUnsavedChanges()
+    guard persistenceStore.flush(snapshot: snapshot), !persistenceStore.isRecoveryWriteProtected,
+      !persistenceStore.hasUnsavedChanges
+    else { return false }
+    publishingStore.drafts = snapshot.drafts
+    publishingStore.draftVersions = snapshot.draftVersions
+    synchronizeDraftBodyEditorBuffer(with: translated)
+    scheduleDraftWordCountRefresh(for: translated.id, bodyMarkdown: translated.bodyMarkdown)
+    if let updatedSource { scheduleSiteDraftFileAutosave(for: updatedSource) }
+    invalidateDraftDerivedCaches()
+    return true
   }
 }

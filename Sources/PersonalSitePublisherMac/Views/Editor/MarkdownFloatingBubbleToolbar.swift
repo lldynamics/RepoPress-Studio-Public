@@ -52,13 +52,13 @@ struct MarkdownFloatingBubbleToolbar: View {
 
   var body: some View {
     HStack(spacing: WorkbenchSpacing.tight) {
-      iconButton("bold", title: "粗体") {
+      iconButton("bold", title: "粗体（⌘B）") {
         onApplyFormatting(.bold)
       }
-      iconButton("italic", title: "斜体") {
+      iconButton("italic", title: "斜体（⌘I）") {
         onApplyFormatting(.italic)
       }
-      iconButton("chevron.left.forwardslash.chevron.right", title: "行内代码") {
+      iconButton("chevron.left.forwardslash.chevron.right", title: "行内代码（⌘E）") {
         onApplyAdvancedFormatting(.inlineCode)
       }
 
@@ -100,6 +100,7 @@ struct MarkdownFloatingBubbleToolbar: View {
       )
       .accessibilityLabel("AI 操作")
 
+      let translateAvailability = selectionAIActionAvailability(.translateSelectionToChinese)
       Menu {
         Button {
           onPerformSelectionAIAction(.translateSelectionToChinese)
@@ -117,8 +118,12 @@ struct MarkdownFloatingBubbleToolbar: View {
       }
       .menuIndicator(.hidden)
       .foregroundStyle(.workbenchSecondary)
-      .disabled(isSelectionAIActionRunning)
-      .help(isSelectionAIActionRunning ? "AI 正在处理" : "翻译")
+      .disabled(isSelectionAIActionRunning || !translateAvailability.isEnabled)
+      .help(
+        isSelectionAIActionRunning
+          ? String(localized: "AI 正在处理")
+          : (translateAvailability.unavailableReason ?? String(localized: "AI 翻译选中文本"))
+      )
       .accessibilityLabel("AI 翻译")
 
       iconButton(

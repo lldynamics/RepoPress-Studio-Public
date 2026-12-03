@@ -1207,9 +1207,13 @@ final class WorkbenchStoreRemotePublishingLifecycleTests: WorkbenchStoreRemotePu
         provider == .github
         ? "https://github.com/owner/site/pull/21"
         : "https://gitlab.com/owner/site/-/merge_requests/21"
+      let existingReviewJSON =
+        provider == .github
+        ? #"[{"html_url":"\#(reviewURL)","state":"open","head":{"sha":"recorded-head"}}]"#
+        : #"[{"web_url":"\#(reviewURL)","state":"opened","sha":"recorded-head"}]"#
       await transport.replaceResponses([
         workbenchRemoteResponse(json: headJSON),
-        workbenchRemoteResponse(json: #"[{"\#(urlKey)":"\#(reviewURL)"}]"#),
+        workbenchRemoteResponse(json: existingReviewJSON),
       ])
       let retried = await store.resumeRemoteReview(retained)
 

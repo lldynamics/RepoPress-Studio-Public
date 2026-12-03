@@ -236,6 +236,7 @@ extension WorkspaceBackupService {
       throw WorkspaceBackupError.invalidManifest(CoreL10n.text("未选择工作台却包含工作台数据"))
     }
 
+    var operationRecordCount: Int?
     if manifest.formatVersion >= 3,
       manifest.formatVersion < 4 || selectedCategories.contains(.operationHistory)
     {
@@ -256,19 +257,22 @@ extension WorkspaceBackupService {
         maximumByteCount: WorkbenchOperationLedgerPersistence.maximumLedgerByteCount
       )
       do {
-        _ = try WorkbenchOperationLedgerPersistence.decodedDocument(
+        operationRecordCount = try WorkbenchOperationLedgerPersistence.decodedDocument(
           from: operationHistoryData
-        )
+        ).records.count
       } catch {
         throw WorkspaceBackupError.invalidManifest(error.localizedDescription)
       }
     }
 
     let knowledgeURL = packageURL.appendingPathComponent(Self.knowledgePackageName)
+    var knowledgeDocumentCount: Int?
     if manifest.formatVersion < 4 || selectedCategories.contains(.knowledgeLibrary) {
       do {
-        _ = try KnowledgeLibraryService(rootURL: knowledgeURL, fileManager: fileManager)
-          .inspectBackupSynchronously(at: knowledgeURL)
+        knowledgeDocumentCount = try KnowledgeLibraryService(
+          rootURL: knowledgeURL, fileManager: fileManager
+        )
+        .inspectBackupSynchronously(at: knowledgeURL).documentCount
       } catch {
         throw WorkspaceBackupError.knowledgeLibraryInvalid(error.localizedDescription)
       }
@@ -277,6 +281,7 @@ extension WorkspaceBackupService {
     let includesRSS = manifest.files.contains {
       $0.relativePath == Self.rssDatabaseRelativePath && $0.component == .rssReader
     }
+    var rssInspection: RSSReaderBackupInspection?
     if manifest.formatVersion == 2 || includesRSS
       || (manifest.formatVersion >= 4 && selectedCategories.contains(.rssReader))
     {
@@ -284,7 +289,7 @@ extension WorkspaceBackupService {
         throw WorkspaceBackupError.missingFile(Self.rssDatabaseRelativePath)
       }
       do {
-        _ = try RSSReaderBackupService(fileManager: fileManager).inspectBackup(
+        rssInspection = try RSSReaderBackupService(fileManager: fileManager).inspectBackup(
           at: packageURL.appendingPathComponent(Self.rssDatabaseRelativePath)
         )
       } catch {
@@ -292,7 +297,7 @@ extension WorkspaceBackupService {
       }
     }
 
-    let preview = WorkspaceBackupPreview(
+    var preview = WorkspaceBackupPreview(
       backupURL: packageURL,
       createdAt: manifest.createdAt,
       applicationVersion: manifest.applicationVersion,
@@ -312,6 +317,10 @@ extension WorkspaceBackupService {
       fileCount: manifest.fileCount,
       totalByteCount: manifest.totalByteCount
     )
+    preview.operationRecordCount = operationRecordCount
+    preview.knowledgeDocumentCount = knowledgeDocumentCount
+    preview.rssFeedCount = rssInspection?.feedCount
+    preview.rssArticleCount = rssInspection?.articleCount
     return ValidatedBackup(manifest: manifest, snapshot: snapshot, preview: preview)
   }
 

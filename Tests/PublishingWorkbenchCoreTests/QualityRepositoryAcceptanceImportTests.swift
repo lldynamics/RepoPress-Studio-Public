@@ -1,6 +1,6 @@
-import PublishingDomainContracts
 import Combine
 import Foundation
+import PublishingDomainContracts
 import XCTest
 
 @testable import PublishingWorkbenchCore

@@ -62,8 +62,15 @@ struct JinfangGalleryEditorView: View {
       HStack {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
           Text("图集编排").font(.workbenchPageTitle)
-          Text(model.snapshot.title).font(.workbenchSupporting).foregroundStyle(.workbenchSecondary)
-            .lineLimit(1)
+          let countText = model.images.count.formatted()
+          Text(
+            model.images.isEmpty
+              ? model.snapshot.title
+              : "\(model.snapshot.title) · \(countText) 张"
+          )
+          .font(.workbenchSupporting)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(1)
         }
         Spacer()
         if model.isBusy { ProgressView().controlSize(.small) }
@@ -169,6 +176,11 @@ struct JinfangGalleryEditorView: View {
     .padding(WorkbenchSpacing.page)
     .workbenchSheetSize(.wide)
     .interactiveDismissDisabled(model.isBusy)
+    .onExitCommand {
+      if !model.isBusy {
+        onFinish(false)
+      }
+    }
     .onDisappear { model.close() }
     .accessibilityIdentifier("gallery-arrangement-sheet")
   }
@@ -228,21 +240,39 @@ struct JinfangGalleryEditorView: View {
         .disabled(index == model.images.count - 1 || model.isBusy)
         .help("后移").accessibilityLabel("后移照片")
       }
-      TextField(
-        "图注",
-        text: Binding(
-          get: { model.images.first(where: { $0.id == image.id })?.caption ?? image.caption },
-          set: { value in
-            if let target = model.images.firstIndex(where: { $0.id == image.id }) {
-              model.images[target].caption = value
+      let captionValue =
+        model.images.first(where: { $0.id == image.id })?.caption ?? image.caption
+      HStack(alignment: .top, spacing: WorkbenchSpacing.icon) {
+        TextField(
+          "图注",
+          text: Binding(
+            get: { captionValue },
+            set: { value in
+              if let target = model.images.firstIndex(where: { $0.id == image.id }) {
+                model.images[target].caption = value
+              }
             }
+          ), axis: .vertical
+        )
+        .lineLimit(1...3).textFieldStyle(.roundedBorder)
+        .disabled(model.isBusy)
+        .accessibilityLabel(String(localized: "照片 \(index + 1) 的图注"))
+        .accessibilityIdentifier("gallery-caption-\(index)")
+
+        if !captionValue.isEmpty && !model.isBusy {
+          Button {
+            if let target = model.images.firstIndex(where: { $0.id == image.id }) {
+              model.images[target].caption = ""
+            }
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
           }
-        ), axis: .vertical
-      )
-      .lineLimit(1...3).textFieldStyle(.roundedBorder)
-      .disabled(model.isBusy)
-      .accessibilityLabel(String(localized: "照片 \(index + 1) 的图注"))
-      .accessibilityIdentifier("gallery-caption-\(index)")
+          .buttonStyle(.borderless)
+          .accessibilityLabel("清空图注")
+          .accessibilityIdentifier("gallery-caption-clear-\(index)")
+        }
+      }
       Text(image.source).font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
         .workbenchTruncatedIdentity(image.source)
     }

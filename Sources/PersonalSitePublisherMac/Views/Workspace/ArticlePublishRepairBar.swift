@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 /// Window-local state for a repair entered from the publishing checklist.

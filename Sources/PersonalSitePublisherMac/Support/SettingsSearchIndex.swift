@@ -37,11 +37,41 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
   }
 
   func matches(query: String) -> Bool {
-    let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !normalized.isEmpty else { return false }
-    let pool = [sectionTitle, detail, tab.title] + keywords
-    let combined = pool.joined(separator: " ")
-    return combined.range(of: normalized, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    relevanceScore(for: query) != nil
+  }
+
+  func relevanceScore(for query: String) -> Int? {
+    let tokens =
+      query
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .split(whereSeparator: \.isWhitespace)
+      .map(String.init)
+    guard !tokens.isEmpty else { return nil }
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    let keywordText = keywords.joined(separator: " ")
+    let combined = ([sectionTitle, detail, tab.title] + keywords).joined(separator: " ")
+
+    var score = 0
+    for token in tokens {
+      guard combined.range(of: token, options: options) != nil else {
+        return nil
+      }
+      if sectionTitle.compare(token, options: options) == .orderedSame {
+        score += 120
+      } else if let range = sectionTitle.range(of: token, options: options) {
+        score += range.lowerBound == sectionTitle.startIndex ? 80 : 50
+      } else if keywordText.range(of: token, options: options) != nil {
+        score += 30
+      } else if tab.title.range(of: token, options: options) != nil {
+        score += 15
+      } else {
+        score += 10
+      }
+    }
+    if control != nil && sectionTitle.range(of: tokens[0], options: options) != nil {
+      score += 8
+    }
+    return score
   }
 }
 
@@ -129,7 +159,8 @@ enum SettingsSearchIndex {
       destination: .token(.repository),
       keywords: [
         "GitHub", "GitLab", "PAT", "Personal Access Token", "仓库路径", "仓库权限", "推送凭据", "钥匙串",
-        "Keychain", "就绪", "健康检查", "Remote", "远端",
+        "Keychain", "就绪", "健康检查", "Remote", "远端", "Git 执行策略", "发布策略", "Pull Request",
+        "Merge Request",
       ],
       detail: String(localized: "管理 GitHub / GitLab 访问令牌、检查写入权限与在线连通性。"),
       systemImage: "key.horizontal"
@@ -207,8 +238,8 @@ enum SettingsSearchIndex {
       tab: .appearance,
       sectionTitle: String(localized: "启动与自动扫描行为"),
       destination: .tab(.appearance),
-      keywords: ["启动扫描", "自动检查", "Preflight", "自动预检", "Launch", "后台检查"],
-      detail: String(localized: "控制应用启动时是否自动扫描 Git 仓库与内容健康状态。"),
+      keywords: ["启动扫描", "自动检查", "Preflight", "自动预检", "Launch", "后台检查", "菜单栏", "Menu Bar"],
+      detail: String(localized: "设置启动时是否仅显示菜单栏，以及是否自动扫描 Git 仓库与内容健康状态。"),
       systemImage: "gearshape.arrow.triangle.2.circlepath"
     ),
     subsectionItem(
@@ -237,6 +268,38 @@ enum SettingsSearchIndex {
       detail: String(localized: "调整工作台界面文字；编辑器正文请在编辑设置中单独调整。"),
       systemImage: "textformat.size",
       control: .interfaceTextScale
+    ),
+    controlItem(
+      .studioMenuBarVisible, id: "appearance.studioMenuBar",
+      title: String(localized: "在菜单栏显示 RepoPress Studio"),
+      keywords: ["菜单栏图标", "右上角", "状态栏", "浏览器工作台菜单", "Studio menu bar"],
+      detail: String(localized: "在 macOS 屏幕右上角显示浏览器工作台与快捷速记入口。"),
+      systemImage: "menubar.rectangle"
+    ),
+    controlItem(
+      .menuOnlyAtLaunch, id: "appearance.menuOnlyLaunch",
+      title: String(localized: "下次启动时仅显示菜单栏"),
+      keywords: ["仅菜单栏启动", "后台驻留", "不显示主窗口", "menu bar only"],
+      detail: String(localized: "启动应用时不自动弹出主窗口，需要时从菜单栏打开。"),
+      systemImage: "menubar.dock.rectangle"
+    ),
+    SettingsSearchItem(
+      id: "appearance.browserDevices",
+      tab: .appearance,
+      sectionTitle: String(localized: "浏览器工作台已记住设备"),
+      destination: .tab(.appearance),
+      keywords: ["浏览器工作台", "远程设备", "局域网设备", "撤销设备连接", "配对设备", "Tailscale"],
+      detail: String(localized: "查看并撤销已授权的局域网或远程浏览器设备连接。"),
+      systemImage: "laptopcomputer.and.iphone"
+    ),
+    SettingsSearchItem(
+      id: "appearance.updates",
+      tab: .appearance,
+      sectionTitle: String(localized: "应用版本与软件更新"),
+      destination: .tab(.appearance),
+      keywords: ["检查更新", "版本号", "构建号", "关于", "Sparkle", "软件升级", "Check for Updates"],
+      detail: String(localized: "查看当前应用版本信息并手动检查新版本更新。"),
+      systemImage: "arrow.down.circle"
     ),
     controlItem(
       .appearanceMode, id: "appearance.mode", title: String(localized: "外观模式"),
@@ -403,6 +466,20 @@ enum SettingsSearchIndex {
       systemImage: "arrow.clockwise"
     ),
     controlItem(
+      .rssMarkReadAtEnd, id: "rss.markReadAtEnd",
+      title: String(localized: "读到文章末尾时自动标记为已读"),
+      keywords: ["自动已读", "滚动到底部已读", "阅读进度", "mark read"],
+      detail: String(localized: "滚动阅读至文章底部时自动标为已读。"),
+      systemImage: "checkmark.circle"
+    ),
+    controlItem(
+      .rssPrivateNetwork, id: "rss.privateNetwork",
+      title: String(localized: "允许访问内网 RSS"),
+      keywords: ["内网", "局域网 RSS", "本地订阅", "localhost", "private network"],
+      detail: String(localized: "默认只允许公网地址，仅在订阅位于本机或局域网时开启。"),
+      systemImage: "network"
+    ),
+    controlItem(
       .rssAutomaticPruning, id: "rss.automaticPruning",
       title: String(localized: "启用自动清理"),
       keywords: ["自动清理", "已读清理", "RSS retention", "automatic pruning"],
@@ -469,7 +546,16 @@ enum SettingsSearchIndex {
   static func search(query: String) -> [SettingsSearchItem] {
     let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !normalized.isEmpty else { return [] }
-    return allItems.filter { $0.matches(query: normalized) }
+    return allItems.enumerated()
+      .compactMap { index, item -> (index: Int, score: Int, item: SettingsSearchItem)? in
+        guard let score = item.relevanceScore(for: normalized) else { return nil }
+        return (index, score, item)
+      }
+      .sorted { lhs, rhs in
+        if lhs.score != rhs.score { return lhs.score > rhs.score }
+        return lhs.index < rhs.index
+      }
+      .map(\.item)
   }
 
 }

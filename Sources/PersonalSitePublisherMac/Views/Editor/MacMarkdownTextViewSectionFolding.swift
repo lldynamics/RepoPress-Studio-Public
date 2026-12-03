@@ -136,6 +136,7 @@ extension MacMarkdownTextView.Coordinator {
     force: Bool = false,
     in textView: NSTextView
   ) {
+    guard !textView.hasMarkedText() else { return }
     if !force,
       headingLocations == foldedBodyHeadingLocations,
       activeFoldedSections.isEmpty,
@@ -230,6 +231,7 @@ extension MacMarkdownTextView.Coordinator {
     within applicationRange: NSRange,
     rangeResolver: MarkdownTextKit2RangeAdapter.RangeResolver?
   ) {
+    guard !textView.hasMarkedText() else { return }
     guard !activeFoldedDocumentRanges.isEmpty else {
       updateFoldedSectionPillDrawings(in: textView)
       return
@@ -255,7 +257,7 @@ extension MacMarkdownTextView.Coordinator {
   }
 
   func autoUnfoldSectionsTouchingSelection(in textView: NSTextView) {
-    guard !activeFoldedSections.isEmpty else { return }
+    guard !textView.hasMarkedText(), !activeFoldedSections.isEmpty else { return }
     let selection = textView.selectedRange()
     guard selection.location != NSNotFound else { return }
     var unfoldedHeadingLocations = Set<Int>()
@@ -275,7 +277,7 @@ extension MacMarkdownTextView.Coordinator {
     var remaining = foldedBodyHeadingLocations
     remaining.subtract(unfoldedHeadingLocations)
     updateFoldedBodySections(remaining, in: textView)
-    onAutoUnfoldBodyHeadingLocations(unfoldedHeadingLocations)
+    onAutoUnfoldBodyHeadingLocations?(unfoldedHeadingLocations)
   }
 
   func updateFoldedSectionPillDrawings(in textView: NSTextView) {
@@ -329,7 +331,7 @@ extension MacMarkdownTextView.Coordinator {
       var remaining = self.foldedBodyHeadingLocations
       remaining.remove(headingLocation)
       self.updateFoldedBodySections(remaining, in: droppableTextView)
-      self.onAutoUnfoldBodyHeadingLocations([headingLocation])
+      self.onAutoUnfoldBodyHeadingLocations?([headingLocation])
     }
     droppableTextView.markdownFoldedSectionDrawings = drawings
   }
@@ -338,7 +340,7 @@ extension MacMarkdownTextView.Coordinator {
 extension DroppableMarkdownTextView {
   @discardableResult
   func handleMarkdownFoldedSectionClick(at point: NSPoint) -> Bool {
-    guard
+    guard !hasMarkedText(),
       let drawing = markdownFoldedSectionDrawings.first(where: {
         $0.pillFrame.insetBy(dx: -3, dy: -3).contains(point)
       }),

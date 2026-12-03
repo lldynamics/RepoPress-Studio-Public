@@ -576,13 +576,6 @@ extension MarkdownInlineImageInteractionTests {
       content.layoutSubtreeIfNeeded()
       XCTAssertLessThanOrEqual(content.fittingSize.width, 540)
       XCTAssertGreaterThan(content.fittingSize.height, 60)
-      if let output = ProcessInfo.processInfo.environment["INLINE_IMAGE_TOOLBAR_ARTIFACTS"] {
-        let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-        content.cacheDisplay(in: content.bounds, to: bitmap)
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try png.write(
-          to: URL(fileURLWithPath: output).appendingPathComponent("toolbar-\(language).png"))
-      }
       popover.close()
     }
   }

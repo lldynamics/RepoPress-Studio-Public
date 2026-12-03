@@ -11,7 +11,7 @@ extension RemoteRepositoryPublishService {
       repository: repository,
       method: "GET",
       path:
-        "/projects/\(encodedPathComponent(repository.projectPath))/repository/files/\(encodedPathComponent(path))",
+        "/projects/\(encodedPathComponent(repository.projectPath))/repository/files/\(encodedGitLabFilePath(path))",
       token: token,
       queryItems: [URLQueryItem(name: "ref", value: ref)]
     )
@@ -72,6 +72,19 @@ extension RemoteRepositoryPublishService {
     token: String,
     includeClosed: Bool = false
   ) async throws -> String? {
+    try await gitLabMergeRequests(
+      repository: repository, sourceBranch: sourceBranch, targetBranch: targetBranch,
+      token: token, includeClosed: includeClosed
+    ).first?.webURL
+  }
+
+  func gitLabMergeRequests(
+    repository: RemoteRepository,
+    sourceBranch: String,
+    targetBranch: String,
+    token: String,
+    includeClosed: Bool = false
+  ) async throws -> [GitLabMergeRequestResponse] {
     let request = gitLabRequest(
       repository: repository,
       method: "GET",
@@ -85,7 +98,24 @@ extension RemoteRepositoryPublishService {
     )
     let response = try await data(for: request)
     try validate(response)
-    return try decoder.decode([GitLabMergeRequestResponse].self, from: response.data).first?.webURL
+    return try decoder.decode([GitLabMergeRequestResponse].self, from: response.data)
   }
 
+  private func encodedGitLabFilePath(_ path: String) -> String {
+    encodedPathComponent(path).replacingOccurrences(of: ".", with: "%2E")
+  }
+}
+
+struct GitLabMergeRequestResponse: Decodable {
+  var iid: Int?
+  var state: String?
+  var webURL: String?
+  var sha: String?
+
+  enum CodingKeys: String, CodingKey {
+    case iid
+    case state
+    case webURL = "web_url"
+    case sha
+  }
 }

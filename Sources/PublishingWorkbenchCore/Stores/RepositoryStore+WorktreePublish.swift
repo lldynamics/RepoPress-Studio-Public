@@ -33,9 +33,10 @@ extension RepositoryStore {
       )
       return nil
     }
-    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
-
     let profile = store.activeProfile
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+    guard !Task.isCancelled, store.activeProfile == profile else { return nil }
+
     let draftIDs = reviewDraftIDs(
       store: store, profileID: profile.id, pathScope: pathScope, articleDraftID: articleDraftID)
     guard
@@ -100,7 +101,8 @@ extension RepositoryStore {
   public func publishRepositoryWorktree(
     _ confirmation: RepositoryWorktreePublishConfirmation,
     store: WorkbenchStore,
-    buildConsent: RepositoryPublishBuildConsentHandler? = nil
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil,
+    receiptID: UUID? = nil
   ) async -> RepositoryWorktreePublishResult? {
     guard !isRemoteRepositoryPublishing,
       !isRemoteRepositoryChecking,
@@ -116,9 +118,10 @@ extension RepositoryStore {
       )
       return nil
     }
-    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
-
     let profile = store.activeProfile
+    await cancelAndAwaitRepositoryBackgroundWorkForSafeSync(store: store)
+    guard !Task.isCancelled, store.activeProfile == profile else { return nil }
+
     let draftIDs = reviewDraftIDs(
       store: store, profileID: profile.id, pathScope: confirmation.pathScope,
       articleDraftID: confirmation.articleVerificationTarget?.draftID)
@@ -155,12 +158,12 @@ extension RepositoryStore {
           try recoveryStore.save(
             RepositoryWorktreePushRecoveryRecord(
               profile: profile, confirmation: confirmation, commitSHA: commitSHA,
-              trackingRequest: trackingRequest))
+              trackingRequest: trackingRequest, receiptID: receiptID))
         }
       }
       store.recordConfirmedWorktreePush(
         result, profile: profile, article: confirmation.articleVerificationTarget,
-        trackingRequest: trackingRequest)
+        trackingRequest: trackingRequest, receiptID: receiptID)
       let recoverySaved = store.finishWorktreePushRecovery(
         RepositoryWorktreePushRecoveryRecord(
           profile: profile, confirmation: confirmation, commitSHA: result.commitSHA))

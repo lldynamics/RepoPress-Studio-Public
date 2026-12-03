@@ -1,13 +1,17 @@
 import Foundation
 import PublishingCoreSupport
 
+#if canImport(Darwin)
+  import Darwin
+#endif
+
 extension GitCommandRunner {
   /// Git consults repository-local configuration before running commands.
   /// Supplying this highest-precedence environment config disables the
   /// fsmonitor command and hooks from an untrusted .git/config while
   private static let cachedIsolatedGitEnvironment: [String: String] = {
     var environment = sanitizedInheritedGitEnvironment(ProcessInfo.processInfo.environment)
-    environment["GIT_CONFIG_COUNT"] = "9"
+    environment["GIT_CONFIG_COUNT"] = "12"
     environment["GIT_CONFIG_KEY_0"] = "core.fsmonitor"
     environment["GIT_CONFIG_VALUE_0"] = "false"
     environment["GIT_CONFIG_KEY_1"] = "core.hooksPath"
@@ -26,6 +30,12 @@ extension GitCommandRunner {
     environment["GIT_CONFIG_VALUE_7"] = ""
     environment["GIT_CONFIG_KEY_8"] = "submodule.recurse"
     environment["GIT_CONFIG_VALUE_8"] = "false"
+    environment["GIT_CONFIG_KEY_9"] = "http.proxy"
+    environment["GIT_CONFIG_VALUE_9"] = ""
+    environment["GIT_CONFIG_KEY_10"] = "https.proxy"
+    environment["GIT_CONFIG_VALUE_10"] = ""
+    environment["GIT_CONFIG_KEY_11"] = "http.sslVerify"
+    environment["GIT_CONFIG_VALUE_11"] = "true"
     // Review and mutation must traverse the same original objects that push
     // sends. Local replacements and legacy grafts can hide outgoing parents.
     environment["GIT_ALLOW_PROTOCOL"] = "https:ssh:file"
@@ -34,6 +44,7 @@ extension GitCommandRunner {
     environment["GIT_EDITOR"] = "/usr/bin/false"
     environment["GIT_SEQUENCE_EDITOR"] = "/usr/bin/false"
     environment["GIT_PAGER"] = "/usr/bin/cat"
+    environment["LC_ALL"] = "C"
     return environment
   }()
 
@@ -58,8 +69,33 @@ extension GitCommandRunner {
     }
   }
 
-  static func isolatedGitEnvironment(rootURL: URL) -> [String: String] {
+  static func isolatedGitEnvironment(rootURL: URL, disposableRepository: Bool = false) -> [String:
+    String]
+  {
     var environment = cachedIsolatedGitEnvironment
+    if disposableRepository {
+      environment = environment.filter {
+        $0.key.hasPrefix("GIT_CONFIG_KEY_") || $0.key.hasPrefix("GIT_CONFIG_VALUE_")
+          || $0.key == "GIT_CONFIG_COUNT" || $0.key == "GIT_NO_REPLACE_OBJECTS"
+          || $0.key == "GIT_GRAFT_FILE" || $0.key == "GIT_EDITOR"
+          || $0.key == "GIT_SEQUENCE_EDITOR" || $0.key == "GIT_PAGER" || $0.key == "LC_ALL"
+      }
+      let nextIndex = Int(environment["GIT_CONFIG_COUNT"] ?? "0") ?? 0
+      for (offset, setting) in [
+        ("core.attributesFile", "/dev/null"),
+        ("user.name", "RepoPress Studio"),
+        ("user.email", "rehearsal@localhost"),
+      ].enumerated() {
+        environment["GIT_CONFIG_KEY_\(nextIndex + offset)"] = setting.0
+        environment["GIT_CONFIG_VALUE_\(nextIndex + offset)"] = setting.1
+      }
+      environment["GIT_CONFIG_COUNT"] = String(nextIndex + 3)
+      environment["GIT_CONFIG_NOSYSTEM"] = "1"
+      environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+      environment["GIT_ATTR_NOSYSTEM"] = "1"
+      environment["GIT_ALLOW_PROTOCOL"] = ""
+      environment["PATH"] = "/usr/bin:/bin"
+    }
     // Git ignores a ceiling equal to its current directory. Stop before its
     // canonical parent so invalid or newly created metadata cannot make Git
     // discover a repository above the selected root after our preflight.
@@ -138,6 +174,14 @@ extension GitCommandRunner {
       }
     }
 
+    if let reason = metadataDirectorySymlinkReason(
+      gitDirectoryURL,
+      anchors: [root, root.resolvingSymlinksInPath()],
+      label: ".git"
+    ) {
+      return reason
+    }
+
     var metadataDirectoryURLs = [gitDirectoryURL]
     var configurationURLs = [
       gitDirectoryURL.appendingPathComponent("config"),
@@ -156,6 +200,18 @@ extension GitCommandRunner {
         fileURLWithPath: commonPath,
         relativeTo: gitDirectoryURL
       ).standardizedFileURL
+      if let reason = metadataDirectorySymlinkReason(
+        commonDirectoryURL,
+        anchors: [
+          root,
+          root.resolvingSymlinksInPath(),
+          gitDirectoryURL,
+          gitDirectoryURL.resolvingSymlinksInPath(),
+        ],
+        label: "commondir"
+      ) {
+        return reason
+      }
       metadataDirectoryURLs.append(commonDirectoryURL)
       configurationURLs.append(commonDirectoryURL.appendingPathComponent("config"))
       configurationURLs.append(commonDirectoryURL.appendingPathComponent("config.worktree"))
@@ -179,10 +235,12 @@ extension GitCommandRunner {
     if let moduleFailure = moduleConfigs.failureReason {
       return moduleFailure
     }
-    configurationURLs.append(contentsOf: moduleConfigs.urls)
+    let configurations =
+      configurationURLs.map { ($0, false) }
+      + moduleConfigs.urls.map { ($0, true) }
 
     var visitedPaths = Set<String>()
-    for configurationURL in configurationURLs {
+    for (configurationURL, isModuleConfiguration) in configurations {
       guard visitedPaths.insert(configurationURL.path).inserted else { continue }
       guard fileManager.fileExists(atPath: configurationURL.path) else { continue }
       guard !isSymbolicLink(configurationURL) else {
@@ -193,12 +251,53 @@ extension GitCommandRunner {
       }
       if let reason = GitConfigurationSafetyScanner.blockedConfigurationReason(
         in: configuration,
-        fileName: configurationURL.lastPathComponent
+        fileName: configurationURL.lastPathComponent,
+        validateModuleWorktree: { path in
+          isModuleConfiguration
+            && configurationURL.lastPathComponent == "config"
+            && isReciprocalModuleWorktree(
+              path, configurationURL: configurationURL, rootURL: root)
+        }
       ) {
         return reason
       }
     }
     return nil
+  }
+
+  private static func isReciprocalModuleWorktree(
+    _ path: String, configurationURL: URL, rootURL: URL
+  ) -> Bool {
+    let root = rootURL.resolvingSymlinksInPath()
+    let moduleDirectory = configurationURL.deletingLastPathComponent().resolvingSymlinksInPath()
+    let worktree = URL(fileURLWithPath: path, relativeTo: moduleDirectory).standardizedFileURL
+    // Git writes both paths when it initializes a submodule. Confirm the
+    // working directory stays inside this checkout and points back to the
+    // exact metadata directory already covered by the configuration scan.
+    let commonDirectoryPointer = moduleDirectory.appendingPathComponent("commondir")
+    guard worktree.path.utf8.starts(with: (root.path + "/").utf8),
+      matchesGitRelativePath(path, from: moduleDirectory, to: worktree),
+      metadataDirectorySymlinkReason(worktree, anchors: [root], label: "submodule") == nil,
+      !FileManager.default.fileExists(atPath: commonDirectoryPointer.path),
+      !isSymbolicLink(commonDirectoryPointer),
+      hasRepositoryMetadata(at: moduleDirectory),
+      let gitFile = boundedUTF8String(at: worktree.appendingPathComponent(".git")),
+      let gitDirectoryPath = metadataPointerPath(gitFile, isGitFile: true)
+    else { return false }
+    return matchesGitRelativePath(gitDirectoryPath, from: worktree, to: moduleDirectory)
+  }
+
+  private static func matchesGitRelativePath(
+    _ path: String, from base: URL, to target: URL
+  ) -> Bool {
+    let baseComponents = base.pathComponents
+    let targetComponents = target.pathComponents
+    let commonCount = zip(baseComponents, targetComponents).prefix {
+      $0.0.utf8.elementsEqual($0.1.utf8)
+    }.count
+    let parents = Array(repeating: "..", count: baseComponents.count - commonCount)
+    let relativePath = (parents + targetComponents.dropFirst(commonCount)).joined(separator: "/")
+    return path.utf8.elementsEqual(relativePath.utf8)
   }
 
   private static func hasRepositoryMetadata(at directory: URL) -> Bool {
@@ -229,14 +328,95 @@ extension GitCommandRunner {
     return String(decoding: bytes, as: UTF8.self)
   }
 
+  private static func metadataDirectorySymlinkReason(
+    _ directoryURL: URL,
+    anchors: [URL],
+    label: String
+  ) -> String? {
+    let standardized = directoryURL.standardizedFileURL
+    if isSymbolicLink(standardized) {
+      return "Git 元数据目录是符号链接：\(label)"
+    }
+    for componentURL in interiorPathURLs(for: standardized, anchors: anchors) {
+      if isSymbolicLink(componentURL) {
+        return "Git 元数据路径包含符号链接：\(componentURL.lastPathComponent)"
+      }
+    }
+    #if canImport(Darwin)
+      var metadata = stat()
+      if standardized.path.withCString({ Darwin.lstat($0, &metadata) }) == 0 {
+        let fd = standardized.path.withCString {
+          Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard fd >= 0 else {
+          return "Git 元数据目录无法安全打开：\(label)"
+        }
+        Darwin.close(fd)
+      }
+    #endif
+    return nil
+  }
+
+  private static func interiorPathURLs(for target: URL, anchors: [URL]) -> [URL] {
+    let targetComponents = target.standardizedFileURL.pathComponents
+    var bestPrefixCount = 0
+    for anchor in anchors {
+      let standardizedAnchor = anchor.standardizedFileURL
+      let anchorComponents = standardizedAnchor.pathComponents
+      let minimumAnchorCount = max(
+        2,
+        standardizedAnchor.deletingLastPathComponent().pathComponents.count
+      )
+      let limit = min(targetComponents.count, anchorComponents.count)
+      var commonCount = 0
+      while commonCount < limit && targetComponents[commonCount] == anchorComponents[commonCount] {
+        commonCount += 1
+      }
+      if commonCount >= minimumAnchorCount && commonCount > bestPrefixCount {
+        bestPrefixCount = commonCount
+      }
+    }
+    guard bestPrefixCount > 0, bestPrefixCount < targetComponents.count else {
+      return []
+    }
+    var current = URL(fileURLWithPath: "/", isDirectory: true)
+    for component in targetComponents[1..<bestPrefixCount] {
+      current.appendPathComponent(component, isDirectory: true)
+    }
+    var urls: [URL] = []
+    for component in targetComponents[bestPrefixCount...] {
+      current.appendPathComponent(component, isDirectory: true)
+      urls.append(current)
+    }
+    return urls
+  }
+
   private static func boundedUTF8String(at url: URL) -> String? {
-    try? SafeFileReader.utf8String(
-      at: url,
-      maximumByteCount: 1_024 * 1_024
-    )
+    do {
+      return try SafeFileReader.utf8String(
+        at: url,
+        maximumByteCount: 1_024 * 1_024,
+        rejectHardlinks: true
+      )
+    } catch {
+      return nil
+    }
   }
 
   private static func isSymbolicLink(_ url: URL) -> Bool {
-    (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    do {
+      if try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+        return true
+      }
+    } catch {
+      // Fall through to lstat check for dangling or inaccessible paths.
+    }
+    #if canImport(Darwin)
+      var metadata = stat()
+      if url.path.withCString({ Darwin.lstat($0, &metadata) }) == 0 {
+        return (metadata.st_mode & S_IFMT) == S_IFLNK
+      }
+    #endif
+    return false
   }
 }

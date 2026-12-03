@@ -305,3 +305,173 @@ enum DangerousReleaseAction: Identifiable {
     }
   }
 }
+
+enum ReleaseHistoryRecordStatusFilter: String, CaseIterable, Identifiable {
+  case all
+  case needsAttention
+  case succeeded
+
+  var id: String { rawValue }
+
+  var title: LocalizedStringKey {
+    switch self {
+    case .all: "全部"
+    case .needsAttention: "待关注"
+    case .succeeded: "已完成"
+    }
+  }
+
+  func matches(_ entry: ReleaseLedgerEntry) -> Bool {
+    switch self {
+    case .all:
+      return true
+    case .needsAttention:
+      if entry.deploymentStatus?.level == .failed || entry.deploymentStatus?.level == .running {
+        return true
+      }
+      switch entry.status {
+      case .failed, .deploying, .pendingDeployment, .pendingRemoteRecovery, .pendingRetry,
+        .pendingReview:
+        return true
+      case .succeeded, .localOnly, .previewOnly, .reviewWithdrawn, .unknown:
+        return false
+      }
+    case .succeeded:
+      return entry.status == .succeeded && entry.deploymentStatus?.level != .failed
+    }
+  }
+}
+
+struct ReleaseHistoryRecordsFilterBar: View {
+  @Binding var searchText: String
+  @Binding var statusFilter: ReleaseHistoryRecordStatusFilter
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.control) {
+        searchField
+        statusPicker
+      }
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        searchField
+        statusPicker
+      }
+    }
+  }
+
+  private var searchField: some View {
+    HStack(spacing: WorkbenchSpacing.icon) {
+      Image(systemName: "magnifyingglass")
+        .foregroundStyle(.workbenchSecondary)
+        .accessibilityHidden(true)
+      TextField("搜索标题、路径、分支或提交…", text: $searchText)
+        .textFieldStyle(.plain)
+        .accessibilityLabel("搜索发布记录")
+        .accessibilityIdentifier("release-history-search")
+      if !searchText.isEmpty {
+        Button {
+          searchText = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(String(localized: "清除搜索"))
+        .accessibilityLabel(String(localized: "清除搜索"))
+        .accessibilityIdentifier("release-history-search-clear")
+      }
+    }
+    .padding(WorkbenchSpacing.control)
+    .frame(minWidth: 160, maxWidth: .infinity)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+  }
+
+  private var statusPicker: some View {
+    Picker("状态筛选", selection: $statusFilter) {
+      ForEach(ReleaseHistoryRecordStatusFilter.allCases) { item in
+        Text(item.title).tag(item)
+      }
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .fixedSize()
+    .accessibilityLabel("发布记录状态筛选")
+    .accessibilityIdentifier("release-history-status-filter")
+  }
+}
+
+extension ReleaseHistoryDetailView {
+  func filteredLedgerEntries(_ entries: [ReleaseLedgerEntry]) -> [ReleaseLedgerEntry] {
+    let trimmed = recordSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return entries.filter { entry in
+      guard recordStatusFilter.matches(entry) else { return false }
+      guard !trimmed.isEmpty else { return true }
+      let haystacks: [String?] = [
+        entry.record.title,
+        entry.record.draftTitle,
+        entry.record.markdownPath,
+        entry.record.branchName,
+        entry.record.commitSHA,
+        entry.record.summary,
+      ]
+      return haystacks.contains { $0?.localizedStandardContains(trimmed) == true }
+    }
+  }
+
+  func metadataRow(_ title: LocalizedStringKey, _ value: String) -> some View {
+    GridRow {
+      Text(title)
+        .foregroundStyle(.workbenchSecondary)
+      Text(value)
+        .font(.workbenchBody.monospaced())
+        .workbenchTruncatedIdentity(value)
+    }
+  }
+
+  func metadataTextRow(_ title: LocalizedStringKey, _ value: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(title)
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      Text(value)
+        .font(.workbenchMetadata.monospaced())
+        .workbenchTruncatedIdentity(value)
+    }
+  }
+
+  func copy(_ value: String, message: String) {
+    ClipboardWriter.copy(value, successMessage: message) { message, status in
+      store.setPublishActionMessage(message, status: status)
+    }
+  }
+
+  func copyRollbackDraft(_ draft: ReleaseRollbackDraft) {
+    var blocks = [draft.title, draft.summary]
+    if let branchName = draft.reviewBranchName {
+      blocks.append("回滚分支：\(branchName)")
+    }
+    blocks.append(contentsOf: draft.commandLines)
+    let text = blocks.joined(separator: "\n")
+    copy(text, message: String(localized: "已复制回滚计划。"))
+  }
+
+  func copyRollbackReviewDraft(_ draft: ReleaseRollbackDraft) {
+    let text = [
+      draft.reviewBranchName.map { "Branch: \($0)" },
+      draft.reviewTitle.map { "Title: \($0)" },
+      draft.reviewBody,
+    ]
+    .compactMap { $0?.trimmedForPublishing.nilIfEmpty }
+    .joined(separator: "\n\n")
+    copy(text, message: String(localized: "已复制回滚 PR/MR 草稿。"))
+  }
+
+  func copyRecoveryPackage(_ package: ReleaseRecoveryPackage) {
+    copy(package.clipboardMarkdown, message: String(localized: "已复制发布恢复包。"))
+  }
+}

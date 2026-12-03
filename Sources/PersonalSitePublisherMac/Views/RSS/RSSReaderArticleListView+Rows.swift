@@ -117,17 +117,23 @@ struct RSSArticleRow: View {
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
             .help(article.title)
-          HStack(spacing: 6) {
+          HStack(spacing: 4) {
             if let feed {
               Text(feed.displayTitle)
+              Text(verbatim: "·")
+                .accessibilityHidden(true)
             }
             if let author = article.author?.trimmedForPublishing.nilIfEmpty {
               Text(author)
+              Text(verbatim: "·")
+                .accessibilityHidden(true)
             }
             Text(relativeDate)
+              .layoutPriority(1)
             if article.isStarred {
               Image(systemName: "star.fill")
                 .foregroundStyle(WorkbenchTheme.star)
+                .layoutPriority(1)
                 .accessibilityHidden(true)
             }
           }
@@ -136,12 +142,7 @@ struct RSSArticleRow: View {
           .lineLimit(1)
           .fixedSize(horizontal: false, vertical: true)
 
-          if summary.isEmpty {
-            Text("暂无摘要")
-              .font(.workbenchMetadata)
-              .foregroundStyle(.workbenchSecondary)
-              .lineLimit(1)
-          } else {
+          if !summary.isEmpty {
             Text(summary)
               .font(.workbenchBody)
               .foregroundStyle(.workbenchSecondary)

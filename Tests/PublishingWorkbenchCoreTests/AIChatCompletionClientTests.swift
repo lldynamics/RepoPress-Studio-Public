@@ -14,7 +14,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let client = AIChatCompletionClient(transport: transport)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: AIProviderConfig(
@@ -52,7 +52,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       apiKey: nil
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await consume(stream)
     ) { error in
       XCTAssertEqual(
@@ -262,7 +262,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(
           model: config.model,
@@ -301,7 +301,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(
           model: config.model,
@@ -949,7 +949,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       purpose: .interactiveChat
     )
 
-    await XCTAssertThrowsErrorAsync(try await consume(stream)) { error in
+    await assertThrowsErrorAsync(try await consume(stream)) { error in
       guard case .httpStatus(400, _, _) = error as? AIChatCompletionClientError else {
         XCTFail("Expected the original compatibility rejection, got \(error)")
         return
@@ -1095,7 +1095,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       purpose: .interactiveChat
     )
 
-    await XCTAssertThrowsErrorAsync(try await consume(stream)) { error in
+    await assertThrowsErrorAsync(try await consume(stream)) { error in
       XCTAssertTrue(error is AIChatCompletionClientError)
       XCTAssertFalse((error as? AIChatCompletionClientError)?.didReceivePartialContent ?? true)
       XCTAssertTrue(
@@ -1205,7 +1205,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       purpose: .connectionTest
     )
 
-    await XCTAssertThrowsErrorAsync(try await consume(stream)) { error in
+    await assertThrowsErrorAsync(try await consume(stream)) { error in
       guard
         case .partialContentFailure(let failure) =
           error as? AIChatCompletionClientError
@@ -1239,7 +1239,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       apiKey: nil
     )
 
-    await XCTAssertThrowsErrorAsync(try await consume(stream)) { error in
+    await assertThrowsErrorAsync(try await consume(stream)) { error in
       XCTAssertEqual(
         error as? AIChatCompletionClientError, .acceptedResponseFailure(.incompleteStream))
     }
@@ -1280,7 +1280,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     for config in [baseConfig, unsupported, expired] {
       let transport = RecordingAIChatTransport(data: Data(), statusCode: 200)
       let client = AIChatCompletionClient(transport: transport)
-      await XCTAssertThrowsErrorAsync(
+      await assertThrowsErrorAsync(
         try await client.stream(
           request: AIChatCompletionRequest(model: "model", messages: []),
           config: config,
@@ -1391,7 +1391,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     var drifted = config
     drifted.model = "different-model"
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.completePrepared(prepared, config: drifted, apiKey: nil)
     ) { error in
       XCTAssertEqual(
@@ -1423,7 +1423,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let expired = prepared.bindingAuthorizationDeadline(Date(timeIntervalSinceNow: -1))
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.completePrepared(expired, config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(
@@ -1457,7 +1457,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let expired = prepared.bindingAuthorizationDeadline(Date(timeIntervalSinceNow: -1))
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.streamPrepared(expired, config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(
@@ -1492,7 +1492,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     let authorized = prepared.bindingAuthorizationDeadline(Date(timeIntervalSinceNow: 5))
 
     _ = try await client.completePrepared(authorized, config: config, apiKey: nil)
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.completePrepared(authorized, config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(error as? AIChatCompletionClientError, .preparedRequestAlreadyConsumed)
@@ -1523,7 +1523,7 @@ final class AIChatCompletionClientTests: XCTestCase {
 
     _ = try await client.completePrepared(authorized, config: config, apiKey: nil)
     try await Task.sleep(nanoseconds: 80_000_000)
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.completePrepared(authorized, config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(
@@ -1634,7 +1634,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let client = AIChatCompletionClient(transport: transport)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: AIProviderConfig(
@@ -1697,7 +1697,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       )
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await timeoutClient.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: AIProviderConfig(
@@ -1793,7 +1793,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       apiKey: "key"
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await consume(stream)
     ) { error in
       XCTAssertTrue(error is AIChatCompletionClientError)
@@ -1862,7 +1862,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let client = AIChatCompletionClient(transport: transport)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: AIProviderConfig(
@@ -1953,7 +1953,7 @@ final class AIChatCompletionClientTests: XCTestCase {
     )
     let client = AIChatCompletionClient(transport: transport)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: AIProviderConfig(
@@ -2035,7 +2035,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: config,
@@ -2058,7 +2058,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.stream(
         request: AIChatCompletionRequest(model: "model", messages: []),
         config: config,
@@ -2081,7 +2081,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.complete(
         request: AIChatCompletionRequest(
           model: "model",
@@ -2107,7 +2107,7 @@ final class AIChatCompletionClientTests: XCTestCase {
       requiresAPIKey: false
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.stream(
         request: AIChatCompletionRequest(
           model: "model",

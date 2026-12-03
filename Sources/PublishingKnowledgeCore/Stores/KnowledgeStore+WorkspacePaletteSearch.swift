@@ -15,8 +15,8 @@ extension KnowledgeStore {
   /// Knowledge Library browser's visible query or filter state.
   public func hybridRelatedSearch(
     query: String,
-    limit: Int = 12
+    limit: Int = 12, documentIDs: Set<UUID>? = nil
   ) async throws -> [KnowledgeSearchResult] {
-    try await service.searchAsync(query: query, limit: limit)
+    try await service.searchAsync(query: query, limit: limit, documentIDs: documentIDs)
   }
 }

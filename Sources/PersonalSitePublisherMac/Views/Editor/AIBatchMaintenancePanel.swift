@@ -9,10 +9,46 @@ struct AIBatchMaintenancePanel: View {
   let initialDraftIDs: Set<UUID>
   let siteProfileID: UUID
   private let maintenance: AIBatchMaintenanceStore
+  private enum QueueResultFilter: String, CaseIterable, Identifiable {
+    case all
+    case ready
+    case failed
+    case done
+
+    var id: String { rawValue }
+
+    var title: String {
+      switch self {
+      case .all:
+        String(localized: "全部")
+      case .ready:
+        String(localized: "待审核")
+      case .failed:
+        String(localized: "失败")
+      case .done:
+        String(localized: "已处理")
+      }
+    }
+
+    func matches(_ status: AIBatchMaintenanceItemStatus) -> Bool {
+      switch self {
+      case .all:
+        true
+      case .ready:
+        status == .ready || status == .pending || status == .running
+      case .failed:
+        status == .failed
+      case .done:
+        status == .applied || status == .skipped
+      }
+    }
+  }
+
   @State private var operation: AIBatchMaintenanceOperation = .summary
   @State private var executionBackend: AIBatchMaintenanceExecutionBackend = .configuredProvider
   @State private var selectedDraftIDs: Set<UUID>
   @State private var draftSearch = ""
+  @State private var resultFilter: QueueResultFilter = .all
   @State private var showingResetConfirmation = false
 
   init(store: WorkbenchStore, initialDraftIDs: Set<UUID>) {
@@ -85,6 +121,7 @@ struct AIBatchMaintenancePanel: View {
       }
     }
     .frame(minWidth: 760, idealWidth: 880, minHeight: 600, idealHeight: 760)
+    .onExitCommand { close() }
     .alert("已有批量队列", isPresented: $showingResetConfirmation) {
       Button("取消", role: .cancel) {}
       Button("创建并重置", role: .destructive) { createQueue() }
@@ -154,16 +191,40 @@ struct AIBatchMaintenancePanel: View {
             .foregroundStyle(.workbenchSecondary)
           }
           Spacer()
+          if supportsMissingMetadataSelection {
+            Button("仅选空缺项") {
+              let missingIDs =
+                siteDrafts
+                .filter(isMissingTargetMetadata)
+                .prefix(AIBatchMaintenanceQueue.maximumItemCount)
+                .map(\.id)
+              selectedDraftIDs = Set(missingIDs)
+            }
+            .help("自动选择缺少目标摘要或标签的文章")
+            .accessibilityIdentifier("ai-batch-maintenance-select-missing")
+          }
           Button("全选") {
             selectedDraftIDs = Set(
               siteDrafts.prefix(AIBatchMaintenanceQueue.maximumItemCount).map(\.id))
           }
           Button("清空") { selectedDraftIDs.removeAll() }
         }
-        TextField("搜索文章标题", text: $draftSearch)
-          .textFieldStyle(.roundedBorder)
-          .accessibilityLabel("搜索可维护文章标题")
-          .accessibilityIdentifier("ai-batch-maintenance-draft-search")
+        HStack(spacing: WorkbenchSpacing.control) {
+          TextField("搜索文章标题", text: $draftSearch)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("搜索可维护文章标题")
+            .accessibilityIdentifier("ai-batch-maintenance-draft-search")
+          if !draftSearch.isEmpty {
+            Button {
+              draftSearch = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空搜索词")
+          }
+        }
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 6) {
             ForEach(filteredSiteDrafts) { draft in
@@ -260,13 +321,81 @@ struct AIBatchMaintenancePanel: View {
     }
   }
 
+  private var supportsMissingMetadataSelection: Bool {
+    operation == .summary || operation == .tags || operation == .metadata
+  }
+
+  private func isMissingTargetMetadata(_ draft: ArticleDraft) -> Bool {
+    let missingSummary = draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let missingTags = draft.tags.isEmpty
+    switch operation {
+    case .summary:
+      return missingSummary
+    case .tags:
+      return missingTags
+    case .metadata:
+      return missingSummary || missingTags
+    case .terminologyReview, .internalLinksReview:
+      return false
+    }
+  }
+
   @ViewBuilder private var results: some View {
     if let queue {
+      let currentReadyItems = queue.items.filter {
+        $0.status == .ready && maintenance.isCurrent(item: $0, siteProfileID: siteProfileID)
+      }
+      let filteredItems = queue.items.filter { resultFilter.matches($0.status) }
+      let readyCountText = currentReadyItems.count.formatted()
       VStack(alignment: .leading, spacing: 8) {
-        Text("结果").font(.workbenchHeadline)
-        LazyVStack(alignment: .leading, spacing: 8) {
-          ForEach(queue.items) { item in
-            itemRow(item, operation: queue.operation)
+        HStack(spacing: WorkbenchSpacing.control) {
+          Text("结果").font(.workbenchHeadline)
+
+          Picker("结果筛选", selection: $resultFilter) {
+            ForEach(QueueResultFilter.allCases) { filter in
+              Text(filter.title).tag(filter)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .frame(maxWidth: 260)
+          .accessibilityLabel("结果筛选")
+          .accessibilityIdentifier("ai-batch-maintenance-result-filter")
+
+          Spacer()
+
+          if !currentReadyItems.isEmpty {
+            let isReviewOnly =
+              queue.operation == .terminologyReview || queue.operation == .internalLinksReview
+            Button(
+              isReviewOnly
+                ? String(localized: "全部标记已审阅（\(readyCountText)）")
+                : String(localized: "应用全部就绪项（\(readyCountText)）")
+            ) {
+              for item in currentReadyItems {
+                if isReviewOnly {
+                  maintenance.markReviewed(itemID: item.id, siteProfileID: siteProfileID)
+                } else {
+                  _ = maintenance.apply(itemID: item.id, siteProfileID: siteProfileID)
+                }
+              }
+            }
+            .workbenchProminentActionStyle()
+            .controlSize(.small)
+            .disabled(maintenance.runningSiteID != nil)
+            .accessibilityIdentifier("ai-batch-maintenance-apply-all-ready")
+          }
+        }
+
+        if filteredItems.isEmpty {
+          Text("当前筛选条件下没有结果记录。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        } else {
+          LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(filteredItems) { item in
+              itemRow(item, operation: queue.operation)
+            }
           }
         }
       }

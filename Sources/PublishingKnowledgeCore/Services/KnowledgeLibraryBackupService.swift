@@ -146,11 +146,17 @@ final class KnowledgeLibraryBackupService: @unchecked Sendable {
     return try validatedBackup(at: packageURL).preview
   }
 
-  func stageRestore(from backupURL: URL) throws -> KnowledgeLibraryBackupPreview {
+  func stageRestore(
+    from backupURL: URL, expectedPreview: KnowledgeLibraryBackupPreview? = nil,
+    to stagingURL: URL? = nil
+  ) throws -> KnowledgeLibraryBackupPreview {
     let sourceURL = normalizedPackageURL(backupURL)
     let validated = try validatedBackup(at: sourceURL)
+    if let expectedPreview, validated.preview != expectedPreview {
+      throw KnowledgeLibraryBackupError.stagingFailed(CoreL10n.text("备份内容已变化，请重新预览后恢复。"))
+    }
 
-    let pendingURL = Self.pendingRestoreURL(for: rootURL)
+    let pendingURL = stagingURL ?? Self.pendingRestoreURL(for: rootURL)
     let parentURL = pendingURL.deletingLastPathComponent()
     try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true)
     let temporaryURL = parentURL.appendingPathComponent(
@@ -179,7 +185,11 @@ final class KnowledgeLibraryBackupService: @unchecked Sendable {
         }
       }
       _ = try validatedBackup(at: temporaryURL)
-      try replaceItem(at: pendingURL, withItemAt: temporaryURL)
+      if stagingURL != nil {
+        try fileManager.moveItem(at: temporaryURL, to: pendingURL)
+      } else {
+        try replaceItem(at: pendingURL, withItemAt: temporaryURL)
+      }
     } catch {
       try? fileManager.removeItem(at: temporaryURL)
       throw KnowledgeLibraryBackupError.stagingFailed(error.localizedDescription)
@@ -288,7 +298,8 @@ final class KnowledgeLibraryBackupService: @unchecked Sendable {
       revisionCount: manifest.revisionCount,
       chunkCount: manifest.chunkCount,
       totalByteCount: manifest.totalByteCount,
-      sampleTitles: databaseInspection.sampleTitles
+      sampleTitles: databaseInspection.sampleTitles,
+      manifestSHA256: SHA256.hash(data: manifestData).map { String(format: "%02x", $0) }.joined()
     )
     return (manifest, preview)
   }
@@ -585,21 +596,5 @@ final class KnowledgeLibraryBackupService: @unchecked Sendable {
       }
       throw replacementError
     }
-  }
-}
-
-struct KnowledgeLibraryRollbackError: LocalizedError {
-  let operation: String
-  let primaryError: Error
-  let rollbackError: Error
-  let recoveryURL: URL?
-
-  var errorDescription: String? {
-    var description =
-      "\(operation)失败：\(primaryError.localizedDescription)；自动回滚失败：\(rollbackError.localizedDescription)。"
-    if let recoveryURL {
-      description += " 可恢复副本保留为 \(recoveryURL.lastPathComponent)。"
-    }
-    return description
   }
 }

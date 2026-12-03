@@ -126,10 +126,15 @@ extension AIChatContextInspectorView {
       .frame(minWidth: 48, maxWidth: .infinity, alignment: .leading)
       .disabled(ai.chatContextMode != .general && inspectorDraft == nil)
       .help(
-        String(
-          format: String(localized: "点击切换对话历史（当前草稿共 %lld 条对话）"),
-          Int64(conversationCount)
-        )
+        ai.chatContextMode == .general
+          ? String(
+            format: String(localized: "点击切换对话历史（共 %lld 条通用对话）"),
+            Int64(conversationCount)
+          )
+          : String(
+            format: String(localized: "点击切换对话历史（当前草稿共 %lld 条对话）"),
+            Int64(conversationCount)
+          )
       )
       .accessibilityLabel(String(localized: "当前对话"))
       .accessibilityValue("\(conversationNavigationTitle)，\(conversationCount) 条对话")
@@ -175,6 +180,21 @@ extension AIChatContextInspectorView {
         }
         .frame(width: 320)
       }
+
+      Button {
+        _ = startNewInspectorConversation(draft: inspectorDraft)
+      } label: {
+        Image(systemName: "plus.bubble")
+          .font(.workbenchMetadata.weight(.semibold))
+          .foregroundStyle(.workbenchSecondary)
+          .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .disabled(isChatBusy || (ai.chatContextMode != .general && inspectorDraft == nil))
+      .help(String(localized: "新建 AI 对话"))
+      .accessibilityLabel(String(localized: "新建 AI 对话"))
+      .accessibilityIdentifier("ai-assistant-quick-new-conversation")
 
       assistantOptionsMenu
     }
@@ -459,6 +479,7 @@ extension AIChatContextInspectorView {
           focusComposerIfAvailable()
         }
       }
+      .disabled(ai.chatContextMode != .site || inspectorDraft == nil)
 
       Divider()
 
@@ -487,8 +508,8 @@ extension AIChatContextInspectorView {
     .menuIndicator(.hidden)
     .controlSize(.small)
     .fixedSize()
-    .help("AI 助手")
-    .accessibilityLabel("AI 助手")
+    .help("更多 AI 助手选项")
+    .accessibilityLabel("更多 AI 助手选项")
     .accessibilityIdentifier("ai-assistant-options")
   }
 

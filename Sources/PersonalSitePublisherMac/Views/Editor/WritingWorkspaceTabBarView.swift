@@ -64,6 +64,7 @@ struct WritingWorkspaceTabBarView: View {
   let onOpenInSplit: (UUID) -> Void
   let onSwapSplitPanes: () -> Void
   let onCloseSplit: () -> Void
+  var onCreateNewDraft: (() -> Void)? = nil
 
   @State private var hoveredTabID: UUID?
 
@@ -91,6 +92,19 @@ struct WritingWorkspaceTabBarView: View {
         HStack(spacing: WorkbenchSpacing.tight) {
           ForEach(items) { item in
             tabChip(for: item)
+          }
+          if let onCreateNewDraft {
+            Button(action: onCreateNewDraft) {
+              Image(systemName: "plus")
+                .font(.workbenchMetadata.weight(.semibold))
+                .foregroundStyle(.workbenchSecondary)
+                .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+            .help(String(localized: "新建文章（⌘N）"))
+            .accessibilityLabel(String(localized: "新建文章"))
+            .accessibilityIdentifier("writing-tabbar-new-draft")
           }
         }
         .padding(.vertical, 2)
@@ -156,6 +170,7 @@ struct WritingWorkspaceTabBarView: View {
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
       .help(item.title)
       .accessibilityLabel(item.title)
+      .accessibilityAddTraits(item.isActive ? .isSelected : [])
       .accessibilityValue(
         item.isPinned ? String(localized: "已固定") : (item.isPreview ? String(localized: "预览标签") : "")
       )
@@ -181,7 +196,9 @@ struct WritingWorkspaceTabBarView: View {
     .padding(.horizontal, WorkbenchSpacing.icon)
     .padding(.vertical, 2)
     .background(
-      item.isActive ? WorkbenchBackgroundStyle.card : AnyShapeStyle(Color.clear),
+      item.isActive
+        ? WorkbenchBackgroundStyle.card
+        : (isHovered ? AnyShapeStyle(Color.primary.opacity(0.05)) : AnyShapeStyle(Color.clear)),
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
     )
     .overlay {
@@ -330,6 +347,15 @@ struct WritingWorkspaceTabBarView: View {
         .font(.workbenchMetadata.weight(.medium))
         .foregroundStyle(isSplitActive ? workbenchAccentColor : WorkbenchTheme.secondaryText)
         .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+        .overlay(alignment: .topTrailing) {
+          if !isSplitActive, !translationCandidates.isEmpty {
+            Circle()
+              .fill(workbenchAccentColor)
+              .frame(width: 5, height: 5)
+              .offset(x: -2, y: 2)
+              .accessibilityHidden(true)
+          }
+        }
         .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)

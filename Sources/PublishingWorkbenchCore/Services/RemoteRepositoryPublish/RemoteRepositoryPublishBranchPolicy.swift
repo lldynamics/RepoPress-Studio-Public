@@ -28,7 +28,7 @@ enum RemoteRepositoryPublishBranchPolicy {
     return destination
   }
 
-  private static func isShortBranchName(_ value: String) -> Bool {
+  static func isShortBranchName(_ value: String) -> Bool {
     guard !value.isEmpty, value != "HEAD", value != "@",
       !value.hasPrefix("refs/"), !value.hasPrefix("-"),
       !value.contains(".."), !value.contains("@{"),

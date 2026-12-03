@@ -433,6 +433,7 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
       remote: remote,
       profile: RepositorySyncTestProfile(
         localRepositoryRootURL: worktree,
+        repositoryBaseURL: remote.absoluteString,
         repoOwner: "owner",
         repoName: "site",
         branch: "main"
@@ -525,6 +526,7 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
 
 struct RepositorySyncTestProfile: RepositorySyncProfile {
   let localRepositoryRootURL: URL?
+  var repositoryBaseURL = RepositoryProvider.github.defaultBaseURL
   let repoOwner: String
   let repoName: String
   let branch: String

@@ -3,6 +3,31 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIWritingStyleConfigTests: XCTestCase {
+  func testPresetNamesAreDistinctAndUnknownStoredPresetsAreRejected() {
+    let names = AIWritingStylePreset.allCases.map(\.displayName)
+    XCTAssertTrue(names.allSatisfy { !$0.isEmpty })
+    XCTAssertEqual(Set(names).count, names.count)
+    let invalid = Data(#""not-a-supported-preset""#.utf8)
+    XCTAssertThrowsError(try JSONDecoder().decode(AIWritingStylePreset.self, from: invalid)) {
+      guard case .dataCorrupted = $0 as? DecodingError else {
+        return XCTFail("Unexpected error: \($0)")
+      }
+    }
+  }
+
+  func testSelectingCustomWritingPresetKeepsEveryConfiguredRule() {
+    let original = AIWritingStyleConfig(
+      tone: "Friendly", audience: "Beginners", summaryGuidance: "One sentence",
+      tagGuidance: "Prefer existing tags", seoGuidance: "Use article title",
+      preferredTerminology: ["examples"], avoidedExpressions: ["silver bullet"],
+      exemplarArticleIDs: [UUID()])
+    var style = original
+    style.applyPreset(.custom)
+    var expected = original
+    expected.preset = .custom
+    XCTAssertEqual(style, expected)
+  }
+
   func testDecodesLegacyConfigWithoutTerminologyFields() throws {
     let data = try XCTUnwrap(
       """

@@ -1,168 +1,83 @@
 import PublishingWorkbenchCore
 import SwiftUI
 
-struct MarkdownInternalLinkPicker: View {
-  @Environment(\.dismiss) private var dismiss
-  let draft: ArticleDraft
-  let drafts: [ArticleDraft]
-  let profile: SiteProfile
-  let selectedText: String
-  let onInsert: (MarkdownInternalLinkSuggestion) -> Void
-  let onOpenBacklink: (ArticleDraft.ID) -> Void
-  let onInsertExternalLink: () -> Void
-  @State private var query = ""
-  @FocusState private var isQueryFocused: Bool
-
-  var body: some View {
-    VStack(spacing: 0) {
-      panelHeader(title: "插入站内链接", systemImage: "link.badge.plus")
-      Divider()
-      HStack {
-        Image(systemName: "magnifyingglass")
-          .foregroundStyle(.workbenchSecondary)
-        TextField("搜索标题、Slug、标签或摘要", text: $query)
-          .textFieldStyle(.plain)
-          .focused($isQueryFocused)
-          .accessibilityLabel("搜索标题、Slug、标签或摘要")
-      }
-      .padding(WorkbenchSpacing.card)
-      Divider()
-
-      HSplitView {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("可链接文章")
-            .font(.workbenchMetadata.weight(.semibold))
-            .foregroundStyle(.workbenchSecondary)
-          if suggestions.isEmpty {
-            ContentUnavailableView("没有匹配文章", systemImage: "link.badge.plus")
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          } else {
-            List(suggestions) { suggestion in
-              Button {
-                onInsert(suggestion)
-                dismiss()
-              } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(suggestion.title)
-                    .foregroundStyle(.primary)
-                  Text(suggestion.destination)
-                    .font(.workbenchMetadata.monospaced())
-                    .foregroundStyle(.workbenchSecondary)
-                  if !suggestion.summary.isEmpty {
-                    Text(suggestion.summary)
-                      .font(.workbenchMetadata)
-                      .foregroundStyle(.workbenchSecondary)
-                      .lineLimit(2)
-                  }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-              }
-              .buttonStyle(WorkbenchFocusRingButtonStyle())
-            }
-            .listStyle(.inset)
-          }
-        }
-        .padding(WorkbenchSpacing.card)
-        .frame(minWidth: 360)
-
-        VStack(alignment: .leading, spacing: 10) {
-          Text("反向链接")
-            .font(.workbenchMetadata.weight(.semibold))
-            .foregroundStyle(.workbenchSecondary)
-          if backlinks.isEmpty {
-            Text("还没有其他文章链接到当前文章。")
-              .font(.workbenchBody)
-              .foregroundStyle(.workbenchSecondary)
-          } else {
-            ForEach(backlinks) { backlink in
-              Button {
-                onOpenBacklink(backlink.sourceDraftID)
-                dismiss()
-              } label: {
-                Label(backlink.sourceTitle, systemImage: "arrow.turn.down.left")
-                  .frame(maxWidth: .infinity, alignment: .leading)
-              }
-              .buttonStyle(WorkbenchFocusRingButtonStyle())
-            }
-          }
-          Spacer()
-          Button {
-            onInsertExternalLink()
-            dismiss()
-          } label: {
-            Label("插入外部链接模板", systemImage: "globe")
-          }
-        }
-        .padding(WorkbenchSpacing.content)
-        .frame(minWidth: 220, maxWidth: 280, maxHeight: .infinity, alignment: .topLeading)
-      }
-    }
-    .workbenchSheetSize(.detail)
-    .onAppear { isQueryFocused = true }
-    .accessibilityLabel("站内链接选择器")
-  }
-
-  private var suggestions: [MarkdownInternalLinkSuggestion] {
-    MarkdownInternalLinkService.suggestions(
-      for: draft,
-      among: drafts,
-      profile: profile,
-      query: query
-    )
-  }
-
-  private var backlinks: [MarkdownBacklink] {
-    MarkdownInternalLinkService.backlinks(to: draft, among: drafts, profile: profile)
-  }
-
-  private func panelHeader(title: String, systemImage: String) -> some View {
-    HStack {
-      Label(title, systemImage: systemImage)
-        .font(.workbenchHeadline)
-      Spacer()
-      Button("完成") { dismiss() }
-    }
-    .padding(WorkbenchSpacing.content)
-  }
-}
-
 struct MarkdownDiagnosticsPanel: View {
   @Environment(\.dismiss) private var dismiss
   let diagnostics: [MarkdownInlineDiagnostic]
   let onSelect: (MarkdownInlineDiagnostic) -> Void
   let onQuickFix: (MarkdownInlineDiagnostic) -> Void
+  @State private var errorsOnly = false
+  @State private var didCopyDiagnostics = false
+
+  private var hasMixedSeverities: Bool {
+    diagnostics.contains { $0.severity == .error }
+      && diagnostics.contains { $0.severity != .error }
+  }
+
+  private var visibleDiagnostics: [MarkdownInlineDiagnostic] {
+    errorsOnly ? diagnostics.filter { $0.severity == .error } : diagnostics
+  }
 
   var body: some View {
     let symbol = diagnostics.isEmpty ? "checkmark.circle.fill" : "waveform.badge.exclamationmark"
     VStack(spacing: 0) {
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         Label("正文诊断", systemImage: symbol).font(.workbenchHeadline)
           .foregroundStyle(diagnostics.isEmpty ? WorkbenchTheme.success : .primary)
         Spacer()
+        if diagnostics.count > 3 && hasMixedSeverities {
+          Toggle("仅看错误", isOn: $errorsOnly)
+            .toggleStyle(.checkbox)
+            .font(.workbenchMetadata)
+            .accessibilityIdentifier("markdown-diagnostics-errors-only")
+        }
+        if !diagnostics.isEmpty {
+          Button {
+            let summary = diagnostics.map { "[\($0.title)] \($0.message)" }.joined(separator: "\n")
+            ClipboardWriter.copy(
+              summary,
+              successMessage: String(localized: "已复制正文诊断。")
+            ) { _ in
+              didCopyDiagnostics = true
+            }
+          } label: {
+            Label(
+              didCopyDiagnostics ? "已复制" : "复制诊断",
+              systemImage: didCopyDiagnostics ? "checkmark" : "doc.on.doc"
+            )
+            .font(.workbenchMetadata)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("markdown-diagnostics-copy")
+        }
         Text(diagnostics.isEmpty ? "没有发现问题" : "\(diagnostics.count) 项")
           .font(.workbenchMetadata.monospacedDigit())
           .foregroundStyle(.workbenchSecondary)
         Button("完成") { dismiss() }
+          .keyboardShortcut(.cancelAction)
       }
       .padding(WorkbenchSpacing.content)
       Divider()
 
       if diagnostics.isEmpty {
-        ContentUnavailableView(
-          "正文检查通过",
+        EmptyStateView(
+          title: "正文检查通过",
+          message: "标题层级、图片 alt 和脚注引用没有发现问题。",
           systemImage: "checkmark.seal.fill",
-          description: Text("标题层级、图片 alt 和脚注引用没有发现问题。")
+          density: .compactPane
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        List(diagnostics) { diagnostic in
+        List(visibleDiagnostics) { diagnostic in
           VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
               Label(
                 diagnostic.title,
-                systemImage: diagnostic.severity == .error ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill"
+                systemImage: diagnostic.severity == .error
+                  ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill"
               )
-              .foregroundStyle(diagnostic.severity == .error ? WorkbenchTheme.risk : WorkbenchTheme.warning)
+              .foregroundStyle(
+                diagnostic.severity == .error ? WorkbenchTheme.risk : WorkbenchTheme.warning)
               Spacer()
               Text("位置 \(diagnostic.range.location)")
                 .font(.workbenchMetadata.monospacedDigit())
@@ -190,6 +105,7 @@ struct MarkdownDiagnosticsPanel: View {
       }
     }
     .workbenchSheetSize(.compact)
+    .onExitCommand { dismiss() }
     .accessibilityLabel("Markdown 正文诊断")
   }
 }
@@ -261,14 +177,28 @@ struct MarkdownSnippetLibraryPanel: View {
         .help("为“\(siteName)”创建可复用的片段")
         .accessibilityLabel("新建当前站点片段")
         Button("完成") { dismiss() }
+          .keyboardShortcut(.cancelAction)
       }
       .padding(WorkbenchSpacing.content)
       Divider()
-      HStack(spacing: 10) {
-        TextField("搜索模板或片段", text: $query)
-          .textFieldStyle(.roundedBorder)
-          .focused($isQueryFocused)
-          .accessibilityLabel("搜索模板或片段")
+      HStack(spacing: WorkbenchSpacing.control) {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          TextField("搜索模板或片段", text: $query)
+            .textFieldStyle(.roundedBorder)
+            .focused($isQueryFocused)
+            .accessibilityLabel("搜索模板或片段")
+          if !query.isEmpty {
+            Button {
+              query = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空片段搜索")
+            .accessibilityIdentifier("markdown-snippet-search-clear")
+          }
+        }
         Picker("类型", selection: $selectedKind) {
           Text("全部").tag(MarkdownSnippetKind?.none)
           Text("文章模板").tag(MarkdownSnippetKind?.some(.articleTemplate))
@@ -357,6 +287,20 @@ struct MarkdownSnippetLibraryPanel: View {
               }
             }
             Spacer()
+            Button {
+              let expanded = MarkdownSnippetLibraryService.expandedMarkdown(
+                for: snippet, draft: draft)
+              ClipboardWriter.copy(
+                expanded,
+                successMessage: String(localized: "已复制片段 Markdown。")
+              ) { _ in }
+            } label: {
+              Image(systemName: "doc.on.doc")
+            }
+            .buttonStyle(.borderless)
+            .help("复制片段 Markdown")
+            .accessibilityLabel("复制片段：\(snippet.title)")
+
             Button("插入") {
               onInsert(snippet)
               dismiss()
@@ -385,6 +329,7 @@ struct MarkdownSnippetLibraryPanel: View {
       }
     }
     .workbenchSheetSize(.detail)
+    .onExitCommand { dismiss() }
     .onAppear {
       customSnippets = storedCustomSnippets
       isQueryFocused = true
@@ -509,7 +454,7 @@ struct MarkdownSnippetLibraryPanel: View {
   }
 }
 
-private struct MarkdownCustomSnippetEditorPanel: View {
+struct MarkdownCustomSnippetEditorPanel: View {
   @Environment(\.dismiss) private var dismiss
   let siteProfileID: UUID
   let siteName: String
@@ -521,6 +466,17 @@ private struct MarkdownCustomSnippetEditorPanel: View {
   @State private var markdown: String
   @State private var shortcut: String
   @FocusState private var isTitleFocused: Bool
+
+  nonisolated static let placeholders = ["{{title}}", "{{slug}}", "{{date}}"]
+
+  nonisolated static func appendingPlaceholder(_ placeholder: String, to markdown: String) -> String
+  {
+    guard !markdown.isEmpty else { return placeholder }
+    if markdown.hasSuffix(" ") || markdown.hasSuffix("\n") {
+      return markdown + placeholder
+    }
+    return markdown + " " + placeholder
+  }
 
   init(
     siteProfileID: UUID,
@@ -571,9 +527,19 @@ private struct MarkdownCustomSnippetEditorPanel: View {
             .font(.workbenchBody.monospaced())
             .frame(minHeight: 210)
             .accessibilityLabel("站点片段 Markdown 内容")
-          Text("可使用 {{title}}、{{slug}} 和 {{date}} 占位符。")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
+          HStack(spacing: WorkbenchSpacing.icon) {
+            Text("插入占位符：")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+            ForEach(Self.placeholders, id: \.self) { token in
+              Button(token) {
+                markdown = Self.appendingPlaceholder(token, to: markdown)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .font(.workbenchMetadata.monospaced())
+            }
+          }
         }
       }
       .formStyle(.grouped)
@@ -593,6 +559,7 @@ private struct MarkdownCustomSnippetEditorPanel: View {
     }
     .workbenchSheetSize(.compact)
     .onAppear { isTitleFocused = true }
+    .onExitCommand { dismiss() }
     .accessibilityLabel(snippet == nil ? "新建站点片段" : "编辑站点片段")
   }
 
@@ -602,7 +569,8 @@ private struct MarkdownCustomSnippetEditorPanel: View {
   }
 
   private func save() {
-    guard let saved = MarkdownSnippetLibraryService.savingCustomSnippet(
+    guard
+      let saved = MarkdownSnippetLibraryService.savingCustomSnippet(
         id: snippet?.id,
         title: title,
         detail: detail,
@@ -613,7 +581,8 @@ private struct MarkdownCustomSnippetEditorPanel: View {
         previewKind: snippet?.previewKind,
         selectionToken: snippet?.selectionToken,
         in: []
-    ).first else {
+      ).first
+    else {
       return
     }
     onSave(saved)

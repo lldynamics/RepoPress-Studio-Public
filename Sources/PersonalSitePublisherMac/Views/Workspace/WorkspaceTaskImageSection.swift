@@ -153,13 +153,13 @@ private struct ImageMetadataEditorRow: View {
         .foregroundStyle(.workbenchSecondary)
         .workbenchTruncatedIdentity(attachment.relativePublishPath, lineLimit: 2)
 
-      TextField("Alt", text: $altText)
+      TextField("简短描述图片内容（Alt）", text: $altText)
         .textFieldStyle(.roundedBorder)
         .focused($isAltFocused)
         .accessibilityLabel("图片 Alt 文本")
         .accessibilityValue(altText.isEmpty ? String(localized: "未填写") : altText)
 
-      TextField("Caption", text: $caption)
+      TextField("图片图注说明（选填）", text: $caption)
         .textFieldStyle(.roundedBorder)
         .accessibilityLabel("图片 Caption")
         .accessibilityValue(caption.isEmpty ? String(localized: "未填写") : caption)

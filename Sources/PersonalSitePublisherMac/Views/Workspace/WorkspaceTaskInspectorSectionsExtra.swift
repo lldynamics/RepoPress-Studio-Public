@@ -18,6 +18,7 @@ extension PreflightIssue {
 struct ArticleInspectorTabs: View {
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   @Environment(\.publishReadinessNavigationRequest) private var publishNavigationRequest
+  @Environment(\.workspaceWindowSession) private var workspaceWindowSession
 
   @Binding var selectedTab: ArticleInspectorTab
   @Binding var draft: ArticleDraft
@@ -32,7 +33,7 @@ struct ArticleInspectorTabs: View {
   @State private var manualRefreshGeneration = 0
   @State private var isManualPreflightRefresh = false
 
-  private var availableTabs: [ArticleInspectorTab] {
+  var availableTabs: [ArticleInspectorTab] {
     configuredTabs.filter {
       $0 != .knowledge || moduleVisibility.libraryEnabled || moduleVisibility.rssEnabled
     }
@@ -77,16 +78,24 @@ struct ArticleInspectorTabs: View {
       }
 
       ScrollViewReader { proxy in
-        ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
-            if section == .writing {
-              informationGroups
-            } else {
-              selectedContent
-            }
+        VStack(spacing: 0) {
+          if section == .writing {
+            writingToolbar(using: proxy)
+            Divider()
           }
-          .padding(WorkbenchSpacing.content)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+              if section == .writing {
+                informationGroups
+              } else {
+                selectedContent
+              }
+            }
+            .padding(WorkbenchSpacing.content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .accessibilityIdentifier("article-inspector")
+          .accessibilityLabel("文章详情栏")
         }
         .onAppear {
           if revealsSEOSocialPreviewForScreenshot {
@@ -126,8 +135,6 @@ struct ArticleInspectorTabs: View {
       }
 
     }
-    .accessibilityIdentifier("article-inspector")
-    .accessibilityLabel("文章详情栏")
     .onAppear {
       normalizeSelectedTab()
     }
@@ -238,7 +245,7 @@ struct ArticleInspectorTabs: View {
     }
   }
 
-  private func isExpanded(_ tab: ArticleInspectorTab) -> Bool {
+  func isExpanded(_ tab: ArticleInspectorTab) -> Bool {
     presentation.isExpanded(tab, for: draft.id, section: section)
   }
 
@@ -273,7 +280,17 @@ struct ArticleInspectorTabs: View {
         ? String(localized: "可关联 \(localCount + readingCount) 份本地资料")
         : String(localized: "尚无本地关联资料")
     case .checks:
-      return String(localized: "检查")
+      guard let result = preflightModel.result,
+        result.context.draftID == draft.id,
+        result.context.profileID == store.profile(for: draft).id
+      else {
+        return preflightModel.state == .loading
+          ? String(localized: "正在检查…") : String(localized: "待检查")
+      }
+      let errors = result.issues.count { $0.severity == .error }
+      let warnings = result.issues.count { $0.severity == .warning }
+      if errors == 0 && warnings == 0 { return String(localized: "全部通过") }
+      return String(localized: "\(errors) 项错误 · \(warnings) 项提醒")
     }
   }
 
@@ -345,11 +362,11 @@ struct ArticleInspectorTabs: View {
           store: store,
           onOpenSource: { result in
             store.knowledge.selectSearchResult(result)
-            store.selectSection(.library)
+            navigateToSection(.library)
           },
           onSearch: { query in
             store.knowledge.updateSearchText(query)
-            store.selectSection(.library)
+            navigateToSection(.library)
           }
         )
         KnowledgeArticleBacklinksSection(
@@ -357,12 +374,20 @@ struct ArticleInspectorTabs: View {
           knowledge: store.knowledge,
           onOpenDocument: { documentID in
             store.knowledge.selectDocument(documentID)
-            store.selectSection(.library)
+            navigateToSection(.library)
           }
         )
       }
     }
     .accessibilityIdentifier("article-inspector-knowledge-page")
+  }
+
+  private func navigateToSection(_ target: WorkspaceSection) {
+    if let workspaceWindowSession {
+      workspaceWindowSession.selectSection(target) { store.selectSection($0) }
+    } else {
+      store.selectSection(target)
+    }
   }
 
   private var metadataContent: some View {

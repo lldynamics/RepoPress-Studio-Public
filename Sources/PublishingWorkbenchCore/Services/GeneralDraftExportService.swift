@@ -1,4 +1,5 @@
 import Foundation
+import PublishingDomainContracts
 
 public enum GeneralDraftExportError: LocalizedError, Equatable {
   case requiresGeneralDraft
@@ -8,16 +9,6 @@ public enum GeneralDraftExportError: LocalizedError, Equatable {
     case .requiresGeneralDraft:
       return CoreL10n.text("只有仅本地草稿可以从软件资料库导出。")
     }
-  }
-}
-
-public struct GeneralDraftExportDocument: Equatable, Sendable {
-  public var suggestedFilename: String
-  public var markdown: String
-
-  public init(suggestedFilename: String, markdown: String) {
-    self.suggestedFilename = suggestedFilename
-    self.markdown = markdown
   }
 }
 

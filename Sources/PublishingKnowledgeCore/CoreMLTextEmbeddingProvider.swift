@@ -211,9 +211,13 @@ public final class CoreMLTextEmbeddingProvider: KnowledgeSemanticEmbeddingProvid
     guard data.count <= 16 * 1_024 * 1_024,
       let text = String(data: data, encoding: .utf8)
     else { return [:] }
+    let normalizedText =
+      text
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
     var map: [String: Int32] = [:]
     var index: Int32 = 0
-    for line in text.components(separatedBy: .newlines) {
+    for line in normalizedText.components(separatedBy: "\n") {
       if !line.isEmpty {
         map[line] = index
       }

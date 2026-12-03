@@ -224,4 +224,5 @@ struct AIChatContextInspectorActions {
     (UUID, AIPublishingChatMessage.ID, UUID) -> WorkbenchAutomationDraftPreview?
   let cancelAutomationPlan: (UUID, AIPublishingChatMessage.ID) -> Void
   let rollbackAutomationRun: (UUID) -> Void
+  var populateInput: ((String) -> Void)? = nil
 }

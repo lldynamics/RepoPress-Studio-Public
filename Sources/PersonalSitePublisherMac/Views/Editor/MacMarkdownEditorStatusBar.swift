@@ -1,3 +1,4 @@
+import AppKit
 import PublishingDomainContracts
 import PublishingMarkdownCore
 import PublishingWorkbenchCore
@@ -275,13 +276,14 @@ private struct MarkdownEditorStatisticsControl: View {
           }
         }
 
-        HStack(spacing: 5) {
+        WorkbenchFlowLayout(spacing: WorkbenchSpacing.tight, lineSpacing: WorkbenchSpacing.tight) {
           ForEach([0, 500, 1000, 2000, 3000, 5000], id: \.self) { goal in
             Button {
               setTargetWordCount(goal)
             } label: {
               Text(goal == 0 ? "无" : "\(goal)")
-                .font(.workbenchMetadata)
+                .font(.workbenchMetadata.monospacedDigit())
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, WorkbenchSpacing.icon)
                 .padding(.vertical, WorkbenchSpacing.tight)
                 .background(
@@ -293,6 +295,7 @@ private struct MarkdownEditorStatisticsControl: View {
                 .foregroundStyle(targetWordCount == goal ? workbenchAccentColor : Color.primary)
             }
             .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+            .accessibilityAddTraits(targetWordCount == goal ? .isSelected : [])
           }
         }
 
@@ -308,9 +311,41 @@ private struct MarkdownEditorStatisticsControl: View {
           .disabled(customGoal == nil)
         }
       }
+
+      if onFormatChineseTypography != nil || onCopyForWeChatAndZhihu != nil {
+        Divider()
+
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+          if let onFormatChineseTypography {
+            Button {
+              isStatsPopoverPresented = false
+              onFormatChineseTypography()
+            } label: {
+              Label("优化中英文间距", systemImage: "textformat.abc.dottedunderline")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("markdown-stats-format-typography")
+          }
+
+          if let onCopyForWeChatAndZhihu {
+            Button {
+              isStatsPopoverPresented = false
+              onCopyForWeChatAndZhihu()
+            } label: {
+              Label("复制到公众号/知乎富文本", systemImage: "doc.on.doc.fill")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("markdown-stats-copy-wechat-zhihu")
+          }
+        }
+      }
     }
     .padding(WorkbenchSpacing.content)
-    .frame(width: 270)
+    .frame(minWidth: 280, idealWidth: min(360, (290 * WorkbenchTextScale.current).rounded()))
   }
 
   private func statCard(title: LocalizedStringKey, value: String) -> some View {
@@ -362,6 +397,7 @@ struct MacMarkdownEditorSaveStatusIcon: View {
   let accessibilityIdentifier: String
   @StateObject private var saveStatus: WorkbenchMarkdownEditorSaveStatusFeatureFacade
   @State private var isDetailPresented = false
+  @State private var didCopyPath = false
 
   init(
     store: WorkbenchStore,
@@ -440,10 +476,29 @@ struct MacMarkdownEditorSaveStatusIcon: View {
             .foregroundStyle(.workbenchSecondary)
         }
         if let draft = store.draft(for: draftID), !draft.isGeneralDraft {
-          Text(store.profile(for: draft).markdownPath(for: draft))
-            .font(.workbenchMetadata.monospaced())
-            .foregroundStyle(.workbenchSecondary)
-            .textSelection(.enabled)
+          let markdownPath = store.profile(for: draft).markdownPath(for: draft)
+          HStack(spacing: WorkbenchSpacing.control) {
+            Text(markdownPath)
+              .font(.workbenchMetadata.monospaced())
+              .foregroundStyle(.workbenchSecondary)
+              .textSelection(.enabled)
+            Spacer(minLength: 0)
+            Button {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(markdownPath, forType: .string)
+              didCopyPath = true
+            } label: {
+              if didCopyPath {
+                Label("已复制", systemImage: "checkmark")
+                  .foregroundStyle(WorkbenchTheme.success)
+              } else {
+                Label("复制路径", systemImage: "doc.on.doc")
+              }
+            }
+            .buttonStyle(.borderless)
+            .font(.workbenchMetadata)
+            .accessibilityIdentifier("markdown-save-status-copy-path")
+          }
         }
       }
       .padding(WorkbenchSpacing.content)

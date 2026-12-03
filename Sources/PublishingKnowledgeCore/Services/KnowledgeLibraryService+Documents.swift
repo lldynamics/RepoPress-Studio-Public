@@ -94,17 +94,6 @@ extension KnowledgeLibraryService {
     }
   }
 
-  public func recycledDocuments() throws -> [KnowledgeRecycledDocument] {
-    try database().recycledDocuments()
-  }
-
-  public func recycledDocumentsAsync() async throws -> [KnowledgeRecycledDocument] {
-    let service = self
-    return try await performKnowledgeLibraryIO {
-      try service.recycledDocuments()
-    }
-  }
-
   @discardableResult
   public func createFolder(name: String) throws -> KnowledgeFolder {
     try database().createFolder(name: name)
@@ -416,11 +405,16 @@ extension KnowledgeLibraryService {
   @discardableResult
   public func restoreRevision(
     documentID: UUID,
-    revisionID: UUID
+    revisionID: UUID, expectedCurrent: UUID? = nil
   ) throws -> KnowledgeDocument {
     storageMutationLock.lock()
     defer { storageMutationLock.unlock() }
     let database = try database()
+    if let expectedCurrent,
+      try database.currentRevision(documentID: documentID)?.id != expectedCurrent
+    {
+      throw KnowledgeLibraryError.staleNoteRevision
+    }
     var document = try database.restoreRevision(documentID: documentID, revisionID: revisionID)
     if let revision = try database.revision(id: revisionID),
       let byteCount = storedByteCount(for: revision)
@@ -434,11 +428,12 @@ extension KnowledgeLibraryService {
 
   public func restoreRevisionAsync(
     documentID: UUID,
-    revisionID: UUID
+    revisionID: UUID, expectedCurrent: UUID? = nil
   ) async throws -> KnowledgeDocument {
     let service = self
     return try await performKnowledgeLibraryIO {
-      try service.restoreRevision(documentID: documentID, revisionID: revisionID)
+      try service.restoreRevision(
+        documentID: documentID, revisionID: revisionID, expectedCurrent: expectedCurrent)
     }
   }
 
@@ -536,41 +531,10 @@ extension KnowledgeLibraryService {
     try setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
   }
 
-  public func moveToRecycleBin(documentIDs: Set<UUID>) throws {
-    try database().moveToRecycleBin(documentIDs: documentIDs)
-  }
-
-  public func moveToRecycleBinAsync(documentIDs: Set<UUID>) async throws {
-    let service = self
-    try await performKnowledgeLibraryIO {
-      try service.moveToRecycleBin(documentIDs: documentIDs)
-    }
-  }
-
-  public func restoreFromRecycleBin(documentIDs: Set<UUID>) throws {
-    try database().restoreFromRecycleBin(documentIDs: documentIDs)
-  }
-
-  public func restoreFromRecycleBinAsync(documentIDs: Set<UUID>) async throws {
-    let service = self
-    try await performKnowledgeLibraryIO {
-      try service.restoreFromRecycleBin(documentIDs: documentIDs)
-    }
-  }
-
-  public func annotations(documentID: UUID) throws -> [KnowledgeAnnotation] {
-    try database().annotations(documentID: documentID)
-  }
-
-  public func annotationsAsync(documentID: UUID) async throws -> [KnowledgeAnnotation] {
-    let service = self
-    return try await performKnowledgeLibraryIO {
-      try service.annotations(documentID: documentID)
-    }
-  }
-
   @discardableResult
-  public func saveAnnotation(_ annotation: KnowledgeAnnotation) throws -> KnowledgeAnnotation {
+  public func saveAnnotation(
+    _ annotation: KnowledgeAnnotation, requiringCurrentRevision: Bool = false
+  ) throws -> KnowledgeAnnotation {
     let note = annotation.note.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !note.isEmpty, note.count <= 20_000 else {
       throw KnowledgeLibraryError.invalidMetadata("标注笔记不能为空，且最多 20,000 个字符。")
@@ -583,16 +547,16 @@ extension KnowledgeLibraryService {
     normalized.locator =
       annotation.locator?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     normalized.updatedAt = Date()
-    try database().saveAnnotation(normalized)
+    try database().saveAnnotation(normalized, requiringCurrentRevision: requiringCurrentRevision)
     return normalized
   }
 
   public func saveAnnotationAsync(
-    _ annotation: KnowledgeAnnotation
+    _ annotation: KnowledgeAnnotation, requiringCurrentRevision: Bool = false
   ) async throws -> KnowledgeAnnotation {
     let service = self
     return try await performKnowledgeLibraryIO {
-      try service.saveAnnotation(annotation)
+      try service.saveAnnotation(annotation, requiringCurrentRevision: requiringCurrentRevision)
     }
   }
 

@@ -1,13 +1,14 @@
-import Combine
 import Foundation
+import Observation
 
 /// Persisted presentation choices for one workspace window's writing list.
 ///
 /// This contains only list controls and opaque folder identifiers.  Article
 /// contents remain in the publishing store and are never copied into scene
 /// restoration storage.
+@Observable
 @MainActor
-final class WritingListWindowPresentationState: ObservableObject {
+final class WritingListWindowPresentationState {
   struct StorageValues: Equatable {
     let searchText: String
     let filterRawValue: String
@@ -16,14 +17,15 @@ final class WritingListWindowPresentationState: ObservableObject {
     let expandedFolderIDsData: String
   }
 
-  @Published var searchText = ""
-  @Published var filter: DraftListFilter = .all
-  @Published var displayMode: WritingDraftListDisplayMode = .flat
-  @Published var sortOrder: WritingDraftSortOrder = .updatedNewest
-  @Published private(set) var userExpandedFolderIDs: Set<String> = []
-  @Published private(set) var restorationRevision = 0
+  var searchText = ""
+  var filter: DraftListFilter = .all
+  var displayMode: WritingDraftListDisplayMode = .flat
+  var sortOrder: WritingDraftSortOrder = .updatedNewest
+  private(set) var userExpandedFolderIDs: Set<String> = []
+  private(set) var restorationRevision = 0
   private(set) var hasPersistedFolderExpansion = false
 
+  @ObservationIgnored
   private var didRestoreStorage = false
 
   var storageValues: StorageValues {

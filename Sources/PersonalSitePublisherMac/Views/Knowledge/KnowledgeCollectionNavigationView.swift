@@ -109,7 +109,12 @@ struct KnowledgeCollectionNavigationView: View {
             if !favorites.isEmpty {
               collectionSectionTitle("收藏", systemImage: "star.fill")
               ForEach(Array(favorites.enumerated()), id: \.element.id) { index, item in
-                collectionRow(item, favoriteItems: favorites, favoriteIndex: index)
+                collectionRow(
+                  item,
+                  favoriteItems: favorites,
+                  favoriteIndex: index,
+                  hoverIdentity: "favorite:\(item.id)"
+                )
               }
             }
 
@@ -165,8 +170,8 @@ struct KnowledgeCollectionNavigationView: View {
     }
     .frame(
       minHeight: isNavigationExpanded ? 110 : 38,
-      idealHeight: isNavigationExpanded ? 160 : 38,
-      maxHeight: isNavigationExpanded ? 190 : 38
+      idealHeight: isNavigationExpanded ? 160 : nil,
+      maxHeight: isNavigationExpanded ? 190 : nil
     )
     .sheet(isPresented: $isCollectionBuilderPresented) {
       KnowledgeSavedCollectionBuilderView(
@@ -192,9 +197,11 @@ struct KnowledgeCollectionNavigationView: View {
     _ item: CollectionNavigationItem,
     favoriteItems: [CollectionNavigationItem],
     favoriteIndex: Int? = nil,
-    isIndented: Bool = false
+    isIndented: Bool = false,
+    hoverIdentity: String? = nil
   ) -> some View {
-    let isHovered = hoveredCollectionItemID == item.id
+    let rowHoverID = hoverIdentity ?? item.id
+    let isHovered = hoveredCollectionItemID == rowHoverID
     Button {
       knowledge.setFolderScope(item.scope)
     } label: {
@@ -217,7 +224,7 @@ struct KnowledgeCollectionNavigationView: View {
         if isFavorite(item.id) {
           Image(systemName: "star.fill")
             .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
+            .foregroundStyle(WorkbenchTheme.star)
             .accessibilityHidden(true)
         }
       }
@@ -238,7 +245,11 @@ struct KnowledgeCollectionNavigationView: View {
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
     .onHover { hovering in
-      hoveredCollectionItemID = hovering ? item.id : nil
+      if hovering {
+        hoveredCollectionItemID = rowHoverID
+      } else if hoveredCollectionItemID == rowHoverID {
+        hoveredCollectionItemID = nil
+      }
     }
     .contextMenu {
       Button(isFavorite(item.id) ? "取消收藏" : "加入收藏") {

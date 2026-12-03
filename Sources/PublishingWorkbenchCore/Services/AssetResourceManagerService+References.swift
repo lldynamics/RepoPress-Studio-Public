@@ -75,7 +75,9 @@ extension AssetResourceManagerService {
   private func frontMatterReferences(in text: String) throws -> [ExtractedReference] {
     guard let document = DelimitedFrontMatterParser().split(text) else { return [] }
     let source = text as NSString
-    let fieldNames = Set(SiteKind.allCases.map { $0.coverFrontMatterFieldName.lowercased() })
+    let fieldNames = Set(
+      SiteKind.allCases.map { $0.coverFrontMatterFieldName.lowercased() }
+        + ["cover", "image", "thumbnail", "heroimage", "ogimage"])
     let fields = fieldNames.sorted().map(NSRegularExpression.escapedPattern(for:)).joined(
       separator: "|")
     let separator = document.delimiter == .yaml ? ":" : "="

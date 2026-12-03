@@ -29,6 +29,10 @@ struct WritingCalendarView: View {
     report?.days.first { $0.dayKey == selectedDayKey }
   }
 
+  private var todayKey: String {
+    key(Date())
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       HStack {
@@ -65,24 +69,32 @@ struct WritingCalendarView: View {
       }
     }
     .frame(minWidth: 700, idealWidth: 860, minHeight: 600, idealHeight: 780)
+    .onExitCommand { dismiss() }
     .task(id: queryID) { await refresh() }
     .accessibilityIdentifier("writing-calendar")
   }
 
   private var dateFilter: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.control) {
         DatePicker("开始日期", selection: $rangeStart, displayedComponents: .date)
           .accessibilityIdentifier("writing-calendar-range-start")
         DatePicker("结束日期", selection: $rangeEnd, displayedComponents: .date)
           .accessibilityIdentifier("writing-calendar-range-end")
+        Spacer(minLength: 0)
         Button("按本月筛选") { filterMonth(month) }
+        Button("近 30 天") { applyRecentDaysRange(30) }
+          .accessibilityIdentifier("writing-calendar-preset-30d")
+        Button("近 90 天") { applyRecentDaysRange(90) }
+          .accessibilityIdentifier("writing-calendar-preset-90d")
+        Button("今年") { applyCurrentYearRange() }
+          .accessibilityIdentifier("writing-calendar-preset-year")
       }
     }
   }
 
   private var monthNavigation: some View {
-    HStack {
+    HStack(spacing: WorkbenchSpacing.control) {
       Button {
         moveMonth(-1)
       } label: {
@@ -90,7 +102,14 @@ struct WritingCalendarView: View {
       }
       .accessibilityLabel("上个月")
       Text(month.formatted(.dateTime.year().month(.wide).locale(locale)))
-        .font(.workbenchBody.weight(.semibold)).frame(maxWidth: .infinity)
+        .font(.workbenchBody.weight(.semibold))
+        .frame(maxWidth: .infinity)
+      Button("回到今天") {
+        jumpToToday()
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .accessibilityIdentifier("writing-calendar-jump-today")
       Button {
         moveMonth(1)
       } label: {
@@ -118,8 +137,15 @@ struct WritingCalendarView: View {
           selectedDayKey = day.dayKey
         } label: {
           VStack(alignment: .leading, spacing: 6) {
-            Text(day.date.formatted(.dateTime.day().locale(locale)))
-              .font(.workbenchBody.weight(.semibold))
+            HStack(spacing: WorkbenchSpacing.tight) {
+              Text(day.date.formatted(.dateTime.day().locale(locale)))
+                .font(.workbenchBody.weight(.semibold))
+              if day.dayKey == todayKey {
+                Text("今天")
+                  .font(.workbenchMetadata.weight(.semibold))
+                  .foregroundStyle(workbenchAccentColor)
+              }
+            }
             if let publicationText = presentation.publicationText {
               Text(publicationText).font(.workbenchSupporting)
             }
@@ -183,18 +209,36 @@ struct WritingCalendarView: View {
     return VStack(alignment: .leading, spacing: 8) {
       Text("发布日期范围内的文章").font(.workbenchSectionTitle)
       Text("\(articleTotalText) 篇")
-      LazyVStack(alignment: .leading, spacing: 8) {
+      LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         ForEach(report.rangeArticles) { article in
           Button {
             onOpenDraft(article.id)
           } label: {
-            HStack {
+            HStack(spacing: WorkbenchSpacing.control) {
               Text(article.publicationDate.formatted(date: .abbreviated, time: .omitted))
+                .font(.workbenchMetadata.monospacedDigit())
+                .foregroundStyle(.workbenchSecondary)
               Text(article.title.isEmpty ? String(localized: "未命名文章") : article.title)
+                .font(.workbenchBody.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
               Spacer()
               Text("\(article.currentWritingUnits.formatted(.number.locale(locale))) 字/词")
+                .font(.workbenchMetadata.monospacedDigit())
+                .foregroundStyle(.workbenchSecondary)
+              Image(systemName: "chevron.right")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                .accessibilityHidden(true)
             }
+            .padding(.horizontal, WorkbenchSpacing.card)
+            .padding(.vertical, WorkbenchSpacing.control)
+            .background(
+              WorkbenchBackgroundStyle.control,
+              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+            )
           }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
         }
       }
     }.font(.workbenchBody)
@@ -228,6 +272,28 @@ struct WritingCalendarView: View {
     let start = calendar.dateInterval(of: .month, for: month)?.start ?? month
     month = calendar.date(byAdding: .month, value: amount, to: start) ?? start
     filterMonth(month)
+  }
+
+  private func jumpToToday() {
+    let now = Date()
+    month = now
+    filterMonth(now)
+    selectedDayKey = key(now)
+  }
+
+  private func applyRecentDaysRange(_ days: Int) {
+    let now = Date()
+    month = now
+    rangeEnd = now
+    rangeStart = calendar.date(byAdding: .day, value: -max(days - 1, 0), to: now) ?? now
+  }
+
+  private func applyCurrentYearRange() {
+    let now = Date()
+    month = now
+    let yearStart = calendar.dateInterval(of: .year, for: now)?.start ?? now
+    rangeStart = yearStart
+    rangeEnd = now
   }
 
   private func refresh() async {

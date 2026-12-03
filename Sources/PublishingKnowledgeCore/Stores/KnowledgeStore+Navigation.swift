@@ -39,6 +39,10 @@ public struct KnowledgeNavigationSnapshot: Sendable {
 
 @MainActor
 extension KnowledgeStore {
+  package func folderInventory() async throws -> [KnowledgeFolder] {
+    try await service.foldersAsync()
+  }
+
   /// Returns the navigation counts from one document-revision snapshot. The
   /// saved-collection input replaces, rather than accumulates, the cached
   /// rules so AppStorage edits cannot grow the cache without bound.

@@ -1,6 +1,5 @@
+import Foundation
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 @MainActor
 final class UIOptimizationWindowPresentationTests: XCTestCase {
@@ -8,12 +7,8 @@ final class UIOptimizationWindowPresentationTests: XCTestCase {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("UIOptimizationWindow-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(
-        fileURL: directory.appendingPathComponent("workspace.json")),
-      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
-      deploymentTokenStore: .inMemoryDeployment()
-    )
+    let store = try TestWorkbenchFactory.makeStore(
+      fileURL: directory.appendingPathComponent("workspace.json"))
     let presentation = store.rootPresentation
     store.setInspectorPresented(false)
 
@@ -29,12 +24,8 @@ final class UIOptimizationWindowPresentationTests: XCTestCase {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("UIOptimizationWindow-\(UUID())")
     defer { try? FileManager.default.removeItem(at: directory) }
-    let store = WorkbenchStore(
-      persistence: WorkbenchPersistence(
-        fileURL: directory.appendingPathComponent("workspace.json")),
-      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
-      deploymentTokenStore: .inMemoryDeployment()
-    )
+    let store = try TestWorkbenchFactory.makeStore(
+      fileURL: directory.appendingPathComponent("workspace.json"))
     let presentation = store.rootPresentation
     presentation.prepareInitialWindowPresentation()
     let draft = try XCTUnwrap(store.selectedDraft)

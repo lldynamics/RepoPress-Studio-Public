@@ -92,9 +92,11 @@ struct RSSAudioEnclosurePlayerBar: View {
           playback.skipBackward15()
         } label: {
           Label("快退 15 秒", systemImage: "gobackward.15")
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .disabled(!isCurrentEnclosure)
         .help("快退 15 秒")
         .accessibilityLabel("播客快退 15 秒")
@@ -127,6 +129,7 @@ struct RSSAudioEnclosurePlayerBar: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
         .disabled(!isPlayableEnclosureURL || isEnclosureLoading)
+        .help(isEnclosurePlaying ? "暂停音频播客" : "播放音频播客")
         .accessibilityLabel(
           isEnclosureLoading
             ? "正在加载音频播客"
@@ -138,24 +141,30 @@ struct RSSAudioEnclosurePlayerBar: View {
           playback.skipForward15()
         } label: {
           Label("快进 15 秒", systemImage: "goforward.15")
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         .disabled(!isCurrentEnclosure)
         .help("快进 15 秒")
         .accessibilityLabel("播客快进 15 秒")
         .accessibilityIdentifier("rss-audio-skip-forward-15")
 
         VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-          Text(enclosure.title ?? "音频节目：\(articleTitle)")
-            .font(.workbenchItemTitle)
-            .lineLimit(1)
+          HStack(spacing: WorkbenchSpacing.control) {
+            Text(enclosure.title ?? "音频节目：\(articleTitle)")
+              .font(.workbenchItemTitle)
+              .lineLimit(1)
+            Spacer(minLength: WorkbenchSpacing.tight)
+            secondaryPlayerControls
+          }
           HStack(spacing: WorkbenchSpacing.control) {
             Slider(
               value: Binding(
                 get: {
-                  guard isCurrentEnclosure, playback.durationSeconds > 0 else { return 0 }
-                  return min(1, playback.elapsedSeconds / playback.durationSeconds)
+                  guard displayedDurationSeconds > 0 else { return 0 }
+                  return min(1, displayedElapsedSeconds / displayedDurationSeconds)
                 },
                 set: { fraction in
                   guard isCurrentEnclosure else { return }
@@ -164,8 +173,12 @@ struct RSSAudioEnclosurePlayerBar: View {
               ),
               in: 0...1
             )
+            .frame(minWidth: 100)
             .disabled(!isCurrentEnclosure || playback.durationSeconds <= 0)
             .accessibilityLabel("音频播放进度")
+            .accessibilityValue(
+              "\(RSSAudioEnclosurePlaybackController.formatTime(displayedElapsedSeconds)) / \(RSSAudioEnclosurePlaybackController.formatTime(displayedDurationSeconds))"
+            )
             .accessibilityIdentifier("rss-audio-progress-slider")
 
             Text(
@@ -174,127 +187,8 @@ struct RSSAudioEnclosurePlayerBar: View {
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
             .monospacedDigit()
+            .fixedSize()
           }
-        }
-
-        Menu {
-          ForEach(RSSPodcastPlaybackRate.allCases) { rate in
-            Button {
-              playback.setPlaybackRate(rate)
-            } label: {
-              if playback.playbackRate == rate {
-                Label(rate.label, systemImage: "checkmark")
-              } else {
-                Text(rate.label)
-              }
-            }
-          }
-        } label: {
-          Text(playback.playbackRate.label)
-            .font(.workbenchMetadata.weight(.medium))
-            .monospacedDigit()
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("切换播客播放倍速（0.75x–2.0x）")
-        .accessibilityLabel("播客播放倍速")
-        .accessibilityValue(playback.playbackRate.label)
-        .accessibilityIdentifier("rss-audio-rate-menu")
-
-        if !chapters.isEmpty {
-          Menu {
-            ForEach(chapters) { chapter in
-              Button {
-                if !isCurrentEnclosure {
-                  playback.togglePlay(
-                    url: enclosure.url,
-                    knownDuration: enclosure.durationSeconds,
-                    enclosure: enclosure,
-                    articleID: articleID,
-                    articleTitle: articleTitle,
-                    articleLink: articleLink,
-                    feedTitle: feedTitle,
-                    allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
-                    allowedLocalDirectoryURL: allowedLocalDirectoryURL,
-                    enforcesManagedLocalDirectory: enforcesManagedLocalDirectory
-                  )
-                }
-                playback.seek(toSeconds: chapter.startSeconds)
-              } label: {
-                Text(
-                  verbatim:
-                    "\(RSSAudioEnclosurePlaybackController.formatTime(chapter.startSeconds))  \(chapter.title)"
-                )
-              }
-            }
-          } label: {
-            Label("章节（\(Int64(chapters.count))）", systemImage: "list.bullet.indent")
-              .font(.workbenchMetadata)
-          }
-          .menuStyle(.borderlessButton)
-          .fixedSize()
-          .help("按节目章节时间戳快速跳转")
-          .accessibilityIdentifier("rss-audio-chapters-menu")
-        }
-
-        Button {
-          showsQueuePopover.toggle()
-        } label: {
-          Label(
-            playback.upNextQueue.isEmpty
-              ? String(localized: "待播")
-              : String(localized: "待播（\(Int64(playback.upNextQueue.count))）"),
-            systemImage: "text.line.first.and.arrowtriangle.forward"
-          )
-          .font(.workbenchMetadata)
-        }
-        .buttonStyle(.borderless)
-        .help("查看待播队列或将当前节目加入待播")
-        .accessibilityIdentifier("rss-audio-queue-button")
-        .popover(isPresented: $showsQueuePopover, arrowEdge: .bottom) {
-          queuePopoverContent
-        }
-
-        if enclosure.url.isFileURL, isPlayableEnclosureURL {
-          Button {
-            showsTranscriptPopover.toggle()
-          } label: {
-            Label("转文字", systemImage: "waveform.badge.magnifyingglass")
-              .font(.workbenchMetadata)
-          }
-          .buttonStyle(.borderless)
-          .help("使用 macOS 端侧离线语音识别提取带时间戳的播客文稿")
-          .accessibilityIdentifier("rss-audio-transcript-button")
-          .popover(isPresented: $showsTranscriptPopover, arrowEdge: .bottom) {
-            transcriptPopoverContent
-          }
-        }
-
-        if isCurrentEnclosure, let onInsertTimestampCitation {
-          Button(action: onInsertTimestampCitation) {
-            Label("插入时间戳", systemImage: "quote.bubble")
-              .font(.workbenchMetadata)
-          }
-          .buttonStyle(.bordered)
-          .help("一键将当前播放时间戳与节目引用插入正在编辑的草稿")
-          .accessibilityLabel("插入当前播放时间戳与节目引用到草稿")
-          .accessibilityIdentifier("rss-audio-insert-timestamp")
-        }
-
-        let canStopCurrentEnclosure =
-          isCurrentEnclosure
-          && (playback.isPlaying || playback.isLoading || playback.elapsedSeconds > 0)
-        if canStopCurrentEnclosure {
-          Button {
-            playback.stop()
-          } label: {
-            Label("停止", systemImage: "stop.fill")
-          }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .help("停止播放")
-          .accessibilityLabel("停止音频播客")
-          .accessibilityIdentifier("rss-audio-stop")
         }
       }
 
@@ -317,6 +211,136 @@ struct RSSAudioEnclosurePlayerBar: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-audio-player-bar")
+  }
+
+  private var secondaryPlayerControls: some View {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight) {
+      Menu {
+        ForEach(RSSPodcastPlaybackRate.allCases) { rate in
+          Button {
+            playback.setPlaybackRate(rate)
+          } label: {
+            if playback.playbackRate == rate {
+              Label(rate.label, systemImage: "checkmark")
+            } else {
+              Text(rate.label)
+            }
+          }
+        }
+      } label: {
+        Text(playback.playbackRate.label)
+          .font(.workbenchMetadata.weight(.medium))
+          .monospacedDigit()
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .help("切换播客播放倍速（0.75x–2.0x）")
+      .accessibilityLabel("播客播放倍速")
+      .accessibilityValue(playback.playbackRate.label)
+      .accessibilityIdentifier("rss-audio-rate-menu")
+
+      if !chapters.isEmpty {
+        Menu {
+          ForEach(chapters) { chapter in
+            Button {
+              if !isCurrentEnclosure {
+                playback.togglePlay(
+                  url: enclosure.url,
+                  knownDuration: enclosure.durationSeconds,
+                  enclosure: enclosure,
+                  articleID: articleID,
+                  articleTitle: articleTitle,
+                  articleLink: articleLink,
+                  feedTitle: feedTitle,
+                  allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+                  allowedLocalDirectoryURL: allowedLocalDirectoryURL,
+                  enforcesManagedLocalDirectory: enforcesManagedLocalDirectory
+                )
+              }
+              playback.seek(toSeconds: chapter.startSeconds)
+            } label: {
+              Text(
+                verbatim:
+                  "\(RSSAudioEnclosurePlaybackController.formatTime(chapter.startSeconds))  \(chapter.title)"
+              )
+            }
+          }
+        } label: {
+          Label("章节（\(Int64(chapters.count))）", systemImage: "list.bullet.indent")
+            .font(.workbenchMetadata)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("按节目章节时间戳快速跳转")
+        .accessibilityIdentifier("rss-audio-chapters-menu")
+      }
+
+      Button {
+        showsQueuePopover.toggle()
+      } label: {
+        Label(
+          playback.upNextQueue.isEmpty
+            ? String(localized: "待播")
+            : String(localized: "待播（\(Int64(playback.upNextQueue.count))）"),
+          systemImage: "text.line.first.and.arrowtriangle.forward"
+        )
+        .font(.workbenchMetadata)
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .fixedSize()
+      .help("查看待播队列或将当前节目加入待播")
+      .accessibilityIdentifier("rss-audio-queue-button")
+      .popover(isPresented: $showsQueuePopover, arrowEdge: .bottom) {
+        queuePopoverContent
+      }
+
+      if enclosure.url.isFileURL, isPlayableEnclosureURL {
+        Button {
+          showsTranscriptPopover.toggle()
+        } label: {
+          Label("转文字", systemImage: "waveform.badge.magnifyingglass")
+            .font(.workbenchMetadata)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .fixedSize()
+        .help("使用 macOS 端侧离线语音识别提取带时间戳的播客文稿")
+        .accessibilityIdentifier("rss-audio-transcript-button")
+        .popover(isPresented: $showsTranscriptPopover, arrowEdge: .bottom) {
+          transcriptPopoverContent
+        }
+      }
+
+      if isCurrentEnclosure, let onInsertTimestampCitation {
+        Button(action: onInsertTimestampCitation) {
+          Label("插入时间戳", systemImage: "quote.bubble")
+            .font(.workbenchMetadata)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .help("一键将当前播放时间戳与节目引用插入正在编辑的草稿")
+        .accessibilityLabel("插入当前播放时间戳与节目引用到草稿")
+        .accessibilityIdentifier("rss-audio-insert-timestamp")
+      }
+
+      let canStopCurrentEnclosure =
+        isCurrentEnclosure
+        && (playback.isPlaying || playback.isLoading || playback.elapsedSeconds > 0)
+      if canStopCurrentEnclosure {
+        Button {
+          playback.stop()
+        } label: {
+          Label("停止", systemImage: "stop.fill")
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help("停止播放")
+        .accessibilityLabel("停止音频播客")
+        .accessibilityIdentifier("rss-audio-stop")
+      }
+    }
   }
 
   private var queuePopoverContent: some View {
@@ -361,8 +385,13 @@ struct RSSAudioEnclosurePlayerBar: View {
                 } label: {
                   Image(systemName: "xmark")
                     .font(.system(size: WorkbenchIconSize.indicator))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
+                )
+                .help("从待播队列移除")
                 .accessibilityLabel("从待播队列移除")
               }
             }

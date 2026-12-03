@@ -11,23 +11,46 @@ extension RemoteRepositoryPublishService {
     let repository = try remoteRepository(from: profile)
 
     do {
-      let result: RemoteRepositoryPublishResult
+      let branchSHA: String
       switch profile.repositoryProvider {
       case .github:
-        result = try await resumeGitHubReview(
-          draft: draft,
-          repository: repository,
-          token: token
-        )
+        branchSHA = try await githubBranchSHA(
+          repository: repository, branch: draft.branchName, token: token)
       case .gitlab:
-        result = try await resumeGitLabReview(
-          draft: draft,
-          repository: repository,
-          token: token
-        )
+        branchSHA = try await gitLabBranchSHA(
+          repository: repository, branch: draft.branchName, token: token)
+      }
+      guard branchSHA == draft.recordedCommitSHA else {
+        throw RemoteRepositoryPublishError.reviewRecoveryUnavailable(
+          CoreL10n.text("远端分支已偏离已记录的提交，请重新核对后再继续创建评审。"))
+      }
+      var reviewURL: String?
+      if branchSHA.trimmedForPublishing.nilIfEmpty != nil {
+        switch profile.repositoryProvider {
+        case .github:
+          reviewURL = try await recoverGitHubReviewURL(
+            draft: draft, repository: repository, branchSHA: branchSHA, token: token)
+        case .gitlab:
+          reviewURL = try await recoverGitLabReviewURL(
+            draft: draft, repository: repository, branchSHA: branchSHA, token: token)
+        }
       }
       // Recovery must retain the same success contract and partial-write evidence as publishing.
-      return try result.validatedForSuccess()
+      return try RemoteRepositoryPublishResult(
+        provider: profile.repositoryProvider,
+        repositoryName: repository.displayName,
+        apiBaseURL: normalizedAPIBaseURLString(repository.apiBaseURL),
+        mode: .reviewRequest,
+        branchName: draft.branchName,
+        targetBranch: draft.targetBranch,
+        changedPaths: draft.changedPaths,
+        commitSHA: branchSHA,
+        reviewNumber: reviewURL.flatMap {
+          reviewNumber(from: $0, provider: profile.repositoryProvider)
+        },
+        reviewURL: reviewURL,
+        reviewTitle: draft.title
+      ).validatedForSuccess()
     } catch {
       throw normalizedReviewCreationError(error, provider: profile.repositoryProvider)
     }
@@ -53,111 +76,75 @@ extension RemoteRepositoryPublishService {
     )
   }
 
-  private func resumeGitHubReview(
+  private func recoverGitHubReviewURL(
     draft: RemoteRepositoryReviewRecoveryDraft,
     repository: RemoteRepository,
+    branchSHA: String,
     token: String
-  ) async throws -> RemoteRepositoryPublishResult {
-    let branchSHA = try await githubBranchSHA(
-      repository: repository,
-      branch: draft.branchName,
+  ) async throws -> String? {
+    let pulls = try await githubPullRequests(
+      repository: repository, sourceBranch: draft.branchName, targetBranch: draft.targetBranch,
       token: token
     )
-    guard branchSHA == draft.recordedCommitSHA else {
-      throw RemoteRepositoryPublishError.reviewRecoveryUnavailable(
-        CoreL10n.text("远端分支已偏离已记录的提交，请重新核对后再继续创建评审。"))
+    // An incomplete lookup result still indicates an existing review. Leave the
+    // partial-publish record intact instead of trying to create a duplicate.
+    guard pulls.isEmpty else {
+      return pulls.first { pull in
+        pull.state?.trimmedForPublishing.lowercased() == "open"
+          && pull.head?.sha?.trimmedForPublishing.caseInsensitiveCompare(branchSHA) == .orderedSame
+      }?.htmlURL
     }
-    let reviewURL: String?
-    if let existing = try await githubExistingPullRequestURL(
-      repository: repository,
-      sourceBranch: draft.branchName,
-      targetBranch: draft.targetBranch,
-      token: token, includeClosed: true
-    ) {
-      reviewURL = existing
-    } else {
-      let pull: GitHubPullRequestResponse = try await send(
-        githubRequest(
-          repository: repository,
-          method: "POST",
-          path:
-            "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
-          token: token,
-          body: GitHubCreatePullRequestBody(
-            title: draft.title,
-            body: draft.body,
-            head: draft.branchName,
-            base: draft.targetBranch
-          )
+    let pull: GitHubPullRequestResponse = try await send(
+      githubRequest(
+        repository: repository,
+        method: "POST",
+        path:
+          "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
+        token: token,
+        body: GitHubCreatePullRequestBody(
+          title: draft.title,
+          body: draft.body,
+          head: draft.branchName,
+          base: draft.targetBranch
         )
       )
-      reviewURL = pull.htmlURL
-    }
-    return RemoteRepositoryPublishResult(
-      provider: .github,
-      repositoryName: repository.displayName,
-      apiBaseURL: normalizedAPIBaseURLString(repository.apiBaseURL),
-      mode: .reviewRequest,
-      branchName: draft.branchName,
-      targetBranch: draft.targetBranch,
-      changedPaths: draft.changedPaths,
-      commitSHA: branchSHA,
-      reviewNumber: reviewURL.flatMap { reviewNumber(from: $0, provider: .github) },
-      reviewURL: reviewURL,
-      reviewTitle: draft.title
     )
+    return pull.htmlURL
   }
 
-  private func resumeGitLabReview(
+  private func recoverGitLabReviewURL(
     draft: RemoteRepositoryReviewRecoveryDraft,
     repository: RemoteRepository,
+    branchSHA: String,
     token: String
-  ) async throws -> RemoteRepositoryPublishResult {
-    let branchSHA = try await gitLabBranchSHA(
-      repository: repository, branch: draft.branchName, token: token)
-    guard branchSHA == draft.recordedCommitSHA else {
-      throw RemoteRepositoryPublishError.reviewRecoveryUnavailable(
-        CoreL10n.text("远端分支已偏离已记录的提交，请重新核对后再继续创建评审。"))
+  ) async throws -> String? {
+    let mergeRequests = try await gitLabMergeRequests(
+      repository: repository, sourceBranch: draft.branchName, targetBranch: draft.targetBranch,
+      token: token
+    )
+    guard mergeRequests.isEmpty else {
+      return mergeRequests.first { mergeRequest in
+        mergeRequest.state?.trimmedForPublishing.lowercased() == "opened"
+          && mergeRequest.sha?.trimmedForPublishing.caseInsensitiveCompare(branchSHA)
+            == .orderedSame
+      }?.webURL
     }
-    let reviewURL: String?
-    if let existing = try await gitLabExistingMergeRequestURL(
-      repository: repository,
-      sourceBranch: draft.branchName,
-      targetBranch: draft.targetBranch,
-      token: token, includeClosed: true
-    ) {
-      reviewURL = existing
-    } else {
-      let mergeRequest: GitLabMergeRequestResponse = try await send(
-        gitLabRequest(
-          repository: repository,
-          method: "POST",
-          path: "/projects/\(encodedPathComponent(repository.projectPath))/merge_requests",
-          token: token,
-          body: GitLabCreateMergeRequestBody(
-            sourceBranch: draft.branchName,
-            targetBranch: draft.targetBranch,
-            title: draft.title,
-            description: draft.body,
-            removeSourceBranch: false
-          )
+    let mergeRequest: GitLabMergeRequestResponse = try await send(
+      gitLabRequest(
+        repository: repository,
+        method: "POST",
+        path: "/projects/\(encodedPathComponent(repository.projectPath))/merge_requests",
+        token: token,
+        body: GitLabCreateMergeRequestBody(
+          sourceBranch: draft.branchName,
+          targetBranch: draft.targetBranch,
+          title: draft.title,
+          description: draft.body,
+          removeSourceBranch: false
         )
       )
-      reviewURL = mergeRequest.webURL
-    }
-    return RemoteRepositoryPublishResult(
-      provider: .gitlab,
-      repositoryName: repository.displayName,
-      apiBaseURL: normalizedAPIBaseURLString(repository.apiBaseURL),
-      mode: .reviewRequest,
-      branchName: draft.branchName,
-      targetBranch: draft.targetBranch,
-      changedPaths: draft.changedPaths,
-      commitSHA: branchSHA,
-      reviewNumber: reviewURL.flatMap { reviewNumber(from: $0, provider: .gitlab) },
-      reviewURL: reviewURL,
-      reviewTitle: draft.title
     )
+    return mergeRequest.webURL
   }
 }
 

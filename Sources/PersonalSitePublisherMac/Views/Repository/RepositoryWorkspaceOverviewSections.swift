@@ -239,7 +239,7 @@ extension RepositoryWorkspaceView {
         tint: WorkbenchTheme.risk,
         isExceptional: true,
         actionTitle: "查看检查",
-        action: { _ = store.focusDraft(draft.id, section: .contentHealth) }
+        action: { focusBlockingChecks(for: draft.id) }
       )
     } else if store.selectedDraft != nil {
       workflowBanner(

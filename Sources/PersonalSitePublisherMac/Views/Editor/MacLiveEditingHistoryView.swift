@@ -23,6 +23,7 @@ struct MacLiveEditingHistoryView: View {
 
   @Environment(\.workbenchAccentColor) private var accentColor
   @State private var selectedAuthorID: String?
+  @State private var undoableOnly = false
 
   private var orderedRows: [MacLiveEditingHistoryRow] {
     rows.sorted { $0.timestamp > $1.timestamp }
@@ -33,8 +34,17 @@ struct MacLiveEditingHistoryView: View {
     return orderedRows.filter { seen.insert($0.authorID).inserted }
   }
 
+  private var showsUndoableFilter: Bool {
+    orderedRows.count > 3
+      && orderedRows.contains(where: available)
+      && orderedRows.contains(where: { !available($0) })
+  }
+
   private var visibleRows: [MacLiveEditingHistoryRow] {
-    orderedRows.filter { selectedAuthorID == nil || $0.authorID == selectedAuthorID }
+    orderedRows.filter { row in
+      (selectedAuthorID == nil || row.authorID == selectedAuthorID)
+        && (!undoableOnly || available(row))
+    }
   }
 
   private func available(_ row: MacLiveEditingHistoryRow) -> Bool {
@@ -50,7 +60,7 @@ struct MacLiveEditingHistoryView: View {
             .font(.workbenchSupporting).foregroundStyle(.workbenchSecondary)
         }
       }
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         Picker("作者", selection: $selectedAuthorID) {
           Text("全部作者").tag(String?.none)
           ForEach(authors) { author in
@@ -58,6 +68,12 @@ struct MacLiveEditingHistoryView: View {
           }
         }
         .accessibilityIdentifier("liveEditingHistory.authorFilter")
+        if showsUndoableFilter {
+          Toggle("仅可撤销", isOn: $undoableOnly)
+            .toggleStyle(.checkbox)
+            .font(.workbenchMetadata)
+            .accessibilityIdentifier("liveEditingHistory.undoableOnly")
+        }
         if let authorID = selectedAuthorID,
           let latest = orderedRows.first(where: { $0.authorID == authorID && available($0) })
         {

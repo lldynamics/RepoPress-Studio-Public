@@ -248,6 +248,21 @@ struct MacMarkdownEditorToolbar: View {
         }
         moreActionsMenuButton(showsTitle: false)
       }
+      if isFocusModeActive {
+        Button {
+          isFocusModeActive = false
+        } label: {
+          editorActionLabel(
+            "退出专注",
+            systemName: "arrow.down.right.and.arrow.up.left",
+            showsTitle: true
+          )
+        }
+        .buttonStyle(MarkdownEditorToolbarButtonStyle(showsTitle: true))
+        .help(String(localized: "退出专注模式，恢复侧栏与顶部工具栏（⌃⌘F）"))
+        .accessibilityLabel(String(localized: "退出专注模式"))
+        .accessibilityIdentifier("markdown-exit-focus-mode-button")
+      }
     }
     .fixedSize(horizontal: true, vertical: false)
     .accessibilityElement(children: .contain)

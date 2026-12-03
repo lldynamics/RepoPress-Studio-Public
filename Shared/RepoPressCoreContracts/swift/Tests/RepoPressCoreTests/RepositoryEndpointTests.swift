@@ -88,6 +88,36 @@ final class RepositoryEndpointTests: XCTestCase {
     XCTAssertEqual(try endpoint.url(path: "%FF").absoluteString, "https://example.test/api/%FF")
   }
 
+  func testPathTraversalDotAndEncodedSlashSegmentsThrowInvalidURL() {
+    let traversalPaths = [
+      ".",
+      "..",
+      "repos/./contents",
+      "repos/../secrets",
+      "repos/%2e/contents",
+      "repos/%2E%2E/secrets",
+      "repos/.%2e/secrets",
+      "repos/%2e%2e%2fsecrets",
+      "repos/a%2f..%2fb",
+      "repos/%2f.%2fcontents",
+    ]
+    for path in traversalPaths {
+      XCTAssertThrowsError(try RepositoryEndpoint.github.url(path: path), path) { error in
+        XCTAssertEqual(error as? RepositoryEndpointError, .invalidURL, path)
+      }
+    }
+
+    for baseURL in [
+      "https://example.test/api/..",
+      "https://example.test/api/%2e",
+      "https://example.test/api/%2e%2e%2fother",
+    ] {
+      XCTAssertThrowsError(try RepositoryEndpoint.validated(baseURL: baseURL), baseURL) { error in
+        XCTAssertEqual(error as? RepositoryEndpointError, .invalidURL, baseURL)
+      }
+    }
+  }
+
   func testAuthenticationAppliesProviderSpecificHeaders() throws {
     var githubRequest = URLRequest(url: URL(string: "https://api.github.com/user")!)
     RepositoryAuthentication.githubBearer("secret").apply(to: &githubRequest)

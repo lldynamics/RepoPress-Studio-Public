@@ -114,6 +114,7 @@ struct WorkspaceShellSplitLayout: View {
           selectedSection: selectedSection,
           siteIssueCount: contentHealthSidebarProjection.knownIssueCount(
             for: store.activeProfile.id),
+          rssStore: rssStore,
           isTaskCenterPresented: isTaskCenterPresented,
           onSelectSection: onSelectSection,
           openTaskCenter: openTaskCenter
@@ -192,7 +193,8 @@ struct WorkspaceShellSplitLayout: View {
       workspaceWidth: workspaceWidth + (isInspectorPresented ? inspectorWidthBudget : 0),
       centerMinimumWidth: centerMinimumWidth,
       inspectorPresented: isInspectorPresented,
-      inspectorMinimumWidth: inspectorWidthBudget
+      inspectorMinimumWidth: inspectorWidthBudget,
+      railWidth: WorkbenchLayoutMode.primaryNavigationRailWidth(scale: WorkbenchTextScale.current)
     )
   }
 
@@ -211,7 +213,8 @@ struct WorkspaceShellSplitLayout: View {
       workspaceWidth: workspaceWidth + (isInspectorPresented ? inspectorWidthBudget : 0),
       centerMinimumWidth: centerMinimumWidth,
       inspectorPresented: isInspectorPresented,
-      inspectorMinimumWidth: inspectorWidthBudget
+      inspectorMinimumWidth: inspectorWidthBudget,
+      railWidth: WorkbenchLayoutMode.primaryNavigationRailWidth(scale: WorkbenchTextScale.current)
     )
   }
 

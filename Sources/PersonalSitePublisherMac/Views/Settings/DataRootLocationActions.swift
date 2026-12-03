@@ -6,21 +6,23 @@ import SwiftUI
 struct DataRootLocationActions: View {
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
   @Binding var isBusy: Bool
-  let onCopy: () -> Void
+  var onCopy: (() -> Void)? = nil
   var onRequestExit: @MainActor () -> Void = { NSApp.terminate(nil) }
   @State private var pendingRootURL: URL?
 
   var body: some View {
-    Button(String(localized: "复制到新位置并切换…"), systemImage: "externaldrive.badge.timemachine") {
-      onCopy()
+    if let onCopy {
+      Button(String(localized: "复制到新位置并切换…"), systemImage: "externaldrive.badge.timemachine") {
+        onCopy()
+      }
+      .disabled(isBusy || coordinator.dataRootPath == nil)
     }
-    .disabled(isBusy || coordinator.dataRootPath == nil)
-    Button(String(localized: "打开已有数据文件夹…"), systemImage: "folder") {
+    Button(String(localized: "打开已有工作区…"), systemImage: "folder") {
       Task {
         guard let url = await WorkbenchDataRootSelectionPanel.chooseExistingDataRoot() else {
           return
         }
-        pendingRootURL = url
+        pendingRootURL = await coordinator.resolveSwitchDestination(at: url)
       }
     }
     .disabled(isBusy || coordinator.dataRootPath == nil)
@@ -30,21 +32,20 @@ struct DataRootLocationActions: View {
       isPresented: Binding(
         get: { pendingRootURL != nil },
         set: { if !$0 { pendingRootURL = nil } }
-      )
-    ) {
-      Button(String(localized: "保存并切换")) { switchRoot() }
+      ), presenting: pendingRootURL
+    ) { url in
+      Button(String(localized: "保存并切换")) { switchRoot(url) }
       Button(String(localized: "取消"), role: .cancel) { pendingRootURL = nil }
-    } message: {
+    } message: { url in
       Text(
         String(
           format: String(localized: "将保存当前工作区并退出应用，下次打开时使用 %@。两个文件夹的内容都不会被复制或合并。"),
-          pendingRootURL?.path ?? ""
+          url.path
         ))
     }
   }
 
-  private func switchRoot() {
-    guard let url = pendingRootURL else { return }
+  private func switchRoot(_ url: URL) {
     pendingRootURL = nil
     isBusy = true
     Task {

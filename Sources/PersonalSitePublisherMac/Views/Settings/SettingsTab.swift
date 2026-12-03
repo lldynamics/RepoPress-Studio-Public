@@ -18,6 +18,8 @@ struct SettingsContext {
   let selectedSubsection: SettingsSubsection
   let selectConfigurationHealthDestination: (SettingsConfigurationHealthDestination) -> Void
   let selectSettingsDestination: (SettingsDestination) -> Void
+  var updateController: AppUpdateController? = nil
+  var revokeActiveBrowserSessions: (() -> Void)? = nil
 
   var actions: SettingsStoreActions {
     SettingsStoreActions(store: store)

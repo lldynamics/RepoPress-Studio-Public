@@ -259,13 +259,20 @@ package struct KnowledgePinnedHTTPResponse: Sendable {
 }
 
 private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
+  struct Failure: Error {
+    let underlying: any Error
+    let requestMayHaveBeenSent: Bool
+  }
+
   private let connection: NWConnection
-  private let queue = DispatchQueue(label: "com.jinfang.knowledge-web-download.pinned")
+  private let queue: DispatchQueue
   private let requestData: Data
   private let maximumBodyByteCount: Int
   private let maximumWireByteCount: Int
   private let timeout: TimeInterval
   private let testingBeforeStart: (@Sendable () -> Void)?
+  private let streamsBody: Bool
+  private var idleTimer: DispatchSourceTimer?
   private var responseParser: KnowledgeHTTP1IncrementalResponseParser
   private var continuation: CheckedContinuation<KnowledgePinnedHTTPResponse, Error>?
   private var didSendRequest = false
@@ -279,10 +286,11 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     maximumBodyByteCount: Int,
     timeout: TimeInterval,
     usesTLS: Bool,
+    stream: KnowledgeHTTP1IncrementalResponseParser.StreamSink? = nil,
     testingBeforeStart: (@Sendable () -> Void)? = nil
   ) throws {
     let resolvedPort = url.port ?? (usesTLS ? 443 : 80)
-    guard let host = url.host,
+    guard let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.encodedHost,
           let portValue = UInt16(exactly: resolvedPort),
           portValue > 0,
           let port = NWEndpoint.Port(rawValue: portValue) else {
@@ -290,15 +298,33 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     }
     let tcpOptions = NWProtocolTCP.Options()
     tcpOptions.noDelay = true
+    let connectionQueue = DispatchQueue(label: "com.jinfang.knowledge-web-download.pinned")
+    self.queue = connectionQueue
     let parameters: NWParameters
     if usesTLS {
       let tlsOptions = NWProtocolTLS.Options()
-      host.withCString {
+      let serverName = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+      serverName.withCString {
         sec_protocol_options_set_tls_server_name(
           tlsOptions.securityProtocolOptions,
           $0
         )
       }
+      sec_protocol_options_set_verify_block(
+        tlsOptions.securityProtocolOptions,
+        { _, trust, complete in
+          let trustRef = sec_trust_copy_ref(trust).takeRetainedValue()
+          let policy = SecPolicyCreateSSL(true, serverName as CFString)
+          guard SecTrustSetPolicies(trustRef, policy) == errSecSuccess,
+            SecTrustSetNetworkFetchAllowed(trustRef, false) == errSecSuccess
+          else {
+            complete(false)
+            return
+          }
+          complete(SecTrustEvaluateWithError(trustRef, nil))
+        },
+        connectionQueue
+      )
       "http/1.1".withCString {
         sec_protocol_options_add_tls_application_protocol(
           tlsOptions.securityProtocolOptions,
@@ -317,10 +343,12 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     )
     self.requestData = requestData
     self.maximumBodyByteCount = maximumBodyByteCount
+    self.streamsBody = stream != nil
     self.responseParser = KnowledgeHTTP1IncrementalResponseParser(
-      maximumBodyByteCount: maximumBodyByteCount
+      maximumBodyByteCount: maximumBodyByteCount, stream: stream
     )
-    let wireLimit = maximumBodyByteCount.addingReportingOverflow(512 * 1_024)
+    let wireLimit = maximumBodyByteCount.addingReportingOverflow(
+      stream == nil ? 512 * 1_024 : maximumBodyByteCount)
     guard !wireLimit.overflow else {
       throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
     }
@@ -369,8 +397,16 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
       }
     }
     connection.start(queue: queue)
-    queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
-      self?.finish(.failure(URLError(.timedOut)))
+    if streamsBody {
+      let timer = DispatchSource.makeTimerSource(queue: queue)
+      timer.setEventHandler { [weak self] in self?.finish(.failure(URLError(.timedOut))) }
+      idleTimer = timer
+      timer.schedule(deadline: .now() + timeout)
+      timer.resume()
+    } else {
+      queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+        self?.finish(.failure(URLError(.timedOut)))
+      }
     }
   }
 
@@ -407,6 +443,7 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
           return
         }
         let chunk = data ?? Data()
+        if !chunk.isEmpty { idleTimer?.schedule(deadline: .now() + timeout) }
         let nextWireCount = responseParser.receivedWireByteCount.addingReportingOverflow(
           chunk.count)
         guard !nextWireCount.overflow, nextWireCount.partialValue <= maximumWireByteCount else {
@@ -433,27 +470,59 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     let continuation = self.continuation
     self.continuation = nil
     connection.stateUpdateHandler = nil
+    idleTimer?.cancel()
+    idleTimer = nil
     connection.cancel()
-    continuation?.resume(with: result)
+    if case .failure(let error) = result, !(error is CancellationError) {
+      continuation?.resume(throwing: Failure(
+        underlying: error, requestMayHaveBeenSent: didSendRequest))
+    } else {
+      continuation?.resume(with: result)
+    }
   }
 }
 
 package enum KnowledgePinnedHTTPSClient {
+  private enum RequestKind {
+    case document, audio, rssSync
+  }
+
   package static func fetch(
     request: URLRequest,
     addresses: [KnowledgeResolvedAddress],
     maximumByteCount: Int,
     testingBeforeOperationStart: (@Sendable () -> Void)? = nil
   ) async throws -> KnowledgePinnedHTTPResponse {
-    guard let url = request.url,
-          let scheme = url.scheme?.lowercased(),
-          scheme == "http" || scheme == "https",
-          (request.httpMethod?.uppercased() ?? "GET") == "GET",
-          request.httpBody == nil,
-          request.httpBodyStream == nil else {
+    try await exchange(
+      request, addresses: addresses, maximumByteCount: maximumByteCount,
+      kind: .document, testingBeforeOperationStart: testingBeforeOperationStart)
+  }
+
+  static func fetchRSSSync(
+    _ request: URLRequest, addresses: [KnowledgeResolvedAddress], maximumByteCount: Int
+  ) async throws -> KnowledgePinnedHTTPResponse {
+    try await exchange(
+      request, addresses: addresses, maximumByteCount: maximumByteCount, kind: .rssSync)
+  }
+
+  static func streamAudio(
+    _ request: URLRequest, addresses: [KnowledgeResolvedAddress],
+    sink: KnowledgeHTTP1IncrementalResponseParser.StreamSink
+  ) async throws -> KnowledgePinnedHTTPResponse {
+    try await exchange(
+      request, addresses: addresses, maximumByteCount: 2 * 1_024 * 1_024 * 1_024,
+      kind: .audio, stream: sink)
+  }
+
+  private static func exchange(
+    _ request: URLRequest, addresses: [KnowledgeResolvedAddress], maximumByteCount: Int,
+    kind: RequestKind, stream: KnowledgeHTTP1IncrementalResponseParser.StreamSink? = nil,
+    testingBeforeOperationStart: (@Sendable () -> Void)? = nil
+  ) async throws -> KnowledgePinnedHTTPResponse {
+    guard let url = request.url, let scheme = url.scheme?.lowercased(), maximumByteCount > 0 else {
       throw KnowledgeWebDownloadError.invalidURL
     }
-    let requestData = try encodedRequest(request, url: url)
+    let requestData = try encodedRequest(request, url: url, kind: kind)
     var lastError: Error = KnowledgeWebDownloadError.addressResolutionFailed(
       url.host ?? url.absoluteString
     )
@@ -467,10 +536,16 @@ package enum KnowledgePinnedHTTPSClient {
           maximumBodyByteCount: maximumByteCount,
           timeout: request.timeoutInterval,
           usesTLS: scheme == "https",
+          stream: stream,
           testingBeforeStart: testingBeforeOperationStart
         ).execute()
       } catch is CancellationError {
         throw CancellationError()
+      } catch let failure as KnowledgePinnedHTTPSOperation.Failure {
+        if failure.requestMayHaveBeenSent, kind != .document {
+          throw failure.underlying
+        }
+        lastError = failure.underlying
       } catch {
         lastError = error
       }
@@ -479,14 +554,29 @@ package enum KnowledgePinnedHTTPSClient {
   }
 
   package static func encodedRequest(_ request: URLRequest, url: URL) throws -> Data {
+    try encodedRequest(request, url: url, kind: .document)
+  }
+
+  private static func encodedRequest(
+    _ request: URLRequest, url: URL, kind: RequestKind
+  ) throws -> Data {
+    let method = request.httpMethod?.uppercased() ?? "GET"
+    let body = request.httpBody
+    guard request.httpBodyStream == nil,
+      (kind == .rssSync && ["GET", "POST", "PUT"].contains(method) || method == "GET"),
+      body.map({ kind == .rssSync && method != "GET" && $0.count <= 2 * 1_024 * 1_024 }) ?? true
+    else { throw KnowledgeWebDownloadError.invalidURL }
     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let rawHost = components.host,
+          components.user == nil, components.password == nil,
+          let rawHost = components.encodedHost,
           let scheme = components.scheme?.lowercased(),
           scheme == "http" || scheme == "https" else {
       throw KnowledgeWebDownloadError.invalidURL
     }
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-    guard !host.isEmpty else { throw KnowledgeWebDownloadError.invalidURL }
+    guard !host.isEmpty, host.utf8.allSatisfy({ (33...126).contains($0) }) else {
+      throw KnowledgeWebDownloadError.invalidURL
+    }
     var target = components.percentEncodedPath
     if target.isEmpty { target = "/" }
     if let query = components.percentEncodedQuery { target += "?\(query)" }
@@ -503,121 +593,30 @@ package enum KnowledgePinnedHTTPSClient {
       hostHeader = renderedHost
     }
     var lines = [
-      "GET \(target) HTTP/1.1",
+      "\(method) \(target) HTTP/1.1",
       "Host: \(hostHeader)",
       "Connection: close",
       "Accept-Encoding: identity",
     ]
-    for name in [
+    var headerNames = [
       "Accept", "Accept-Language", "User-Agent", "If-None-Match", "If-Modified-Since"
-    ] {
+    ]
+    if kind == .audio { headerNames.append("Range") }
+    if kind == .rssSync {
+      headerNames.append(contentsOf: ["Authorization", "X-Auth-Token", "Content-Type"])
+      if method != "GET" { lines.append("Content-Length: \(body?.count ?? 0)") }
+    }
+    for name in headerNames {
       guard let value = request.value(forHTTPHeaderField: name) else { continue }
-      guard !value.contains("\r"), !value.contains("\n") else {
+      guard value.utf8.allSatisfy({ $0 == 9 || ($0 >= 32 && $0 != 127) }) else {
         throw KnowledgeWebDownloadError.invalidURL
       }
       lines.append("\(name): \(value)")
     }
     lines.append("")
     lines.append("")
-    return Data(lines.joined(separator: "\r\n").utf8)
-  }
-}
-
-package struct KnowledgeWebDownloadClient: Sendable {
-  package typealias Transport = @Sendable (
-    URLRequest,
-    [KnowledgeResolvedAddress],
-    Int
-  ) async throws -> KnowledgePinnedHTTPResponse
-
-  static let allowedMIMETypes: Set<String> = [
-    "text/html",
-    "application/xhtml+xml",
-    "text/plain",
-  ]
-
-  private let resolver: KnowledgeWebDownloadPolicy.Resolver
-  private let transport: Transport
-
-  private static let defaultTransport: Transport = { request, addresses, limit in
-    try await KnowledgePinnedHTTPSClient.fetch(
-      request: request,
-      addresses: addresses,
-      maximumByteCount: limit
-    )
-  }
-
-  package init(
-    resolver: @escaping KnowledgeWebDownloadPolicy.Resolver = KnowledgeWebDownloadPolicy.defaultResolver,
-    transport: @escaping Transport = KnowledgeWebDownloadClient.defaultTransport
-  ) {
-    self.resolver = resolver
-    self.transport = transport
-  }
-
-  package func download(
-    request originalRequest: URLRequest,
-    maximumByteCount: Int
-  ) async throws -> KnowledgeWebDownloadResponse {
-    guard let originalURL = originalRequest.url else {
-      throw KnowledgeWebDownloadError.invalidURL
-    }
-    var request = originalRequest
-    var currentURL = originalURL
-    let maximumRedirectCount = 5
-    for redirectCount in 0...maximumRedirectCount {
-      try Task.checkCancellation()
-      let endpoint = try KnowledgeWebDownloadPolicy.validatedEndpoint(
-        currentURL,
-        resolver: resolver
-      )
-      request.url = endpoint.url
-      let received = try await transport(
-        request,
-        endpoint.addresses,
-        maximumByteCount
-      )
-
-      if [301, 302, 303, 307, 308].contains(received.statusCode) {
-        guard redirectCount < maximumRedirectCount,
-              let location = received.header("location"),
-              let destination = URL(string: location, relativeTo: endpoint.url)?.absoluteURL else {
-          throw KnowledgeWebDownloadError.redirectBlocked(
-            received.header("location") ?? "未知地址"
-          )
-        }
-        currentURL = destination
-        request.setValue(nil, forHTTPHeaderField: "Authorization")
-        request.setValue(nil, forHTTPHeaderField: "Cookie")
-        continue
-      }
-      guard (200..<300).contains(received.statusCode) else {
-        throw KnowledgeWebDownloadError.httpStatus(received.statusCode)
-      }
-      if let encoding = received.header("content-encoding")?.lowercased(),
-         !encoding.isEmpty,
-         encoding != "identity" {
-        throw KnowledgeWebDownloadError.unsupportedContentEncoding(encoding)
-      }
-      guard let httpResponse = HTTPURLResponse(
-        url: endpoint.url,
-        statusCode: received.statusCode,
-        httpVersion: "HTTP/1.1",
-        headerFields: received.headerFields
-      ) else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      let mimeType = httpResponse.mimeType?.lowercased() ?? ""
-      guard Self.allowedMIMETypes.contains(mimeType) else {
-        throw KnowledgeWebDownloadError.unsupportedContentType(
-          mimeType.nilIfEmpty ?? "未知"
-        )
-      }
-      return KnowledgeWebDownloadResponse(
-        data: received.data,
-        response: httpResponse
-      )
-    }
-    throw KnowledgeWebDownloadError.redirectBlocked(currentURL.absoluteString)
+    var encoded = Data(lines.joined(separator: "\r\n").utf8)
+    if let body { encoded.append(body) }
+    return encoded
   }
 }

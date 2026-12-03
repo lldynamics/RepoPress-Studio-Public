@@ -73,6 +73,8 @@ final class WorkspaceContextNavigationTests: XCTestCase {
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
     let visibilityKey = WorkspaceModuleVisibility.rssEnabledKey
+    defaults.set(true, forKey: visibilityKey)
+    // ContentView.handleRSSShortcut strictly reads WorkspaceModuleVisibility.load(defaults: .standard).
     let originalVisibility = UserDefaults.standard.object(forKey: visibilityKey)
     UserDefaults.standard.set(true, forKey: visibilityKey)
     defer {
@@ -143,7 +145,8 @@ final class WorkspaceContextNavigationTests: XCTestCase {
         onSelectSection: { _ in },
         onSelectDraft: { _ in },
         onFocusDraft: { _, _ in }
-      ),
+      )
+      .defaultAppStorage(defaults),
       width: 320,
       height: 600
     )

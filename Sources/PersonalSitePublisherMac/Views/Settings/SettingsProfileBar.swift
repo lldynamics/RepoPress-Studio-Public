@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -24,8 +25,7 @@ struct SettingsProfileBar: View {
       HStack(alignment: .center, spacing: WorkbenchSpacing.control) {
         profileLabel
         profilePicker
-          .frame(minWidth: 108, idealWidth: 120)
-          .fixedSize(horizontal: true, vertical: false)
+          .frame(minWidth: 132, idealWidth: 180, maxWidth: 260)
         profileManagementButton
       }
 
@@ -96,6 +96,23 @@ struct SettingsProfileBar: View {
           .accessibilityLabel("站点配置名称")
           .accessibilityValue(activeProfile.name)
 
+        if let repositoryURL = activeProfile.localRepositoryRootURL {
+          HStack(spacing: WorkbenchSpacing.control) {
+            Text(verbatim: repositoryURL.path)
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+              .help(repositoryURL.path)
+            Spacer(minLength: WorkbenchSpacing.tight)
+            Button("在访达中显示") {
+              NSWorkspace.shared.activateFileViewerSelecting([repositoryURL])
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("settings-reveal-site-repository")
+          }
+        }
       }
 
       Section {

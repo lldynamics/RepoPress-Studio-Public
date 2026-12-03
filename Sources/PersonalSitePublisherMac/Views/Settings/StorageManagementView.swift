@@ -9,6 +9,7 @@ struct StorageManagementView: View {
   @ObservedObject private var dataManagement: WorkbenchDataManagementFeatureFacade
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
   @ObservedObject var backupScheduler: WorkspaceBackupScheduler
+  @ObservedObject private var restoreRequest: StorageRestoreExitRequest
   let presentation: StorageManagementPresentation
   let scope: StorageManagementScope
   private let onRestorePreviewDismissed: @MainActor () -> Void
@@ -18,13 +19,14 @@ struct StorageManagementView: View {
   @State private var isLoadingUsage = false
   @State private var isCleaningKnowledge = false
   @State private var isKnowledgeCleanupConfirmationPresented = false
+  @State private var confirmedKnowledgeCleanup: [UUID: Date] = [:]
   @State private var pendingRelocationParentURL: URL?
   @State private var isRelocationConfirmationPresented = false
   @State private var isRelocating = false
   @State private var scopedFeedback = StorageManagementFeedbackState()
   @State private var isPerformingBackupOperation = false
   @State private var restorePreview: StorageRestorePreview?
-  @State private var selectiveRestoreStagingDirectory: URL?
+  let initialBackupURL: URL?
   @State private var restoreExit = RestoreExitAfterSheetDismissal()
 
   init(
@@ -33,14 +35,17 @@ struct StorageManagementView: View {
     backupScheduler: WorkspaceBackupScheduler,
     presentation: StorageManagementPresentation = .standalone,
     scope: StorageManagementScope = .storageAndCleanup,
+    initialBackupURL: URL? = nil,
     onRestorePreviewDismissed: @escaping @MainActor () -> Void =
       RestoreExitAfterSheetDismissal.terminateApplication
   ) {
     _dataManagement = ObservedObject(wrappedValue: store.dataManagement)
     self.coordinator = coordinator
     self.backupScheduler = backupScheduler
+    _restoreRequest = ObservedObject(wrappedValue: coordinator.restoreExitRequest)
     self.presentation = presentation
     self.scope = scope
+    self.initialBackupURL = initialBackupURL
     self.onRestorePreviewDismissed = onRestorePreviewDismissed
   }
 
@@ -57,11 +62,19 @@ struct StorageManagementView: View {
       }
     }
     .task(id: coordinator.dataRootPath) {
-      await refreshUsage()
+      if scope == .storageAndCleanup { await refreshUsage() }
+      if let initialBackupURL { await inspectBackupForRestore(initialBackupURL) }
       await backupScheduler.refreshRecentBackups()
     }
     .sheet(item: $restorePreview, onDismiss: restorePreviewDidDismiss) { preview in
-      StorageRestorePresentation(preview: preview, dataManagement: dataManagement) {
+      StorageRestorePresentation(
+        preview: preview, dataManagement: dataManagement,
+        prepare: { categories in
+          try await restoreRequest.prepare {
+            try await preview.prepare(in: dataManagement, categories: categories)
+          }
+        }
+      ) {
         guard restorePreview?.id == preview.id else { return }
         restoreExit.request(after: .restorePreview)
         restorePreview = nil
@@ -78,7 +91,7 @@ struct StorageManagementView: View {
       Button(String(localized: "永久删除"), role: .destructive) {
         cleanKnowledgeRecycleBin()
       }
-      Button(String(localized: "取消"), role: .cancel) {}
+      Button(String(localized: "取消"), role: .cancel) { confirmedKnowledgeCleanup = [:] }
     } message: {
       Text("回收站中的资料、检索索引和应用内保存的本地副本将被永久删除。此操作无法撤销。")
     }
@@ -210,7 +223,11 @@ struct StorageManagementView: View {
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
       Button(String(localized: "清空资料库回收站"), systemImage: "trash", role: .destructive) {
-        isKnowledgeCleanupConfirmationPresented = true
+        confirmedKnowledgeCleanup = Dictionary(
+          uniqueKeysWithValues: dataManagement.knowledge.recycledDocuments.map {
+            ($0.id, $0.deletedAt)
+          })
+        isKnowledgeCleanupConfirmationPresented = !confirmedKnowledgeCleanup.isEmpty
       }
       .disabled(
         dataManagement.knowledgeRecycledDocumentCount == 0
@@ -233,17 +250,33 @@ struct StorageManagementView: View {
           createWorkspaceBackup()
         }
         .accessibilityIdentifier("workspace-backup-now")
-        Button(String(localized: "恢复…"), systemImage: "arrow.counterclockwise") {
+        Button(String(localized: "从备份文件恢复…"), systemImage: "arrow.counterclockwise") {
           chooseBackupForRestore()
         }
         .accessibilityIdentifier("workspace-backup-restore")
       }
       .disabled(backupControlsDisabled)
 
+      DataRootLocationActions(
+        coordinator: coordinator, isBusy: $isRelocating,
+        onRequestExit: onRestorePreviewDismissed
+      )
+      .disabled(backupControlsDisabled)
+      Text("打开已有工作区会保留当前工作区。")
+        .font(.workbenchMetadata)
+      if let message = coordinator.dataRootMessage { Text(message) }
+
       Text("创建后自动校验；恢复前先预览内容并确认替换范围。旧版资料库备份也可从这里恢复。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
+      if restoreRequest.isPending {
+        HStack {
+          Text("恢复已准备，等待安全退出。")
+          Spacer()
+          Button("取消恢复") { restoreRequest.cancel() }
+        }
+      }
 
       if isPerformingBackupOperation {
         ProgressView(String(localized: "正在处理并校验备份…"))
@@ -257,7 +290,7 @@ struct StorageManagementView: View {
 
   private var backupControlsDisabled: Bool {
     isRelocating || isPerformingBackupOperation || backupScheduler.isRunning
-      || dataManagement.isKnowledgeBusy
+      || dataManagement.isKnowledgeBusy || restoreRequest.isPending
   }
 
   private var automaticBackupSection: some View {
@@ -323,9 +356,9 @@ struct StorageManagementView: View {
         )
       }
       LabeledContent(String(localized: "备份副本状态")) {
-        Text(cloudUploadStatusText(backupScheduler.cloudUploadStatus))
+        Text(backupScheduler.cloudUploadStatus.storageStatusText)
           .font(.workbenchMetadata)
-          .foregroundStyle(cloudUploadStatusColor(backupScheduler.cloudUploadStatus))
+          .foregroundStyle(backupScheduler.cloudUploadStatus.storageStatusColor)
           .fixedSize(horizontal: false, vertical: true)
       }
       if backupScheduler.isRunning {
@@ -376,39 +409,11 @@ struct StorageManagementView: View {
     return String(localized: "现有计划保持不变：\(frequency)，\(categories)。关闭后重新开启将改为每天完整备份。")
   }
 
-  private func cleanupRestoreStaging() {
-    guard let stagingDirectory = selectiveRestoreStagingDirectory else { return }
-    try? FileManager.default.removeItem(at: stagingDirectory)
-    selectiveRestoreStagingDirectory = nil
-  }
-
   private func restorePreviewDidDismiss() {
-    cleanupRestoreStaging()
-    guard restoreExit.consumeDismissal(of: .restorePreview) else { return }
+    guard restoreExit.consumeDismissal(of: .restorePreview), restoreRequest.isPending else {
+      return
+    }
     onRestorePreviewDismissed()
-  }
-
-  private func cloudUploadStatusText(_ status: WorkspaceBackupCloudUploadStatus) -> String {
-    switch status {
-    case .noBackup: return String(localized: "尚无已完成的备份")
-    case .backupUnavailable: return String(localized: "备份暂不可访问；无法确认副本状态")
-    case .localCopyComplete: return String(localized: "本地副本已完成")
-    case .iCloudFileUnrecognized: return String(localized: "本机副本已完成；尚未识别为 iCloud 云端文件")
-    case .waitingForUpload: return String(localized: "本机副本已完成；等待 iCloud 上传确认")
-    case .uploadConfirmed: return String(localized: "本机副本已完成；iCloud 已确认上传")
-    case .uploadFailed(let message): return String(localized: "本机副本已完成；iCloud 上传失败：\(message)")
-    case .manifestCorrupt: return String(localized: "备份清单损坏；请重新创建备份")
-    }
-  }
-
-  private func cloudUploadStatusColor(_ status: WorkspaceBackupCloudUploadStatus) -> Color {
-    switch status {
-    case .noBackup: return WorkbenchTheme.neutral
-    case .backupUnavailable: return WorkbenchTheme.warning
-    case .localCopyComplete, .uploadConfirmed: return WorkbenchTheme.success
-    case .uploadFailed, .manifestCorrupt: return WorkbenchTheme.risk
-    case .iCloudFileUnrecognized, .waitingForUpload: return WorkbenchTheme.warning
-    }
   }
 
   private var relocationSection: some View {
@@ -467,10 +472,13 @@ struct StorageManagementView: View {
   }
 
   private func cleanKnowledgeRecycleBin() {
+    let confirmed = confirmedKnowledgeCleanup
+    confirmedKnowledgeCleanup = [:]
     isCleaningKnowledge = true
     scopedFeedback.clear(.knowledge)
     Task {
-      let summary = await dataManagement.knowledge.emptyRecycleBin()
+      let summary = await dataManagement.knowledge.permanentlyDeleteRecycledDocuments(
+        confirmed: confirmed)
       if summary.failedDocumentCount > 0 || summary.failedStoredFileCount > 0 {
         scopedFeedback.setError(
           String(
@@ -532,34 +540,20 @@ struct StorageManagementView: View {
           directoryURL: backupScheduler.destinationFolderURL, includesLibraryBackups: true
         )
       else { return }
-      scopedFeedback.clear(.backup)
-      if backupURL.pathExtension.lowercased() == "pslibrarybackup" {
-        if let preview = await dataManagement.knowledge.backupPreview(from: backupURL) {
-          restorePreview = StorageRestorePreview(content: .library(preview))
-        } else {
-          scopedFeedback.setError(dataManagement.knowledge.statusMessage, for: .backup)
-        }
-        return
-      }
-      do {
-        let values = try backupURL.resourceValues(forKeys: [.isUbiquitousItemKey])
-        let inspectionURL: URL
-        if values.isUbiquitousItem == true {
-          inspectionURL = try await iCloudWorkspaceBackupStore().downloadToLocalStaging(backupURL)
-          selectiveRestoreStagingDirectory = inspectionURL.deletingLastPathComponent()
-        } else {
-          inspectionURL = backupURL
-        }
-        let preview = try await dataManagement.workspaceBackupSelectiveRestorePreview(
-          from: inspectionURL)
-        restorePreview = StorageRestorePreview(content: .workspace(preview))
-      } catch {
-        cleanupRestoreStaging()
-        scopedFeedback.setError(
-          String(localized: "备份校验失败：\(error.localizedDescription)"),
-          for: .backup
-        )
-      }
+      await inspectBackupForRestore(backupURL)
+    }
+  }
+
+  private func inspectBackupForRestore(_ url: URL) async {
+    isPerformingBackupOperation = true
+    defer { isPerformingBackupOperation = false }
+    scopedFeedback.clear(.backup)
+    do {
+      restorePreview = try await StorageRestorePreview.inspect(
+        url, target: dataManagement.workspaceRestoreDirectory, data: dataManagement)
+    } catch {
+      scopedFeedback.setError(
+        String(localized: "备份校验失败：\(error.localizedDescription)"), for: .backup)
     }
   }
 

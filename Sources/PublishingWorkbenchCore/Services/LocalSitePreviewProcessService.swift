@@ -331,8 +331,8 @@ public final class LocalSitePreviewProcessService: Sendable {
     staleQuartz?.stop()
     staleProcess?.terminate(gracePeriod: 1)
 
-    if plan.siteKind == .quartz {
-      // Consume confirmation for this build attempt before any failure path.
+    if LocalSitePreviewExecutionFingerprint.requiresSingleLaunchAuthorization(for: plan.siteKind) {
+      // Consume confirmation before launching repository-controlled code.
       try trustStore.consume(identity)
     }
     if let port = plan.port, !isPortAvailable(port) {

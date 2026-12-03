@@ -13,6 +13,7 @@ struct AssetResourceManagerView: View {
   @State private var errorMessage: String?
   @State private var isLoading = false
   @State private var filter: AssetResourceManagerFilter = .all
+  @State private var searchText = ""
   @State private var selectedOrphanPaths = Set<String>()
   @State private var selectedCompressionPaths = Set<String>()
   @State private var hasInitializedOrphanSelection = false
@@ -207,16 +208,30 @@ struct AssetResourceManagerView: View {
       }
 
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
-        MetricTile(title: "资源总数", value: "\(report.assets.count)", systemImage: "photo.stack")
-        MetricTile(
-          title: "待确认资源", value: "\(report.orphanedAssets.count)",
+        metricFilterButton(
+          target: .all,
+          title: String(localized: "资源总数"),
+          value: "\(report.assets.count)",
+          systemImage: "photo.stack"
+        )
+        metricFilterButton(
+          target: .orphaned,
+          title: String(localized: "待确认资源"),
+          value: "\(report.orphanedAssets.count)",
           systemImage: "questionmark.folder"
         )
-        MetricTile(
-          title: "失效引用", value: "\(report.brokenReferences.count)", systemImage: "link.badge.plus")
-        MetricTile(
-          title: "可瘦身图片", value: "\(report.compressionCandidates.count)",
-          systemImage: "arrow.down.right.and.arrow.up.left")
+        metricFilterButton(
+          target: .broken,
+          title: String(localized: "失效引用"),
+          value: "\(report.brokenReferences.count)",
+          systemImage: "link.badge.plus"
+        )
+        metricFilterButton(
+          target: .compressible,
+          title: String(localized: "可瘦身图片"),
+          value: "\(report.compressionCandidates.count)",
+          systemImage: "arrow.down.right.and.arrow.up.left"
+        )
       }
 
       Text(
@@ -236,11 +251,27 @@ struct AssetResourceManagerView: View {
     .accessibilityIdentifier("asset-manager-summary")
   }
 
+  private func metricFilterButton(
+    target: AssetResourceManagerFilter,
+    title: String,
+    value: String,
+    systemImage: String
+  ) -> some View {
+    Button {
+      filter = target
+    } label: {
+      MetricTile(title: title, value: value, systemImage: systemImage)
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
+    .accessibilityIdentifier("asset-manager-tile-\(target.rawValue)")
+  }
+
   private func controls(_ report: AssetResourceScanReport) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 10) {
           filterPicker
+          Spacer(minLength: 0)
           actionButtons(report)
         }
         VStack(alignment: .leading, spacing: 10) {
@@ -248,12 +279,59 @@ struct AssetResourceManagerView: View {
           actionButtons(report)
         }
       }
+
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+          .accessibilityHidden(true)
+        TextField("搜索文件名或资源路径", text: $searchText)
+          .textFieldStyle(.plain)
+          .accessibilityLabel("搜索文件名或资源路径")
+          .accessibilityIdentifier("asset-manager-search")
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("清空搜索词")
+          .accessibilityIdentifier("asset-manager-search-clear")
+        }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.icon)
+      .background(
+        WorkbenchBackgroundStyle.card,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
     }
     .padding(WorkbenchSpacing.card)
     .background(
       WorkbenchBackgroundStyle.control,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
     )
+  }
+
+  private func matchingAssets(_ items: [AssetResourceItem]) -> [AssetResourceItem] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return items }
+    return items.filter { item in
+      item.filename.localizedCaseInsensitiveContains(query)
+        || item.repositoryPath.localizedCaseInsensitiveContains(query)
+    }
+  }
+
+  private func matchingBrokenReferences(
+    _ references: [AssetResourceBrokenReference]
+  ) -> [AssetResourceBrokenReference] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return references }
+    return references.filter { reference in
+      reference.rawPath.localizedCaseInsensitiveContains(query)
+        || reference.sourceMarkdownPath.localizedCaseInsensitiveContains(query)
+    }
   }
 
   private var filterPicker: some View {
@@ -309,12 +387,14 @@ struct AssetResourceManagerView: View {
 
   @ViewBuilder
   private func filteredContent(_ report: AssetResourceScanReport) -> some View {
+    let visibleOrphans = matchingAssets(report.orphanedAssets)
+    let visibleCompressible = matchingAssets(report.compressionCandidates)
     switch filter {
     case .all:
       assetSection(
         title: "未发现引用",
         detail: "扫描范围内未发现这些资源的静态引用，请确认后勾选清理。",
-        items: report.orphanedAssets,
+        items: visibleOrphans,
         selection: .orphaned,
         emptyTitle: "没有待确认资源",
         emptyMessage: "扫描结果中的资源均发现了静态引用。"
@@ -322,7 +402,7 @@ struct AssetResourceManagerView: View {
       assetSection(
         title: "可瘦身图片",
         detail: "仅列出体积或尺寸较大的 JPEG、PNG、HEIC、TIFF；瘦身前会再次校验文件。",
-        items: report.compressionCandidates,
+        items: visibleCompressible,
         selection: .compressible,
         emptyTitle: "没有可瘦身图片",
         emptyMessage: "当前没有达到建议阈值且格式可安全处理的图片。"
@@ -332,7 +412,7 @@ struct AssetResourceManagerView: View {
       assetSection(
         title: "未发现引用",
         detail: "勾选需要清理的资源；确认后将移入 macOS 废纸篓。",
-        items: report.orphanedAssets,
+        items: visibleOrphans,
         selection: .orphaned,
         emptyTitle: "没有待确认资源",
         emptyMessage: "扫描结果中的资源均发现了引用；请留意扫描范围及完整性。"
@@ -341,7 +421,7 @@ struct AssetResourceManagerView: View {
       assetSection(
         title: "可瘦身图片",
         detail: "原文件不会在扫描期间被覆盖；只有优化结果更小才会替换。",
-        items: report.compressionCandidates,
+        items: visibleCompressible,
         selection: .compressible,
         emptyTitle: "没有可瘦身图片",
         emptyMessage: "当前没有达到建议阈值且格式可安全处理的图片。"
@@ -386,8 +466,9 @@ struct AssetResourceManagerView: View {
           density: .compactPane
         )
       } else {
-        List {
-          ForEach(items) { item in
+        LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            if index > 0 { Divider() }
             Toggle(isOn: selectionBinding(for: item.repositoryPath, selection: selection)) {
               AssetResourceManagerRow(item: item)
             }
@@ -396,10 +477,7 @@ struct AssetResourceManagerView: View {
               "asset-manager-item-\(AssetResourceIdentifier.token(for: item.repositoryPath))")
           }
         }
-        .listStyle(.inset)
-        .frame(
-          minHeight: 120, idealHeight: min(300, CGFloat(items.count * 54 + 20)), maxHeight: 320
-        )
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
       }
     }
@@ -414,7 +492,7 @@ struct AssetResourceManagerView: View {
 
   @ViewBuilder
   private func brokenSection(_ report: AssetResourceScanReport) -> some View {
-    let references = report.brokenReferences
+    let references = matchingBrokenReferences(report.brokenReferences)
     VStack(alignment: .leading, spacing: 10) {
       VStack(alignment: .leading, spacing: 3) {
         Text("失效的本地相对路径")
@@ -433,8 +511,9 @@ struct AssetResourceManagerView: View {
           density: .compactPane
         )
       } else {
-        List {
-          ForEach(references) { reference in
+        LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          ForEach(Array(references.enumerated()), id: \.element.id) { index, reference in
+            if index > 0 { Divider() }
             VStack(alignment: .leading, spacing: 3) {
               HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
@@ -454,13 +533,10 @@ struct AssetResourceManagerView: View {
                 .workbenchTruncatedIdentity(
                   "\(reference.sourceMarkdownPath):\(reference.lineNumber) · \(reference.message)",
                   lineLimit: 2)
-              Picker("替换为", selection: repairReplacementBinding(for: reference.id)) {
-                Text("选择本次扫描中的资源").tag("")
-                ForEach(report.assets) { asset in
-                  Text(asset.repositoryPath).tag(asset.repositoryPath)
-                }
-              }
-              .pickerStyle(.menu)
+              AssetResourceReplacementPickerButton(
+                selection: repairReplacementBinding(for: reference.id),
+                candidatePaths: report.assets.map(\.repositoryPath)
+              )
               HStack {
                 Button("预览替换") {
                   prepareRepair(reference: reference, report: report)
@@ -482,10 +558,7 @@ struct AssetResourceManagerView: View {
             )
           }
         }
-        .listStyle(.inset)
-        .frame(
-          minHeight: 120, idealHeight: min(260, CGFloat(references.count * 54 + 20)), maxHeight: 300
-        )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("asset-manager-broken-reference-list")
       }
       if !repairPreviews.isEmpty {
@@ -1021,171 +1094,6 @@ struct AssetResourceManagerView: View {
   }
 }
 
-private struct ImageCompressionAchievementCard: View {
-  let achievement: ImageCompressionAchievement
-  let onDismiss: () -> Void
-
-  var body: some View {
-    HStack(alignment: .center, spacing: 14) {
-      ZStack {
-        Circle()
-          .fill(WorkbenchTheme.success.opacity(0.18))
-          .frame(width: 42, height: 42)
-        Image(systemName: "sparkles")
-          .font(.workbenchTitle3)
-          .foregroundStyle(WorkbenchTheme.success)
-      }
-
-      VStack(alignment: .leading, spacing: 3) {
-        Text(
-          "成功为 \(achievement.optimizedCount) 张图片瘦身，节省了 \(ByteCountFormatter.string(fromByteCount: achievement.savedBytes, countStyle: .file)) (\(Int(round(achievement.savedPercentage)))%) 存储空间"
-        )
-        .font(.workbenchBody.weight(.semibold))
-        .foregroundStyle(WorkbenchTheme.success)
-
-        Text("已自动将更优体积的原位替换，优化后未发生体积下降的图片已原样保留。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-
-      Spacer(minLength: 8)
-
-      Button {
-        onDismiss()
-      } label: {
-        Image(systemName: "xmark")
-          .font(.workbenchMetadata.weight(.semibold))
-          .foregroundStyle(.workbenchSecondary)
-          .padding(WorkbenchSpacing.icon)
-      }
-      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-      .accessibilityLabel("关闭瘦身成就卡片")
-    }
-    .padding(WorkbenchSpacing.card)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      WorkbenchTheme.success.opacity(0.08),
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-        .stroke(WorkbenchTheme.success.opacity(0.3), lineWidth: 1)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("图片瘦身成就")
-  }
-}
-
-private struct AssetCleanupConfirmationSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  let items: [AssetResourceItem]
-  let onConfirm: () -> Void
-  let onCancel: () -> Void
-
-  private var representativeItems: [AssetResourceItem] {
-    Array(items.prefix(5))
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Label("确认移入废纸篓？", systemImage: "trash")
-        .font(.workbenchHeadline)
-
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 6) {
-          Image(systemName: "arrow.uturn.backward.circle.fill")
-            .foregroundStyle(WorkbenchTheme.success)
-          Text("清空废纸篓前可在 macOS 废纸篓恢复")
-            .font(.workbenchMetadata.weight(.medium))
-            .foregroundStyle(WorkbenchTheme.success)
-        }
-        .padding(.horizontal, WorkbenchSpacing.control)
-        .padding(.vertical, WorkbenchSpacing.tight)
-        .background(
-          WorkbenchTheme.success.opacity(0.12),
-          in: Capsule()
-        )
-
-        Text("以下 \(items.count) 个资源在扫描范围内未发现静态引用。动态引用和未扫描文件仍可能使用它们；请确认后再移入废纸篓。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-
-      VStack(alignment: .leading, spacing: 6) {
-        Text("待清理代表性文件预览（前 \(representativeItems.count) 项）：")
-          .font(.workbenchMetadata.weight(.semibold))
-
-        VStack(alignment: .leading, spacing: 6) {
-          ForEach(representativeItems) { item in
-            HStack(spacing: 8) {
-              AssetResourcePreviewIcon(
-                imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
-                systemImage: item.kind.systemImage)
-
-              VStack(alignment: .leading, spacing: 1) {
-                Text(item.filename)
-                  .font(.workbenchMetadata.weight(.medium))
-                  .lineLimit(1)
-                Text(item.repositoryPath)
-                  .font(.workbenchMetadata.monospaced())
-                  .foregroundStyle(.workbenchSecondary)
-                  .lineLimit(1)
-              }
-
-              Spacer(minLength: 8)
-
-              Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                .font(.workbenchMetadata.monospacedDigit())
-                .foregroundStyle(.workbenchSecondary)
-            }
-            .padding(WorkbenchSpacing.icon)
-            .background(
-              WorkbenchBackgroundStyle.control,
-              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-            )
-          }
-
-          if items.count > representativeItems.count {
-            Text(
-              String(
-                format: String(localized: "…以及另外 %lld 个未列出的资源文件。"),
-                Int64(items.count - representativeItems.count)
-              )
-            )
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .padding(.leading, WorkbenchSpacing.tight)
-          }
-        }
-      }
-
-      Spacer(minLength: 0)
-
-      HStack {
-        Button("取消", role: .cancel) {
-          onCancel()
-          dismiss()
-        }
-        .keyboardShortcut(.cancelAction)
-        Spacer()
-        Button(role: .destructive) {
-          onConfirm()
-          dismiss()
-        } label: {
-          Label("移入废纸篓（\(items.count) 个）", systemImage: "trash")
-        }
-        // Destructive confirmation must not borrow the brand's "safe primary"
-        // fill; the risk tint keeps the irreversible action visually distinct.
-        .workbenchProminentActionStyle(tint: WorkbenchTheme.risk)
-        .accessibilityIdentifier("asset-manager-cleanup-confirm")
-      }
-    }
-    .padding(WorkbenchSpacing.content)
-    .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 460)
-    .accessibilityLabel("资源清理确认")
-  }
-}
-
 private struct AssetCleanupReview: Identifiable {
   let id = UUID()
   let profile: SiteProfile
@@ -1200,45 +1108,4 @@ private struct AssetResourceScanInput: Hashable {
   let assetRoot: String
   let contentRevision: UInt64
   let resourceOperationCompletionRevision: UInt64
-}
-
-private struct AssetResourceManagerRow: View {
-  let item: AssetResourceItem
-
-  var body: some View {
-    HStack(spacing: 10) {
-      AssetResourcePreviewIcon(
-        imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
-        systemImage: item.kind.systemImage)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(item.filename)
-          .font(.workbenchBody.weight(.medium))
-          .workbenchTruncatedIdentity(item.filename)
-        Text(item.repositoryPath)
-          .font(.workbenchMetadata.monospaced())
-          .foregroundStyle(.workbenchSecondary)
-          .workbenchTruncatedIdentity(item.repositoryPath)
-      }
-      Spacer(minLength: 8)
-      VStack(alignment: .trailing, spacing: 2) {
-        Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-          .font(.workbenchMetadata.monospacedDigit())
-        if let dimensions = item.dimensions {
-          Text(dimensions.workbenchDimensionText)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        } else {
-          Text(item.kind.workbenchLocalizedDisplayName)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
-      }
-    }
-    .padding(.vertical, WorkbenchSpacing.tight)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(item.filename)
-    .accessibilityValue(
-      "\(item.kind.workbenchLocalizedDisplayName)，\(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))，\(item.references.count) 个已识别引用"
-    )
-  }
 }

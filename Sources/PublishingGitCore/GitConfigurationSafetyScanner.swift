@@ -64,13 +64,16 @@ enum GitConfigurationSafetyScanner {
 
   static func blockedConfigurationReason(
     in configuration: String,
-    fileName: String
+    fileName: String,
+    validateModuleWorktree: ((String) -> Bool)? = nil
   ) -> String? {
     guard !configuration.utf8.contains(0) else {
       return "Git 配置包含非法 NUL 字节：\(fileName)"
     }
     var section = ""
     var sectionDescriptor = ""
+    var isPlainCoreSection = false
+    var foundModuleWorktree = false
 
     for rawLine in configuration.split(
       separator: "\n",
@@ -94,6 +97,7 @@ enum GitConfigurationSafetyScanner {
         }
         sectionDescriptor = parsed.descriptor
         section = parsed.section
+        isPlainCoreSection = trimmed.lowercased() == "[core]"
         if section == "include" || section.hasPrefix("includeif") {
           return "Git 配置禁止 include/includeIf：\(fileName)"
         }
@@ -115,6 +119,12 @@ enum GitConfigurationSafetyScanner {
       }
 
       let lowercaseKey = key.lowercased()
+      if isPlainCoreSection, lowercaseKey == "worktree", !foundModuleWorktree,
+        validateModuleWorktree?(unquotedValue) == true
+      {
+        foundModuleWorktree = true
+        continue
+      }
       let normalizedValue = unquotedValue.trimmingCharacters(in: .whitespacesAndNewlines)
       if let reason = blockedSettingReason(
         section: section,
@@ -345,8 +355,8 @@ enum GitConfigurationSafetyScanner {
         return "Git 配置包含外部签名程序"
       }
     case "remote":
-      if ["uploadpack", "receivepack", "vcs"].contains(lowercaseKey) {
-        return "Git 配置包含外部 remote 命令：remote.*.\(key)"
+      if ["uploadpack", "receivepack", "vcs", "proxy", "promisor"].contains(lowercaseKey) {
+        return "Git 配置包含外部或受限 remote 选项：remote.*.\(key)"
       }
       if ["url", "pushurl"].contains(lowercaseKey),
         isExecutableRemoteURL(normalizedValue)
@@ -357,6 +367,16 @@ enum GitConfigurationSafetyScanner {
       return "Git 配置禁止仓库级 URL 重写：\(sectionDescriptor)"
     case "protocol":
       return "Git 配置禁止仓库级协议覆盖：\(sectionDescriptor)"
+    case "http", "https":
+      return "Git 配置禁止仓库级 HTTP 传输覆盖：\(sectionDescriptor)"
+    case "trailer":
+      return "Git 配置禁止仓库级 trailer 配置：\(sectionDescriptor)"
+    case "lfs":
+      return "Git 配置禁止仓库级 LFS 配置：\(sectionDescriptor)"
+    case "extensions":
+      if lowercaseKey == "partialclone" {
+        return "Git 配置禁止仓库级 partial clone 扩展：extensions.\(key)"
+      }
     case "difftool", "mergetool", "browser", "man":
       if lowercaseKey == "cmd" {
         return "Git 配置包含外部工具命令：\(section).*.cmd"

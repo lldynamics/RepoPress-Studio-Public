@@ -167,10 +167,7 @@ struct MarkdownDiagnosticOverlayUpdateMetrics: Equatable, Sendable {
   let removedCount: Int
   let appliedCount: Int
 
-  static let unchanged = MarkdownDiagnosticOverlayUpdateMetrics(
-    removedCount: 0,
-    appliedCount: 0
-  )
+  static let unchanged = MarkdownDiagnosticOverlayUpdateMetrics(removedCount: 0, appliedCount: 0)
 }
 
 extension MacMarkdownTextView.Coordinator {
@@ -372,6 +369,7 @@ extension MacMarkdownTextView.Coordinator {
     plan: MarkdownSyntaxHighlightPlan? = nil,
     repaintReason: MarkdownSyntaxViewportRepaintReason = .content
   ) {
+    guard !textView.hasMarkedText() else { return }
     cancelPendingSyntaxAttributeApplication()
     if repaintReason.requiresFullRepaint {
       cancelPendingInlineAttachmentDrawingApplication()
@@ -483,11 +481,7 @@ extension MacMarkdownTextView.Coordinator {
         if computation.parserMetrics.fallbackParseCount > self.loggedSyntaxFallbackCount {
           let fallbackReason = computation.parserMetrics.lastFallbackReason ?? "unknown"
           let fallbackRange =
-            computation.parserMetrics.lastFallbackRange
-            ?? NSRange(
-              location: NSNotFound,
-              length: 0
-            )
+            computation.parserMetrics.lastFallbackRange ?? NSRange(location: NSNotFound, length: 0)
           self.syntaxHighlightLogger.error(
             "Tree-sitter fallback: reason=\(fallbackReason, privacy: .public), rangeLocation=\(fallbackRange.location, privacy: .public), rangeLength=\(fallbackRange.length, privacy: .public), count=\(computation.parserMetrics.fallbackParseCount, privacy: .public)"
           )
@@ -551,6 +545,7 @@ extension MacMarkdownTextView.Coordinator {
     reason: MarkdownSyntaxViewportRepaintReason = .content,
     contentInvalidatedRange: NSRange? = nil
   ) {
+    guard !textView.hasMarkedText() else { return }
     let currentText = text ?? textView.string
     guard let snapshot = snapshot ?? syntaxParsedSnapshotCache,
       syntaxParsedDocumentRevision == syntaxDocumentRevision
@@ -608,6 +603,7 @@ extension MacMarkdownTextView.Coordinator {
   ) {
     guard syntaxAttributeApplicationGeneration == generation,
       !Task.isCancelled,
+      !textView.hasMarkedText(),
       syntaxParsedDocumentRevision == syntaxDocumentRevision
     else {
       return
@@ -1016,6 +1012,7 @@ extension MacMarkdownTextView.Coordinator {
         }
       }
       guard let textView, !Task.isCancelled,
+        !textView.hasMarkedText(),
         self.inlineAttachmentDrawingApplicationGeneration == generation,
         self.syntaxDocumentRevision == documentRevision
       else { return }
@@ -1111,7 +1108,7 @@ extension MacMarkdownTextView.Coordinator {
     force: Bool = false,
     invalidatedRanges: [NSRange] = []
   ) -> Bool {
-    guard textView.textLayoutManager != nil else { return false }
+    guard textView.textLayoutManager != nil, !textView.hasMarkedText() else { return false }
     let paragraphRange = MarkdownEditorOverlayService.currentParagraphRange(
       in: textView.string,
       selectedRange: textView.selectedRange(),
@@ -1152,7 +1149,7 @@ extension MacMarkdownTextView.Coordinator {
     force: Bool = false,
     invalidatedRanges: [NSRange] = []
   ) -> MarkdownDiagnosticOverlayUpdateMetrics {
-    guard textView.textLayoutManager != nil else { return .unchanged }
+    guard textView.textLayoutManager != nil, !textView.hasMarkedText() else { return .unchanged }
     let length = (textView.string as NSString).length
     let viewportRange =
       applicationRange
@@ -1220,17 +1217,14 @@ extension MacMarkdownTextView.Coordinator {
     }
     appliedDiagnosticOverlays = overlays
     return MarkdownDiagnosticOverlayUpdateMetrics(
-      removedCount: overlaysToRemove.count,
-      appliedCount: overlaysToApply.count
-    )
+      removedCount: overlaysToRemove.count, appliedCount: overlaysToApply.count)
   }
 
   private func diagnosticOverlayViewportRange(
     in textView: NSTextView
   ) -> NSRange {
     guard let visibleRange = MarkdownTextKit2RangeAdapter.visibleRange(in: textView) else {
-      return paintedSyntaxViewportRange
-        ?? NSRange(location: 0, length: 0)
+      return paintedSyntaxViewportRange ?? NSRange(location: 0, length: 0)
     }
     return MarkdownSyntaxHighlightRangeService.paddedLineRange(
       in: textView.string,
@@ -1248,9 +1242,7 @@ extension MacMarkdownTextView.Coordinator {
       let intersection = NSIntersectionRange(overlay.range, applicationRange)
       guard intersection.length > 0 else { return nil }
       return MarkdownEditorDiagnosticOverlay(
-        range: intersection,
-        severity: overlay.severity
-      )
+        range: intersection, severity: overlay.severity)
     }
   }
 

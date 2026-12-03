@@ -1,6 +1,5 @@
+import Foundation
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 @MainActor
 final class WorkbenchPersistenceSaveFeedbackTests: XCTestCase {

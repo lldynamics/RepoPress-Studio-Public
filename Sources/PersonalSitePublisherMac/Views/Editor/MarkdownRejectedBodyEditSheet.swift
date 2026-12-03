@@ -66,6 +66,8 @@ struct MarkdownRejectedBodyEditSheet: View {
     }
     .padding(WorkbenchSpacing.page)
     .frame(minWidth: 600, idealWidth: 720, minHeight: 380, idealHeight: 500)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
   }
 }
 

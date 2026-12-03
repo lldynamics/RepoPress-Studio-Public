@@ -4,6 +4,25 @@ import os
 @testable import PublishingMarkdownCore
 
 final class MarkdownFindReplaceServiceTests: XCTestCase {
+  func testZeroWidthReplacementSkipsSelectionBoundaryAndIgnoresAnEmptyEdit() throws {
+    let service = MarkdownFindReplaceService()
+    let options = MarkdownFindOptions(usesRegularExpression: true)
+    let acrossSelection = try service.replaceCurrentOrNext(
+      in: "ab b", query: "(?=b)", replacement: "X",
+      selectedRange: NSRange(location: 0, length: 1), options: options)
+    XCTAssertEqual(acrossSelection.text, "ab Xb")
+    XCTAssertEqual(acrossSelection.selectedRange, NSRange(location: 3, length: 1))
+    XCTAssertEqual(acrossSelection.replacementCount, 1)
+
+    let cursor = NSRange(location: 1, length: 0)
+    let emptyEdit = try service.replaceCurrentOrNext(
+      in: "ab b", query: "(?=b)", replacement: "", selectedRange: cursor, options: options)
+    XCTAssertEqual(emptyEdit.text, "ab b")
+    XCTAssertEqual(emptyEdit.selectedRange, cursor)
+    XCTAssertEqual(emptyEdit.replacementCount, 0)
+    XCTAssertNil(emptyEdit.edit)
+  }
+
   func testFindNextWrapsToBeginning() throws {
     let service = MarkdownFindReplaceService()
     let result = try XCTUnwrap(
@@ -243,6 +262,116 @@ final class MarkdownFindReplaceServiceTests: XCTestCase {
     )
     XCTAssertEqual(unchanged.replacementCount, 0)
     XCTAssertEqual(unchanged.selectedRange, NSRange(location: 3, length: 0))
+  }
+
+  func testReplaceCurrentOrNextWithEOFRegexTerminatesCleanlyWithoutInfiniteLoop() throws {
+    let service = MarkdownFindReplaceService()
+    let regexOptions = MarkdownFindOptions(usesRegularExpression: true)
+
+    let atEnd = try service.replaceCurrentOrNext(
+      in: "abc",
+      query: "$",
+      replacement: "!",
+      selectedRange: NSRange(location: 3, length: 0),
+      options: regexOptions
+    )
+    XCTAssertEqual(atEnd.replacementCount, 0)
+    XCTAssertEqual(atEnd.text, "abc")
+    XCTAssertEqual(atEnd.selectedRange, NSRange(location: 3, length: 0))
+
+    var text = "abc"
+    var selection = NSRange(location: 0, length: 0)
+    var totalReplacements = 0
+    for _ in 0..<5 {
+      let step = try service.replaceCurrentOrNext(
+        in: text,
+        query: "$",
+        replacement: "!",
+        selectedRange: selection,
+        options: regexOptions
+      )
+      if step.replacementCount == 0 {
+        break
+      }
+      totalReplacements += step.replacementCount
+      text = step.text
+      selection = step.selectedRange
+    }
+    XCTAssertEqual(totalReplacements, 1)
+    XCTAssertEqual(text, "abc!")
+    XCTAssertEqual(selection, NSRange(location: 3, length: 1))
+
+    let emptyStep1 = try service.replaceCurrentOrNext(
+      in: "abc",
+      query: "$",
+      replacement: "",
+      selectedRange: NSRange(location: 0, length: 0),
+      options: regexOptions
+    )
+    XCTAssertEqual(emptyStep1.replacementCount, 1)
+    XCTAssertEqual(emptyStep1.selectedRange, NSRange(location: 3, length: 0))
+
+    let emptyStep2 = try service.replaceCurrentOrNext(
+      in: emptyStep1.text,
+      query: "$",
+      replacement: "",
+      selectedRange: emptyStep1.selectedRange,
+      options: regexOptions
+    )
+    XCTAssertEqual(emptyStep2.replacementCount, 0)
+  }
+
+  func testEmojiSurrogateNSRangeSafetyAndTagBoundaryMatching() throws {
+    let service = MarkdownFindReplaceService()
+    let source = "🙂 alpha 🙂 beta 🙂"
+    let matches = try service.matches(in: source, query: "🙂")
+    XCTAssertEqual(
+      matches,
+      [
+        NSRange(location: 0, length: 2),
+        NSRange(location: 9, length: 2),
+        NSRange(location: 17, length: 2),
+      ]
+    )
+
+    let midSurrogateFind = try XCTUnwrap(
+      service.find(
+        in: source,
+        query: "🙂",
+        selectedRange: NSRange(location: 1, length: 0),
+        direction: .next
+      )
+    )
+    XCTAssertEqual(midSurrogateFind.range, NSRange(location: 9, length: 2))
+
+    let mutation = try service.replaceAll(
+      in: source,
+      query: "🙂",
+      replacement: "🚀",
+      options: MarkdownFindOptions(),
+      preservingSelection: NSRange(location: 99, length: 5)
+    )
+    XCTAssertEqual(mutation.text, "🚀 alpha 🚀 beta 🚀")
+    XCTAssertEqual(mutation.replacementCount, 3)
+    XCTAssertEqual(
+      mutation.selectedRange,
+      NSRange(location: (mutation.text as NSString).length, length: 0)
+    )
+    XCTAssertNotNil(Range(mutation.selectedRange, in: mutation.text))
+
+    let html = "<thead><tr><th>cell</th></tr></thead><track src='a.vtt'>"
+    let thMatches = try service.matches(
+      in: html,
+      query: "th",
+      options: MarkdownFindOptions(wholeWord: true)
+    )
+    XCTAssertEqual(thMatches.count, 2)
+    let trMatches = try service.matches(
+      in: html,
+      query: "tr",
+      options: MarkdownFindOptions(wholeWord: true)
+    )
+    XCTAssertEqual(trMatches.count, 2)
   }
 }
 

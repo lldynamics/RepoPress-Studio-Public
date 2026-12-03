@@ -65,3 +65,89 @@ extension MacMarkdownComposerView {
     }
   }
 }
+
+enum MarkdownBatchReplaceHelper {
+  static func regexValidationMessage(query: String, usesRegularExpression: Bool) -> String? {
+    guard usesRegularExpression, !query.isEmpty else { return nil }
+    do {
+      _ = try NSRegularExpression(pattern: query)
+      return nil
+    } catch {
+      return String(localized: "查找正则表达式语法无效，请检查括号或转义字符。")
+    }
+  }
+
+  static func filteredPreviews(
+    _ previews: [MarkdownBatchReplacePreview],
+    searchText: String,
+    applicableOnly: Bool
+  ) -> [MarkdownBatchReplacePreview] {
+    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return previews.filter { preview in
+      if applicableOnly && !preview.canApply {
+        return false
+      }
+      guard !trimmed.isEmpty else { return true }
+      return preview.title.localizedCaseInsensitiveContains(trimmed)
+    }
+  }
+
+  static func planInBackground(
+    documents: [MarkdownBatchReplaceDocument],
+    query: String,
+    replacement: String,
+    options: MarkdownFindOptions,
+    expectedOriginals: [MarkdownBatchReplaceOriginalSnapshot] = []
+  ) async throws -> MarkdownBatchReplacePlan {
+    let worker = Task.detached(priority: .userInitiated) {
+      try MarkdownBatchFindReplacePlanningService().plan(
+        documents: documents,
+        query: query,
+        replacement: replacement,
+        options: options,
+        expectedOriginals: expectedOriginals
+      )
+    }
+    return try await withTaskCancellationHandler {
+      try await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+}
+
+struct MarkdownBatchReplacePreviewPresentation: Equatable {
+  let statusText: String
+  let sourceExcerpt: String?
+
+  init(preview: MarkdownBatchReplacePreview) {
+    switch preview.status {
+    case .ready:
+      statusText = "\(preview.matchCount) 处匹配"
+    case .noMatches:
+      statusText = "无匹配"
+    case .noChange:
+      statusText = "替换后无变化"
+    case .conflict(.duplicateDocumentIdentifier):
+      statusText = "文章标识重复"
+    case .conflict(.duplicateBaselineSnapshot):
+      statusText = "预览快照重复"
+    case .conflict(.sourceChangedSincePreview):
+      statusText = "正文已变化"
+    }
+
+    guard let firstRange = preview.matchRanges.first else {
+      sourceExcerpt = nil
+      return
+    }
+    let source = preview.originalSnapshot.markdown as NSString
+    guard firstRange.location >= 0, NSMaxRange(firstRange) <= source.length else {
+      sourceExcerpt = nil
+      return
+    }
+    let surrounding = source.paragraphRange(for: firstRange)
+    let raw = source.substring(with: surrounding)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    sourceExcerpt = raw.count > 180 ? "\(raw.prefix(177))…" : raw
+  }
+}

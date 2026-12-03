@@ -78,12 +78,10 @@ public enum GitOriginAuthorizationPolicy {
       throw ValidationError.mismatch(localURL.path)
     }
     let trimmedBase = repositoryBaseURL.trimmedForPublishing
-    if trimmedBase.lowercased().hasPrefix("file://") {
-      guard let expectedBaseURL = URL(string: trimmedBase),
-        expectedBaseURL.standardizedFileURL.resolvingSymlinksInPath().path == resolvedLocal.path
-      else {
-        throw ValidationError.mismatch(localURL.path)
-      }
+    guard let expectedBaseURL = URL(string: trimmedBase), expectedBaseURL.isFileURL,
+      expectedBaseURL.standardizedFileURL.resolvingSymlinksInPath().path == resolvedLocal.path
+    else {
+      throw ValidationError.mismatch(localURL.path)
     }
 
     let repositoryName = localURL.deletingPathExtension().lastPathComponent

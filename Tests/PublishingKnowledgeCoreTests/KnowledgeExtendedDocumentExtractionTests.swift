@@ -87,7 +87,7 @@ final class KnowledgeExtendedDocumentExtractionTests: XCTestCase {
       (
         "word/document.xml",
         Data(
-          #"<?xml version="1.0"?><w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Architecture</w:t></w:r></w:p><w:p><w:r><w:t>Offline first &amp; reliable.</w:t></w:r></w:p></w:body></w:document>"#
+          #"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Architecture</w:t></w:r></w:p><w:p><w:r><w:t>Offline first &amp; reliable.</w:t></w:r></w:p></w:body></w:document>"#
             .utf8)
       ),
     ])

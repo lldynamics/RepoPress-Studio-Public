@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import PublishingBackupCore
+import PublishingCoreSupport
 
 extension WorkspaceBackupService {
   func copyRegularFile(
@@ -181,15 +182,17 @@ extension WorkspaceBackupService {
     relativePath: String
   ) throws -> Data {
     try Task.checkCancellation()
-    let size = try fileSize(of: url, relativePath: relativePath)
-    guard size <= Int64(maximumByteCount) else {
+    do {
+      return try BoundedFileReader.data(
+        relativePath: url.lastPathComponent,
+        under: url.deletingLastPathComponent(),
+        maximumByteCount: maximumByteCount
+      )
+    } catch BoundedFileReadError.exceedsByteLimit {
       throw WorkspaceBackupError.fileTooLarge(
         path: relativePath,
         maximumByteCount: Int64(maximumByteCount)
       )
-    }
-    do {
-      return try Data(contentsOf: url, options: .mappedIfSafe)
     } catch {
       throw WorkspaceBackupError.missingFile(relativePath)
     }
@@ -263,7 +266,20 @@ extension WorkspaceBackupService {
       .components(separatedBy: forbidden)
       .joined(separator: "-")
       .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-    return String((sanitized.nilIfEmpty ?? fallback).prefix(160))
+    let truncated = truncatedUTF8Prefix(sanitized.nilIfEmpty ?? fallback, maximumBytes: 180)
+    return truncated.nilIfEmpty ?? truncatedUTF8Prefix(fallback, maximumBytes: 180)
+  }
+
+  private func truncatedUTF8Prefix(_ value: String, maximumBytes: Int) -> String {
+    var byteCount = 0
+    var scalars = String.UnicodeScalarView()
+    for scalar in value.unicodeScalars {
+      let scalarBytes = scalar.utf8.count
+      guard byteCount + scalarBytes <= maximumBytes else { break }
+      scalars.append(scalar)
+      byteCount += scalarBytes
+    }
+    return String(scalars)
   }
 
   func replaceRestorePackage(

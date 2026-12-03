@@ -1,2 +1,4 @@
 "CFBundleDisplayName" = "RepoPress Studio";
 "CFBundleName" = "RepoPress Studio";
+"NSLocalNetworkUsageDescription" = "允许你配对的设备通过局域网编辑当前站点的文章。";
+"NSSpeechRecognitionUsageDescription" = "在这台 Mac 上将你选择的播客音频转写为带时间戳的文字。";

@@ -1,3 +1,4 @@
+import AppKit
 import PublishingGitCore
 import PublishingMarkdownCore
 import SwiftUI
@@ -5,10 +6,14 @@ import SwiftUI
 struct RepositoryMergeMaximizedSheet: View {
   @Environment(\.dismiss) private var dismiss
   let conflict: RepositoryMergeConflict
+  var conflictCount: Int = 1
   @Binding var layoutMode: ConflictViewLayoutMode
   @Binding var dualColumnSource: DualColumnSource
   @Binding var semanticDraft: RepositoryMergeConflictSemanticDraft
   let resolvingPath: String?
+  var feedbackMessage: String? = nil
+  var feedbackSeverity: AccessibleStatusSeverity = .info
+  var onStepConflict: ((Int) -> Void)? = nil
   let onChoose: (RepositoryMergeConflictDraftChoice) -> Void
   let onChooseDeletion: () -> Void
   let onResolve: () -> Void
@@ -27,10 +32,25 @@ struct RepositoryMergeMaximizedSheet: View {
       )
       .padding(.horizontal, WorkbenchSpacing.content)
       .padding(.bottom, WorkbenchSpacing.card)
+      if let feedbackMessage {
+        AccessibleStatusMessage(
+          message: feedbackMessage,
+          severity: feedbackSeverity,
+          announcesNonUrgentStatus: true
+        )
+        .font(.workbenchMetadata)
+        .padding(.horizontal, WorkbenchSpacing.content)
+        .padding(.bottom, WorkbenchSpacing.card)
+      }
       Divider()
       sheetFooter
     }
     .frame(minWidth: 960, idealWidth: 1100, minHeight: 640, idealHeight: 780)
+    .onExitCommand {
+      if resolvingPath == nil {
+        dismiss()
+      }
+    }
     .accessibilityLabel("最大化冲突合并窗口")
     .sheet(item: $baseSheetConflict) { item in
       RepositoryMergeBaseSheet(path: item.repositoryPath, baseContent: item.base)
@@ -38,24 +58,51 @@ struct RepositoryMergeMaximizedSheet: View {
   }
 
   private var sheetHeader: some View {
-    HStack {
+    HStack(spacing: WorkbenchSpacing.control) {
       VStack(alignment: .leading, spacing: 3) {
         Label("冲突合并 - \(conflict.repositoryPath)", systemImage: "arrow.left.arrow.right.square")
           .font(.workbenchHeadline)
+          .workbenchTruncatedIdentity(conflict.repositoryPath)
         Text("在此独立大窗口中比对并编辑最终合并内容。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
       }
       Spacer()
-      Picker("视图模式", selection: $layoutMode) {
-        ForEach(ConflictViewLayoutMode.allCases) { mode in
-          Text(mode.titleKey).tag(mode)
+      if conflictCount > 1, let onStepConflict {
+        Button {
+          onStepConflict(-1)
+        } label: {
+          Image(systemName: "chevron.left")
         }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(resolvingPath != nil)
+        .help(String(localized: "上一个冲突文件"))
+        .accessibilityLabel("上一个冲突文件")
+
+        Button {
+          onStepConflict(1)
+        } label: {
+          Image(systemName: "chevron.right")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(resolvingPath != nil)
+        .help(String(localized: "下一个冲突文件"))
+        .accessibilityLabel("下一个冲突文件")
       }
-      .pickerStyle(.segmented)
-      .frame(maxWidth: 180)
+      if semanticDraft.mode != .semantic {
+        Picker("视图模式", selection: $layoutMode) {
+          ForEach(ConflictViewLayoutMode.allCases) { mode in
+            Text(mode.titleKey).tag(mode)
+          }
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 180)
+      }
       Button("关闭") { dismiss() }
         .keyboardShortcut(.cancelAction)
+        .disabled(resolvingPath != nil)
     }
     .padding(WorkbenchSpacing.content)
   }
@@ -135,7 +182,7 @@ struct RepositoryMergeMaximizedSheet: View {
   }
 
   private var sheetFooter: some View {
-    HStack {
+    HStack(spacing: WorkbenchSpacing.control) {
       Button {
         baseSheetConflict = conflict
       } label: {
@@ -143,10 +190,17 @@ struct RepositoryMergeMaximizedSheet: View {
       }
       .buttonStyle(.bordered)
       .controlSize(.small)
+      if resolvingPath != nil {
+        ProgressView()
+          .controlSize(.small)
+      }
       Spacer()
+      Button("取消") {
+        dismiss()
+      }
+      .disabled(resolvingPath != nil)
       Button {
         onResolve()
-        dismiss()
       } label: {
         RepositoryMergeApplyActionLabel(isDeletion: semanticDraft.isDeletionSelected)
       }
@@ -280,5 +334,180 @@ struct RepositoryMergeMaximizedSheet: View {
 
   private func copySemanticResultToSource() {
     semanticDraft.copySemanticResultToSource()
+  }
+}
+
+struct RepositoryMergeQuickChoiceBar: View {
+  let conflict: RepositoryMergeConflict
+  let isDeletionSelected: Bool
+  let choose: (RepositoryMergeConflictDraftChoice) -> Void
+  let chooseDeletion: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) { buttons }
+        VStack(spacing: 8) { buttons }
+      }
+      if isDeletionSelected {
+        Label("已选择删除作为最终结果；尚未删除或暂存。", systemImage: "trash.circle.fill")
+          .font(.workbenchMetadata.weight(.semibold))
+          .foregroundStyle(WorkbenchTheme.risk)
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("冲突快捷选择")
+  }
+
+  @ViewBuilder
+  private var buttons: some View {
+    choiceButton(
+      title: "保留我的修改",
+      systemImage: "person.crop.circle.badge.checkmark",
+      choice: .ours
+    )
+    choiceButton(
+      title: "使用远端版本",
+      systemImage: "cloud.badge.checkmark",
+      choice: .theirs
+    )
+    if conflict.canResolveByDeleting {
+      deletionButton
+    }
+  }
+
+  private var deletionButton: some View {
+    Button {
+      chooseDeletion()
+    } label: {
+      deletionLabel
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.large)
+    .tint(isDeletionSelected ? WorkbenchTheme.risk : nil)
+    .accessibilityIdentifier("repository-merge-choose-delete")
+    .help("只选择删除作为最终结果；点击应用前不会执行 git rm。")
+  }
+
+  @ViewBuilder
+  private var deletionLabel: some View {
+    let stages = Set(conflict.stageEntries.map(\.stage))
+    if stages.contains(.ours) {
+      Label(
+        "接受远端删除",
+        systemImage: isDeletionSelected ? "checkmark.circle.fill" : "trash"
+      )
+      .frame(maxWidth: .infinity, minHeight: 28)
+    } else {
+      Label(
+        "保留我的删除",
+        systemImage: isDeletionSelected ? "checkmark.circle.fill" : "trash"
+      )
+      .frame(maxWidth: .infinity, minHeight: 28)
+    }
+  }
+
+  private func choiceButton(
+    title: LocalizedStringKey,
+    systemImage: String,
+    choice: RepositoryMergeConflictDraftChoice
+  ) -> some View {
+    Button {
+      choose(choice)
+    } label: {
+      Label(title, systemImage: systemImage)
+        .frame(maxWidth: .infinity, minHeight: 28)
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.large)
+    .disabled(
+      !conflict.canResolve
+        || RepositoryMergeConflictDraftPolicy.preparedText(for: choice, conflict: conflict) == nil
+    )
+    .accessibilityIdentifier(accessibilityIdentifier(for: choice))
+    .help(
+      !conflict.canResolve
+        || RepositoryMergeConflictDraftPolicy.preparedText(for: choice, conflict: conflict) == nil
+        ? String(localized: "该版本不是可安全编辑的文本；不会将删除语义改成空文件。")
+        : String(localized: "只准备最终内容，不会写入或暂存。")
+    )
+  }
+
+  private func accessibilityIdentifier(
+    for choice: RepositoryMergeConflictDraftChoice
+  ) -> String {
+    switch choice {
+    case .ours: return "repository-merge-choose-ours"
+    case .theirs: return "repository-merge-choose-theirs"
+    case .manualMerge: return "repository-merge-choose-both"
+    }
+  }
+}
+
+struct RepositoryMergeBaseSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let path: String
+  let baseContent: RepositoryMergeConflictContent
+  @State private var copyFeedback = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Label("共同基线（stage 1）- \(path)", systemImage: "arrow.triangle.branch")
+          .font(.workbenchHeadline)
+        Spacer()
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(baseContent.displayText, forType: .string)
+          copyFeedback = true
+          Task {
+            do {
+              try await Task.sleep(nanoseconds: 2_000_000_000)
+            } catch {
+              return
+            }
+            copyFeedback = false
+          }
+        } label: {
+          Label(
+            copyFeedback ? "已复制" : "复制全文",
+            systemImage: copyFeedback ? "checkmark" : "doc.on.doc"
+          )
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
+        Button("关闭") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+      }
+      .padding(WorkbenchSpacing.content)
+
+      Divider()
+
+      ScrollView {
+        Text(verbatim: baseContent.displayText)
+          .font(.workbenchBody.monospaced())
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .topLeading)
+          .padding(WorkbenchSpacing.content)
+      }
+      .background(WorkbenchBackgroundStyle.control)
+    }
+    .frame(minWidth: 700, idealWidth: 840, minHeight: 500, idealHeight: 650)
+    .onExitCommand { dismiss() }
+    .accessibilityLabel("共同基线查看窗口")
+  }
+}
+
+struct RepositoryMergeApplyActionLabel: View {
+  let isDeletion: Bool
+
+  @ViewBuilder
+  var body: some View {
+    if isDeletion {
+      Label("应用删除并暂存", systemImage: "trash")
+    } else {
+      Label("应用最终版本并暂存", systemImage: "checkmark.circle")
+    }
   }
 }

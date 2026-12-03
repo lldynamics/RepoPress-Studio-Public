@@ -31,6 +31,7 @@ def main() -> int:
     # An outer gate's real artifact never belongs to these synthetic fixtures.
     os.environ.pop("RELEASE_ARTIFACT_MANIFEST", None)
     synthetic_github_token = "ghp_" + "0" * 36
+    bundle_revision = "1" * 40
     with tempfile.TemporaryDirectory(prefix="release-runner-contract.") as temporary:
         fixture = Path(temporary).resolve()
         script = fixture / "script"
@@ -58,6 +59,8 @@ def main() -> int:
                     "CFBundleIdentifier": "com.jinfang.PersonalSitePublisherMac",
                     "CFBundleShortVersionString": "2.4",
                     "CFBundleVersion": "91",
+                    "PersonalSitePublisherSourceRevision": bundle_revision,
+                    "PersonalSitePublisherSourceState": "clean",
                 }
             )
         )
@@ -324,7 +327,8 @@ def main() -> int:
         assert artifact["status"] == "hashed", artifact
         assert artifact["identity"]["marketingVersion"] == "2.4", artifact
         assert artifact["identity"]["buildNumber"] == "91", artifact
-        assert artifact["identity"]["sourceCommit"] == payload["repository"]["commit"], artifact
+        assert artifact["identity"]["sourceCommit"] == bundle_revision, artifact
+        assert artifact["identity"]["sourceCommit"] != payload["repository"]["commit"], artifact
         assert artifact["identity"]["sourceDirty"] is False, artifact
         assert artifact["identity"]["versionMatchesConfiguration"] is True, artifact
         assert artifact["identity"]["buildMatchesConfiguration"] is True, artifact
@@ -335,6 +339,29 @@ def main() -> int:
         assert "Contents/Info.plist" in paths, artifact
         assert "Contents/Resources/fixture.txt" in paths, artifact
         assert len(artifact["content"]["treeSha256"]) == 64, artifact
+
+        # Same version and build are insufficient to accept a stale signed
+        # Direct bundle as evidence for the checkout under review.
+        direct_result = [{"id": "direct-release-notarization-readiness", "status": "passed"}]
+        saved_app_input = os.environ.get("DIRECT_DISTRIBUTION_APP_BUNDLE_PATH")
+        os.environ["DIRECT_DISTRIBUTION_APP_BUNDLE_PATH"] = str(app)
+        try:
+            stale = runner.packaged_artifact_metadata(
+                direct_result, "direct", payload["repository"], artifact["observedAt"],
+            )
+            assert stale["status"] == "identity_mismatch", stale
+            assert stale["identity"]["sourceCommit"] == bundle_revision, stale
+            assert "signed app source identity" in stale["error"], stale
+            matching_repository = {**payload["repository"], "commit": bundle_revision}
+            current = runner.packaged_artifact_metadata(
+                direct_result, "direct", matching_repository, artifact["observedAt"],
+            )
+            assert current["status"] == "hashed", current
+        finally:
+            if saved_app_input is None:
+                os.environ.pop("DIRECT_DISTRIBUTION_APP_BUNDLE_PATH", None)
+            else:
+                os.environ["DIRECT_DISTRIBUTION_APP_BUNDLE_PATH"] = saved_app_input
 
         # Local acceptance packages may coexist with the canonical output.
         # Only an explicitly selected, fully validated manifest disambiguates

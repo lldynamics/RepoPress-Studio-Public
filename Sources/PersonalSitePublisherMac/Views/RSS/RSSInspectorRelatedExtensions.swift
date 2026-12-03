@@ -1,3 +1,4 @@
+import AppKit
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -146,6 +147,58 @@ struct RSSInspectorRelatedContent: View {
       } catch {
         noteSyncError = error.localizedDescription
       }
+    }
+  }
+}
+
+struct RSSLibraryFilterToolbar: View {
+  @Binding var searchText: String
+  @Binding var filter: RSSLibraryEntryFilter
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+          .font(.workbenchMetadata)
+          .accessibilityHidden(true)
+
+        TextField("筛选摘录或标题…", text: $searchText)
+          .textFieldStyle(.plain)
+          .accessibilityLabel("筛选摘录暂存篮")
+          .accessibilityIdentifier("rss-basket-search")
+
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+              .padding(2)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .help(String(localized: "清除搜索"))
+          .accessibilityLabel(String(localized: "清除搜索"))
+          .accessibilityIdentifier("rss-basket-search-clear")
+        }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .background(
+        WorkbenchBackgroundStyle.control,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+
+      Picker("摘录类型", selection: $filter) {
+        ForEach(RSSLibraryEntryFilter.allCases) { option in
+          Text(option.title).tag(option)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .accessibilityLabel("摘录类型筛选")
+      .accessibilityIdentifier("rss-basket-type-filter")
     }
   }
 }

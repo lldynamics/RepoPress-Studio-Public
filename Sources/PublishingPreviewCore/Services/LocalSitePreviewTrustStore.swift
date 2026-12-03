@@ -39,6 +39,7 @@ public enum LocalSitePreviewExecutionFingerprint {
     let command: String
     let manifestRelativePaths: [String]
     let manifestDigest: String
+    let singleLaunchAuthorization: Bool?
   }
 
   public static func manifestRelativePaths(for siteKind: SiteKind) -> [String] {
@@ -67,49 +68,65 @@ public enum LocalSitePreviewExecutionFingerprint {
     switch siteKind {
     case .astro:
       paths.append(contentsOf: [
-        ".npmrc", ".yarnrc.yml",
+        ".npmrc", ".yarnrc.yml", "tsconfig.json",
         "astro.config.mjs", "astro.config.js", "astro.config.ts",
-        "astro.config.mts", "astro.config.cjs",
+        "astro.config.mts", "astro.config.cjs", "astro.config.cts",
       ])
     case .nextJS:
       paths.append(contentsOf: [
-        ".npmrc", ".yarnrc.yml",
-        "next.config.mjs", "next.config.js", "next.config.ts", "next.config.cjs",
+        ".npmrc", ".yarnrc.yml", "tsconfig.json",
+        "next.config.mjs", "next.config.js", "next.config.ts",
+        "next.config.cjs", "next.config.mts", "next.config.cts",
         "velite.config.js", "velite.config.ts", "velite.config.mjs",
+        "velite.config.cjs", "velite.config.mts", "velite.config.cts",
         "contentlayer.config.js", "contentlayer.config.ts", "contentlayer.config.mjs",
+        "contentlayer.config.cjs", "contentlayer.config.mts", "contentlayer.config.cts",
       ])
     case .vitePress:
       paths.append(contentsOf: [
-        ".npmrc", ".yarnrc.yml",
+        ".npmrc", ".yarnrc.yml", "tsconfig.json",
         ".vitepress/config.js", ".vitepress/config.ts",
         ".vitepress/config.mjs", ".vitepress/config.mts",
+        ".vitepress/config.cjs", ".vitepress/config.cts",
       ])
+      try collectVitePressConfigFiles(under: root, into: &paths)
+      let docsRoot = root.appendingPathComponent("docs", isDirectory: true)
+      if pathExistsWithoutFollowing(at: docsRoot) {
+        let values = try docsRoot.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+          throw CocoaError(.fileReadNoPermission)
+        }
+        var docsPaths: [String] = []
+        try collectVitePressConfigFiles(under: docsRoot, into: &docsPaths)
+        paths.append(contentsOf: docsPaths.map { "docs/" + $0 })
+      }
     case .docusaurus:
       paths.append(contentsOf: [
-        ".npmrc", ".yarnrc.yml",
+        ".npmrc", ".yarnrc.yml", "tsconfig.json",
         "docusaurus.config.js", "docusaurus.config.ts",
         "docusaurus.config.mjs", "docusaurus.config.cjs",
+        "docusaurus.config.mts", "docusaurus.config.cts",
       ])
     case .hexo:
-      paths.append(contentsOf: [".npmrc", ".yarnrc.yml", "_config.yml"])
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml", "tsconfig.json", "_config.yml"])
       try collectBoundedTree(
         under: root,
         directories: ["scripts"],
-        allowedExtensions: ["js", "mjs", "cjs"],
+        allowedExtensions: ["js", "mjs", "cjs", "ts", "mts", "cts"],
         optionalMissingDirectories: ["scripts"],
         into: &paths
       )
     case .quartz:
-      paths.append(contentsOf: [".npmrc", ".yarnrc.yml"])
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml", "tsconfig.json"])
       try collectBoundedTree(
         under: root,
         directories: ["quartz"],
-        allowedExtensions: ["ts", "tsx", "mjs", "js"],
+        allowedExtensions: ["ts", "tsx", "mjs", "js", "cjs", "mts", "cts"],
         optionalMissingDirectories: ["quartz"],
         into: &paths
       )
     case .jinfang:
-      paths.append(contentsOf: [".npmrc", ".yarnrc.yml"])
+      paths.append(contentsOf: [".npmrc", ".yarnrc.yml", "tsconfig.json"])
       try collectBoundedTree(
         under: root,
         directories: ["engine", "scripts"],
@@ -117,10 +134,56 @@ public enum LocalSitePreviewExecutionFingerprint {
         optionalMissingDirectories: ["scripts"],
         into: &paths
       )
-    case .jekyll, .zola, .hugo, .foam, .mkDocs:
+    case .jekyll:
+      paths.append(contentsOf: ["_config.yml", ".bundle/config"])
+      try collectBoundedTree(
+        under: root,
+        directories: ["_plugins"],
+        allowedExtensions: ["rb"],
+        optionalMissingDirectories: ["_plugins"],
+        into: &paths
+      )
+    case .zola, .hugo, .foam, .mkDocs:
       break
     }
     return Array(Set(paths)).sorted()
+  }
+
+  public static func requiresSingleLaunchAuthorization(for siteKind: SiteKind) -> Bool {
+    switch siteKind {
+    case .quartz, .jekyll, .vitePress: true
+    default: false
+    }
+  }
+
+  private static func collectVitePressConfigFiles(
+    under root: URL,
+    into paths: inout [String]
+  ) throws {
+    let vitepressDirectory = root.appendingPathComponent(".vitepress", isDirectory: true)
+    guard pathExistsWithoutFollowing(at: vitepressDirectory) else { return }
+    let values = try vitepressDirectory.resourceValues(
+      forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+    )
+    guard values.isDirectory == true, values.isSymbolicLink != true else {
+      throw CocoaError(.fileReadNoPermission)
+    }
+    var inspectedCount = 0
+    for entry in try FileManager.default.contentsOfDirectory(
+      at: vitepressDirectory,
+      includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+      options: []
+    ) {
+      inspectedCount += 1
+      guard inspectedCount <= 512 else { throw CocoaError(.fileReadTooLarge) }
+      let name = entry.lastPathComponent
+      guard name.hasPrefix("config.") else { continue }
+      let entryValues = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard entryValues.isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+      if entryValues.isDirectory != true {
+        paths.append(".vitepress/\(name)")
+      }
+    }
   }
 
   private static func collectBoundedTree(
@@ -229,7 +292,9 @@ public enum LocalSitePreviewExecutionFingerprint {
       arguments: arguments,
       command: command,
       manifestRelativePaths: manifestRelativePaths,
-      manifestDigest: manifestDigest
+      manifestDigest: manifestDigest,
+      singleLaunchAuthorization:
+        siteKind == .jekyll || siteKind == .vitePress ? true : nil
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]

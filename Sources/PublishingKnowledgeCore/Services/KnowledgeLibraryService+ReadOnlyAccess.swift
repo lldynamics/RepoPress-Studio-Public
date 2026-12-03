@@ -1,6 +1,17 @@
 import Foundation
 
 extension KnowledgeLibraryService {
+  public func annotations(documentID: UUID) throws -> [KnowledgeAnnotation] {
+    try database().annotations(documentID: documentID)
+  }
+
+  public func annotationsAsync(documentID: UUID) async throws -> [KnowledgeAnnotation] {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.annotations(documentID: documentID)
+    }
+  }
+
   /// Lexical lookup for remote AI excludes unapproved documents and does not
   /// trigger semantic-index creation or backfill.
   package func lexicalSearchForRemoteAI(

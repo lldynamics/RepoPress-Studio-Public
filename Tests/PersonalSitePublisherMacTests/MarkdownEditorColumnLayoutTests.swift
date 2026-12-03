@@ -186,40 +186,6 @@ final class MarkdownEditorColumnLayoutTests: XCTestCase {
     XCTAssertEqual(fixture.textView.textContainer?.containerSize.width, 548)
   }
 
-  func testOptionalOffscreenProductComponentsPreviewAtNarrowAndWideWidths() async throws {
-    guard ProcessInfo.processInfo.environment["REPOPRESS_EDITOR_COLUMN_PREVIEW"] == "1" else {
-      throw XCTSkip(
-        "Set REPOPRESS_EDITOR_COLUMN_PREVIEW=1 for the explicitly selected component preview")
-    }
-    let defaultRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent(".build/tmp/mac-editor-width-20261102-v4/previews", isDirectory: true)
-    let root =
-      ProcessInfo.processInfo.environment["REPOPRESS_EDITOR_COLUMN_PREVIEW_DIR"]
-      .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultRoot
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    for width in [700, 1500] {
-      let host = NSHostingView(
-        rootView: EditorColumnComponentPreview()
-          .frame(width: CGFloat(width), height: 700)
-          .environment(\.colorScheme, .light))
-      host.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: 700)
-      host.layoutSubtreeIfNeeded()
-      try await Task.sleep(for: .milliseconds(100))
-      host.layoutSubtreeIfNeeded()
-      XCTAssertNil(host.window)
-      let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-      host.cacheDisplay(in: host.bounds, to: bitmap)
-      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-      try png.write(
-        to: root.appendingPathComponent("editor-column-component-\(width).png"), options: .atomic)
-    }
-    try
-      "Component preview only: actual ColumnLayout, FormattingToolbar, MetadataPills and native MarkdownEditorScrollView; preview title is synthetic Text. No complete App, window or activation.\n"
-      .write(
-        to: root.appendingPathComponent("preview-scope.txt"), atomically: true, encoding: .utf8)
-  }
-
   private func makeNativeFixture(width: CGFloat) throws
     -> (
       scrollView: MarkdownEditorScrollView, textView: ColumnPrivateUndoTextView, undo: UndoManager
@@ -269,63 +235,4 @@ private struct ColumnPlacementProbe: NSViewRepresentable {
     return view
   }
   func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-private struct EditorColumnComponentPreview: View {
-  @State private var geometry: MarkdownEditorColumnGeometry?
-  @StateObject private var zenMode = ZenModeController()
-  var body: some View {
-    VStack(spacing: 0) {
-      Text("Component preview · synthetic title, not the complete App")
-        .font(.caption).foregroundStyle(.secondary).padding(8)
-      MarkdownEditorColumnLayout(preferredBodyWidth: 1080, geometry: geometry) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("预览标题 · 随编辑区域流动的正文列").font(.system(size: 26, weight: .semibold))
-          MarkdownMetadataPills(
-            draft: .init(
-              id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
-              siteProfileID: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
-              title: "Synthetic component preview",
-              date: Date(timeIntervalSince1970: 1_793_491_200), tags: ["布局", "Synthetic"]),
-            isEnabled: false, onApplyDate: { _, _ in false }, onApplyTags: { _, _ in false },
-            onApplyCategories: { _, _ in false }, onApplyDraft: { _, _, _ in false })
-          MacMarkdownFormattingToolbar(
-            onApplyMarkdownFormatting: { _ in }, onApplyAdvancedFormatting: { _ in },
-            onInsertCodeBlock: {}, onInsertTable: {}, onInsertHorizontalRule: {},
-            onInsertInternalLink: {}, onShowSnippets: {}, onInsertImage: {}, onInsertVideo: {},
-            presentation: .integrated)
-        }.padding(.vertical, 12)
-      }
-      Divider()
-      ColumnPreviewNativeBody { geometry = $0 }
-    }
-    .environmentObject(zenMode)
-    .background(Color(nsColor: .textBackgroundColor))
-  }
-}
-
-private struct ColumnPreviewNativeBody: NSViewRepresentable {
-  let geometryChanged: (MarkdownEditorColumnGeometry) -> Void
-  func makeNSView(context: Context) -> MarkdownEditorScrollView {
-    let scroll = MarkdownEditorScrollView()
-    scroll.onColumnGeometryChange = geometryChanged
-    let text = DroppableMarkdownTextView.makeTextKit2(
-      containerSize: NSSize(width: 1080, height: CGFloat.greatestFiniteMagnitude))
-    text.textContainer?.widthTracksTextView = false
-    text.textContainer?.heightTracksTextView = false
-    text.isEditable = false
-    text.isSelectable = false
-    text.font = .systemFont(ofSize: 16)
-    text.string =
-      "# 合成组件预览\n\n"
-      + (1...12).map {
-        "第 \($0) 段：这是离屏合成文本，用来观察标题、工具栏、元数据与原生正文列的宽窄对齐。The writing column follows the available pane and stops at the configured cap."
-      }.joined(separator: "\n\n")
-    scroll.documentView = text
-    return scroll
-  }
-  func updateNSView(_ nsView: MarkdownEditorScrollView, context: Context) {
-    nsView.onColumnGeometryChange = geometryChanged
-    nsView.invalidateDocumentHeight(immediately: true)
-  }
 }

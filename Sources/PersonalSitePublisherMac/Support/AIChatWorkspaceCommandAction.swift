@@ -1,5 +1,5 @@
 import Foundation
-import PublishingWorkbenchCore
+import PublishingAICore
 import SwiftUI
 
 struct AIChatWorkspaceCommandAction: Sendable {

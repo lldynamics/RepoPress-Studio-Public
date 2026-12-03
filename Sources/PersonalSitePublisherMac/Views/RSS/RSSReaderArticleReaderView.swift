@@ -79,6 +79,7 @@ struct RSSArticleReader: View {
   @Environment(\.aiChatWorkspaceCommandAction) private var aiChatWorkspaceCommandAction
   @State var showsTranslatedArticle = false
   @State var showsAnnotationSummary = false
+  @State private var showsTypographyPopover = false
   @State private var showsFindBar = false
   @State private var findQuery = ""
   @State private var findTotalMatches = 0
@@ -111,7 +112,7 @@ struct RSSArticleReader: View {
               .accessibilityIdentifier("rss-reader-detail")
             HStack(spacing: 8) {
               feedIcon
-              Label(feedTitle ?? "RSS", systemImage: "dot.radiowaves.left.and.right")
+              Text(feedTitle ?? "RSS")
               if let date = articleHeader.publishedAt {
                 Label(date.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
               }
@@ -265,16 +266,16 @@ struct RSSArticleReader: View {
               ReaderContextualSelectionBar(
                 selectedText: selectedText,
                 onExplain: { text in
-                  let result = RSSArticleReaderExplainPolicy.execute(
+                  RSSArticleReaderExplainPolicy.explainAndAnnounce(
                     selectedText: text, articleTitle: article.title,
                     commandAction: aiChatWorkspaceCommandAction
                   )
-                  EditorAccessibilityAnnouncementCenter.announce(result.announcement)
-                  return result.outcome
                 },
-                onTranslate: { _ in
-                  onTranslate(translationBackend)
-                  return .success(String(localized: "正在翻译…"))
+                onTranslate: { text in
+                  RSSArticleReaderExplainPolicy.translateAndAnnounce(
+                    selectedText: text, articleTitle: article.title,
+                    commandAction: aiChatWorkspaceCommandAction
+                  )
                 },
                 onHighlight: { _ in
                   onBeginHighlight()
@@ -285,7 +286,7 @@ struct RSSArticleReader: View {
                     onCreateInspirationDraft(article)
                   }
                 },
-                onSpeak: { _ in speechController.toggle(article: article) }
+                onSpeak: { text in speechController.speakSelection(text, in: article) }
               )
               .padding(.top, WorkbenchSpacing.card)
               .zIndex(3)
@@ -579,41 +580,12 @@ struct RSSArticleReader: View {
     }
   }
 
-  private func localizedTranslationTargetName(
-    _ target: RSSArticleTranslationTarget
-  ) -> String {
-    switch target.languageCode {
-    case RSSArticleTranslationTarget.simplifiedChinese.languageCode:
-      return String(localized: "简体中文")
-    case RSSArticleTranslationTarget.traditionalChinese.languageCode:
-      return String(localized: "繁体中文")
-    case RSSArticleTranslationTarget.english.languageCode:
-      return String(localized: "English")
-    case RSSArticleTranslationTarget.japanese.languageCode:
-      return String(localized: "日语")
-    case RSSArticleTranslationTarget.korean.languageCode:
-      return String(localized: "韩语")
-    case RSSArticleTranslationTarget.spanish.languageCode:
-      return String(localized: "西班牙语")
-    case RSSArticleTranslationTarget.french.languageCode:
-      return String(localized: "法语")
-    case RSSArticleTranslationTarget.german.languageCode:
-      return String(localized: "德语")
-    default:
-      let prefix = "custom:"
-      guard target.languageCode.hasPrefix(prefix) else { return target.languageCode }
-      return String(target.languageCode.dropFirst(prefix.count))
-    }
-  }
-
-  @ViewBuilder
   private var feedIcon: some View {
-    if feedIconURL != nil {
-      Image(systemName: "dot.radiowaves.left.and.right")
-        .frame(width: 20, height: 20)
-        .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge))
-        .accessibilityLabel("来源图标")
-    }
+    RSSFeedIconView(
+      cachedFileURL: feedIconURL?.isFileURL == true ? feedIconURL : nil, remoteURL: feedIconURL,
+      fallbackSystemImage: "dot.radiowaves.left.and.right",
+      fallbackTint: WorkbenchTheme.secondaryText
+    )
   }
 
   @ViewBuilder
@@ -642,6 +614,13 @@ struct RSSArticleReader: View {
     .controlSize(.small)
     .popover(isPresented: $showsAnnotationSummary, arrowEdge: .bottom) {
       annotationSummary(for: article)
+    }
+    .popover(isPresented: $showsTypographyPopover, arrowEdge: .bottom) {
+      ReaderTypographyPopoverContent(
+        fontSize: $readingFontSize, lineSpacing: $readingLineSpacing,
+        paragraphSpacing: $readingParagraphSpacing, fontFamily: $readingFontFamily,
+        textAlignment: $readingTextAlignment, codeHighlightTheme: $readingCodeHighlightTheme,
+        readingTheme: $readingTheme)
     }
   }
 
@@ -689,6 +668,8 @@ struct RSSArticleReader: View {
       }
       translationControls
       readerReadingMenu(for: article, speechArticle: speechArticle)
+      workflowIntegrationMenu(for: article)
+        .labelStyle(.iconOnly)
       if article.link != nil {
         originalArticleButton(for: article)
           .labelStyle(.iconOnly)
@@ -882,6 +863,7 @@ struct RSSArticleReader: View {
       )
     }
     .buttonStyle(.bordered)
+    .help(article.isStarred ? "移出稍后阅读" : "加入稍后阅读")
     .accessibilityLabel(article.isStarred ? "将文章移出稍后阅读" : "将文章加入稍后阅读")
     .accessibilityIdentifier("rss-reader-star")
   }
@@ -894,21 +876,14 @@ struct RSSArticleReader: View {
       )
     }
     .buttonStyle(.bordered)
+    .help(article.isRead ? "标为未读" : "标为已读")
     .accessibilityLabel(article.isRead ? "将文章标为未读" : "将文章标为已读")
     .accessibilityIdentifier("rss-reader-read-toggle")
   }
 
   private var readingComfortControls: some View {
-    ReaderTypographyMenu(
-      fontSize: $readingFontSize,
-      lineSpacing: $readingLineSpacing,
-      paragraphSpacing: $readingParagraphSpacing,
-      fontFamily: $readingFontFamily,
-      textAlignment: $readingTextAlignment,
-      codeHighlightTheme: $readingCodeHighlightTheme,
-      readingTheme: $readingTheme,
-      accessibilityIdentifier: "rss-reader-comfort"
-    )
+    Button("阅读排版…", systemImage: "text.alignleft") { showsTypographyPopover = true }
+      .accessibilityIdentifier("rss-reader-comfort")
   }
 
   private func annotationSummaryButton(for article: RSSArticle) -> some View {

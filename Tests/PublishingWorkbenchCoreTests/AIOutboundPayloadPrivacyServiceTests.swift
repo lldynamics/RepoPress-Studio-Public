@@ -95,6 +95,28 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
     }
   }
 
+  func testPreparedToolArgumentsRemoveLocalPathsAndKeepOtherJSONFields() throws {
+    let fixturePath = ["", "Users", "fixture", "notes.md"].joined(separator: "/")
+    let toolCall = AIToolCall(
+      id: "call-1",
+      function: AIToolFunctionCall(
+        name: "summarize_reference",
+        arguments: #"{"path":"\#(fixturePath)","format":"outline"}"#))
+    let message = AIChatMessage(role: "assistant", toolCalls: [toolCall])
+    let prepared = AIOutboundPayloadPrivacyService().prepare(
+      AIOutboundPayloadDescriptor(
+        endpoint: endpoint("/v1/chat/completions"), model: "model-a", messages: [message]))
+
+    let sanitized = try XCTUnwrap(prepared.messages.first?.toolCalls?.first)
+    XCTAssertEqual(sanitized.id, toolCall.id)
+    XCTAssertEqual(sanitized.function.name, toolCall.function.name)
+    let arguments = Data(sanitized.function.arguments.utf8)
+    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: arguments) as? [String: String])
+    XCTAssertEqual(fields, ["path": "[home path removed]", "format": "outline"])
+    XCTAssertTrue(prepared.preview.sensitiveCategories.contains(.absoluteLocalPath))
+    XCTAssertTrue(prepared.preview.sensitiveCategories.contains(.homeUsername))
+  }
+
   func testUnconfirmedCancelledExpiredAndDriftedPayloadsNeverReachTransport() async throws {
     let service = AIOutboundPayloadPrivacyService(confirmationLifetime: 30)
     let clock = Date(timeIntervalSince1970: 2_000)
@@ -382,6 +404,129 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
     XCTAssertFalse(result.text.contains("BEGIN RSA PRIVATE KEY"))
     XCTAssertFalse(result.text.contains(fixtureBody))
     XCTAssertTrue(result.strippedFields.contains(.credentialLikeSecret))
+  }
+
+  func testIndexedRedactionMapRehydratesDistinctSecretsInOrderAndTracksUnmappedTokens() {
+    let service = AIOutboundPayloadPrivacyService()
+    let firstSecret = "sk-" + String(repeating: "aB3x", count: 6)
+    let secondSecret = "AKIA" + String(repeating: "1A2B", count: 4)
+    let sample = "First=\(firstSecret) Second=\(secondSecret)"
+    var map = AIOutboundRedactionMap()
+
+    let (sanitized, mappings) = service.redactWithMap(sample, map: &map)
+
+    XCTAssertEqual(sanitized.text, "First=[[RP_REDACTED_1]] Second=[[RP_REDACTED_2]]")
+    XCTAssertEqual(mappings.map(\.placeholder), ["[[RP_REDACTED_1]]", "[[RP_REDACTED_2]]"])
+    XCTAssertEqual(map.entriesByPlaceholder["[[RP_REDACTED_1]]"], firstSecret)
+    XCTAssertEqual(map.entriesByPlaceholder["[[RP_REDACTED_2]]"], secondSecret)
+    XCTAssertEqual(map.rehydrate(sanitized.text), sample)
+    XCTAssertEqual(
+      map.rehydrate("Reversed: [[RP_REDACTED_2]] -> [[RP_REDACTED_1]]"),
+      "Reversed: \(secondSecret) -> \(firstSecret)"
+    )
+    XCTAssertFalse(map.containsUnmappedPlaceholder(in: sanitized.text, relativeTo: sample))
+    XCTAssertTrue(
+      map.containsUnmappedPlaceholder(in: "Unknown [[RP_REDACTED_9]]", relativeTo: sample)
+    )
+  }
+
+  func testUTF16RedactionSpanMapperRoundTripsAroundEmojiAndRejectsSplitPlaceholders() throws {
+    let service = AIOutboundPayloadPrivacyService()
+    let secret = "/Users/alice/private.md"
+    let original = "🪶 前缀 \(secret) 中段 👩🏽‍💻 后缀"
+    var map = AIOutboundRedactionMap()
+
+    let (sanitized, mappings) = service.redactWithMap(original, map: &map)
+    XCTAssertEqual(sanitized.text, "🪶 前缀 [[RP_REDACTED_1]] 中段 👩🏽‍💻 后缀")
+    let originalNS = original as NSString
+    let redactedNS = sanitized.text as NSString
+
+    let prefixRange = originalNS.range(of: "🪶 前缀")
+    let mappedPrefix = try XCTUnwrap(
+      AIOutboundRedactionSpanMapper.mapOriginalRangeToRedacted(prefixRange, mappings: mappings)
+    )
+    XCTAssertEqual(redactedNS.substring(with: mappedPrefix), "🪶 前缀")
+    XCTAssertEqual(
+      AIOutboundRedactionSpanMapper.mapRedactedRangeToOriginal(mappedPrefix, mappings: mappings),
+      prefixRange
+    )
+
+    let suffixRange = originalNS.range(of: "中段 👩🏽‍💻 后缀")
+    let mappedSuffix = try XCTUnwrap(
+      AIOutboundRedactionSpanMapper.mapOriginalRangeToRedacted(suffixRange, mappings: mappings)
+    )
+    XCTAssertEqual(redactedNS.substring(with: mappedSuffix), "中段 👩🏽‍💻 后缀")
+    XCTAssertEqual(
+      AIOutboundRedactionSpanMapper.mapRedactedRangeToOriginal(mappedSuffix, mappings: mappings),
+      suffixRange
+    )
+
+    let spanningRange = originalNS.range(of: "前缀 \(secret) 中段")
+    let mappedSpan = try XCTUnwrap(
+      AIOutboundRedactionSpanMapper.mapOriginalRangeToRedacted(spanningRange, mappings: mappings)
+    )
+    XCTAssertEqual(redactedNS.substring(with: mappedSpan), "前缀 [[RP_REDACTED_1]] 中段")
+    XCTAssertEqual(
+      AIOutboundRedactionSpanMapper.mapRedactedRangeToOriginal(mappedSpan, mappings: mappings),
+      spanningRange
+    )
+
+    let firstMapping = try XCTUnwrap(mappings.first)
+    let state = AIOutboundRedactionState(map: map, bodyMappings: mappings)
+    XCTAssertEqual(
+      state.mapOriginalBodyRangeToRedacted(firstMapping.originalRange),
+      firstMapping.redactedRange)
+    XCTAssertEqual(
+      state.mapRedactedBodyRangeToOriginal(firstMapping.redactedRange),
+      firstMapping.originalRange)
+    let portionInsideOriginal = NSRange(
+      location: firstMapping.originalRange.location + 1, length: 2)
+    XCTAssertEqual(
+      state.mapOriginalBodyRangeToRedacted(portionInsideOriginal), firstMapping.redactedRange)
+    let splitPlaceholderRange = NSRange(
+      location: firstMapping.redactedRange.location + 2,
+      length: 4
+    )
+    XCTAssertNil(
+      AIOutboundRedactionSpanMapper.mapRedactedRangeToOriginal(
+        splitPlaceholderRange,
+        mappings: mappings
+      )
+    )
+  }
+
+  func testDetectsSecretEnvVarsGoogleAWSKeysAndBasicAuthURLs() {
+    let service = AIOutboundPayloadPrivacyService()
+    let googleKey = "AIza" + String(repeating: "aB3x9", count: 7)
+    let awsKey = "AKIA" + String(repeating: "A1B2", count: 4)
+    let cases: [(input: String, secret: String, preservedSubstrings: [String])] = [
+      ("MY_APP_SECRET=app-secret-value", "app-secret-value", []),
+      ("WEBHOOK_SECRET_TOKEN=\"hook-token-value\"", "hook-token-value", []),
+      ("Google key: \(googleKey)", googleKey, ["Google key: "]),
+      ("AWS key: \(awsKey)", awsKey, ["AWS key: "]),
+      (
+        "Remote: https://alice:s3cr3tPass@example.com/repo.git",
+        "alice:s3cr3tPass",
+        ["https://", "@example.com/repo.git"]
+      ),
+    ]
+
+    for testCase in cases {
+      let sanitized = service.sanitize(testCase.input)
+      XCTAssertFalse(sanitized.text.contains(testCase.secret), testCase.input)
+      XCTAssertTrue(sanitized.strippedFields.contains(.credentialLikeSecret), testCase.input)
+      XCTAssertTrue(sanitized.sensitiveCategories.contains(.credentialLikeSecret), testCase.input)
+      for preserved in testCase.preservedSubstrings {
+        XCTAssertTrue(sanitized.text.contains(preserved), testCase.input)
+      }
+
+      var map = AIOutboundRedactionMap()
+      let (redacted, mappings) = service.redactWithMap(testCase.input, map: &map)
+      XCTAssertFalse(redacted.text.contains(testCase.secret), testCase.input)
+      XCTAssertTrue(redacted.text.contains("[[RP_REDACTED_1]]"), testCase.input)
+      XCTAssertEqual(mappings.count, 1, testCase.input)
+      XCTAssertEqual(map.rehydrate(redacted.text), testCase.input, testCase.input)
+    }
   }
 
   private func descriptor(

@@ -10,6 +10,8 @@ struct ContentMigrationAssistantView: View {
   @State private var isAnalyzing = false
   @State private var isApplying = false
   @State private var selectedDraftIDs = Set<UUID>()
+  @State private var reviewSearchText = ""
+  @State private var reviewFilter: ContentMigrationReviewFilter = .all
   @State private var applyTask: Task<Void, Never>?
 
   init(store: WorkbenchStore) {
@@ -24,21 +26,23 @@ struct ContentMigrationAssistantView: View {
       ScrollView(.vertical) {
         VStack(alignment: .leading, spacing: 18) {
           sourceSection
-          WorkspaceExchangeSection(store: workbenchStore)
           if let plan {
             planSummary(plan)
             draftPreview(plan)
-            imageMappings(plan)
-            redirects(plan)
-            warnings(plan)
+            ContentMigrationSupportingSections(
+              plan: plan,
+              onCopyRedirects: { copyRedirects(plan) },
+              onExportRedirects: { exportRedirects(plan) }
+            )
           } else {
-            ContentUnavailableView(
-              "选择导出来源",
-              systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard",
-              description: Text("先分析内容，再确认导入。原始文件、图片与仓库都不会在预览阶段被改写。")
+            EmptyStateView(
+              title: "选择导出来源", message: "先分析内容，再确认导入。原始文件、图片与仓库都不会在预览阶段被改写。",
+              systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard"
             )
             .frame(maxWidth: .infinity, minHeight: ContentMigrationLayout.emptyStateMinimumHeight)
           }
+          Divider()
+          WorkspaceExchangeSection(store: workbenchStore)
         }
         .padding(WorkbenchSpacing.page)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -51,6 +55,7 @@ struct ContentMigrationAssistantView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("data-management-migration-task")
+    .onExitCommand { dismiss() }
     .onDisappear {
       applyTask?.cancel()
       applyTask = nil
@@ -87,7 +92,7 @@ struct ContentMigrationAssistantView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       if let notice {
         AccessibleStatusMessage(
-          message: migrationNoticeMessage(notice),
+          message: notice.message,
           severity: notice.isError ? .error : .info
         )
         .font(.workbenchMetadata)
@@ -109,24 +114,29 @@ struct ContentMigrationAssistantView: View {
   }
 
   private var sourceButton: some View {
-    Button {
-      selectSource()
-    } label: {
-      if isAnalyzing {
-        Label {
-          Text("正在分析")
-        } icon: {
-          Image(systemName: "hourglass")
+    HStack(spacing: WorkbenchSpacing.control) {
+      if plan != nil {
+        Button("清除预览") {
+          plan = nil
+          selectedDraftIDs.removeAll()
+          reviewSearchText = ""
+          reviewFilter = .all
+          notice = nil
         }
-      } else {
-        Label {
-          Text("选择导出来源")
-        } icon: {
-          Image(systemName: "folder.badge.plus")
-        }
+        .disabled(isAnalyzing || isApplying)
+        .accessibilityIdentifier("content-migration-clear-plan")
       }
+
+      Button {
+        selectSource()
+      } label: {
+        Label(
+          isAnalyzing ? "正在分析" : "选择导出来源",
+          systemImage: isAnalyzing ? "hourglass" : "folder.badge.plus"
+        )
+      }
+      .disabled(isAnalyzing || isApplying)
     }
-    .disabled(isAnalyzing || isApplying)
   }
 
   private func planSummary(_ plan: ContentMigrationPlan) -> some View {
@@ -195,8 +205,33 @@ struct ContentMigrationAssistantView: View {
       WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
   }
 
+  private func filteredReviewItems(in plan: ContentMigrationPlan)
+    -> [ContentMigrationDraftReviewItem]
+  {
+    let query = reviewSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return plan.reviewItems.filter { item in
+      let matchesDisposition: Bool
+      switch reviewFilter {
+      case .all:
+        matchesDisposition = true
+      case .importable:
+        matchesDisposition = item.disposition.isSelectable
+      case .conflicts:
+        matchesDisposition = item.disposition == .conflict
+      case .unchanged:
+        matchesDisposition = item.disposition == .unchanged
+      }
+      guard matchesDisposition else { return false }
+      guard !query.isEmpty else { return true }
+      return item.importedDraft.title.localizedCaseInsensitiveContains(query)
+        || item.importedDraft.slug.localizedCaseInsensitiveContains(query)
+        || item.repositoryPath.localizedCaseInsensitiveContains(query)
+    }
+  }
+
   private func draftPreview(_ plan: ContentMigrationPlan) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let visibleItems = filteredReviewItems(in: plan)
+    return VStack(alignment: .leading, spacing: 8) {
       ViewThatFits(in: .horizontal) {
         HStack {
           Text("3. 逐篇审阅")
@@ -217,9 +252,64 @@ struct ContentMigrationAssistantView: View {
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
 
-      LazyVStack(alignment: .leading, spacing: 8) {
-        ForEach(plan.reviewItems) { item in
-          migrationDraftRow(item)
+      WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.control)
+      {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(.workbenchSecondary)
+            .accessibilityHidden(true)
+          TextField("筛选迁移文章标题或路径", text: $reviewSearchText)
+            .textFieldStyle(.plain)
+            .accessibilityLabel("筛选迁移文章标题或路径")
+            .accessibilityIdentifier("content-migration-search")
+          if !reviewSearchText.isEmpty {
+            Button {
+              reviewSearchText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+                .frame(minWidth: 24, minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle())
+            .help("清空搜索词")
+            .accessibilityLabel("清空搜索词")
+            .accessibilityIdentifier("content-migration-search-clear")
+          }
+        }
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.icon)
+        .frame(minWidth: 220, maxWidth: .infinity)
+        .background(
+          WorkbenchBackgroundStyle.control,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        )
+
+        Picker("审阅范围", selection: $reviewFilter) {
+          ForEach(ContentMigrationReviewFilter.allCases) { option in
+            Text(option.title).tag(option)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(minWidth: 220, maxWidth: 260)
+        .accessibilityLabel("审阅范围")
+        .accessibilityIdentifier("content-migration-disposition-filter")
+      }
+
+      if visibleItems.isEmpty {
+        EmptyStateView(
+          title: "没有匹配的迁移文章", systemImage: "line.3.horizontal.decrease.circle",
+          density: .compactPane, actionTitle: "重置筛选", actionSystemImage: "arrow.counterclockwise"
+        ) {
+          reviewSearchText = ""
+          reviewFilter = .all
+        }
+      } else {
+        LazyVStack(alignment: .leading, spacing: 8) {
+          ForEach(visibleItems) { item in
+            migrationDraftRow(item)
+          }
         }
       }
     }
@@ -428,95 +518,13 @@ struct ContentMigrationAssistantView: View {
     }
   }
 
-  @ViewBuilder
-  private func imageMappings(_ plan: ContentMigrationPlan) -> some View {
-    if !plan.imageMappings.isEmpty {
-      VStack(alignment: .leading, spacing: 8) {
-        Text("图片路径映射")
-          .font(.workbenchHeadline)
-        Text("迁移计划只改写文章中的引用；图片本体仍需复制或下载到目标目录。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        ForEach(Array(plan.imageMappings.prefix(5))) { mapping in
-          let pathMapping = "\(mapping.sourcePath)  →  \(mapping.targetPath)"
-          Text(pathMapping)
-            .font(.workbenchMetadata.monospaced())
-            .workbenchTruncatedIdentity(pathMapping)
-        }
-        if plan.imageMappings.count > 5 {
-          Text("另有 \(plan.imageMappings.count - 5) 条图片路径映射。")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
-      }
-    }
-  }
-
-  @ViewBuilder
-  private func redirects(_ plan: ContentMigrationPlan) -> some View {
-    if !plan.redirects.isEmpty {
-      VStack(alignment: .leading, spacing: 8) {
-        ViewThatFits(in: .horizontal) {
-          HStack {
-            Text("重定向候选")
-              .font(.workbenchHeadline)
-            Spacer(minLength: 0)
-            redirectActions(for: plan)
-          }
-
-          VStack(alignment: .leading, spacing: 8) {
-            Text("重定向候选")
-              .font(.workbenchHeadline)
-            redirectActions(for: plan)
-          }
-        }
-        ForEach(Array(plan.redirects.prefix(5))) { redirect in
-          let redirectMapping = "\(redirect.sourcePath)  →  \(redirect.targetPath)"
-          Text(redirectMapping)
-            .font(.workbenchMetadata.monospaced())
-            .workbenchTruncatedIdentity(redirectMapping)
-        }
-        if plan.redirects.count > 5 {
-          Text("另有 \(plan.redirects.count - 5) 条重定向候选。")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
-      }
-    }
-  }
-
-  private func redirectActions(for plan: ContentMigrationPlan) -> some View {
-    HStack(spacing: 8) {
-      Button("复制 CSV") {
-        let didCopy = ClipboardWriter.copy(
-          plan.redirectTableCSV,
-          successMessage: String(localized: "已复制重定向 CSV。"),
-          setMessage: { _ in }
-        )
-        notice = didCopy ? .copiedRedirectCSV : .copyFailed
-      }
-      .controlSize(.small)
-      Button("导出 CSV") {
-        exportRedirects(plan)
-      }
-      .controlSize(.small)
-    }
-  }
-
-  @ViewBuilder
-  private func warnings(_ plan: ContentMigrationPlan) -> some View {
-    if !plan.warnings.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
-        Text("注意")
-          .font(.workbenchHeadline)
-        ForEach(plan.warnings, id: \.self) { warning in
-          Label(warning, systemImage: "exclamationmark.triangle")
-            .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.warning)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-    }
+  private func copyRedirects(_ plan: ContentMigrationPlan) {
+    let didCopy = ClipboardWriter.copy(
+      plan.redirectTableCSV,
+      successMessage: String(localized: "已复制重定向 CSV。"),
+      setMessage: { _ in }
+    )
+    notice = didCopy ? .copiedRedirectCSV : .copyFailed
   }
 
   private var footer: some View {
@@ -530,14 +538,14 @@ struct ContentMigrationAssistantView: View {
 
   private var horizontalFooter: some View {
     HStack(alignment: .center, spacing: 12) {
-      cancelButton
-
       if let plan {
-        Spacer(minLength: 0)
         footerMessage
+        Spacer(minLength: 0)
+        cancelButton
         migrationImportButton(for: plan)
       } else {
         Spacer(minLength: 0)
+        cancelButton
       }
     }
   }
@@ -547,14 +555,14 @@ struct ContentMigrationAssistantView: View {
       if let plan {
         footerMessage
         HStack {
-          cancelButton
           Spacer(minLength: 0)
+          cancelButton
           migrationImportButton(for: plan)
         }
       } else {
         HStack {
-          cancelButton
           Spacer(minLength: 0)
+          cancelButton
         }
       }
     }
@@ -579,19 +587,10 @@ struct ContentMigrationAssistantView: View {
     return Button {
       apply(plan)
     } label: {
-      if isApplying {
-        Label {
-          Text("正在导入")
-        } icon: {
-          Image(systemName: "hourglass")
-        }
-      } else {
-        Label {
-          Text("确认导入 \(selectedCount) 篇")
-        } icon: {
-          Image(systemName: "tray.and.arrow.down.fill")
-        }
-      }
+      Label(
+        isApplying ? "正在导入" : "确认导入 \(selectedCount) 篇",
+        systemImage: isApplying ? "hourglass" : "tray.and.arrow.down.fill"
+      )
     }
     .workbenchProminentActionStyle()
     .disabled(isApplying || selectedCount == 0)
@@ -684,39 +683,6 @@ struct ContentMigrationAssistantView: View {
         return .tooManyMarkdownFiles
       }
       return .failure(details)
-    }
-  }
-
-  private func migrationNoticeMessage(_ notice: ContentMigrationNotice) -> String {
-    switch notice {
-    case .analyzing:
-      return String(localized: "正在分析导出内容…")
-    case .ready:
-      return String(localized: "已生成转换预览，可检查文章、图片路径和重定向后再导入。")
-    case .completed(let inserted, let updated):
-      return String(localized: "导入完成：新增 \(inserted) 篇，更新 \(updated) 篇。")
-    case .unsupportedSource:
-      return String(localized: "请选择 WordPress WXR、RSS/Atom、JSON 导出文件或 Markdown 文件夹。")
-    case .unreadableSource(let path):
-      return String(localized: "无法读取导入来源：\(path)")
-    case .invalidExport(let details):
-      return String(localized: "无法识别导出内容：\(details)")
-    case .profileChanged:
-      return String(localized: "迁移计划属于另一个站点配置，请重新生成预览后再导入。")
-    case .fileTooLarge:
-      return String(localized: "导出文件超过 100 MB，请拆分后分批导入。")
-    case .tooManyMarkdownFiles:
-      return String(localized: "Markdown 文件超过 10,000 个，请拆分文件夹后分批导入。")
-    case .copiedRedirectCSV:
-      return String(localized: "已复制重定向 CSV。")
-    case .exportedRedirectCSV(let filename):
-      return String(localized: "已导出重定向 CSV：\(filename)")
-    case .copyFailed:
-      return String(localized: "复制失败，请重试。")
-    case .exportFailed(let details):
-      return String(localized: "无法导出重定向 CSV：\(details)")
-    case .failure(let details):
-      return String(localized: "操作失败：\(details)")
     }
   }
 

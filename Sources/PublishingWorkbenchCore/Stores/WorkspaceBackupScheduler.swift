@@ -1,5 +1,4 @@
 import Combine
-import CryptoKit
 import Darwin
 import Foundation
 import PublishingBackupCore
@@ -24,6 +23,27 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   @Published public private(set) var cloudUploadStatus: WorkspaceBackupCloudUploadStatus =
     .noBackup
 
+  public struct BackupRecord: Codable, Equatable, Sendable {
+    public let createdAt: Date
+    public let url: URL
+    public let isAutomatic: Bool
+  }
+
+  @Published public private(set) var latestBackup: BackupRecord?
+  private let latestBackupKey: String
+
+  public func recordCompletedBackup(_ preview: WorkspaceBackupPreview, isAutomatic: Bool) {
+    let record = BackupRecord(
+      createdAt: preview.createdAt, url: preview.backupURL, isAutomatic: isAutomatic)
+    guard latestBackup.map({ $0.createdAt <= record.createdAt }) ?? true else { return }
+    latestBackup = record
+    do {
+      defaults.set(try JSONEncoder().encode(record), forKey: latestBackupKey)
+    } catch {
+      setStatus(error.localizedDescription, level: .error)
+    }
+  }
+
   private let source: any WorkspaceBackupSource
   private let defaults: UserDefaults
   private let fileManagerDependency: SendableFileManager
@@ -47,6 +67,19 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     self.fileManagerDependency = SendableFileManager(fileManager)
     self.defaultDestinationFolderURL = defaultDestinationFolderURL?.standardizedFileURL
     self.settings = Self.loadSettings(from: defaults)
+    let root = store.persistenceStore.persistence.fileURL.standardizedFileURL.path
+    latestBackupKey = Self.settingsKey + ".latest." + root
+    if let data = defaults.data(forKey: latestBackupKey),
+      let record = try? JSONDecoder().decode(BackupRecord.self, from: data)
+    {
+      latestBackup = record
+    } else if let path = settings.lastBackupPath, let date = settings.lastBackupAt,
+      URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path
+        == self.defaultDestinationFolderURL?.path
+    {
+      latestBackup = BackupRecord(
+        createdAt: date, url: URL(fileURLWithPath: path), isAutomatic: true)
+    }
   }
 
   public var destinationFolderURL: URL {
@@ -409,6 +442,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       transientCandidateURL = nil
       var committedPreview = verifiedPreview
       committedPreview.backupURL = finalBackupURL
+      recordCompletedBackup(committedPreview, isAutomatic: isAutomatic)
       cloudUploadStatus = cloudUploadStatus(for: finalBackupURL)
 
       if settings.destinationPath != nil && !isICloudDestination {
@@ -650,73 +684,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   }
 
   func manifestContentFingerprint(at packageURL: URL) -> String? {
-    let manifestURL = packageURL.appendingPathComponent(WorkspaceBackupService.manifestFileName)
-    guard let data = try? Data(contentsOf: manifestURL) else { return nil }
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    guard let manifest = try? decoder.decode(WorkspaceBackupManifest.self, from: data) else {
-      return nil
-    }
-    let description = manifest.files.sorted { $0.relativePath < $1.relativePath }
-      .map { record in
-        let normalized = normalizedFingerprintContent(
-          for: record,
-          packageURL: packageURL
-        )
-        return "\(record.relativePath)|\(record.component.rawValue)|\(normalized.byteCount)|\(normalized.sha256)"
-      }
-      .joined(separator: "\n")
-      + "\n" + (manifest.selectedCategories ?? []).map(\.rawValue).sorted().joined(separator: ",")
-    return SHA256.hash(data: Data(description.utf8))
-      .map { String(format: "%02x", $0) }.joined()
-  }
-
-  private func normalizedFingerprintContent(
-    for record: WorkspaceBackupFileRecord,
-    packageURL: URL
-  ) -> (byteCount: Int64, sha256: String) {
-    let fileURL = packageURL.appendingPathComponent(record.relativePath)
-    let normalizedData: Data?
-    switch record.relativePath {
-    case WorkspaceBackupService.operationHistoryRelativePath:
-      normalizedData = normalizedOperationHistoryData(at: fileURL)
-    case "\(WorkspaceBackupService.knowledgePackageName)/manifest.json":
-      normalizedData = normalizedKnowledgeManifestData(at: fileURL)
-    default:
-      normalizedData = nil
-    }
-    guard let normalizedData else {
-      return (record.byteCount, record.sha256)
-    }
-    let digest = SHA256.hash(data: normalizedData)
-      .map { String(format: "%02x", $0) }.joined()
-    return (Int64(normalizedData.count), digest)
-  }
-
-  private func normalizedOperationHistoryData(at fileURL: URL) -> Data? {
-    guard let data = try? Data(contentsOf: fileURL),
-          var document = try? WorkbenchOperationLedgerPersistence.decodedDocument(from: data)
-    else { return nil }
-    document.records.removeAll {
-      $0.kind == .workspaceBackupCreated && $0.actor == .background
-    }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    encoder.dateEncodingStrategy = .iso8601
-    return try? encoder.encode(document)
-  }
-
-  private func normalizedKnowledgeManifestData(at fileURL: URL) -> Data? {
-    guard let data = try? Data(contentsOf: fileURL) else { return nil }
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    guard var manifest = try? decoder.decode(KnowledgeLibraryBackupManifest.self, from: data)
-    else { return nil }
-    manifest.createdAt = Date(timeIntervalSince1970: 0)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    encoder.dateEncodingStrategy = .iso8601
-    return try? encoder.encode(manifest)
+    WorkspaceBackupService.manifestContentFingerprint(at: packageURL)
   }
 
   private func cloudUploadStatus(for packageURL: URL) -> WorkspaceBackupCloudUploadStatus {

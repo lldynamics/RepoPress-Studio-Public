@@ -107,6 +107,9 @@ extension WorkbenchAIFeatureFacade {
     message: AIPublishingChatMessage,
     review: AIStructuredEditReview
   ) -> Bool {
+    if let payload = message.structuredEditPayload {
+      store.flushDraftBodyEditorBuffer(for: payload.sourceDraftID)
+    }
     guard
       !message.isTruncated, let payload = message.structuredEditPayload,
       payload.document == review.document,

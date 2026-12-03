@@ -1,5 +1,5 @@
 import Foundation
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 
 /// A compact publish sheet must close before showing the issue's repair surface.
 /// Keep the destination local until both sheet dismissal and window activation.

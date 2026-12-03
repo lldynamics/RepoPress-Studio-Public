@@ -158,52 +158,6 @@ public struct AssetResourceManagerService: Sendable {
     return result
   }
 
-  private func moveOrphanedAssetsToTrash(
-    repositoryRootURL: URL,
-    assetRoot: String,
-    profileID: UUID,
-    items: [AssetResourceItem],
-    reviewedReport: AssetResourceScanReport?
-  ) throws -> AssetResourceCleanupResult {
-    try validateOrphanedAssetsForCleanup(
-      repositoryRootURL: repositoryRootURL, assetRoot: assetRoot,
-      profileID: profileID, items: items, reviewedReport: reviewedReport
-    )
-    let validated = try makePathValidator(
-      repositoryRootURL: repositoryRootURL,
-      assetRoot: assetRoot
-    )
-    var moved: [String] = []
-    var needsReview: [String] = []
-    var failed: [String] = []
-
-    for item in items {
-      try Task.checkCancellation()
-      guard item.isOrphaned else {
-        failed.append(item.repositoryPath)
-        continue
-      }
-      do {
-        let url = try validated(item)
-        var resultingURL: NSURL?
-        try fileManager.trashItem(at: url, resultingItemURL: &resultingURL)
-        if resultingURL == nil {
-          needsReview.append(item.repositoryPath)
-        } else {
-          moved.append(item.repositoryPath)
-        }
-      } catch {
-        failed.append(item.repositoryPath)
-      }
-    }
-
-    return AssetResourceCleanupResult(
-      movedToTrashPaths: moved,
-      needsReviewPaths: needsReview,
-      failedPaths: failed
-    )
-  }
-
   /// Re-read references at execution time. File size and mtime alone cannot
   /// prove an asset is still unused. Reject the whole selection before moving
   /// anything if its reviewed scope or any candidate is no longer valid.
@@ -347,7 +301,7 @@ public struct AssetResourceManagerService: Sendable {
     }
   }
 
-  private func makePathValidator(
+  func makePathValidator(
     repositoryRootURL: URL,
     assetRoot: String
   ) throws -> (AssetResourceItem) throws -> URL {
@@ -437,17 +391,13 @@ public struct AssetResourceManagerService: Sendable {
       )
     else {
       return MarkdownReferenceScanResult(
-        referencesByPath: [:],
-        brokenReferences: [],
-        scannedFileCount: 0,
-        skippedFileCount: 0,
-        wasTruncated: false
-      )
+        referencesByPath: [:], brokenReferences: [],
+        scannedFileCount: 0, skippedFileCount: 0, wasTruncated: false)
     }
 
     let skippedDirectoryNames: Set<String> = [
       ".git", ".cache", ".next", ".nuxt", ".vercel", ".vite", "build", "dist", "node_modules",
-      "public", "target",
+      "target",
     ]
     var referencesByPath: [String: [AssetResourceReferenceLocation]] = [:]
     var brokenReferences: [AssetResourceBrokenReference] = []
@@ -464,7 +414,10 @@ public struct AssetResourceManagerService: Sendable {
         continue
       }
       if values?.isDirectory == true {
-        if skippedDirectoryNames.contains(fileURL.lastPathComponent.lowercased()) {
+        let dirName = fileURL.lastPathComponent.lowercased()
+        let isRootPublic =
+          dirName == "public" && relativePath(of: fileURL, root: canonicalRoot) == "public"
+        if skippedDirectoryNames.contains(dirName) || isRootPublic {
           enumerator.skipDescendants()
         }
         continue
@@ -835,7 +788,7 @@ public struct AssetResourceManagerService: Sendable {
       .joined(separator: "/")
   }
 
-  private func normalizedRelativePath(_ path: String) throws -> String {
+  func normalizedRelativePath(_ path: String) throws -> String {
     let trimmed = path.trimmedForPublishing.replacingOccurrences(of: "\\", with: "/")
     let components = trimmed.split(separator: "/", omittingEmptySubsequences: false)
     guard !trimmed.isEmpty,
@@ -857,7 +810,7 @@ public struct AssetResourceManagerService: Sendable {
       && isDirectory.boolValue
   }
 
-  private func canonicalFileURL(_ url: URL) -> URL {
+  func canonicalFileURL(_ url: URL) -> URL {
     let standardizedPath = lexicallyStandardizedPath(url.path)
     var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
     let resolvedPath: String? = standardizedPath.withCString { path in

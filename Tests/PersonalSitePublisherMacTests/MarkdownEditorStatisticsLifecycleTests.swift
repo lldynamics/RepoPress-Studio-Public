@@ -113,15 +113,17 @@ final class MarkdownEditorStatisticsLifecycleTests: XCTestCase {
     XCTAssertEqual(fixture.coordinator.statisticsIncrementalUpdateCount, 0, file: file, line: line)
     XCTAssertEqual(fixture.coordinator.statisticsFullScanCount, 1, file: file, line: line)
     await fixture.clock.waitForSleepCount(1)
+    let pendingScan = fixture.coordinator.statisticsTask
+    XCTAssertNotNil(pendingScan, file: file, line: line)
 
     XCTAssertFalse(fixture.coordinator.updateRepresentedText(initial), file: file, line: line)
     fixture.echo(initial)
     fixture.coordinator.flushPendingBindingWrites()
     fixture.echo(initial + insertion)
 
-    XCTAssertGreaterThan(fixture.coordinator.statisticsFullScanCount, 1, file: file, line: line)
-    guard fixture.coordinator.statisticsFullScanCount > 1 else { return }
-    await fixture.finishLatestScan()
+    XCTAssertEqual(fixture.coordinator.statisticsFullScanCount, 1, file: file, line: line)
+    fixture.clock.advance(by: .seconds(2.5))
+    await pendingScan?.value
     XCTAssertEqual(
       fixture.delivered, [.make(for: initial + insertion)], file: file, line: line)
     XCTAssertEqual(fixture.text, initial + insertion, file: file, line: line)

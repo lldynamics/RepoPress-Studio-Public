@@ -21,6 +21,7 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
   let saveDeploymentAccessToken: (String) -> Bool
   let deleteDeploymentAccessToken: () -> Void
   let refreshDeploymentTokenAvailability: () -> Void
+  let openSitePathRules: (() -> Void)?
   let repositoryPermissionContent: (Binding<Bool>) -> RepositoryPermissionContent
 
   @StateObject private var automationSettings: WorkbenchAutomationSettingsFeatureFacade
@@ -48,6 +49,7 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
     saveDeploymentAccessToken: @escaping (String) -> Bool,
     deleteDeploymentAccessToken: @escaping () -> Void,
     refreshDeploymentTokenAvailability: @escaping () -> Void,
+    openSitePathRules: (() -> Void)? = nil,
     @ViewBuilder repositoryPermissionContent:
       @escaping (Binding<Bool>) -> RepositoryPermissionContent
   ) {
@@ -73,11 +75,34 @@ struct TokenSettingsView<RepositoryPermissionContent: View>: View {
     self.saveDeploymentAccessToken = saveDeploymentAccessToken
     self.deleteDeploymentAccessToken = deleteDeploymentAccessToken
     self.refreshDeploymentTokenAvailability = refreshDeploymentTokenAvailability
+    self.openSitePathRules = openSitePathRules
     self.repositoryPermissionContent = repositoryPermissionContent
+  }
+
+  private var isMissingSitePathRules: Bool {
+    activeProfile.markdownPathPattern.trimmedForPublishing.isEmpty
+      || activeProfile.imagePathPattern.trimmedForPublishing.isEmpty
+      || activeProfile.publicImagePathPattern.trimmedForPublishing.isEmpty
+      || activeProfile.dateFormat.trimmedForPublishing.isEmpty
+  }
+
+  private var isMissingRemoteToken: Bool {
+    let hasRemoteTarget =
+      !activeProfile.repoOwner.trimmedForPublishing.isEmpty
+      && !activeProfile.repoName.trimmedForPublishing.isEmpty
+    let accessState = repositoryTokenAvailability.accessState
+    return accessState == .accessFailed || (hasRemoteTarget && accessState != .available)
   }
 
   var body: some View {
     Form {
+      SettingsPublishingAttentionBanner(
+        isMissingLocalRepository: activeProfile.localRepositoryRootURL == nil,
+        isMissingSitePathRules: isMissingSitePathRules,
+        isMissingRemoteToken: isMissingRemoteToken,
+        chooseLocalRepository: chooseLocalRepository,
+        openSitePathRules: openSitePathRules
+      )
       repositorySections
       deploymentSections
     }

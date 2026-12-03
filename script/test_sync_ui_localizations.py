@@ -1784,7 +1784,8 @@ class ShortcutLocalizationTests(unittest.TestCase):
             master.write_text(json.dumps({**translations, "obsolete": "Old"}), encoding="utf-8")
             with patch.multiple(SYNC,
                 CATALOG_PATH=app_catalog, SHORTCUT_CATALOG_PATHS=paths, TRANSLATION_PATHS=(master,),
-                SHARE_CATALOG_PATH=share_catalog, extract_share_localizations=lambda: {},
+                SHARE_CATALOG_PATH=share_catalog, BROWSER_CATALOG_PATH=root / "workbench-en.json",
+                extract_share_localizations=lambda: {},
                 direct_display_name_localization_gaps=lambda: [],
                 extract_compiler_localizations=lambda: {}, extract_swiftui_strings=lambda: {},
                 extract_literal_localization_calls=lambda: {}, extract_component_localization_keys=lambda: {},
@@ -1808,6 +1809,199 @@ class ShortcutLocalizationTests(unittest.TestCase):
                 paths["AppShortcuts"].write_text(json.dumps(result), encoding="utf-8")
                 with patch("sys.argv", ["sync_ui_localizations.py", "--check"]):
                     self.assertEqual(SYNC.main(), 1)
+
+
+class BrowserWorkbenchLocalizationTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def _browser_main_fixture(
+        self,
+        *,
+        browser_strings: Optional[dict] = None,
+        translations: Optional[dict] = None,
+        js_files: Optional[dict[str, str]] = None,
+        create_browser_catalog: bool = True,
+    ):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory).resolve()
+            source_root = root / "Sources/App"
+            resources = source_root / "Resources"
+            resources.mkdir(parents=True, exist_ok=True)
+            app = resources / "Localizable.xcstrings"
+            browser = resources / "workbench-en.json"
+            master = root / "script/ui_localization_translations.json"
+            share = root / "ShareExtension/Localizable.xcstrings"
+            shortcuts = {
+                name: root / "ShortcutExtension" / f"{name}.xcstrings"
+                for name in ("Localizable", "AppShortcuts")
+            }
+            for path, value in (
+                (app, {"sourceLanguage": "zh-Hans", "version": "1.0", "strings": {}}),
+                (share, {"sourceLanguage": "zh-Hans", "strings": {}}),
+                (master, {} if translations is None else translations),
+                *((path, {"sourceLanguage": "zh-Hans", "strings": {}}) for path in shortcuts.values()),
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+            if create_browser_catalog:
+                browser.write_text(
+                    json.dumps({} if browser_strings is None else browser_strings, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            for name, content in (js_files or {}).items():
+                (resources / name).write_text(content, encoding="utf-8")
+
+            constants = dict(
+                ROOT=root,
+                SOURCE_ROOT=source_root,
+                CATALOG_PATH=app,
+                TRANSLATION_PATH=master,
+                TRANSLATION_PATHS=(master,),
+                SHORTCUT_SOURCE_ROOT=root / "ShortcutExtension",
+                SHORTCUT_CATALOG_PATHS=shortcuts,
+                SHARE_SOURCE_ROOT=share.parent,
+                SHARE_CATALOG_PATH=share,
+                CORE_RESOURCE_ROOT=root / "Sources/Core/Resources",
+                DYNAMIC_KEYS_PATH=root / "script/dynamic.json",
+            )
+            for name, value in constants.items():
+                stack.enter_context(patch.object(SYNC, name, value))
+            returns = dict(
+                direct_display_name_localization_gaps=[],
+                extract_compiler_localizations={},
+                extract_swiftui_strings={},
+                extract_literal_localization_calls={},
+                extract_component_localization_keys={},
+                extract_workspace_navigation_keys={},
+                extract_display_name_semantic_keys={},
+                extract_normalized_source_literals=set(),
+                load_dynamic_key_allowlist={"runtime": set(), "sourceLiterals": set()},
+                validate_dynamic_key_allowlist=[],
+                extract_core_localization_keys={},
+                validate_core_localizations=[],
+                extract_shortcut_localizations=({}, {}),
+                extract_share_localizations={},
+                validate_share_catalog=[],
+                validate=[],
+                validate_shortcut_catalogs=[],
+            )
+            for name, value in returns.items():
+                stack.enter_context(patch.object(SYNC, name, return_value=value))
+            stack.enter_context(patch.object(SYNC, "synchronize", side_effect=lambda value, _: value))
+            stack.enter_context(patch.object(SYNC, "synchronize_shortcut_catalogs", side_effect=lambda value, *_: value))
+            output = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(output))
+            yield root, browser, master, output
+
+    def test_resolve_browser_catalog_path_respects_source_root_and_explicit_override(self) -> None:
+        custom_source = Path("/tmp/custom-source")
+        custom_browser = Path("/tmp/custom-browser.json")
+        self.assertEqual(SYNC.resolve_browser_catalog_path(), SYNC._DEFAULT_BROWSER_CATALOG_PATH)
+        with patch.object(SYNC, "SOURCE_ROOT", custom_source):
+            self.assertEqual(SYNC.resolve_browser_catalog_path(), custom_source / "Resources" / "workbench-en.json")
+            with patch.object(SYNC, "BROWSER_CATALOG_PATH", custom_browser):
+                self.assertEqual(SYNC.resolve_browser_catalog_path(), custom_browser)
+
+    def test_extract_browser_workbench_keys_skips_comments_and_extracts_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            resources = Path(directory)
+            (resources / "workbench.js").write_text(
+                '\n'.join([
+                    '// ui("行注释忽略")',
+                    "/* ui('块注释忽略') */",
+                    "// keep apostrophe's handling intact",
+                    'const a = ui("保存");',
+                    "const b = ui('取消');",
+                    r'const c = ui("引号 \"示例\"\n");',
+                    'const d = helper.ui("忽略成员方法");',
+                    'const e = ui(dynamicKey);',
+                    'const f = "https://example.com"; // ui("尾部注释忽略")',
+                ]),
+                encoding="utf-8",
+            )
+            (resources / "workbench-extra.js").write_text(
+                "label.textContent = ui('已收藏');\n",
+                encoding="utf-8",
+            )
+            (resources / "other.js").write_text('ui("非workbench文件忽略");\n', encoding="utf-8")
+            self.assertEqual(
+                SYNC.extract_browser_workbench_keys(resources),
+                {"保存", "取消", '引号 "示例"\n', "已收藏"},
+            )
+            self.assertEqual(SYNC.extract_browser_workbench_keys(resources / "missing"), set())
+
+    def test_missing_master_english_for_browser_workbench_reports_clean_failure(self) -> None:
+        cases = [
+            {"保存": "Save"},  # missing "取消" entirely
+            {"保存": "Save", "取消": {"zh-Hans": "取消"}},  # dict lacking "en"
+            {"保存": "Save", "取消": {"zh-Hans": "取消", "en": "  "}},  # blank "en"
+        ]
+        for translations in cases:
+            with self.subTest(translations=translations), self._browser_main_fixture(
+                browser_strings={"保存": "Save", "取消": "Cancel"},
+                translations=translations,
+            ) as (_, browser, _, output):
+                baseline = browser.read_bytes()
+                with patch("sys.argv", ["sync_ui_localizations.py", "--check"]):
+                    self.assertEqual(SYNC.main(), 1)
+                self.assertIn("取消: missing reviewed English translation for browser workbench", output.getvalue())
+                with patch("sys.argv", ["sync_ui_localizations.py"]):
+                    with self.assertRaisesRegex(RuntimeError, "missing reviewed English translation for browser workbench"):
+                        SYNC.main()
+                self.assertEqual(browser.read_bytes(), baseline)
+
+    def test_browser_js_keys_checked_protected_from_prune_and_synced_atomically(self) -> None:
+        with self._browser_main_fixture(
+            browser_strings={"保存": "Save"},
+            translations={"保存": "Save", "新按钮": "New Button", "废弃": "Obsolete"},
+            js_files={"workbench.js": 'btn.textContent = ui("新按钮");\n'},
+        ) as (root, browser, master, output):
+            with patch("sys.argv", ["sync_ui_localizations.py", "--check"]):
+                self.assertEqual(SYNC.main(), 1)
+            self.assertIn("新按钮: missing browser workbench English entry", output.getvalue())
+
+            with patch("sys.argv", ["sync_ui_localizations.py", "--prune-stale"]):
+                self.assertEqual(SYNC.main(), 0)
+            self.assertEqual(json.loads(browser.read_text(encoding="utf-8")), {"保存": "Save", "新按钮": "New Button"})
+            self.assertEqual(json.loads(master.read_text(encoding="utf-8")), {"保存": "Save", "新按钮": "New Button"})
+
+            with patch("sys.argv", ["sync_ui_localizations.py", "--check"]):
+                self.assertEqual(SYNC.main(), 0)
+
+    def test_sandboxed_mode_handles_browser_workbench_changes_and_rejects_unlisted(self) -> None:
+        with self._browser_main_fixture(
+            browser_strings={"保存": "Old Save"},
+            translations={"保存": "Save", "新按钮": "New Button"},
+            js_files={"workbench.js": 'btn.textContent = ui("新按钮");\n'},
+        ) as (root, browser, _, _):
+            baseline = browser.read_bytes()
+            with patch("sys.argv", [
+                "sync_ui_localizations.py", "--sandboxed",
+                "--keep-work-directory", str(root / ".build/tmp/reject"),
+                "--expected-key", "保存",
+            ]):
+                with self.assertRaisesRegex(RuntimeError, "unexpected browser catalog key changes"):
+                    SYNC.main()
+            self.assertEqual(browser.read_bytes(), baseline)
+            rejected_run = next((root / ".build/tmp/reject").iterdir())
+            self.assertTrue((rejected_run / "pending/browser.json").is_file())
+            self.assertEqual(
+                json.loads((rejected_run / "proposed-changes.json").read_text(encoding="utf-8"))["browser"],
+                ["保存", "新按钮"],
+            )
+
+            with patch("sys.argv", [
+                "sync_ui_localizations.py", "--sandboxed",
+                "--keep-work-directory", str(root / ".build/tmp/accept"),
+                "--expected-key", "保存",
+                "--expected-key", "新按钮",
+            ]):
+                self.assertEqual(SYNC.main(), 0)
+            self.assertEqual(json.loads(browser.read_text(encoding="utf-8")), {"保存": "Save", "新按钮": "New Button"})
+            accepted_run = next((root / ".build/tmp/accept").iterdir())
+            self.assertIn(
+                str(browser.relative_to(root)),
+                json.loads((accepted_run / "written-files.json").read_text(encoding="utf-8")),
+            )
 
 
 if __name__ == "__main__":

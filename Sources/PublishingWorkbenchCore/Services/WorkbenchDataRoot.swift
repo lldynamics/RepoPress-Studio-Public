@@ -48,8 +48,97 @@ public struct WorkbenchDataRootLayout: Equatable, Hashable, Sendable {
     rootURL.appendingPathComponent(Self.manifestFilename, isDirectory: false)
   }
 
+  /// Creating and relocating workspaces may write only outside another workspace or backup.
+  func validateDestinationParent(fileManager: FileManager) throws {
+    var parent = rootURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    while parent.path != "/" {
+      let ext = parent.pathExtension.lowercased()
+      if ext == "psworkspacebackup" || ext == "pslibrarybackup" {
+        throw WorkbenchDataRootInitializationError.destinationInsideWorkspaceOrBackup
+      }
+      do {
+        _ = try fileManager.attributesOfItem(
+          atPath: parent.appendingPathComponent(Self.manifestFilename).path)
+        throw WorkbenchDataRootInitializationError.destinationInsideWorkspaceOrBackup
+      } catch let error as CocoaError
+        where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+      {
+        parent.deleteLastPathComponent()
+      }
+    }
+  }
+
   public var workbenchFileURL: URL {
     rootURL.appendingPathComponent("workbench.json", isDirectory: false)
+  }
+
+  public var workbenchLastKnownGoodURL: URL {
+    rootURL.appendingPathComponent("workbench.last-known-good.json", isDirectory: false)
+  }
+
+  public var workbenchRecordStoreURL: URL {
+    rootURL.appendingPathComponent("workbench.store", isDirectory: true)
+  }
+
+  func hasWorkbenchRecordStoreDatabase(fileManager: FileManager) -> Bool {
+    guard isRegularDirectory(at: workbenchRecordStoreURL, fileManager: fileManager) else {
+      return false
+    }
+    let directDatabase = workbenchRecordStoreURL.appendingPathComponent(
+      "records.sqlite",
+      isDirectory: false
+    )
+    if isRegularNonSymlinkFile(at: directDatabase, fileManager: fileManager) {
+      return true
+    }
+    let children: [URL]
+    do {
+      children = try fileManager.contentsOfDirectory(
+        at: workbenchRecordStoreURL,
+        includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+        options: [.skipsHiddenFiles]
+      )
+    } catch {
+      return false
+    }
+    for child in children where isRegularDirectory(at: child, fileManager: fileManager) {
+      let nestedDatabase = child.appendingPathComponent("records.sqlite", isDirectory: false)
+      if isRegularNonSymlinkFile(at: nestedDatabase, fileManager: fileManager) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func isRegularDirectory(at url: URL, fileManager: FileManager) -> Bool {
+    guard !hasSymbolicLink(at: url, fileManager: fileManager) else { return false }
+    do {
+      return try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+    } catch {
+      return false
+    }
+  }
+
+  private func isRegularNonSymlinkFile(at url: URL, fileManager: FileManager) -> Bool {
+    guard !hasSymbolicLink(at: url, fileManager: fileManager) else { return false }
+    do {
+      return try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+    } catch {
+      return false
+    }
+  }
+
+  private func hasSymbolicLink(at url: URL, fileManager: FileManager) -> Bool {
+    do {
+      _ = try fileManager.destinationOfSymbolicLink(atPath: url.path)
+      return true
+    } catch {
+      do {
+        return try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true
+      } catch {
+        return false
+      }
+    }
   }
 
   public var knowledgeLibraryURL: URL {
@@ -134,6 +223,7 @@ public struct WorkbenchDataRootCandidateProbe: Equatable, Hashable, Sendable {
 }
 
 public enum WorkbenchDataRootInitializationError: Error, Equatable, Sendable {
+  case destinationInsideWorkspaceOrBackup
   case rootIsNotNew(WorkbenchDataRootProbeResult)
   case rootPreparationFailed(String)
   case rootChangedDuringInitialization
@@ -318,6 +408,9 @@ public struct WorkbenchDataRootInspector: Sendable {
     layout: WorkbenchDataRootLayout,
     fileManager: FileManager
   ) -> ComponentPresence {
+    if component == .workbench {
+      return workbenchComponentPresence(layout: layout, fileManager: fileManager)
+    }
     let componentURL = layout.componentURL(for: component)
     let componentExists = itemExists(at: componentURL, fileManager: fileManager)
     guard componentExists else { return .missing }
@@ -348,6 +441,31 @@ public struct WorkbenchDataRootInspector: Sendable {
         ? .present
         : .unexpectedType
     }
+  }
+
+  private func workbenchComponentPresence(
+    layout: WorkbenchDataRootLayout,
+    fileManager: FileManager
+  ) -> ComponentPresence {
+    if itemExists(at: layout.workbenchFileURL, fileManager: fileManager) {
+      return isRegularFile(at: layout.workbenchFileURL, fileManager: fileManager)
+        ? .present
+        : .unexpectedType
+    }
+    if itemExists(at: layout.workbenchLastKnownGoodURL, fileManager: fileManager) {
+      return isRegularFile(at: layout.workbenchLastKnownGoodURL, fileManager: fileManager)
+        ? .present
+        : .unexpectedType
+    }
+    if itemExists(at: layout.workbenchRecordStoreURL, fileManager: fileManager) {
+      guard isDirectory(at: layout.workbenchRecordStoreURL, fileManager: fileManager) else {
+        return .unexpectedType
+      }
+      return layout.hasWorkbenchRecordStoreDatabase(fileManager: fileManager)
+        ? .present
+        : .missing
+    }
+    return .missing
   }
 
   private func itemExists(at url: URL, fileManager: FileManager) -> Bool {

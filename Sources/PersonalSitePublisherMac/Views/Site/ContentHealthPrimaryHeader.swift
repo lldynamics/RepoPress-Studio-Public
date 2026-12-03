@@ -140,6 +140,20 @@ struct ContentHealthPrimaryHeader: View {
     .disabled(isRefreshing)
   }
 
+  private var hasActiveFilters: Bool {
+    severity != .all || source != .all || aiFix != .all
+      || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || contextFilter != .overview
+  }
+
+  private func resetFilters() {
+    search = ""
+    severity = .all
+    source = .all
+    aiFix = .all
+    contextFilter = .overview
+  }
+
   private var searchField: some View {
     HStack(spacing: WorkbenchSpacing.icon) {
       Image(systemName: "magnifyingglass")
@@ -149,6 +163,20 @@ struct ContentHealthPrimaryHeader: View {
         .textFieldStyle(.plain)
         .accessibilityLabel("筛选问题或文章")
         .accessibilityIdentifier("content-health-search")
+      if !search.isEmpty {
+        Button {
+          search = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(String(localized: "清除搜索"))
+        .accessibilityLabel(String(localized: "清除搜索"))
+        .accessibilityIdentifier("content-health-search-clear")
+      }
     }
     .padding(WorkbenchSpacing.control)
     .frame(minWidth: 120, maxWidth: .infinity)
@@ -159,23 +187,24 @@ struct ContentHealthPrimaryHeader: View {
 
   @ViewBuilder
   private var filterControls: some View {
-    Picker(
-      "来源",
+    WorkbenchScaledMenuPicker(
+      title: String(localized: "问题来源筛选"),
       selection: Binding(
-        get: { source },
-        set: { value in
+        get: { source.rawValue },
+        set: { rawValue in
+          guard let value = ContentHealthSourceFilter(rawValue: rawValue) else { return }
           source = value
           contextFilter = .overview
           if value == .maintenance { severity = .all }
           if value == .site { aiFix = .all }
-        })
-    ) {
-      ForEach(ContentHealthSourceFilter.allCases) { Text($0.title).tag($0) }
-    }
-    .pickerStyle(.menu)
+        }
+      ),
+      options: ContentHealthSourceFilter.allCases.map {
+        .init(value: $0.rawValue, title: $0.title)
+      },
+      accessibilityIdentifier: "content-health-source-filter"
+    )
     .fixedSize()
-    .accessibilityLabel("问题来源筛选")
-    .accessibilityIdentifier("content-health-source-filter")
 
     if source != .site {
       Toggle(
@@ -194,15 +223,34 @@ struct ContentHealthPrimaryHeader: View {
     }
 
     if source.includesArticles {
-      Picker("分组方式", selection: $grouping) {
-        ForEach(ContentHealthArticleGrouping.visibleCases) { option in
-          Text(option == .actionQueue ? String(localized: "按问题分组") : option.title).tag(option)
-        }
-      }
-      .pickerStyle(.menu)
+      WorkbenchScaledMenuPicker(
+        title: String(localized: "文章分组方式"),
+        selection: Binding(
+          get: { grouping.rawValue },
+          set: { rawValue in
+            if let value = ContentHealthArticleGrouping(rawValue: rawValue) { grouping = value }
+          }
+        ),
+        options: ContentHealthArticleGrouping.visibleCases.map { option in
+          .init(
+            value: option.rawValue,
+            title: option == .actionQueue ? String(localized: "按问题分组") : option.title
+          )
+        },
+        accessibilityIdentifier: "content-health-grouping"
+      )
       .fixedSize()
-      .accessibilityLabel("文章分组方式")
-      .accessibilityIdentifier("content-health-grouping")
+    }
+
+    if hasActiveFilters {
+      Button(action: resetFilters) {
+        Label("重置筛选", systemImage: "arrow.counterclockwise")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .fixedSize()
+      .help(String(localized: "清除搜索词并恢复全部问题筛选"))
+      .accessibilityIdentifier("content-health-reset-filters")
     }
   }
 

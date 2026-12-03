@@ -702,6 +702,35 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
     XCTAssertNil(fixture.store.releaseRecords.first?.articlePublishTrackingRequest)
   }
 
+  func testBrowserWorkbenchPublishesReviewedWholeSiteOnlyAfterMacConfirms() async throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
+    let file = fixture.worktreeURL.appendingPathComponent("theme.css")
+    try "body {}\n".write(to: file, atomically: true, encoding: .utf8)
+    let previous = try git(["rev-parse", "refs/remotes/origin/main"], at: fixture.worktreeURL)
+    var reviews = 0
+    let session = fixture.store.makeBrowserWorkbenchSession(
+      authorizeSiteAction: { _, _ in true },
+      reviewSitePublish: { review, _ in
+        reviews += 1
+        XCTAssertTrue(review.snapshot.paths.contains("theme.css"))
+        return reviews == 2
+      })
+    do {
+      _ = try await session.handle(path: "/api/site/publish-all", payload: [:])
+      XCTFail("Declined publish succeeded")
+    } catch { XCTAssertEqual(reviews, 1) }
+    XCTAssertEqual(
+      try git(["rev-parse", "refs/remotes/origin/main"], at: fixture.worktreeURL), previous)
+    let result = try await session.handle(path: "/api/site/publish-all", payload: [:])
+    XCTAssertEqual(result["published"] as? Bool, true)
+    XCTAssertEqual(reviews, 2)
+    XCTAssertTrue(
+      try git(
+        ["ls-tree", "-r", "--name-only", "refs/remotes/origin/main"], at: fixture.worktreeURL
+      ).contains("theme.css"))
+  }
+
   private func makeFixture(draftFlag: Bool = true) throws -> Fixture {
     let baseURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("repopress-worktree-store-\(UUID().uuidString)", isDirectory: true)
@@ -720,6 +749,7 @@ final class RepositoryWorktreePublishStoreTests: XCTestCase {
 
     let profile = SiteProfile(
       name: "Test",
+      repositoryBaseURL: remoteURL.absoluteString,
       localRepositoryRootPath: worktreeURL.path,
       repoOwner: "owner",
       repoName: "site",

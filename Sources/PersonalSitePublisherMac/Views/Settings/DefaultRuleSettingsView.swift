@@ -33,6 +33,7 @@ struct DefaultRuleSettingsView: View {
   let healthNavigationRequestID: UUID
   let navigationDestination: SettingsDestination?
   let navigationRequestID: UUID
+  var openGlobalArticleDefaults: (() -> Void)? = nil
   var body: some View {
     Form {
       DefaultRuleBasicsFocusedSection(
@@ -47,7 +48,8 @@ struct DefaultRuleSettingsView: View {
       )
       DefaultRuleFrontMatterFocusedSection(
         activeProfileBinding: activeProfileBinding,
-        subsectionAnchor: .rulesFrontMatter
+        subsectionAnchor: .rulesFrontMatter,
+        openGlobalArticleDefaults: openGlobalArticleDefaults
       )
       Section {
         DefaultRulePathSection(
@@ -225,6 +227,7 @@ private struct DefaultRuleBasicsFocusedSection: View {
 private struct DefaultRuleFrontMatterFocusedSection: View {
   let activeProfileBinding: Binding<SiteProfile>
   var subsectionAnchor: SettingsSubsection? = nil
+  var openGlobalArticleDefaults: (() -> Void)? = nil
 
   var body: some View {
     Section {
@@ -265,10 +268,25 @@ private struct DefaultRuleFrontMatterFocusedSection: View {
       )
       .help("启用后，正文 H1 与 Front Matter title 相同会在 SEO 检查中显示一条非阻断建议。")
       .accessibilityIdentifier("site-h1-duplicate-warning")
+
+      if let openGlobalArticleDefaults {
+        HStack(alignment: .firstTextBaseline, spacing: WorkbenchSpacing.control) {
+          Text("所有站点共用的自定义键值对预设可在“编辑器偏好”中设置。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Button("前往全局新文章预设", action: openGlobalArticleDefaults)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("settings-jump-to-global-front-matter")
+        }
+      }
     } header: {
       Text("文章头信息")
         .settingsSubsectionAnchor(subsectionAnchor)
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("default-rule-advanced-front-matter")
 
     Section("Front Matter 预览") {

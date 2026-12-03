@@ -352,13 +352,21 @@ struct KnowledgeWritingTargetPicker: View {
 
       List {
         if targets.isEmpty {
-          ContentUnavailableView(String(localized: "暂无可用文章"), systemImage: "doc")
-            .frame(maxWidth: .infinity, minHeight: 150)
-            .listRowSeparator(.hidden)
+          EmptyStateView(
+            title: "暂无可用文章",
+            systemImage: "doc",
+            density: .compactPane
+          )
+          .frame(maxWidth: .infinity, minHeight: 150)
+          .listRowSeparator(.hidden)
         } else if filteredTargets.isEmpty {
-          ContentUnavailableView(String(localized: "没有匹配的文章"), systemImage: "magnifyingglass")
-            .frame(maxWidth: .infinity, minHeight: 150)
-            .listRowSeparator(.hidden)
+          EmptyStateView(
+            title: "没有匹配的文章",
+            systemImage: "magnifyingglass",
+            density: .compactPane
+          )
+          .frame(maxWidth: .infinity, minHeight: 150)
+          .listRowSeparator(.hidden)
         } else {
           ForEach(filteredTargets) { target in
             Button {

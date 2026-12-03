@@ -99,13 +99,13 @@ struct RemoteRepositoryCreationConfirmationView: View {
       Divider()
 
       HStack(spacing: 10) {
+        Spacer()
+
         Button(action: cancelAction) {
           Text("取消")
         }
         .keyboardShortcut(.cancelAction)
         .disabled(isCreating)
-
-        Spacer()
 
         Button(action: createAction) {
           HStack(spacing: 7) {
@@ -115,11 +115,7 @@ struct RemoteRepositoryCreationConfirmationView: View {
             } else {
               Image(systemName: "plus.circle")
             }
-            if createsPrivateRepository {
-              Text("创建私有仓库")
-            } else {
-              Text("创建公开仓库")
-            }
+            Text(createsPrivateRepository ? "创建私有仓库" : "创建公开仓库")
           }
         }
         .workbenchProminentActionStyle(
@@ -132,8 +128,10 @@ struct RemoteRepositoryCreationConfirmationView: View {
       }
       .padding(WorkbenchSpacing.page)
     }
-    .frame(width: 500)
-    .frame(minHeight: 390)
+    .workbenchSheetSize(.compact)
+    .onExitCommand {
+      if !isCreating { cancelAction() }
+    }
     .interactiveDismissDisabled(isCreating)
   }
 }

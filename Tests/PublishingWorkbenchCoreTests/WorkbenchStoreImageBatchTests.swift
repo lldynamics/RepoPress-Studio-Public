@@ -499,6 +499,52 @@ final class WorkbenchStoreImageBatchTests: XCTestCase {
     return directory
   }
 
+  func testBrowserWorkbenchEditsMetadataAndOptimizesAnArticleAttachment() async throws {
+    let fixture = TestWorkbenchFixture()
+    let store = fixture.store
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let assets = directory.appendingPathComponent("static")
+    try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+    let url = assets.appendingPathComponent("coast.jpg")
+    try writeTestImage(at: url, width: 360, height: 360, quality: 1)
+    let original = try Data(contentsOf: url)
+    store.updateActiveProfile {
+      $0.localRepositoryRootPath = directory.path
+      $0.assetRoot = "static"
+    }
+    let item = DraftAttachment(
+      originalFilename: "coast.jpg", relativePublishPath: "/coast.jpg",
+      repositoryPath: "static/coast.jpg", byteSize: Int64(original.count), sourceFilePath: url.path)
+    let draft = ArticleDraft(
+      siteProfileID: store.activeProfileID, title: "Coast",
+      bodyMarkdown: "![](/coast.jpg)", attachments: [item])
+    store.setDrafts([draft])
+    let session = store.makeBrowserWorkbenchSession()
+    let listed = try await session.handle(path: "/api/media/list", payload: [:])
+    let scope = try XCTUnwrap(listed["scope"] as? String)
+    for operation in ["fill", "edit", "jpeg"] {
+      let result = try await session.handle(
+        path: "/api/media/attachments", payload: ["scope": scope])
+      let rows = try XCTUnwrap(result["drafts"] as? [[String: Any]])
+      let row = try XCTUnwrap(rows.first)
+      let response = try await session.handle(
+        path: "/api/media/process",
+        payload: [
+          "scope": scope, "version": try XCTUnwrap(row["version"] as? String),
+          "id": draft.id.uuidString,
+          "operation": operation, "attachments": [item.id.uuidString], "alt": "Seabird",
+          "caption": "At dusk",
+        ])
+      XCTAssertNotNil(response["message"] as? String)
+    }
+    let saved = try XCTUnwrap(store.draft(for: draft.id))
+    XCTAssertEqual(saved.attachments.first?.caption, "At dusk")
+    XCTAssertTrue(saved.bodyMarkdown.contains("![Seabird]"))
+    XCTAssertLessThan(try XCTUnwrap(saved.attachments.first?.byteSize), Int64(original.count))
+    XCTAssertEqual(try Data(contentsOf: url), original)
+  }
+
   private func writeTestImage(
     at url: URL,
     width: Int,

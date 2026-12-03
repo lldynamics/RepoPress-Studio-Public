@@ -11,6 +11,8 @@ struct ReleaseHistoryDetailView: View {
   @State private var showsAllRecords = false
   @State var pendingFailureReview: ReleaseRecord?
   @State private var expandedCommandActionIDs: Set<String> = []
+  @State var recordSearchText = ""
+  @State var recordStatusFilter: ReleaseHistoryRecordStatusFilter = .all
 
   init(
     store: WorkbenchStore,
@@ -189,10 +191,9 @@ struct ReleaseHistoryDetailView: View {
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("release-history-focused-record")
     } else {
-      ContentUnavailableView(
-        String(localized: "发布记录已不可用"),
-        systemImage: "exclamationmark.triangle",
-        description: Text(String(localized: "该发布记录已被清理或当前无权访问；未跳转到其他记录。"))
+      EmptyStateView(
+        title: "发布记录已不可用", message: "该发布记录已被清理或当前无权访问；未跳转到其他记录。",
+        systemImage: "exclamationmark.triangle"
       )
       .frame(maxWidth: .infinity, minHeight: 260)
       .accessibilityIdentifier("release-history-focused-record-unavailable")
@@ -245,17 +246,33 @@ struct ReleaseHistoryDetailView: View {
   }
 
   private func releaseRecordsSection(_ ledger: ReleaseLedger) -> some View {
-    LazyVStack(alignment: .leading, spacing: 12) {
+    let filteredEntries = filteredLedgerEntries(ledger.entries)
+    let isFiltered =
+      recordStatusFilter != .all
+      || !recordSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+    return LazyVStack(alignment: .leading, spacing: 12) {
       HStack {
         Label("发布记录", systemImage: "clock.arrow.circlepath")
           .font(.workbenchSectionTitle)
           .accessibilityAddTraits(.isHeader)
         Spacer()
         if !ledger.entries.isEmpty {
-          Text("\(ledger.entries.count) 条")
+          let countSummary =
+            isFiltered
+            ? "\(filteredEntries.count) / \(ledger.entries.count)"
+            : "\(ledger.entries.count)"
+          Text(verbatim: countSummary)
             .font(.workbenchBody.monospacedDigit())
             .foregroundStyle(.workbenchSecondary)
         }
+      }
+
+      if !ledger.entries.isEmpty {
+        ReleaseHistoryRecordsFilterBar(
+          searchText: $recordSearchText,
+          statusFilter: $recordStatusFilter
+        )
       }
 
       if ledger.entries.isEmpty {
@@ -270,8 +287,22 @@ struct ReleaseHistoryDetailView: View {
         )
         .frame(height: 260)
         .accessibilityIdentifier("release-history-empty-records")
+      } else if filteredEntries.isEmpty {
+        EmptyStateView(
+          title: "没有匹配的发布记录",
+          message: "尝试清除搜索词或切换状态筛选条件。",
+          systemImage: "magnifyingglass",
+          density: .compactPane,
+          actionTitle: "重置筛选",
+          actionSystemImage: "arrow.counterclockwise",
+          action: {
+            recordSearchText = ""
+            recordStatusFilter = .all
+          }
+        )
+        .accessibilityIdentifier("release-history-filtered-empty")
       } else {
-        ForEach(ReleaseHistoryPresentation.records(for: ledger.entries)) { presentation in
+        ForEach(ReleaseHistoryPresentation.records(for: filteredEntries)) { presentation in
           switch presentation {
           case .failureGroup(let group):
             releaseFailureGroupCard(group)
@@ -365,7 +396,12 @@ struct ReleaseHistoryDetailView: View {
     }
     .padding(WorkbenchSpacing.card)
     .background(
-      WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+      WorkbenchBackgroundStyle.subtle,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card).strokeBorder(
+        WorkbenchBorderStyle.hairline)
     )
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("release-action-row-\(item.id)")
@@ -513,8 +549,12 @@ struct ReleaseHistoryDetailView: View {
     }
     .padding(WorkbenchSpacing.control)
     .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+      WorkbenchBackgroundStyle.subtle,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
+        WorkbenchBorderStyle.hairline))
   }
 
   func deploymentPostPublishChecklist(_ deploymentStatus: DeploymentStatusSnapshot) -> some View {
@@ -548,8 +588,12 @@ struct ReleaseHistoryDetailView: View {
     }
     .padding(WorkbenchSpacing.control)
     .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+      WorkbenchBackgroundStyle.subtle,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control).strokeBorder(
+        WorkbenchBorderStyle.hairline))
   }
 
   @ViewBuilder
@@ -640,8 +684,12 @@ struct ReleaseHistoryDetailView: View {
         }
         .padding(WorkbenchSpacing.card)
         .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+          WorkbenchBackgroundStyle.subtle,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card).strokeBorder(
+            WorkbenchBorderStyle.hairline))
       }
     }
     .padding(WorkbenchSpacing.content)
@@ -651,57 +699,4 @@ struct ReleaseHistoryDetailView: View {
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("release-history-deployment-polling")
   }
-
-  func metadataRow(_ title: LocalizedStringKey, _ value: String) -> some View {
-    GridRow {
-      Text(title)
-        .foregroundStyle(.workbenchSecondary)
-      Text(value)
-        .font(.workbenchBody.monospaced())
-        .workbenchTruncatedIdentity(value)
-    }
-  }
-
-  func metadataTextRow(_ title: LocalizedStringKey, _ value: String) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(title)
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-      Text(value)
-        .font(.workbenchMetadata.monospaced())
-        .workbenchTruncatedIdentity(value)
-    }
-  }
-
-  func copy(_ value: String, message: String) {
-    ClipboardWriter.copy(value, successMessage: message) { message, status in
-      store.setPublishActionMessage(message, status: status)
-    }
-  }
-
-  func copyRollbackDraft(_ draft: ReleaseRollbackDraft) {
-    var blocks = [draft.title, draft.summary]
-    if let branchName = draft.reviewBranchName {
-      blocks.append("回滚分支：\(branchName)")
-    }
-    blocks.append(contentsOf: draft.commandLines)
-    let text = blocks.joined(separator: "\n")
-    copy(text, message: String(localized: "已复制回滚计划。"))
-  }
-
-  func copyRollbackReviewDraft(_ draft: ReleaseRollbackDraft) {
-    let text = [
-      draft.reviewBranchName.map { "Branch: \($0)" },
-      draft.reviewTitle.map { "Title: \($0)" },
-      draft.reviewBody,
-    ]
-    .compactMap { $0?.trimmedForPublishing.nilIfEmpty }
-    .joined(separator: "\n\n")
-    copy(text, message: String(localized: "已复制回滚 PR/MR 草稿。"))
-  }
-
-  func copyRecoveryPackage(_ package: ReleaseRecoveryPackage) {
-    copy(package.clipboardMarkdown, message: String(localized: "已复制发布恢复包。"))
-  }
-
 }

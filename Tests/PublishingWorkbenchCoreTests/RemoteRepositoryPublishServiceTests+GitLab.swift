@@ -8,9 +8,11 @@ import XCTest
 final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishServiceTestCase {
   func testGitLabDirectPublishMigratesPathInSingleCommit() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(statusCode: 404, json: #"{"message":"not found"}"#),
       response(
         json: #"{"file_path":"content/posts/old-path.md","last_commit_id":"old-commit-sha"}"#),
+      branchHead("target-head"),
       response(json: #"{"id":"migration-commit-sha"}"#),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
@@ -49,8 +51,8 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.changedPaths, ["content/posts/new-path.md", "content/posts/old-path.md"])
     XCTAssertEqual(result.remoteVersion(for: "content/posts/new-path.md"), "migration-commit-sha")
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST"])
-    let commitBody = try jsonBody(requests[2])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "POST"])
+    let commitBody = try jsonBody(requests[4])
     let actions = try XCTUnwrap(commitBody["actions"] as? [[String: Any]])
     XCTAssertEqual(actions.map { $0["action"] as? String }, ["create", "delete"])
     XCTAssertEqual(actions[0]["file_path"] as? String, "content/posts/new-path.md")
@@ -61,7 +63,8 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
 
   func testGitLabDirectDeleteTreatsMissingRemoteFileAsIdempotentSuccess() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
-      response(statusCode: 404, json: #"{"message":"not found"}"#)
+      branchHead("target-head"),
+      response(statusCode: 404, json: #"{"message":"not found"}"#),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
     let profile = gitLabProfileForDeletion()
@@ -80,7 +83,7 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertTrue(result.changedPaths.isEmpty)
     XCTAssertNil(result.commitSHA)
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
   }
 
   func testGitLabDirectDeleteAdoptsMatchingLocalContentEvidenceWithoutRemoteCommitID() async throws
@@ -88,10 +91,12 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     let content = Data("published markdown".utf8)
     let digest = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(
         json:
           #"{"file_path":"content/posts/legacy-gitlab.md","last_commit_id":"remote-commit","content":"published markdown","encoding":"text"}"#
       ),
+      branchHead("target-head"),
       response(json: #"{"id":"delete-commit"}"#),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
@@ -111,16 +116,18 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.changedPaths, ["content/posts/legacy-gitlab.md"])
     XCTAssertEqual(result.commitSHA, "delete-commit")
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "POST"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "POST"])
   }
 
   func testGitLabReviewDeleteUsesReviewBranchSnapshotWithoutRequiringLocalBaseline() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(
         json:
           #"{"file_path":"content/posts/review-conflict.md","last_commit_id":"new-target-commit","content":"new content","encoding":"text"}"#
       ),
+      branchHead("target-head"),
       response(json: #"{"id":"delete-commit"}"#),
       response(json: #"[]"#),
       response(json: #"{"web_url":"https://gitlab.com/group/site/-/merge_requests/9"}"#),
@@ -141,8 +148,9 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.changedPaths, [path])
     XCTAssertEqual(result.reviewPendingPaths, [path])
     XCTAssertEqual(result.reviewURL, "https://gitlab.com/group/site/-/merge_requests/9")
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST", "GET", "POST"])
-    let commitBody = try jsonBody(requests[2])
+    XCTAssertEqual(
+      requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "POST", "GET", "POST"])
+    let commitBody = try jsonBody(requests[4])
     XCTAssertEqual(commitBody["start_branch"] as? String, "main")
     let actions = try XCTUnwrap(commitBody["actions"] as? [[String: Any]])
     XCTAssertEqual(actions.first?["action"] as? String, "delete")
@@ -159,10 +167,12 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
 
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(statusCode: 404, json: #"{"message":"not found"}"#),
       response(
         json: #"{"file_path":"static/images/2026/gitlab.png","last_commit_id":"image-base-commit"}"#
       ),
+      branchHead("target-head"),
       response(json: #"{"id":"gitlab-commit-sha"}"#),
       response(json: #"[]"#),
       response(json: #"{"web_url":"https://gitlab.com/group/site/-/merge_requests/5"}"#),
@@ -207,27 +217,32 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.reviewURL, "https://gitlab.com/group/site/-/merge_requests/5")
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "POST", "GET", "POST"])
+    XCTAssertEqual(
+      requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "GET", "POST", "GET", "POST"])
     XCTAssertEqual(
       percentEncodedPath(requests[0].url),
       "/api/v4/projects/group%2Fsite/repository/branches/publish%2Fgitlab-review-20260829")
-    XCTAssertEqual(
-      percentEncodedPath(requests[1].url),
-      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-review.md")
+    let targetBranchPath = "/api/v4/projects/group%2Fsite/repository/branches/main"
+    XCTAssertEqual(percentEncodedPath(requests[1].url), targetBranchPath)
     XCTAssertEqual(
       percentEncodedPath(requests[2].url),
-      "/api/v4/projects/group%2Fsite/repository/files/static%2Fimages%2F2026%2Fgitlab.png")
+      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-review%2Emd")
     XCTAssertEqual(
-      percentEncodedPath(requests[3].url), "/api/v4/projects/group%2Fsite/repository/commits")
+      percentEncodedPath(requests[3].url),
+      "/api/v4/projects/group%2Fsite/repository/files/static%2Fimages%2F2026%2Fgitlab%2Epng")
+    XCTAssertEqual(requests[2...3].map { $0.url?.query }, ["ref=target-head", "ref=target-head"])
+    XCTAssertEqual(percentEncodedPath(requests[4].url), targetBranchPath)
     XCTAssertEqual(
-      percentEncodedPath(requests[4].url), "/api/v4/projects/group%2Fsite/merge_requests")
+      percentEncodedPath(requests[5].url), "/api/v4/projects/group%2Fsite/repository/commits")
     XCTAssertEqual(
-      percentEncodedPath(requests[5].url), "/api/v4/projects/group%2Fsite/merge_requests")
-    XCTAssertEqual(requests[3].value(forHTTPHeaderField: "PRIVATE-TOKEN"), "gitlab-token")
+      percentEncodedPath(requests[6].url), "/api/v4/projects/group%2Fsite/merge_requests")
+    XCTAssertEqual(
+      percentEncodedPath(requests[7].url), "/api/v4/projects/group%2Fsite/merge_requests")
+    XCTAssertEqual(requests[5].value(forHTTPHeaderField: "PRIVATE-TOKEN"), "gitlab-token")
     XCTAssertTrue(
       requests.allSatisfy { $0.value(forHTTPHeaderField: "Accept") == "application/json" })
 
-    let commitBody = try jsonBody(requests[3])
+    let commitBody = try jsonBody(requests[5])
     XCTAssertEqual(commitBody["branch"] as? String, "publish/gitlab-review-20260829")
     XCTAssertEqual(commitBody["start_branch"] as? String, "main")
     let actions = try XCTUnwrap(commitBody["actions"] as? [[String: Any]])
@@ -241,22 +256,24 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(actions[1]["encoding"] as? String, "base64")
     XCTAssertEqual(actions[1]["last_commit_id"] as? String, "image-base-commit")
 
-    XCTAssertTrue((requests[4].url?.query ?? "").contains("state=opened"))
+    XCTAssertTrue((requests[6].url?.query ?? "").contains("state=opened"))
     XCTAssertTrue(
-      (requests[4].url?.query ?? "").contains("source_branch=publish/gitlab-review-20260829"))
-    XCTAssertTrue((requests[4].url?.query ?? "").contains("target_branch=main"))
+      (requests[6].url?.query ?? "").contains("source_branch=publish/gitlab-review-20260829"))
+    XCTAssertTrue((requests[6].url?.query ?? "").contains("target_branch=main"))
 
-    let mergeRequestBody = try jsonBody(requests[5])
+    let mergeRequestBody = try jsonBody(requests[7])
     XCTAssertEqual(mergeRequestBody["source_branch"] as? String, "publish/gitlab-review-20260829")
     XCTAssertEqual(mergeRequestBody["target_branch"] as? String, "main")
   }
 
   func testGitLabDirectPublishUpdatesExistingContentOnTargetBranch() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(
         json:
           #"{"file_path":"content/posts/gitlab-direct.md","last_commit_id":"existing-gitlab-commit"}"#
       ),
+      branchHead("target-head"),
       response(json: #"{"id":"direct-gitlab-commit"}"#),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
@@ -301,18 +318,21 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertNil(result.reviewURL)
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "POST"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "POST"])
+    let targetBranchPath = "/api/v4/projects/group%2Fsite/repository/branches/main"
+    XCTAssertEqual(percentEncodedPath(requests[0].url), targetBranchPath)
     XCTAssertEqual(
-      percentEncodedPath(requests[0].url),
-      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-direct.md")
-    XCTAssertEqual(requests[0].url?.query, "ref=main")
+      percentEncodedPath(requests[1].url),
+      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-direct%2Emd")
+    XCTAssertEqual(requests[1].url?.query, "ref=target-head")
+    XCTAssertEqual(percentEncodedPath(requests[2].url), targetBranchPath)
     XCTAssertEqual(
-      percentEncodedPath(requests[1].url), "/api/v4/projects/group%2Fsite/repository/commits")
-    XCTAssertEqual(requests[1].value(forHTTPHeaderField: "PRIVATE-TOKEN"), "gitlab-token")
+      percentEncodedPath(requests[3].url), "/api/v4/projects/group%2Fsite/repository/commits")
+    XCTAssertEqual(requests[3].value(forHTTPHeaderField: "PRIVATE-TOKEN"), "gitlab-token")
     XCTAssertTrue(
       requests.allSatisfy { $0.value(forHTTPHeaderField: "Accept") == "application/json" })
 
-    let commitBody = try jsonBody(requests[1])
+    let commitBody = try jsonBody(requests[3])
     XCTAssertEqual(commitBody["branch"] as? String, "main")
     XCTAssertNil(commitBody["start_branch"])
     let actions = try XCTUnwrap(commitBody["actions"] as? [[String: Any]])
@@ -324,10 +344,11 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
 
   func testGitLabDirectPublishReturnsNoOpWhenRemoteContentIsUnchanged() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(
         json:
           #"{"file_path":"content/posts/unchanged.md","last_commit_id":"existing-gitlab-commit","content":"c2FtZSBjb250ZW50","encoding":"base64"}"#
-      )
+      ),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
     var profile = SiteProfile.defaultProfile
@@ -368,14 +389,16 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
       ["content/posts/unchanged.md": "existing-gitlab-commit"]
     )
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
   }
 
   func testGitLabDirectPublishStopsWhenLastCommitIDChanged() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(
         json:
-          #"{"file_path":"content/posts/gitlab-conflict.md","last_commit_id":"new-gitlab-commit"}"#)
+          #"{"file_path":"content/posts/gitlab-conflict.md","last_commit_id":"new-gitlab-commit"}"#
+      ),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
     var profile = SiteProfile.defaultProfile
@@ -433,18 +456,19 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     }
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
     XCTAssertEqual(
-      percentEncodedPath(requests[0].url),
-      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-conflict.md")
+      percentEncodedPath(requests[1].url),
+      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-conflict%2Emd")
   }
 
   func testGitLabDirectPublishStopsWhenRemoteFileExistsWithoutLocalCommitID() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
       response(
         json:
           #"{"file_path":"content/posts/gitlab-unknown-remote.md","last_commit_id":"remote-only-gitlab-commit"}"#
-      )
+      ),
     ])
     let service = RemoteRepositoryPublishService(transport: transport)
     var profile = SiteProfile.defaultProfile
@@ -493,10 +517,10 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     }
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
     XCTAssertEqual(
-      percentEncodedPath(requests[0].url),
-      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-unknown-remote.md")
+      percentEncodedPath(requests[1].url),
+      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-unknown-remote%2Emd")
   }
 
   func testGitLabDirectPublishAutoAdoptsExistingIdenticalContentWithoutLocalCommitID() async throws
@@ -528,9 +552,10 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
         "encoding": "text",
       ]
     )
-    let transport = SequencedRemoteRepositoryTransport(
-      responses: [response(json: String(decoding: jsonData, as: UTF8.self))]
-    )
+    let transport = SequencedRemoteRepositoryTransport(responses: [
+      branchHead("target-head"),
+      response(json: String(decoding: jsonData, as: UTF8.self)),
+    ])
     let service = RemoteRepositoryPublishService(transport: transport)
 
     let result = try await service.publish(
@@ -545,7 +570,7 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.remoteVersion(for: package.markdownPath), "existing-gitlab-commit")
     XCTAssertEqual(result.automaticallyAdoptedPaths, [package.markdownPath])
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
   }
 
   func testGitLabDirectPreflightCollectsAllConflictsAndAdoptsIdenticalFilesWithoutWrites()
@@ -640,10 +665,10 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(
       requests.compactMap { percentEncodedPath($0.url) },
       [
-        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-adopt.md",
-        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-untracked.md",
-        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-version.md",
-        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-missing.md",
+        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-adopt%2Emd",
+        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-untracked%2Emd",
+        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-version%2Emd",
+        "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-preflight-missing%2Emd",
       ]
     )
   }
@@ -708,10 +733,12 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
   func testGitLabReviewPublishUpdatesExistingReviewBranchOnRetry() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(json: #"{"name":"publish/gitlab-review-20260829"}"#),
+      branchHead("review-head"),
       response(
         json:
           #"{"file_path":"content/posts/gitlab-review.md","last_commit_id":"markdown-base-commit"}"#
       ),
+      branchHead("review-head"),
       response(json: #"{"id":"gitlab-retry-commit-sha"}"#),
       response(json: #"[{"web_url":"https://gitlab.com/group/site/-/merge_requests/6"}]"#),
     ])
@@ -749,16 +776,18 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.reviewURL, "https://gitlab.com/group/site/-/merge_requests/6")
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST", "GET"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "POST", "GET"])
+    let reviewBranchPath =
+      "/api/v4/projects/group%2Fsite/repository/branches/publish%2Fgitlab-review-20260829"
+    XCTAssertEqual(percentEncodedPath(requests[0].url), reviewBranchPath)
+    XCTAssertEqual(percentEncodedPath(requests[1].url), reviewBranchPath)
     XCTAssertEqual(
-      percentEncodedPath(requests[0].url),
-      "/api/v4/projects/group%2Fsite/repository/branches/publish%2Fgitlab-review-20260829")
-    XCTAssertEqual(
-      percentEncodedPath(requests[1].url),
-      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-review.md")
-    XCTAssertEqual(requests[1].url?.query, "ref=publish/gitlab-review-20260829")
+      percentEncodedPath(requests[2].url),
+      "/api/v4/projects/group%2Fsite/repository/files/content%2Fposts%2Fgitlab-review%2Emd")
+    XCTAssertEqual(requests[2].url?.query, "ref=review-head")
+    XCTAssertEqual(percentEncodedPath(requests[3].url), reviewBranchPath)
 
-    let commitBody = try jsonBody(requests[2])
+    let commitBody = try jsonBody(requests[4])
     XCTAssertEqual(commitBody["branch"] as? String, "publish/gitlab-review-20260829")
     XCTAssertNil(commitBody["start_branch"])
     let actions = try XCTUnwrap(commitBody["actions"] as? [[String: Any]])
@@ -768,22 +797,23 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(actions[0]["last_commit_id"] as? String, "markdown-base-commit")
 
     XCTAssertEqual(
-      percentEncodedPath(requests[3].url), "/api/v4/projects/group%2Fsite/merge_requests")
-    XCTAssertTrue((requests[3].url?.query ?? "").contains("state=opened"))
+      percentEncodedPath(requests[5].url), "/api/v4/projects/group%2Fsite/merge_requests")
+    XCTAssertTrue((requests[5].url?.query ?? "").contains("state=opened"))
     XCTAssertTrue(
-      (requests[3].url?.query ?? "").contains("source_branch=publish/gitlab-review-20260829"))
-    XCTAssertTrue((requests[3].url?.query ?? "").contains("target_branch=main"))
+      (requests[5].url?.query ?? "").contains("source_branch=publish/gitlab-review-20260829"))
+    XCTAssertTrue((requests[5].url?.query ?? "").contains("target_branch=main"))
   }
 
   func testGitLabNoOpExistingMergeRequestPersistsCurrentBranchHead() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(json: #"{"name":"publish/no-op"}"#),
+      branchHead("current-review-head"),
       response(
         json:
           #"{"file_path":"content/posts/no-op.md","last_commit_id":"old","content":"c2FtZQ==","encoding":"base64"}"#
       ),
       response(json: #"[{"iid":8,"web_url":"https://gitlab.com/group/site/-/merge_requests/8"}]"#),
-      response(json: #"{"name":"publish/no-op","commit":{"id":"current-review-head"}}"#),
+      branchHead("current-review-head"),
     ])
     var profile = SiteProfile.defaultProfile
     profile.repositoryProvider = .gitlab
@@ -805,6 +835,8 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     )
     XCTAssertEqual(result.reviewNumber, 8)
     XCTAssertEqual(result.commitSHA, "current-review-head")
+    let requests = await transport.capturedRequests()
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "GET"])
   }
 
   func testGitLabReviewRetryCreatesMergeRequestAfterPriorCommitWhenBranchAlreadyMatches()
@@ -813,20 +845,22 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     let transport = SequencedRemoteRepositoryTransport(responses: [
       // First attempt: the commit is accepted, then MR creation fails.
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(json: #"{"id":"written-commit"}"#),
       response(json: #"[]"#),
       response(statusCode: 500, json: #"{"message":"merge request failed"}"#),
       // Retry: the review branch contains the exact file but still has no MR.
       response(json: #"{"name":"publish/retry-after-mr-failure"}"#),
+      branchHead("written-commit"),
       response(
         json:
           #"{"file_path":"content/posts/retry.md","last_commit_id":"written-commit","content":"c2FtZQ==","encoding":"base64"}"#
       ),
       response(json: #"[]"#),
       response(json: #"{"web_url":"https://gitlab.com/group/site/-/merge_requests/44"}"#),
-      response(
-        json: #"{"name":"publish/retry-after-mr-failure","commit":{"id":"written-commit"}}"#),
+      branchHead("written-commit"),
     ])
     var profile = SiteProfile.defaultProfile
     profile.repositoryProvider = .gitlab
@@ -867,16 +901,15 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     XCTAssertEqual(result.commitSHA, "written-commit")
     XCTAssertEqual(result.reviewURL, "https://gitlab.com/group/site/-/merge_requests/44")
     let requests = await transport.capturedRequests()
+    let firstAttemptMethods = ["GET", "GET", "GET", "GET", "POST", "GET", "POST"]
+    let retryMethods = ["GET", "GET", "GET", "GET", "POST", "GET"]
+    XCTAssertEqual(requests.map(\.httpMethod), firstAttemptMethods + retryMethods)
     XCTAssertEqual(
-      requests.map(\.httpMethod),
-      ["GET", "GET", "POST", "GET", "POST", "GET", "GET", "GET", "POST", "GET"]
-    )
+      percentEncodedPath(requests[10].url), "/api/v4/projects/group%2Fsite/merge_requests")
     XCTAssertEqual(
-      percentEncodedPath(requests[7].url), "/api/v4/projects/group%2Fsite/merge_requests")
-    XCTAssertEqual(
-      percentEncodedPath(requests[8].url), "/api/v4/projects/group%2Fsite/merge_requests")
+      percentEncodedPath(requests[11].url), "/api/v4/projects/group%2Fsite/merge_requests")
     XCTAssertFalse(
-      requests[5...].contains {
+      requests.dropFirst(firstAttemptMethods.count).contains {
         $0.httpMethod == "POST"
           && (percentEncodedPath($0.url) ?? "").contains("/repository/commits")
       })
@@ -885,7 +918,9 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
   func testGitLabReviewPublishReportsPartialFailureWhenMergeRequestCreationFails() async throws {
     let transport = SequencedRemoteRepositoryTransport(responses: [
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(statusCode: 404, json: #"{"message":"not found"}"#),
+      branchHead("target-head"),
       response(json: #"{"id":"gitlab-review-commit-sha"}"#),
       response(json: #"[]"#),
       response(statusCode: 500, json: #"{"message":"merge request failed"}"#),
@@ -940,11 +975,15 @@ final class RemoteRepositoryPublishServiceGitLabTests: RemoteRepositoryPublishSe
     }
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST", "GET", "POST"])
     XCTAssertEqual(
-      percentEncodedPath(requests[2].url), "/api/v4/projects/group%2Fsite/repository/commits")
+      requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "POST", "GET", "POST"])
     XCTAssertEqual(
-      percentEncodedPath(requests[4].url), "/api/v4/projects/group%2Fsite/merge_requests")
+      percentEncodedPath(requests[4].url), "/api/v4/projects/group%2Fsite/repository/commits")
+    XCTAssertEqual(
+      percentEncodedPath(requests[6].url), "/api/v4/projects/group%2Fsite/merge_requests")
   }
 
+  private func branchHead(_ sha: String) -> RemoteRepositoryTransportResponse {
+    response(json: #"{"commit":{"id":"\#(sha)"}}"#)
+  }
 }

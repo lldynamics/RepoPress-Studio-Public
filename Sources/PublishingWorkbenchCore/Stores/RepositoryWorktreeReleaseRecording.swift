@@ -7,7 +7,8 @@ extension ReleaseRecord {
     profile: SiteProfile,
     article: RepositoryWorktreeArticleVerificationTarget?,
     trackingRequested: Bool = false,
-    trackingRequest: ArticlePublishTrackingRequest? = nil
+    trackingRequest: ArticlePublishTrackingRequest? = nil,
+    receiptID: UUID? = nil
   ) -> ReleaseRecord? {
     guard result.pushed, result.remoteCommitSHA == result.commitSHA else { return nil }
     let target = article.flatMap { result.committedPaths.contains($0.markdownPath) ? $0 : nil }
@@ -15,6 +16,7 @@ extension ReleaseRecord {
       trackingRequest ?? (trackingRequested ? ArticlePublishTrackingRequest(profile: profile) : nil)
     }
     return ReleaseRecord(
+      id: receiptID ?? UUID(),
       kind: .remoteDirectCommit,
       title: CoreL10n.text("仓库推送已确认"),
       summary: CoreL10n.text("Git 推送已确认；网站部署与文章页面尚待验证。"),
@@ -48,12 +50,13 @@ extension WorkbenchStore {
     profile: SiteProfile,
     article: RepositoryWorktreeArticleVerificationTarget?,
     trackingRequested: Bool = false,
-    trackingRequest: ArticlePublishTrackingRequest? = nil
+    trackingRequest: ArticlePublishTrackingRequest? = nil,
+    receiptID: UUID? = nil
   ) {
     guard
       let record = ReleaseRecord.confirmedWorktreePush(
         result: result, profile: profile, article: article, trackingRequested: trackingRequested,
-        trackingRequest: trackingRequest)
+        trackingRequest: trackingRequest, receiptID: receiptID)
     else {
       return
     }

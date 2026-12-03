@@ -143,40 +143,16 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
   }
 
   func testAutomationRuleEditorSheetAndGovernanceSettingsSectionInteractions() async throws {
-    let originalDedup = UserDefaults.standard.object(
-      forKey: RSSReaderUserPreferences.crossFeedDeduplicationEnabledKey
-    )
-    let originalVIP = UserDefaults.standard.object(
-      forKey: RSSReaderUserPreferences.vipNotificationsEnabledKey
-    )
-    let originalMenuBar = UserDefaults.standard.object(
-      forKey: RSSReaderUserPreferences.menuBarPeekEnabledKey
-    )
-    defer {
-      restoreStandardDefault(
-        originalDedup,
-        forKey: RSSReaderUserPreferences.crossFeedDeduplicationEnabledKey
-      )
-      restoreStandardDefault(
-        originalVIP,
-        forKey: RSSReaderUserPreferences.vipNotificationsEnabledKey
-      )
-      restoreStandardDefault(
-        originalMenuBar,
-        forKey: RSSReaderUserPreferences.menuBarPeekEnabledKey
-      )
-    }
-
-    UserDefaults.standard.set(
-      false,
-      forKey: RSSReaderUserPreferences.crossFeedDeduplicationEnabledKey
-    )
-    UserDefaults.standard.set(true, forKey: RSSReaderUserPreferences.vipNotificationsEnabledKey)
-    UserDefaults.standard.set(false, forKey: RSSReaderUserPreferences.menuBarPeekEnabledKey)
-
     let suiteName = "RSSGovernanceUITests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    defaults.set(
+      false,
+      forKey: RSSReaderUserPreferences.crossFeedDeduplicationEnabledKey
+    )
+    defaults.set(true, forKey: RSSReaderUserPreferences.vipNotificationsEnabledKey)
+    defaults.set(false, forKey: RSSReaderUserPreferences.menuBarPeekEnabledKey)
 
     let rootURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("RSSGovernanceUITest-\(UUID().uuidString)", isDirectory: true)
@@ -298,7 +274,8 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
       Form {
         RSSGovernanceSettingsSection(store: loadedStore)
       }
-      .formStyle(.grouped),
+      .formStyle(.grouped)
+      .defaultAppStorage(defaults),
       width: 600,
       height: 360
     )
@@ -788,8 +765,12 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { removeItemIfExists(root) }
 
+    let suiteName = "RSSUIEdgeBranches.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
     let sqliteURL = root.appendingPathComponent("rss.sqlite")
-    let store = RSSReaderStore(fileURL: sqliteURL)
+    let store = RSSReaderStore(fileURL: sqliteURL, userDefaults: defaults)
     let feed = RSSFeed(
       title: "VIP Feed",
       url: try XCTUnwrap(URL(string: "https://vip.example.com/feed.xml")),
@@ -799,7 +780,10 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
     )
 
     // 1. RSSAutomationRuleEditorSheet empty state, create, edit/cancel, and persistence errors
-    let emptyStore = RSSReaderStore(fileURL: root.appendingPathComponent("empty-rules.sqlite"))
+    let emptyStore = RSSReaderStore(
+      fileURL: root.appendingPathComponent("empty-rules.sqlite"),
+      userDefaults: defaults
+    )
     let autoFixture = EditorAccessibilityFixture(
       RSSAutomationRuleEditorSheet(store: emptyStore),
       width: 780,
@@ -834,7 +818,7 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
         [.posixPermissions: 0o755], ofItemAtPath: lockDir.path)
     }
     let lockedDBURL = lockDir.appendingPathComponent("locked.sqlite")
-    let lockedStore = RSSReaderStore(fileURL: lockedDBURL)
+    let lockedStore = RSSReaderStore(fileURL: lockedDBURL, userDefaults: defaults)
     let validRule = RSSAutomationRule(
       name: "有效规则",
       matchField: .title,
@@ -1050,14 +1034,6 @@ final class RSSReaderEnhancementViewsUITests: XCTestCase {
     fixture.elements().contains {
       ($0.accessibilityLabel() ?? "").contains(text)
         || (($0.accessibilityValue() as? String) ?? "").contains(text)
-    }
-  }
-
-  private func restoreStandardDefault(_ value: Any?, forKey key: String) {
-    if let value {
-      UserDefaults.standard.set(value, forKey: key)
-    } else {
-      UserDefaults.standard.removeObject(forKey: key)
     }
   }
 

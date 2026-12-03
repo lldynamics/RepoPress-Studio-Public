@@ -16,10 +16,12 @@ struct WorkspaceTaskMetadataSection: View {
   @State private var slugText: String
   @State private var slugDraftID: UUID
   @State private var isSummaryAIUnavailablePresented = false
+  @State private var isArticleInfoUnavailablePresented = false
   @State private var isOwnershipExpanded = false
   @FocusState private var isSlugFocused: Bool
   @Environment(\.openSettings) private var openSettings
   @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
+  @Environment(\.workspaceWindowSession) private var workspaceWindowSession
 
   init(
     draft: Binding<ArticleDraft>,
@@ -177,7 +179,11 @@ struct WorkspaceTaskMetadataSection: View {
           .accessibilityValue(slugText.isEmpty ? String(localized: "未填写") : slugText)
         if !draft.pendingSlugRedirectPaths.isEmpty {
           Button {
-            store.selectSection(.contentHealth)
+            if let workspaceWindowSession {
+              workspaceWindowSession.selectSection(.contentHealth) { store.selectSection($0) }
+            } else {
+              store.selectSection(.contentHealth)
+            }
           } label: {
             Label(
               "已检测到旧地址，前往内容健康处理",
@@ -379,6 +385,7 @@ struct WorkspaceTaskMetadataSection: View {
       {
         Button("使用 Apple 本机模型生成摘要") {
           isSummaryAIUnavailablePresented = false
+          isArticleInfoUnavailablePresented = false
           commitSlugEdit()
           articleInfoAssist.generateOnDevice(
             for: draft,
@@ -391,6 +398,7 @@ struct WorkspaceTaskMetadataSection: View {
       }
       Button("前往 AI 设置") {
         isSummaryAIUnavailablePresented = false
+        isArticleInfoUnavailablePresented = false
         SettingsNavigation.present(
           destination: .tab(.ai),
           workspaceAction: settingsWorkspaceCommandAction
@@ -401,7 +409,7 @@ struct WorkspaceTaskMetadataSection: View {
       .accessibilityIdentifier("metadata-summary-ai-open-settings")
     }
     .padding(WorkbenchSpacing.content)
-    .frame(width: 240, alignment: .leading)
+    .frame(minWidth: 280, maxWidth: 340, alignment: .leading)
   }
 
   private var summaryAIButtonTitle: String {
@@ -442,14 +450,22 @@ struct WorkspaceTaskMetadataSection: View {
   private var articleInfoPickerButton: some View {
     HStack(spacing: WorkbenchSpacing.tight) {
       Button {
-        commitSlugEdit()
-        articleInfoAssist.presentPicker(for: draft, store: store)
+        if summaryAIAvailability.isEnabled {
+          commitSlugEdit()
+          articleInfoAssist.presentPicker(for: draft, store: store)
+        } else {
+          isArticleInfoUnavailablePresented = true
+        }
       } label: {
         Label("补全文章信息…", systemImage: "list.bullet.rectangle")
       }
       .controlSize(.small)
-      .disabled(!summaryAIAvailability.isEnabled)
+      .disabled(articleInfoAssist.isGenerating)
+      .help(summaryAIUnavailableReason ?? String(localized: "根据文章正文生成标题、摘要和标签建议"))
       .accessibilityIdentifier("metadata-article-info")
+      .popover(isPresented: $isArticleInfoUnavailablePresented, arrowEdge: .bottom) {
+        summaryAIUnavailablePopover
+      }
 
       if store.ai.appleFoundationModelAvailability.isAvailable {
         Menu {

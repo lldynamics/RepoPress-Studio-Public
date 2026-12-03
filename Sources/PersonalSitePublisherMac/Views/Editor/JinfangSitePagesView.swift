@@ -2,6 +2,19 @@ import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
+enum JinfangSitePageFilenameHelper {
+  static func suggestedFilename(from title: String) -> String? {
+    let ascii =
+      title
+      .lowercased()
+      .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
+      .filter { !$0.isEmpty }
+      .joined(separator: "-")
+    guard !ascii.isEmpty else { return nil }
+    return "\(ascii).md"
+  }
+}
+
 struct JinfangSitePagesView: View {
   @Environment(\.dismiss) private var dismiss
   @StateObject private var model: JinfangSitePagesEditorModel
@@ -10,6 +23,7 @@ struct JinfangSitePagesView: View {
   @State private var showingCreatePage = false
   @State private var newPageTitle = ""
   @State private var newPageFilename = ""
+  @State private var pageSearchText = ""
   @State private var statusRowGeneration = 0
   let onPreview: (JinfangSitePagesEditorModel.Page) -> Void
 
@@ -49,9 +63,10 @@ struct JinfangSitePagesView: View {
         if let document = model.selectedDocument {
           editor(document).frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
         } else {
-          ContentUnavailableView(
-            "没有可编辑的站点页面", systemImage: "doc.text",
-            description: Text("刷新后会列出首页、独立页面、栏目页和年份页。")
+          EmptyStateView(
+            title: "没有可编辑的站点页面",
+            message: "刷新后会列出首页、独立页面、栏目页和年份页。",
+            systemImage: "doc.text"
           )
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -118,9 +133,21 @@ struct JinfangSitePagesView: View {
       TextField("页面标题", text: $newPageTitle)
         .accessibilityLabel("页面标题")
         .accessibilityIdentifier("jinfang-site-page-create-title")
-      TextField("文件名（例如 about.md）", text: $newPageFilename)
-        .accessibilityLabel("文件名")
-        .accessibilityIdentifier("jinfang-site-page-create-filename")
+      HStack(spacing: WorkbenchSpacing.icon) {
+        TextField("文件名（例如 about.md）", text: $newPageFilename)
+          .accessibilityLabel("文件名")
+          .accessibilityIdentifier("jinfang-site-page-create-filename")
+        if newPageFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          let suggested = JinfangSitePageFilenameHelper.suggestedFilename(from: newPageTitle)
+        {
+          Button("用标题生成") {
+            newPageFilename = suggested
+          }
+          .buttonStyle(.borderless)
+          .controlSize(.small)
+          .accessibilityIdentifier("jinfang-site-page-suggest-filename")
+        }
+      }
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         Text("站点路径").font(.workbenchBody.weight(.semibold))
         Text(model.newPageRoute(filename: newPageFilename) ?? String(localized: "输入有效文件名后显示路径"))
@@ -154,32 +181,77 @@ struct JinfangSitePagesView: View {
     .textFieldStyle(.roundedBorder)
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 440, idealWidth: 480)
+    .onExitCommand { showingCreatePage = false }
     .accessibilityIdentifier("jinfang-site-page-create-form")
   }
 
+  private func matchesPageSearch(_ page: JinfangSitePagesEditorModel.Page) -> Bool {
+    let query = pageSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return true }
+    return page.title.localizedCaseInsensitiveContains(query)
+      || page.route.localizedCaseInsensitiveContains(query)
+      || page.relativePath.localizedCaseInsensitiveContains(query)
+  }
+
   private var pageList: some View {
-    List {
-      Section("首页与独立页面") {
-        ForEach(model.pages.filter { $0.kind == .home || $0.kind == .standalone }) { page in
-          pageButton(page)
-        }
-      }
-      Section("栏目与年份") {
-        ForEach(model.pages.filter { $0.kind == .section }) { section in
-          DisclosureGroup {
-            pageButton(section)
-            ForEach(years(in: section)) { page in pageButton(page) }
-          } label: {
-            Text(section.title)
+    VStack(spacing: 0) {
+      if model.pages.count > 5 {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(.workbenchSecondary)
+          TextField("筛选页面或路径", text: $pageSearchText)
+            .textFieldStyle(.plain)
+            .font(.workbenchMetadata)
+            .accessibilityLabel("筛选站点页面")
+            .accessibilityIdentifier("jinfang-site-pages-search")
+          if !pageSearchText.isEmpty {
+            Button {
+              pageSearchText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空站点页面筛选")
+            .accessibilityIdentifier("jinfang-site-pages-search-clear")
           }
-          .accessibilityIdentifier("jinfang-site-pages-section-\(section.relativePath)")
         }
-        ForEach(unsectionedYears) { page in pageButton(page) }
+        .padding(WorkbenchSpacing.control)
+        Divider()
       }
+
+      List {
+        Section("首页与独立页面") {
+          ForEach(
+            model.pages.filter {
+              ($0.kind == .home || $0.kind == .standalone) && matchesPageSearch($0)
+            }
+          ) { page in
+            pageButton(page)
+          }
+        }
+        Section("栏目与年份") {
+          ForEach(model.pages.filter { $0.kind == .section }) { section in
+            let sectionYears = years(in: section).filter(matchesPageSearch)
+            if matchesPageSearch(section) || !sectionYears.isEmpty {
+              DisclosureGroup {
+                if matchesPageSearch(section) {
+                  pageButton(section)
+                }
+                ForEach(sectionYears) { page in pageButton(page) }
+              } label: {
+                Text(section.title)
+              }
+              .accessibilityIdentifier("jinfang-site-pages-section-\(section.relativePath)")
+            }
+          }
+          ForEach(unsectionedYears.filter(matchesPageSearch)) { page in pageButton(page) }
+        }
+      }
+      .listStyle(.sidebar)
+      .accessibilityLabel("站点页面列表")
+      .accessibilityIdentifier("jinfang-site-pages-list")
     }
-    .listStyle(.sidebar)
-    .accessibilityLabel("站点页面列表")
-    .accessibilityIdentifier("jinfang-site-pages-list")
   }
 
   private func pageButton(_ page: JinfangSitePagesEditorModel.Page) -> some View {
@@ -217,8 +289,23 @@ struct JinfangSitePagesView: View {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
           Text(document.page.title).font(.workbenchSectionTitle).textSelection(.enabled)
-          Text(document.page.relativePath).font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary).textSelection(.enabled)
+          HStack(spacing: WorkbenchSpacing.icon) {
+            Text(document.page.relativePath).font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary).textSelection(.enabled)
+            let fileURL = model.repositoryRoot.appendingPathComponent(document.page.relativePath)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+              Button {
+                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+              } label: {
+                Image(systemName: "folder")
+                  .font(.workbenchMetadata)
+              }
+              .buttonStyle(.borderless)
+              .help("在访达中显示")
+              .accessibilityLabel("在访达中显示原文件")
+              .accessibilityIdentifier("jinfang-site-page-reveal")
+            }
+          }
         }
         Spacer()
         Button("重新载入原文件") {

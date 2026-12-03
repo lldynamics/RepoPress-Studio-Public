@@ -42,6 +42,18 @@ public final class WorkbenchDataManagementFeatureFacade: ObservableObject {
 
   public var draftCount: Int { store.drafts.count }
 
+  public var operationRecordCount: Int { store.operationHistory.records.count }
+
+  public var rssDatabaseURL: URL? { store.rssReaderFileURL }
+
+  public var workspaceRestoreDirectory: URL {
+    store.persistenceStore.persistence.fileURL.deletingLastPathComponent()
+  }
+
+  public var workspacePendingRestoreURL: URL {
+    WorkspaceBackupService.pendingRestoreURL(for: store.persistenceStore.persistence.fileURL)
+  }
+
   public var recycledDraftCount: Int { store.recycledDrafts.count }
 
   public var pendingRepositoryCleanupCount: Int {
@@ -101,7 +113,12 @@ public final class WorkbenchDataManagementFeatureFacade: ObservableObject {
     at destinationURL: URL,
     selectedCategories: Set<WorkspaceBackupCategory>? = nil
   ) async -> WorkspaceBackupPreview? {
-    await store.createWorkspaceBackup(at: destinationURL, selectedCategories: selectedCategories)
+    let preview = await store.createWorkspaceBackup(
+      at: destinationURL, selectedCategories: selectedCategories)
+    if let preview {
+      store.workspaceBackupScheduler.recordCompletedBackup(preview, isAutomatic: false)
+    }
+    return preview
   }
 
   public func workspaceBackupSelectiveRestorePreview(

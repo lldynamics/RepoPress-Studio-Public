@@ -49,7 +49,9 @@ extension KnowledgeDatabase {
     }
   }
 
-  func saveAnnotation(_ annotation: KnowledgeAnnotation) throws {
+  func saveAnnotation(_ annotation: KnowledgeAnnotation, requiringCurrentRevision: Bool = false)
+    throws
+  {
     try withLock {
       try preservingSemanticIndexForMetadataWriteUnlocked {
         guard
@@ -59,6 +61,13 @@ extension KnowledgeDatabase {
           )
         else {
           throw KnowledgeLibraryError.missingDocument
+        }
+        if requiringCurrentRevision {
+          guard let revision = annotation.revisionID,
+            try rowExistsUnlocked(
+              "SELECT 1 FROM knowledge_documents WHERE id = ? AND is_archived = 0 AND current_revision_id = ? LIMIT 1;",
+              values: [annotation.documentID.uuidString, revision.uuidString])
+          else { throw KnowledgeLibraryError.missingRevision }
         }
         if let revisionID = annotation.revisionID {
           guard

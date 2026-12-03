@@ -189,11 +189,27 @@ public struct MarkdownFindReplaceService: Sendable {
       return unchangedMutation(text: text, selectedRange: selection)
     }
 
-    let selectedMatchIndex = context.matches.firstIndex { NSEqualRanges($0.range, selection) }
+    let isAtEnd = NSMaxRange(selection) >= source.length
+    let candidateMatches = context.matches.filter { match in
+      if isAtEnd, match.range.length == 0, match.range.location == source.length {
+        return false
+      }
+      if match.range.length == 0, selection.length > 0,
+        match.range.location == NSMaxRange(selection)
+      {
+        return false
+      }
+      return true
+    }
+    guard !candidateMatches.isEmpty else {
+      return unchangedMutation(text: text, selectedRange: selection)
+    }
+
+    let selectedMatchIndex = candidateMatches.firstIndex { NSEqualRanges($0.range, selection) }
     let targetIndex: Int
     if let selectedMatchIndex {
       targetIndex = selectedMatchIndex
-    } else if let next = context.matches.firstIndex(where: {
+    } else if let next = candidateMatches.firstIndex(where: {
       $0.range.location >= NSMaxRange(selection)
     }) {
       targetIndex = next
@@ -201,7 +217,7 @@ public struct MarkdownFindReplaceService: Sendable {
       targetIndex = 0
     }
 
-    let match = context.matches[targetIndex]
+    let match = candidateMatches[targetIndex]
     let replacementValue = replacementString(
       for: match,
       in: text,
@@ -209,6 +225,9 @@ public struct MarkdownFindReplaceService: Sendable {
       options: options,
       regularExpression: context.regularExpression
     )
+    if match.range.length == 0, NSEqualRanges(match.range, selection), replacementValue.isEmpty {
+      return unchangedMutation(text: text, selectedRange: selection)
+    }
     let updatedText = source.replacingCharacters(in: match.range, with: replacementValue)
     let updatedSelection = NSRange(
       location: match.range.location,

@@ -581,27 +581,6 @@ final class RSSHistoryBackfillTests: XCTestCase {
     XCTAssertNil(legacy.failureRetryAfterURLKey)
   }
 
-  func testCapturedPublicDirectoryStructuresWhenProvided() throws {
-    guard let path = ProcessInfo.processInfo.environment["RSS_HISTORY_PUBLIC_FIXTURE_DIR"] else {
-      throw XCTSkip(
-        "Read-only public capture not provided; structural fixtures run without networking")
-    }
-    let root = URL(fileURLWithPath: path)
-    let yihui = URL(string: "https://yihui.org/cn/")!
-    let archive = try RSSHistoryDirectoryParser.parse(
-      data: Data(contentsOf: root.appendingPathComponent("yihui-archive.html")),
-      responseURL: yihui, origin: yihui)
-    XCTAssertGreaterThan(archive.articles.count, 1_000)
-    XCTAssertTrue(
-      archive.articles.allSatisfy { $0.url.host == "yihui.org" && $0.url.path.hasPrefix("/cn/") })
-    let blogger = URL(string: "https://unclewaanginphuket.blogspot.com/")!
-    let index = try RSSHistorySitemapParser.parse(
-      data: Data(contentsOf: root.appendingPathComponent("blogger-sitemap.xml")),
-      responseURL: blogger.appendingPathComponent("sitemap.xml"), directoryURL: blogger)
-    XCTAssertGreaterThan(index.articles.count, 100)
-    XCTAssertTrue(index.articles.allSatisfy { $0.url.host == blogger.host })
-  }
-
   func testLegacyFailuresAreMigratedEvenWhenAnotherFeedCreatedTheLedger() async throws {
     let fixture = try makeFixture(entries: [("/a", "A")])
     defer { fixture.cleanUp() }

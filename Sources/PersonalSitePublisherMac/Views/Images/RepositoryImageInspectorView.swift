@@ -35,6 +35,8 @@ struct RepositoryImageInspectorView: View {
   let onPreview: () -> Void
 
   @State private var selectedTab: Tab
+  @State private var copiedMarkdownPath: String?
+  @State private var copiedRepoPath: String?
 
   init(
     asset: RepositoryImageAsset,
@@ -93,13 +95,19 @@ struct RepositoryImageInspectorView: View {
   private var previewHeader: some View {
     VStack(alignment: .leading, spacing: 8) {
       WorkbenchThumbnailView(
-        fileURL: asset.fileURL, maxPixelSize: 512, cornerRadius: WorkbenchCornerRadius.card
+        fileURL: asset.fileURL,
+        maxPixelSize: 512,
+        cornerRadius: WorkbenchCornerRadius.card,
+        contentMode: .fit
       )
       .frame(maxWidth: .infinity, minHeight: 140, idealHeight: 170, maxHeight: 180)
-      .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
       .background(
-        .quaternary,
+        WorkbenchBackgroundStyle.subtle,
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card, style: .continuous)
+          .strokeBorder(WorkbenchBorderStyle.hairline, lineWidth: 1)
       )
       .accessibilityHidden(true)
 
@@ -112,7 +120,7 @@ struct RepositoryImageInspectorView: View {
         .foregroundStyle(.workbenchSecondary)
         .workbenchTruncatedIdentity(fileSummary, lineLimit: 2)
 
-      HStack(spacing: 8) {
+      WorkbenchFlowLayout(spacing: 8, lineSpacing: 6) {
         Button {
           onPreview()
         } label: {
@@ -128,6 +136,35 @@ struct RepositoryImageInspectorView: View {
         }
         .buttonStyle(.bordered)
         .accessibilityIdentifier("repository-image-reveal")
+
+        Button {
+          let markdown = "![\(asset.filename)](\(asset.repositoryPath))"
+          let path = asset.repositoryPath
+          ClipboardWriter.copy(
+            markdown,
+            successMessage: String(localized: "已复制 Markdown 图片代码。"),
+            announce: EditorAccessibilityAnnouncementCenter.announce
+          ) { _ in
+            copiedMarkdownPath = path
+            Task { @MainActor in
+              do {
+                try await Task.sleep(for: .milliseconds(1500))
+              } catch {
+                return
+              }
+              if copiedMarkdownPath == path { copiedMarkdownPath = nil }
+            }
+          }
+        } label: {
+          if copiedMarkdownPath == asset.repositoryPath {
+            Label(String(localized: "已复制"), systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Label(String(localized: "复制 Markdown"), systemImage: "curlybraces")
+          }
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("repository-image-copy-markdown")
       }
       .controlSize(.small)
     }
@@ -200,10 +237,29 @@ struct RepositoryImageInspectorView: View {
           .fixedSize(horizontal: false, vertical: true)
           .workbenchTruncatedIdentity(asset.absoluteFilePath, lineLimit: 4)
         Button {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(asset.repositoryPath, forType: .string)
+          let path = asset.repositoryPath
+          ClipboardWriter.copy(
+            path,
+            successMessage: String(localized: "已复制仓库路径。"),
+            announce: EditorAccessibilityAnnouncementCenter.announce
+          ) { _ in
+            copiedRepoPath = path
+            Task { @MainActor in
+              do {
+                try await Task.sleep(for: .milliseconds(1500))
+              } catch {
+                return
+              }
+              if copiedRepoPath == path { copiedRepoPath = nil }
+            }
+          }
         } label: {
-          Label(String(localized: "复制仓库路径"), systemImage: "doc.on.doc")
+          if copiedRepoPath == asset.repositoryPath {
+            Label(String(localized: "已复制路径"), systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Label(String(localized: "复制仓库路径"), systemImage: "doc.on.doc")
+          }
         }
         .buttonStyle(.borderless)
         .controlSize(.small)

@@ -191,6 +191,7 @@ public enum WorkbenchAutomationExecutor {
     record: WorkbenchAutomationRunRecord,
     in store: WorkbenchStore
   ) -> WorkbenchAutomationRollbackResult {
+    store.flushDraftBodyEditorBuffers()
     var restoredCount = 0
     var failureMessages: [String] = []
     for step in record.steps.reversed() where step.status == .succeeded {
@@ -929,11 +930,7 @@ public struct WorkbenchAutomationRollbackResult: Equatable, Sendable {
   public var failureMessages: [String]
   public var persistenceSucceeded: Bool
 
-  public init(
-    restoredCount: Int,
-    failureMessages: [String],
-    persistenceSucceeded: Bool
-  ) {
+  public init(restoredCount: Int, failureMessages: [String], persistenceSucceeded: Bool) {
     self.restoredCount = restoredCount
     self.failureMessages = failureMessages
     self.persistenceSucceeded = persistenceSucceeded

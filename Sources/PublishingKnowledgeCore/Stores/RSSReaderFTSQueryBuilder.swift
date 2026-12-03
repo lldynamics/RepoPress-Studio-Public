@@ -47,7 +47,10 @@ enum RSSReaderFTSQueryBuilder {
   }
 
   static func parse(_ rawQuery: String) -> RSSParsedSearchQuery {
-    let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed =
+      rawQuery
+      .replacingOccurrences(of: "\0", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       return RSSParsedSearchQuery(
         positiveFTSQuery: nil,
@@ -159,7 +162,8 @@ enum RSSReaderFTSQueryBuilder {
   }
 
   private static func contains(_ haystack: String, needle: String, exactPhrase: Bool) -> Bool {
-    guard !needle.isEmpty else { return true }
+    let sanitizedNeedle = needle.replacingOccurrences(of: "\0", with: "")
+    guard !sanitizedNeedle.isEmpty else { return true }
     if exactPhrase {
       let normalizedHaystack =
         haystack
@@ -167,7 +171,7 @@ enum RSSReaderFTSQueryBuilder {
         .filter { !$0.isEmpty }
         .joined(separator: " ")
       let normalizedNeedle =
-        needle
+        sanitizedNeedle
         .components(separatedBy: .whitespacesAndNewlines)
         .filter { !$0.isEmpty }
         .joined(separator: " ")
@@ -177,7 +181,8 @@ enum RSSReaderFTSQueryBuilder {
         options: [.caseInsensitive, .diacriticInsensitive]
       ) != nil
     }
-    return haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    return haystack.range(of: sanitizedNeedle, options: [.caseInsensitive, .diacriticInsensitive])
+      != nil
   }
 
   private static func tokenize(_ source: String) -> [Token] {

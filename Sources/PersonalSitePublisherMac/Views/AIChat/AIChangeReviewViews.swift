@@ -21,14 +21,19 @@ struct AIChangeComparisonView: View {
 
   private func valueColumn(_ title: LocalizedStringKey, _ value: String, isAfter: Bool) -> some View
   {
-    VStack(alignment: .leading, spacing: 3) {
+    let isEmptyValue = value.isEmpty
+    return VStack(alignment: .leading, spacing: 3) {
       Text(title)
         .font(.workbenchMetadata.weight(.semibold))
         .foregroundStyle(.workbenchSecondary)
-      Text(value.isEmpty ? (isAfter ? String(localized: "清空") : String(localized: "未设置")) : value)
-        .font(.workbenchBody)
-        .foregroundStyle(isAfter ? WorkbenchTheme.info : WorkbenchTheme.secondaryText)
-        .strikethrough(!isAfter && !value.isEmpty)
+      Text(isEmptyValue ? (isAfter ? String(localized: "清空") : String(localized: "未设置")) : value)
+        .font(isEmptyValue ? .workbenchBody.italic() : .workbenchBody)
+        .foregroundStyle(
+          isEmptyValue
+            ? WorkbenchTheme.secondaryText
+            : (isAfter ? WorkbenchTheme.info : WorkbenchTheme.secondaryText)
+        )
+        .strikethrough(!isAfter && !isEmptyValue)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
     }

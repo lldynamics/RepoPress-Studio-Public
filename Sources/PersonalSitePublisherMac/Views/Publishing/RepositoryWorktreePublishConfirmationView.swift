@@ -40,6 +40,9 @@ struct RepositoryWorktreePublishConfirmationView: View {
           if let outgoingHistory {
             outgoingHistoryCard(outgoingHistory)
           }
+          if !blockingItems.isEmpty {
+            blockingCard
+          }
           if !attentionItems.isEmpty {
             attentionCard
           }
@@ -64,9 +67,9 @@ struct RepositoryWorktreePublishConfirmationView: View {
       Divider()
       footer
     }
-    .frame(minWidth: 560, idealWidth: 640, minHeight: 460, idealHeight: 600)
-    // A container keeps the sheet's identifier from replacing its children's,
-    // such as the confirm button's.
+    .workbenchSheetSize(.detail)
+    .onExitCommand { if !isPublishing { cancelAction() } }
+    // A container keeps the sheet's identifier from replacing its children's.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("publish-worktree-confirmation")
     .onChange(of: confirmation.id) { _, _ in
@@ -218,17 +221,18 @@ struct RepositoryWorktreePublishConfirmationView: View {
       entries: confirmation.snapshot.entries,
       articlePath: target?.markdownPath
     )
-    let targetURL = target?.publicURLText?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let urlText = targetURL?.isEmpty == false ? targetURL! : String(localized: "待配置，无法确定")
+    let rawTargetURL = target?.publicURLText?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedTargetURL = (rawTargetURL?.isEmpty == false) ? rawTargetURL : nil
 
     return VStack(alignment: .leading, spacing: 10) {
       if !siteName.isEmpty {
         LabeledContent(String(localized: "站点"), value: siteName)
       }
-      LabeledContent(String(localized: "预计网址"), value: urlText)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(localized: "预计网址") + ": " + urlText)
-        .accessibilityIdentifier("publish-worktree-target-url")
+      RepositoryWorktreeArticleTargetRows(
+        markdownPath: target?.markdownPath,
+        targetURL: resolvedTargetURL,
+        fallbackURLText: String(localized: "待配置，无法确定")
+      )
       VStack(alignment: .leading, spacing: 5) {
         Text(String(localized: "内容变更"))
           .font(.workbenchBody.weight(.medium))
@@ -265,11 +269,36 @@ struct RepositoryWorktreePublishConfirmationView: View {
     let message: String
   }
 
+  private var blockingItems: [AttentionItem] {
+    var items: [AttentionItem] = []
+    if let preflight = confirmation.sitePreflightResult, preflight.blocksPublication {
+      items.append(
+        AttentionItem(
+          id: "site-preflight-blocking", title: String(localized: "站点构建检查"),
+          message: preflight.message))
+    }
+    items += confirmation.safetyReport.blockers.map {
+      AttentionItem(id: "safety-blocker-\($0.id)", title: $0.title, message: $0.message)
+    }
+    items += articleBlockingIssues.map {
+      AttentionItem(
+        id: "article-blocker-\($0.id.uuidString)", title: $0.title, message: $0.message)
+    }
+    if !isReviewComplete {
+      items.append(
+        AttentionItem(
+          id: "incomplete-review", title: String(localized: "文件差异未能完整读取"),
+          message: String(localized: "请取消后重新发布。")))
+    }
+    return items
+  }
+
   /// Only what deserves a second look before publishing is shown up front.
   private var attentionItems: [AttentionItem] {
     var items: [AttentionItem] = []
     if let preflight = confirmation.sitePreflightResult,
-      RepositoryWorktreePublishConfirmationPresentationPolicy.isFailed(preflight)
+      RepositoryWorktreePublishConfirmationPresentationPolicy.isFailed(preflight),
+      !preflight.blocksPublication
     {
       items.append(
         AttentionItem(
@@ -283,13 +312,12 @@ struct RepositoryWorktreePublishConfirmationView: View {
       AttentionItem(
         id: "article-preflight-\($0.id.uuidString)", title: $0.title, message: $0.message)
     }
-    if !isReviewComplete {
-      items.append(
-        AttentionItem(
-          id: "incomplete-review", title: String(localized: "文件差异未能完整读取"),
-          message: String(localized: "请取消后重新发布。")))
-    }
     return items
+  }
+
+  private var articleBlockingIssues: [PreflightIssue] {
+    RepositoryWorktreePublishConfirmationPresentationPolicy.blockingIssues(
+      from: confirmation.articlePreflightIssues)
   }
 
   private var articleWarningIssues: [PreflightIssue] {
@@ -316,6 +344,32 @@ struct RepositoryWorktreePublishConfirmationView: View {
     return items
   }
 
+  private var blockingCard: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label(String(localized: "存在阻断问题，无法发布"), systemImage: "xmark.octagon.fill")
+        .font(.workbenchHeadline)
+        .foregroundStyle(WorkbenchTheme.risk)
+      ForEach(blockingItems) { item in
+        VStack(alignment: .leading, spacing: 3) {
+          Text(item.title)
+            .font(.workbenchBody.weight(.semibold))
+          Text(item.message)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+      }
+    }
+    .padding(WorkbenchSpacing.content)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      WorkbenchTheme.risk.opacity(WorkbenchOpacity.noticeBackground),
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+    )
+    .workbenchAccessibilityContainer(identifier: "publish-worktree-blockers")
+  }
+
   private var attentionCard: some View {
     VStack(alignment: .leading, spacing: 10) {
       Label("发布前请留意", systemImage: "exclamationmark.triangle.fill")
@@ -332,7 +386,7 @@ struct RepositoryWorktreePublishConfirmationView: View {
             .textSelection(.enabled)
         }
       }
-      if requiresSafetyAcknowledgement {
+      if !hasBlockingIssue && requiresSafetyAcknowledgement {
         Toggle(
           String(localized: "我已阅读并确认上述提醒，仍要继续发布。"),
           isOn: $safetyWarningsAcknowledged
@@ -386,69 +440,26 @@ struct RepositoryWorktreePublishConfirmationView: View {
   }
 
   private var technicalDetails: some View {
-    DisclosureGroup(String(localized: "技术细节")) {
-      VStack(alignment: .leading, spacing: 6) {
-        LabeledContent("提交说明", value: confirmation.commitMessage)
-        LabeledContent(
-          "本地版本",
-          value: RepositoryWorktreePublishPresentation.shortSHA(confirmation.snapshot.headSHA))
-        LabeledContent(
-          "远端版本",
-          value: RepositoryWorktreePublishPresentation.shortSHA(
-            confirmation.snapshot.remoteBranchSHA))
-        LabeledContent("origin", value: confirmation.snapshot.pushOriginURL)
-          .textSelection(.enabled)
-        if let preflight = confirmation.sitePreflightResult {
-          Text(preflight.message)
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-          ForEach(preflight.diagnostics, id: \.self) { diagnostic in
-            Text(diagnostic)
-              .font(.workbenchMetadata.monospaced())
-              .foregroundStyle(.workbenchSecondary)
-              .textSelection(.enabled)
-          }
-        }
-        Text("确认时会再次核对文件和远端分支；如有变化会停止，不会强制推送。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .font(.workbenchMetadata)
-      .padding(.top, WorkbenchSpacing.tight)
-    }
-    .accessibilityIdentifier("publish-worktree-technical-details")
+    RepositoryWorktreeTechnicalDetailsSection(confirmation: confirmation)
   }
 
   private var footer: some View {
-    HStack(spacing: 12) {
-      Button("取消", action: cancelAction)
-        .keyboardShortcut(.cancelAction)
-        .disabled(isPublishing)
-
-      Spacer()
-
+    HStack(spacing: WorkbenchSpacing.card) {
       if isPublishing {
-        ProgressView()
-          .controlSize(.small)
-        Text("正在提交并推送…")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
+        ProgressView().controlSize(.small)
+        Text("正在提交并推送…").font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
       }
-
-      Button(
-        actionTitle,
-        action: confirmAction
-      )
-      .workbenchProminentActionStyle()
-      .keyboardShortcut(.defaultAction)
-      .disabled(isPublishing || !isReviewComplete || !canConfirmSafetyWarnings)
-      .accessibilityIdentifier("publish-worktree-confirm")
-      .accessibilityHint(
-        confirmation.snapshot.entries.isEmpty
-          ? String(localized: "再次核对已有提交后推送到远端")
-          : String(localized: "再次核对文件后创建提交并推送到远端"))
+      Spacer()
+      Button("取消", action: cancelAction).keyboardShortcut(.cancelAction).disabled(isPublishing)
+      Button(actionTitle, action: confirmAction)
+        .workbenchProminentActionStyle()
+        .keyboardShortcut(.defaultAction)
+        .disabled(isPublishing || !isReviewComplete || !canConfirmSafetyWarnings)
+        .accessibilityIdentifier("publish-worktree-confirm")
+        .accessibilityHint(
+          confirmation.snapshot.entries.isEmpty
+            ? String(localized: "再次核对已有提交后推送到远端")
+            : String(localized: "再次核对文件后创建提交并推送到远端"))
     }
     .padding(WorkbenchSpacing.spacious)
   }
@@ -460,6 +471,12 @@ struct RepositoryWorktreePublishConfirmationView: View {
     ) && (outgoingHistory?.isHistoryReviewComplete ?? true)
   }
 
+  private var hasBlockingIssue: Bool {
+    !confirmation.safetyReport.canPublish
+      || confirmation.sitePreflightResult?.blocksPublication == true
+      || !articleBlockingIssues.isEmpty
+  }
+
   private var canConfirmSafetyWarnings: Bool {
     RepositoryWorktreePublishConfirmationPresentationPolicy.canConfirm(
       isPublishing: isPublishing,
@@ -468,9 +485,7 @@ struct RepositoryWorktreePublishConfirmationView: View {
       acknowledgementGiven: safetyWarningsAcknowledged,
       historyReviewComplete: outgoingHistory?.isHistoryReviewComplete ?? true,
       historyAcknowledgementGiven: outgoingHistory == nil || outgoingHistoryAcknowledged,
-      hasBlockingIssue: !confirmation.safetyReport.canPublish
-        || confirmation.sitePreflightResult?.blocksPublication == true
-        || confirmation.articlePreflightIssues.contains { $0.severity == .error }
+      hasBlockingIssue: hasBlockingIssue
     )
   }
 

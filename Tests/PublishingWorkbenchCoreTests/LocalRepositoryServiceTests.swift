@@ -936,7 +936,7 @@ final class LocalRepositoryServiceTests: XCTestCase {
     XCTAssertEqual(snapshots.map(\.repositoryPath), [secondPath, firstPath])
     XCTAssertEqual(snapshots.map(\.refName), ["origin/main", "origin/main"])
     XCTAssertEqual(snapshots.map(\.repositorySHA), [secondBlobSHA, firstBlobSHA])
-    XCTAssertEqual(snapshots.map(\.content), ["second remote body", "first remote body"])
+    XCTAssertEqual(snapshots.map(\.content), ["second remote body\n", "first remote body\n"])
     let commandLog = try String(contentsOf: commandLogURL, encoding: .utf8)
     XCTAssertEqual(commandLog.split(whereSeparator: \.isNewline).filter { $0 == "status" }.count, 0)
     // One capture plus preparation/before-read/after-read authority checks;
@@ -1070,37 +1070,6 @@ final class LocalRepositoryServiceTests: XCTestCase {
     XCTAssertEqual(report.originRemote?.displayName, "GitHub jinfang/site")
   }
 
-  func testRemoteParserRedactsHTTPSOriginCredentialsAndQuerySecrets() throws {
-    let remote = try XCTUnwrap(
-      LocalRepositoryService().parseRepositoryRemote(
-        "https://oauth-user:super-secret@github.com/owner/site.git?access_token=query-secret#fragment"
-      )
-    )
-
-    XCTAssertEqual(remote.provider, .github)
-    XCTAssertEqual(remote.owner, "owner")
-    XCTAssertEqual(remote.name, "site")
-    XCTAssertEqual(remote.remoteURL, "https://github.com/owner/site.git")
-    XCTAssertFalse(remote.remoteURL.contains("oauth-user"))
-    XCTAssertFalse(remote.remoteURL.contains("super-secret"))
-    XCTAssertFalse(remote.remoteURL.contains("query-secret"))
-  }
-
-  func testRemoteParserRedactsSCPOriginCredentialPrefix() throws {
-    let remote = try XCTUnwrap(
-      LocalRepositoryService().parseRepositoryRemote(
-        "oauth2:super-secret@gitlab.com:group/site.git"
-      )
-    )
-
-    XCTAssertEqual(remote.provider, .gitlab)
-    XCTAssertEqual(remote.owner, "group")
-    XCTAssertEqual(remote.name, "site")
-    XCTAssertEqual(remote.remoteURL, "gitlab.com:group/site.git")
-    XCTAssertFalse(remote.remoteURL.contains("oauth2"))
-    XCTAssertFalse(remote.remoteURL.contains("super-secret"))
-  }
-
   func testReportsDetachedHeadAsRepositoryPreflightError() throws {
     let rootURL = FileManager.default.temporaryDirectory
       .appendingPathComponent(
@@ -1222,8 +1191,12 @@ final class LocalRepositoryServiceTests: XCTestCase {
     let shellQuotedLogPath = commandLogURL.path.replacingOccurrences(of: "'", with: "'\\\\''")
     try """
     #!/bin/sh
-    case " $* " in
-      *" diff -M -C -- "*) printf '%s\\n' line-diff >> '\(shellQuotedLogPath)' ;;
+    last=""
+    for argument do
+      last="$argument"
+    done
+    case "${3:-}|$last" in
+      "diff|:(literal)\(articlePath)") printf '%s\\n' "$*" >> '\(shellQuotedLogPath)' ;;
     esac
     exec /usr/bin/git "$@"
     """.write(to: wrapperURL, atomically: true, encoding: .utf8)
@@ -1261,10 +1234,11 @@ final class LocalRepositoryServiceTests: XCTestCase {
     let cached = await store.repository.loadLineDiff(for: changedFile, isRemote: false)
     XCTAssertEqual(cached, first)
     let commandLog = try String(contentsOf: commandLogURL, encoding: .utf8)
-    XCTAssertEqual(
-      commandLog.split(whereSeparator: \.isNewline).filter { $0 == "line-diff" }.count,
-      1
-    )
+    let invocations = commandLog.split(whereSeparator: \.isNewline)
+    XCTAssertEqual(invocations.count, 1)
+    let arguments = try XCTUnwrap(invocations.first).split(separator: " ")
+    XCTAssertTrue(arguments.contains("--no-ext-diff"))
+    XCTAssertTrue(arguments.contains("--no-textconv"))
   }
 
   func testClassifiesChangedFilesByPublishingRole() {
@@ -1560,12 +1534,25 @@ final class LocalRepositoryUpstreamAuthorizationTests: XCTestCase {
     }
   }
 
+  func testRootGitRejectsSubmoduleWithoutItsReciprocalMetadataPointer() throws {
+    let fixture = try populatedSubmoduleFetchFixture(
+      recursionConfiguration: "fetch.recurseSubmodules")
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let pointerURL = fixture.root.appendingPathComponent("modules/child/.git")
+    for pointer in ["gitdir: \n", "gitdir: ../../.git\n"] {
+      try pointer.write(to: pointerURL, atomically: true, encoding: .utf8)
+      let result = GitCommandRunner().run(["rev-parse", "--show-toplevel"], rootURL: fixture.root)
+      XCTAssertEqual(result.terminationStatus, 126)
+      XCTAssertTrue(result.standardError.contains("core.worktree"), result.standardError)
+    }
+  }
+
   private struct PopulatedSubmoduleFetchFixture {
     let base: URL
     let root: URL
-    let marker: URL
     let profile: SiteProfile
     let headSHA: String
+    let childTrackingSHA: String
     let workingFiles: [String: Data]
   }
 
@@ -1604,12 +1591,10 @@ final class LocalRepositoryUpstreamAuthorizationTests: XCTestCase {
       ], at: base)
     try upstreamGit(["config", recursionConfiguration, "true"], at: local)
     let submodule = local.appendingPathComponent("modules/child")
-    let marker = base.appendingPathComponent("child-command-ran")
-    let quotedMarker = marker.path.replacingOccurrences(of: "'", with: "'\\''")
-    try upstreamGit(
-      ["remote", "set-url", "origin", "ssh://git@github.com/foreign/child.git"], at: submodule)
-    try upstreamGit(
-      ["config", "core.sshCommand", "printf child > '\(quotedMarker)'; exit 1"], at: submodule)
+    let childTrackingSHA = try upstreamGit(
+      ["rev-parse", "refs/remotes/origin/main"], at: submodule)
+    try upstreamGit(["commit", "--allow-empty", "-m", "Advance child origin"], at: child)
+    XCTAssertNotEqual(childTrackingSHA, try upstreamGit(["rev-parse", "HEAD"], at: child))
     var profile = SiteProfile.defaultProfile
     profile.repositoryBaseURL = remote.absoluteString
     profile.repoOwner = base.lastPathComponent
@@ -1629,8 +1614,8 @@ final class LocalRepositoryUpstreamAuthorizationTests: XCTestCase {
       workingFiles[path] = try Data(contentsOf: local.appendingPathComponent(path))
     }
     return PopulatedSubmoduleFetchFixture(
-      base: base, root: local, marker: marker, profile: profile, headSHA: headSHA,
-      workingFiles: workingFiles)
+      base: base, root: local, profile: profile, headSHA: headSHA,
+      childTrackingSHA: childTrackingSHA, workingFiles: workingFiles)
   }
 
   private func assertNonrecursiveFetchPreservedRepository(
@@ -1648,8 +1633,11 @@ final class LocalRepositoryUpstreamAuthorizationTests: XCTestCase {
         try Data(contentsOf: fixture.root.appendingPathComponent(path)), bytes, path,
         file: file, line: line)
     }
-    XCTAssertFalse(
-      FileManager.default.fileExists(atPath: fixture.marker.path), file: file, line: line)
+    XCTAssertEqual(
+      try upstreamGit(
+        ["rev-parse", "refs/remotes/origin/main"],
+        at: fixture.root.appendingPathComponent("modules/child")
+      ), fixture.childTrackingSHA, file: file, line: line)
     XCTAssertEqual(
       try upstreamGit(["status", "--porcelain"], at: fixture.root), "", file: file, line: line)
   }

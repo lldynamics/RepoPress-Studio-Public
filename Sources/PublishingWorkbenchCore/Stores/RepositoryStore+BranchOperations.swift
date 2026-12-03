@@ -22,6 +22,15 @@ extension RepositoryStore {
       store.publishingStore.finishLocalRepositoryMutation(operation)
       isLocalRepositoryBranchOperationRunning = false
     }
+    store.flushDraftBodyEditorBuffers()
+    await store.waitForPendingSiteDraftFileWrites()
+    guard operation.stillMatches(store.activeProfile) else {
+      store.setPublishActionMessage(
+        CoreL10n.text("当前站点或仓库已切换，已取消分支切换。"),
+        status: .warning
+      )
+      return
+    }
 
     let result = await Task.detached(priority: .userInitiated) { [repositoryService] in
       Result<Void, LocalRepositoryServiceError>(catching: {
@@ -73,6 +82,15 @@ extension RepositoryStore {
     defer {
       store.publishingStore.finishLocalRepositoryMutation(operation)
       isLocalRepositoryBranchOperationRunning = false
+    }
+    store.flushDraftBodyEditorBuffers()
+    await store.waitForPendingSiteDraftFileWrites()
+    guard operation.stillMatches(store.activeProfile) else {
+      store.setPublishActionMessage(
+        CoreL10n.text("当前站点或仓库已切换，已取消分支切换。"),
+        status: .warning
+      )
+      return
     }
 
     let result = await Task.detached(priority: .userInitiated) { [repositoryService] in

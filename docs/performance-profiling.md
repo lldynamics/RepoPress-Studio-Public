@@ -119,6 +119,12 @@ article content or search ranking:
   matter still invalidate geometry. Mounted AppKit interaction
   tests cover the caret and manual-scroll contract; native IME acceptance remains
   a separate capture path below.
+- The long-document height estimator reads UTF-16 in bounded blocks. It keeps
+  the same line and column accounting across block boundaries, including CRLF
+  and surrogate pairs. The editor builds the body line index on demand for
+  source-line scroll synchronization and navigation. Native body edits retire
+  that index before the coalesced model update, so line-based operations see
+  inserted and removed lines immediately.
 - [`WorkbenchThumbnailCache`](../Sources/PersonalSitePublisherMac/Support/WorkbenchThumbnailView.swift)
   bounds utility-priority decodes and retained decoded bytes, keeps least-recently
   used entries within its budget, and shares requests between subscribers.
@@ -260,6 +266,15 @@ for repository-state refresh.
 These are workload and correctness contracts, not a measured speedup claim.
 Collect comparable Release traces before assigning a latency or frame-rate gain.
 
+On 2026-11-29, an isolated `swiftc -O` probe on the same arm64 Mac
+compared the original per-code-unit height scan with bounded UTF-16 reads.
+Each implementation used four 32-scan batches in interleaved ABBA order and
+returned the same metrics for each fixture. For 503,997 mixed UTF-16 units
+the median batch average changed from 10.31 ms to 0.58 ms per scan. For
+455,997 ASCII units it changed from 1.16 ms to 0.26 ms. The probe measured
+only the estimator scan. AppKit layout, scrolling and input require the
+Release capture paths below.
+
 On 2026-09-29, an isolated `swiftc -O` probe of the unchanged complete syntax
 range planner measured ordinary insertions at the start, middle and end of
 synthetic documents with 1, 1,000 and 10,000 fenced blocks. For 10,000 blocks,
@@ -271,21 +286,18 @@ changes; the linear interval update remains a candidate for future traces.
 For the `@Observable` migration, a child view that receives an already owned
 reference stores it as `let`; `@State` is reserved for an observable reference
 created and owned by that view. `AIBatchMaintenancePanel` uses the store-owned
-maintenance instance. The opt-in
-[`ObservationOwnershipPerformanceTests`](../Tests/PersonalSitePublisherMacTests/ObservationOwnershipPerformanceTests.swift)
-mounts equivalent `@State` and `let` probes against externally owned
-observable models, changes each model 200 times, verifies all 201 body evaluations, and prints
-wall times in alternating order. Run with
-`RUN_OBSERVATION_OWNERSHIP_BENCHMARK=1 swift test --disable-sandbox --filter ObservationOwnershipPerformanceTests`.
-Those timings compare the ownership pattern; an app latency claim still needs
-matching Release traces of the panel.
+maintenance instance. A one-off opt-in `ObservationOwnershipPerformanceTests`
+experiment previously mounted equivalent `@State` and `let` probes against
+externally owned observable models (and later compared `ObservableObject` vs
+`@Observable` without importing app modules); it has been retired because an
+app latency claim still requires matching Release traces of the panel.
 
-On 2026-09-27, the opt-in SwiftPM Debug test used the actual `@Observable`
-macro with an offscreen `NSHostingView`. Six samples per variant in ABBA order
-gave medians of 10.68 ms for `@State` and 10.58 ms for `let`, with every sample
-rendering 201 bodies. A repeat gave 11.20 ms and 11.50 ms respectively. This
-small view probe did not show a meaningful speed difference and does not
-measure the full panel.
+On 2026-09-27, that retired opt-in SwiftPM Debug probe used the actual
+`@Observable` macro with an offscreen `NSHostingView`. Six samples per variant
+in ABBA order gave medians of 10.68 ms for `@State` and 10.58 ms for `let`,
+with every sample rendering 201 bodies. A repeat gave 11.20 ms and 11.50 ms
+respectively. This small view probe did not show a meaningful speed difference
+and does not measure the full panel.
 
 On 2026-09-27, a local `swiftc -O` SwiftUI/AppKit probe using an equivalent
 `ObservationRegistrar` model ran six samples per variant in ABBA order. Each

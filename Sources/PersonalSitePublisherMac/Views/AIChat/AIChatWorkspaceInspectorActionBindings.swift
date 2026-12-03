@@ -68,7 +68,11 @@ extension AIChatContextInspectorView {
       cancelAutomationPlan: { conversationID, messageID in
         ai.cancelAutomationPlan(conversationID: conversationID, messageID: messageID)
       },
-      rollbackAutomationRun: { recordID in _ = ai.rollbackAutomationRun(recordID) }
+      rollbackAutomationRun: { recordID in _ = ai.rollbackAutomationRun(recordID) },
+      populateInput: { text in
+        setInputText(text)
+        focusComposerIfAvailable()
+      }
     )
   }
 }

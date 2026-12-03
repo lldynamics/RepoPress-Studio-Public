@@ -314,6 +314,82 @@ final class AIChatRequestTokenBudgetTests: XCTestCase {
     }
     XCTAssertEqual(parts.map(\.type), [.imageURL])
   }
+
+  func testTrailingToolGroupRemainsAtomicUnderTightBudget() {
+    let call = AIToolCall(
+      id: "call-tail",
+      function: AIToolFunctionCall(name: "search", arguments: #"{"q":"docs"}"#)
+    )
+    let messages = [
+      AIChatMessage(role: "system", content: "规则"),
+      AIChatMessage(role: "user", content: "先查资料"),
+      AIChatMessage(role: "assistant", content: nil, toolCalls: [call]),
+      AIChatMessage(
+        role: "tool",
+        content: String(repeating: "result ", count: 200),
+        toolCallID: "call-tail"
+      ),
+    ]
+    let result = AIChatRequestTokenBudget(
+      model: "unknown",
+      modelLimits: AIModelTokenLimits(contextWindow: 4_096, maxInputTokens: 220),
+      safetyMargin: 8
+    ).fit(messages: messages, requestedOutputTokens: 64)
+
+    XCTAssertTrue(result.fitsContextWindow)
+    XCTAssertLessThanOrEqual(result.promptTokenCount, 220)
+    XCTAssertTrue(result.messages.contains { $0.toolCalls?.contains(call) == true })
+    XCTAssertTrue(result.messages.contains { $0.toolCallID == "call-tail" })
+  }
+
+  func testFinalClipKeepsTrailingToolProtocolAndClipsOversizedResult() throws {
+    let budget = AIChatRequestTokenBudget(model: "unknown")
+    let call = AIToolCall(
+      id: "call-1", function: AIToolFunctionCall(name: "read_reference", arguments: "{}"))
+    let prompt = AIChatMessage(role: "user", content: "Read the reference.")
+    let assistant = AIChatMessage(role: "assistant", toolCalls: [call])
+    let result = AIChatMessage(
+      role: "tool", content: String(repeating: "reference text ", count: 300), toolCallID: call.id)
+    let messages = [prompt, assistant, result]
+    let completeCost = messages.reduce(0) { $0 + budget.messageTokenCount($1) }
+    XCTAssertEqual(budget.finalClip(messages, maximumTokens: completeCost + 16), messages)
+
+    let clipped = budget.finalClip(messages, maximumTokens: 180)
+    XCTAssertEqual(clipped.map(\.role), ["user", "assistant", "tool"])
+    XCTAssertEqual(clipped.dropFirst().first?.toolCalls, [call])
+    let tool = try XCTUnwrap(clipped.last)
+    XCTAssertEqual(tool.toolCallID, call.id)
+    guard case .text(let text) = tool.content else {
+      return XCTFail("Expected retained tool result text.")
+    }
+    XCTAssertLessThan(text.utf8.count, 300 * "reference text ".utf8.count)
+    XCTAssertLessThan(budget.messageTokenCount(tool), budget.messageTokenCount(result))
+  }
+
+  func testSlidingWindowBreaksInsteadOfSplicingOlderNonContiguousTurns() {
+    let budget = AIChatRequestTokenBudget(
+      model: "gpt-4o",
+      contextWindow: 120,
+      safetyMargin: 8,
+      tokenizer: LocalBPETokenizer(encoding: .o200kBase)
+    )
+    let messages = [
+      AIChatMessage(role: "system", content: "规则"),
+      AIChatMessage(role: "user", content: "tiny oldest"),
+      AIChatMessage(role: "assistant", content: "tiny oldest reply"),
+      AIChatMessage(role: "user", content: String(repeating: "medium middle turn ", count: 30)),
+      AIChatMessage(role: "assistant", content: "tiny recent reply"),
+      AIChatMessage(role: "user", content: "latest question"),
+    ]
+    let result = budget.fit(messages: messages, requestedOutputTokens: 32)
+    let contents = result.messages.map(\.contentText)
+
+    XCTAssertTrue(contents.contains("tiny recent reply"))
+    XCTAssertTrue(contents.contains("latest question"))
+    XCTAssertFalse(contents.contains { $0.contains("medium middle turn") })
+    XCTAssertFalse(contents.contains("tiny oldest"))
+    XCTAssertFalse(contents.contains("tiny oldest reply"))
+  }
 }
 
 extension AIChatMessage {

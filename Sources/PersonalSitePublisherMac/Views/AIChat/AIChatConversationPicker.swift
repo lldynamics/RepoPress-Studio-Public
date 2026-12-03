@@ -14,17 +14,19 @@ struct AIChatConversationPicker: View {
   let deleteConversation: (AIConversation.ID) -> Void
 
   @State private var searchText = ""
+  @State private var showsArchivedConversations = false
   @State private var conversationPendingRename: AIConversation?
   @State private var conversationPendingDeletion: AIConversation?
   @State private var renameText = ""
+  @FocusState private var isRenameFieldFocused: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.icon) {
         Text(draft == nil ? "通用 AI 对话" : "当前文章对话")
           .font(.workbenchHeadline)
 
-        Spacer(minLength: 8)
+        Spacer(minLength: WorkbenchSpacing.icon)
 
         Button {
           createConversation()
@@ -36,26 +38,49 @@ struct AIChatConversationPicker: View {
         .help(String(localized: "保留当前对话并新建"))
       }
 
-      TextField(String(localized: "搜索对话"), text: $searchText)
-        .textFieldStyle(.roundedBorder)
-        .accessibilityLabel("搜索 AI 对话")
+      HStack(spacing: WorkbenchSpacing.icon) {
+        TextField(String(localized: "搜索对话"), text: $searchText)
+          .textFieldStyle(.roundedBorder)
+          .accessibilityLabel("搜索 AI 对话")
+          .accessibilityIdentifier("ai-conversation-search")
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+              .frame(width: 24, height: 24)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .help("清空对话搜索")
+          .accessibilityLabel("清空对话搜索")
+          .accessibilityIdentifier("ai-conversation-search-clear")
+        }
+      }
 
       if filteredConversations.isEmpty {
-        ContentUnavailableView(
-          searchText.trimmedForPublishing.isEmpty
-            ? String(localized: "还没有对话")
-            : String(localized: "没有匹配的对话"),
-          systemImage: "bubble.left.and.text.bubble.right",
-          description: Text(
-            searchText.trimmedForPublishing.isEmpty
-              ? String(localized: "新建对话后，当前对话会保留在这里。")
-              : String(localized: "尝试修改搜索内容。")
+        VStack(spacing: WorkbenchSpacing.control) {
+          EmptyStateView(
+            title: searchText.trimmedForPublishing.isEmpty ? "还没有对话" : "没有匹配的对话",
+            message: searchText.trimmedForPublishing.isEmpty
+              ? "新建对话后，当前对话会保留在这里。"
+              : "尝试修改搜索内容。",
+            systemImage: "bubble.left.and.text.bubble.right",
+            density: .compactPane
           )
-        )
+          if !searchText.trimmedForPublishing.isEmpty {
+            Button("清空搜索") {
+              searchText = ""
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+            .controlSize(.small)
+          }
+        }
         .frame(maxWidth: .infinity, minHeight: 180)
       } else {
         ScrollView {
-          LazyVStack(spacing: 4) {
+          LazyVStack(spacing: WorkbenchSpacing.tight) {
             ForEach(filteredActiveConversations) { conversation in
               conversationRow(conversation)
             }
@@ -64,19 +89,33 @@ struct AIChatConversationPicker: View {
               Divider()
                 .padding(.vertical, WorkbenchSpacing.tight)
 
-              HStack {
-                Label(String(localized: "已归档"), systemImage: "archivebox")
-                  .font(.workbenchMetadata.weight(.semibold))
+              Button {
+                showsArchivedConversations.toggle()
+              } label: {
+                HStack(spacing: WorkbenchSpacing.icon) {
+                  Image(
+                    systemName: showsArchivedConversations ? "chevron.down" : "chevron.right"
+                  )
+                  .font(.workbenchMetadata)
                   .foregroundStyle(.workbenchSecondary)
-                Spacer()
-                Text("\(filteredArchivedConversations.count)")
-                  .font(.workbenchMetadata.monospacedDigit())
-                  .foregroundStyle(.workbenchSecondary)
+                  Label(String(localized: "已归档"), systemImage: "archivebox")
+                    .font(.workbenchMetadata.weight(.semibold))
+                    .foregroundStyle(.workbenchSecondary)
+                  Spacer()
+                  Text("\(filteredArchivedConversations.count)")
+                    .font(.workbenchMetadata.monospacedDigit())
+                    .foregroundStyle(.workbenchSecondary)
+                }
+                .contentShape(Rectangle())
               }
+              .buttonStyle(.borderless)
               .padding(.horizontal, WorkbenchSpacing.control)
+              .accessibilityIdentifier("ai-conversation-archived-toggle")
 
-              ForEach(filteredArchivedConversations) { conversation in
-                conversationRow(conversation)
+              if showsArchivedConversations {
+                ForEach(filteredArchivedConversations) { conversation in
+                  conversationRow(conversation)
+                }
               }
             }
           }
@@ -174,10 +213,13 @@ struct AIChatConversationPicker: View {
               .foregroundStyle(.workbenchSecondary)
               .lineLimit(1)
 
-            HStack(spacing: 5) {
+            HStack(spacing: WorkbenchSpacing.tight) {
               Text(
                 conversation.updatedAt.formatted(
                   .relative(presentation: .named, unitsStyle: .abbreviated)))
+              let messageCountText = conversation.messages.count.formatted()
+              Text("·")
+              Text("\(messageCountText) 条消息")
 
               if !conversation.selectedModel.trimmedForPublishing.isEmpty {
                 Text("·")
@@ -194,11 +236,8 @@ struct AIChatConversationPicker: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-      .disabled(
-        isBusy
-          || conversation.isArchived
-          || conversation.id == activeConversationID
-      )
+      .disabled(isBusy || conversation.isArchived)
+      .accessibilityAddTraits(conversation.id == activeConversationID ? .isSelected : [])
       .accessibilityLabel(title(for: conversation))
       .accessibilityValue(
         conversation.isArchived
@@ -262,13 +301,22 @@ struct AIChatConversationPicker: View {
   }
 
   private func renameSheet(_ conversation: AIConversation) -> some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
       Text("重命名对话")
         .font(.workbenchHeadline)
 
       TextField("对话名称", text: $renameText)
         .textFieldStyle(.roundedBorder)
+        .focused($isRenameFieldFocused)
         .accessibilityLabel("对话名称")
+        .onAppear {
+          isRenameFieldFocused = true
+        }
+        .onSubmit {
+          guard !renameText.trimmedForPublishing.isEmpty else { return }
+          renameConversation(conversation.id, renameText)
+          conversationPendingRename = nil
+        }
 
       HStack {
         Button(String(localized: "恢复自动标题")) {
@@ -281,17 +329,22 @@ struct AIChatConversationPicker: View {
         Button("取消", role: .cancel) {
           conversationPendingRename = nil
         }
+        .keyboardShortcut(.cancelAction)
 
         Button("保存") {
           renameConversation(conversation.id, renameText)
           conversationPendingRename = nil
         }
         .workbenchProminentActionStyle()
+        .keyboardShortcut(.defaultAction)
         .disabled(renameText.trimmedForPublishing.isEmpty)
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(width: 360)
+    .workbenchSheetSize(.compact)
+    .onExitCommand {
+      conversationPendingRename = nil
+    }
   }
 
   private func title(for conversation: AIConversation) -> String {

@@ -229,6 +229,35 @@ final class OperationLogPresentationTests: XCTestCase {
     )
   }
 
+  func testFiltersActiveStateResetAndClipboardSummary() {
+    var filters = OperationLogPresentation.Filters()
+    XCTAssertFalse(filters.hasActiveFilters)
+    XCTAssertFalse(filters.hasActiveMenuFilters)
+
+    filters.category = .publishing
+    filters.searchText = "部署"
+    XCTAssertTrue(filters.hasActiveFilters)
+    XCTAssertTrue(filters.hasActiveMenuFilters)
+
+    filters.reset()
+    XCTAssertEqual(filters, OperationLogPresentation.Filters())
+
+    let sample = entry(
+      "summary-item",
+      category: .deployment,
+      outcome: .succeeded,
+      actor: .background,
+      title: "部署状态已上线",
+      summary: "GitHub Pages 已完成最新构建。",
+      target: "个人博客",
+      dayOffset: 0
+    )
+    let text = sample.formattedClipboardSummary
+    XCTAssertTrue(text.contains("部署状态已上线"))
+    XCTAssertTrue(text.contains("个人博客"))
+    XCTAssertTrue(text.contains("GitHub Pages 已完成最新构建。"))
+  }
+
   private func entry(
     _ id: String,
     category: OperationLogPresentation.Category = .publishing,

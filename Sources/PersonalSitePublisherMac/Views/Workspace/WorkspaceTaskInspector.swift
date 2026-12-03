@@ -1,3 +1,4 @@
+import AppKit
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -120,6 +121,7 @@ struct RepositoryContextInspectorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("repository-context-inspector")
     .accessibilityLabel("仓库与发布详情栏")
   }
@@ -271,5 +273,225 @@ struct RepositoryContextInspectorView: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
       WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+  }
+}
+
+extension ArticleInspectorTabs {
+  func writingToolbar(using proxy: ScrollViewProxy) -> some View {
+    let profile = store.profile(for: draft)
+    let markdownPath = draft.isGeneralDraft ? nil : profile.markdownPath(for: draft)
+    let repoRoot = profile.localRepositoryRootPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let relativePath =
+      draft.repositoryPath?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+      ?? markdownPath
+    let candidateURL: URL? = {
+      guard !draft.isGeneralDraft, !repoRoot.isEmpty, let relativePath, !relativePath.isEmpty else {
+        return nil
+      }
+      let url = URL(fileURLWithPath: repoRoot).appendingPathComponent(relativePath)
+      return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }()
+
+    return ArticleInspectorWritingToolbar(
+      markdownPath: markdownPath,
+      existingFileURL: candidateURL,
+      availableTabs: availableTabs,
+      isTabExpanded: isExpanded,
+      onJumpToTab: { tab in
+        selectedTab = tab
+        presentation.setExpanded(true, group: tab, for: draft.id, section: section)
+        Task { @MainActor in
+          await Task.yield()
+          proxy.scrollTo(tab.informationAnchor, anchor: .top)
+        }
+      },
+      onToggleAllGroups: {
+        let shouldCollapse = availableTabs.filter(isExpanded).count >= 2
+        for tab in availableTabs {
+          presentation.setExpanded(!shouldCollapse, group: tab, for: draft.id, section: section)
+        }
+      }
+    )
+  }
+}
+
+struct ArticleInspectorWritingToolbar: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  let markdownPath: String?
+  let existingFileURL: URL?
+  let availableTabs: [ArticleInspectorTab]
+  let isTabExpanded: (ArticleInspectorTab) -> Bool
+  let onJumpToTab: (ArticleInspectorTab) -> Void
+  let onToggleAllGroups: () -> Void
+  @State private var didCopyPath = false
+
+  private var hasMultipleExpanded: Bool {
+    availableTabs.filter(isTabExpanded).count >= 2
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+      if let markdownPath, !markdownPath.isEmpty {
+        HStack(spacing: WorkbenchSpacing.tight) {
+          Text(markdownPath)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(markdownPath)
+
+          Spacer(minLength: WorkbenchSpacing.tight)
+
+          Button {
+            ClipboardWriter.copy(
+              markdownPath,
+              successMessage: String(localized: "已复制相对路径。"),
+              announce: EditorAccessibilityAnnouncementCenter.announce
+            ) { _ in
+              didCopyPath = true
+              Task { @MainActor in
+                do {
+                  try await Task.sleep(for: .seconds(1.5))
+                  didCopyPath = false
+                } catch {}
+              }
+            }
+          } label: {
+            Image(systemName: didCopyPath ? "checkmark" : "doc.on.doc")
+              .font(.workbenchMetadata)
+              .foregroundStyle(didCopyPath ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
+              .frame(minWidth: 24, minHeight: 24)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .help(didCopyPath ? String(localized: "已复制相对路径") : String(localized: "复制相对路径"))
+          .accessibilityLabel(String(localized: "复制相对路径"))
+          .accessibilityIdentifier("article-inspector-copy-path")
+
+          if let existingFileURL {
+            Button {
+              NSWorkspace.shared.activateFileViewerSelecting([existingFileURL])
+            } label: {
+              Image(systemName: "folder")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                .frame(minWidth: 24, minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+            .help(String(localized: "在访达中显示"))
+            .accessibilityLabel(String(localized: "在访达中显示"))
+            .accessibilityIdentifier("article-inspector-reveal-in-finder")
+          }
+        }
+      }
+
+      HStack(spacing: WorkbenchSpacing.tight) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            ForEach(availableTabs) { tab in
+              let expanded = isTabExpanded(tab)
+              Button {
+                onJumpToTab(tab)
+              } label: {
+                Text(tab.informationTitle)
+                  .font(.workbenchMetadata.weight(expanded ? .semibold : .regular))
+                  .foregroundStyle(
+                    expanded
+                      ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(.workbenchSecondary)
+                  )
+                  .padding(.horizontal, WorkbenchSpacing.icon)
+                  .padding(.vertical, 2)
+                  .background(
+                    (expanded ? workbenchAccentColor : WorkbenchTheme.secondaryText)
+                      .opacity(expanded ? WorkbenchOpacity.selectionBackground : 0.08),
+                    in: Capsule()
+                  )
+              }
+              .buttonStyle(
+                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble)
+              )
+              .help(String(localized: "定位到\(tab.informationTitle)"))
+              .accessibilityLabel(String(localized: "定位到\(tab.informationTitle)"))
+              .accessibilityIdentifier("article-inspector-jump-\(tab.rawValue)")
+            }
+          }
+        }
+
+        Button(action: onToggleAllGroups) {
+          Image(
+            systemName: hasMultipleExpanded
+              ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
+          )
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .frame(width: WorkbenchIconSize.section, height: WorkbenchIconSize.section)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .help(hasMultipleExpanded ? String(localized: "全部收起分组") : String(localized: "全部展开分组"))
+        .accessibilityLabel(
+          hasMultipleExpanded ? String(localized: "全部收起分组") : String(localized: "全部展开分组")
+        )
+        .accessibilityIdentifier("article-inspector-toggle-all-groups")
+      }
+    }
+    .padding(.horizontal, WorkbenchSpacing.content)
+    .padding(.vertical, WorkbenchSpacing.control)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("article-inspector-writing-toolbar")
+  }
+}
+
+struct InspectorFrontMatterPreviewSection: View {
+  let frontMatterPreview: String
+  @Binding var isExpanded: Bool
+  @State private var didCopy = false
+
+  var body: some View {
+    InspectorDisclosureSection(
+      "文章头信息",
+      detail: "Front Matter",
+      isExpanded: $isExpanded
+    ) {
+      HStack {
+        Spacer(minLength: 0)
+        Button {
+          ClipboardWriter.copy(
+            frontMatterPreview,
+            successMessage: String(localized: "已复制 Front Matter。"),
+            announce: EditorAccessibilityAnnouncementCenter.announce
+          ) { _ in
+            didCopy = true
+            Task { @MainActor in
+              do {
+                try await Task.sleep(for: .seconds(1.5))
+                didCopy = false
+              } catch {}
+            }
+          }
+        } label: {
+          Label(
+            didCopy ? String(localized: "已复制") : String(localized: "复制 Front Matter"),
+            systemImage: didCopy ? "checkmark" : "doc.on.doc"
+          )
+        }
+        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("seo-copy-front-matter-button")
+      }
+
+      ScrollView(.vertical) {
+        Text(frontMatterPreview)
+          .font(.workbenchMetadata.monospaced())
+          .textSelection(.enabled)
+          .padding(WorkbenchSpacing.control)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .frame(maxHeight: 220)
+      .background(
+        WorkbenchBackgroundStyle.card,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+    }
   }
 }

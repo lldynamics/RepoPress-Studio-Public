@@ -40,7 +40,7 @@ Git 历史。准备更新已有公开仓时，传入它的独立 checkout，先�
 
 ## 一次性凭据配置
 
-首次配置 Sparkle 签名密钥和 Apple 公证凭据：
+公开稳定渠道由打包脚本固定 Sparkle 公钥。先在发行机钥匙串中找到或恢复与当前公钥匹配的私钥；`generate_keys --account "RepoPress" -p` 只查询公钥。若使用其他钥匙串账户名，设置 `REPOPRESS_SPARKLE_KEY_ACCOUNT`。正式打包会核对密钥是否匹配。下面的生成密钥命令仅用于建立全新渠道。Apple 公证凭据可在发行机上单独配置：
 
 ```bash
 .build/artifacts/sparkle/Sparkle/bin/generate_keys --account "RepoPress"
@@ -51,7 +51,22 @@ xcrun notarytool store-credentials "RepoPress-Notary"
 
 ## 发行环境
 
-在当前终端会话中配置正式发行参数。变量名和必填语义由 [`script/package_direct_release.sh`](../script/package_direct_release.sh) 定义：
+### GitHub Releases 稳定渠道
+
+对 `lldynamics/RepoPress-Studio-Public` 使用打包参数 `--github-releases`。它沿用既有稳定更新清单地址，并从版本配置计算本次 GitHub 标签和 ZIP 下载地址。构建 15 使用新的 Sparkle 公钥。首次发布前须用已公开的构建 14 实际验证更新安装；验证通过后才能将这一版设为 Latest。配置本机签名身份及公证凭据后运行：
+
+```bash
+export DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="Developer ID Application: ..."
+export DIRECT_DISTRIBUTION_NOTARY_PROFILE="RepoPress-Notary"
+./script/package_direct_release.sh --github-releases --dry-run
+./script/package_direct_release.sh --github-releases --release
+```
+
+产物生成后，按下文运行渠道验收。在公开仓库建立对应已审阅公开源码快照的标签（`v<营销版本>-build<构建号>`）。在该标签的 GitHub Release 草稿中一并上传 DMG、ZIP 和 `stable-appcast.xml`，核对附件齐全后再发布为 **Latest**。每个稳定版都要带上同名 XML。发布后从未登录会话获取应用内固定的更新清单，确认其中的 ZIP 地址指向本次标签，用上一正式版的“检查更新…”验证提示、安装和重启。
+
+### 自定义渠道
+
+其他 HTTPS 源在当前终端会话中显式配置发行参数。变量名和必填语义由 [`script/package_direct_release.sh`](../script/package_direct_release.sh) 定义：
 
 ```bash
 export DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="Developer ID Application: ..."
@@ -96,13 +111,17 @@ export REPOPRESS_UPDATE_CHANNEL="stable" # 或 beta
 
 完整发行流程会显式重签 Sparkle 嵌套组件，启用 hardened runtime，并生成：
 
-- Developer ID 签名并公证、staple 的应用包和 DMG；
+- Developer ID 签名并公证、staple 的应用包和 DMG。直发应用在 App Sandbox 外运行，使用 Sparkle 内置安装启动器；
 - ZIP 下载包；
 - `stable-appcast.xml` 或 `beta-appcast.xml`；
 - SHA-256 校验文件；
 - 绑定源提交、版本、构建号和产物哈希的 JSON manifest。
 
 Apple 安全时间戳、公证票据和磁盘镜像元数据会变化，因此 manifest 记录来源与哈希，但不宣称不同发行运行之间可以做到字节级复现。
+
+`--release` 会固定开始时的干净提交，并在输出所在的文件系统中为每次构建准备独立目录。应用、ZIP、DMG、清单、校验和与 appcast 都通过验证后，脚本才替换目标产物，最后替换 appcast。已有 appcast 会复制到候选目录供生成器保留其中的历史项目。构建、签名、公证、校验或来源检查失败时，上一套产物仍可使用。最终替换遇到错误会回退已移动的文件。同一输出目录的并发操作由本地锁保护。若进程被强制终止并留下未完成替换的目录和锁，先保留其中的旧产物与候选文件，检查恢复后的完整集合，再解除锁。
+
+`--validate` 对照已签名应用中的提交与源码状态验证发行 manifest，解包 ZIP 并只读挂载 DMG，核对两种下载包内的应用与验证目标一致。完整 direct 门禁还要求发行应用的提交对应本次检查的干净 checkout。自定义 `--output-dir` 应位于开发仓之外，或位于 Git 忽略的产物目录，避免本地交付文件使发行 checkout 变脏。
 
 ## 版本边界
 

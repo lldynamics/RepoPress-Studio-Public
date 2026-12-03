@@ -157,6 +157,7 @@ enum SharedInboxFileSystem {
       Darwin.close(childFD)
       throw POSIXError(code)
     }
+    defer { Darwin.closedir(dir) }
     var children: [String] = []
     while let entry = Darwin.readdir(dir) {
       let child = entryName(from: entry)
@@ -166,7 +167,6 @@ enum SharedInboxFileSystem {
     for child in children {
       try removeItemRelative(parentFD: Darwin.dirfd(dir), name: child, depth: depth + 1)
     }
-    Darwin.closedir(dir)
     guard name.withCString({ Darwin.unlinkat(parentFD, $0, AT_REMOVEDIR) }) == 0 else {
       if errno == ENOENT { return }
       throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)

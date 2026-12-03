@@ -83,6 +83,20 @@ struct TranslationCreationSection: View {
         .lineLimit(1)
         .help(title)
       Spacer(minLength: WorkbenchSpacing.tight)
+      Button("打开") {
+        if let session = windowSession {
+          session.selectContext(section: .writing, draftID: peer.id) { section, selectedID in
+            store.selectSection(section)
+            store.selectDraft(selectedID)
+          }
+        } else {
+          _ = store.focusDraft(peer.id, section: .writing)
+        }
+      }
+      .buttonStyle(.borderless)
+      .controlSize(.small)
+      .accessibilityIdentifier("translation-open-direct-\(peer.id.uuidString)")
+
       Button("并排对照") {
         if let session = windowSession {
           session.openDraftInSplitComparison(peer.id, pinPrimary: true) { section, activeID in
@@ -114,6 +128,8 @@ private struct TranslationCreationSheet: View {
   @State private var message: String?
   @State private var generationTask: Task<Void, Never>?
   @State private var ownerToken: UUID?
+  @State private var didCopyPath = false
+  @State private var didCopyMarkdown = false
   @Environment(\.dismiss) private var dismiss
 
   init(
@@ -169,10 +185,31 @@ private struct TranslationCreationSheet: View {
       }
 
       if let source, let displayedPlan {
+        let destinationPath = store.profile(for: source).markdownPath(
+          for: displayedPlan.translatedDraft)
         VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-          Text("目标路径")
-            .font(.workbenchHeadline)
-          Text(store.profile(for: source).markdownPath(for: displayedPlan.translatedDraft))
+          HStack(spacing: WorkbenchSpacing.control) {
+            Text("目标路径")
+              .font(.workbenchHeadline)
+            Spacer()
+            Button {
+              ClipboardWriter.copy(
+                destinationPath,
+                successMessage: String(localized: "已复制译文路径。")
+              ) { _ in
+                didCopyPath = true
+              }
+            } label: {
+              Label(
+                didCopyPath ? "已复制路径" : "复制路径",
+                systemImage: didCopyPath ? "checkmark" : "doc.on.doc"
+              )
+              .font(.workbenchMetadata)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("translation-copy-destination-path")
+          }
+          Text(destinationPath)
             .font(.workbenchMetadata.monospaced())
             .textSelection(.enabled)
             .accessibilityLabel("译文目标路径")
@@ -264,6 +301,11 @@ private struct TranslationCreationSheet: View {
     }
     .padding(WorkbenchSpacing.page)
     .frame(minWidth: 480, idealWidth: 620, maxWidth: 760, minHeight: 320, maxHeight: 760)
+    .onExitCommand {
+      cancelGeneration()
+      dismiss()
+    }
+    .accessibilityElement(children: .contain)
     .onAppear(perform: refreshPreview)
     .onChange(of: source) { _, _ in refreshPreview() }
     .onDisappear(perform: cancelGeneration)
@@ -286,9 +328,32 @@ private struct TranslationCreationSheet: View {
   private func translationReview(_ translated: ArticleDraft) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
-        Text(translated.title)
-          .font(.workbenchHeadline)
-          .accessibilityLabel("译文标题")
+        HStack(spacing: WorkbenchSpacing.control) {
+          Text(translated.title)
+            .font(.workbenchHeadline)
+            .accessibilityLabel("译文标题")
+          Spacer()
+          let charCountText = translated.bodyMarkdown.count.formatted()
+          Text("\(charCountText) 字")
+            .font(.workbenchMetadata.monospacedDigit())
+            .foregroundStyle(.workbenchSecondary)
+          Button {
+            ClipboardWriter.copy(
+              translated.bodyMarkdown,
+              successMessage: String(localized: "已复制译文正文。")
+            ) { _ in
+              didCopyMarkdown = true
+            }
+          } label: {
+            Label(
+              didCopyMarkdown ? "已复制译文" : "复制译文正文",
+              systemImage: didCopyMarkdown ? "checkmark" : "doc.on.doc"
+            )
+            .font(.workbenchMetadata)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("translation-copy-body-markdown")
+        }
         if !translated.summary.isEmpty {
           Text(translated.summary)
             .foregroundStyle(.workbenchSecondary)

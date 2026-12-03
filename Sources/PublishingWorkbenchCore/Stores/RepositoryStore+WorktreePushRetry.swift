@@ -42,7 +42,7 @@ extension RepositoryStore {
         if let result {
           store.recordConfirmedWorktreePush(
             result, profile: profile, article: receipt.article,
-            trackingRequest: receipt.articleTrackingRequest)
+            trackingRequest: receipt.articleTrackingRequest, receiptID: receipt.receiptID)
           let saved = store.finishWorktreePushRecovery(receipt)
           store.setGitActionMessage(
             saved
@@ -145,7 +145,7 @@ extension RepositoryStore {
           )
           store.recordConfirmedWorktreePush(
             receiptResult, profile: profile, article: receipt.article,
-            trackingRequest: receipt.articleTrackingRequest)
+            trackingRequest: receipt.articleTrackingRequest, receiptID: receipt.receiptID)
           recoverySaved = store.finishWorktreePushRecovery(receipt) && recoverySaved
         }
       }

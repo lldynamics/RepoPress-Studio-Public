@@ -21,6 +21,17 @@ extension PublishingStore {
         localContentImportService.isImportableArticleRepositoryPath(path, profile: profile)
       }
       .filter { seenPaths.insert($0).inserted }
+    var expectedBaselinesByRepositoryPath: [String: DraftOperationBaseline] = [:]
+    for path in paths {
+      guard
+        let draft = drafts.first(where: {
+          $0.belongs(toSiteProfileID: profile.id)
+            && $0.repositoryPath?.normalizedRelativePath() == path
+        }),
+        let baseline = store.draftOperationBaseline(for: draft.id)
+      else { continue }
+      expectedBaselinesByRepositoryPath[path] = baseline
+    }
     let snapshots = await store.repositoryStore.remoteFileSnapshotsAsync(
       profile: profile,
       repositoryPaths: paths
@@ -33,11 +44,13 @@ extension PublishingStore {
       setPublishActionMessage(CoreL10n.text("站点或仓库配置已变化，请重新预览远端文章导入。"), status: .warning)
       return .empty(outcome: .cancelled)
     }
-    guard let result = await remoteContentImportResultAsync(
-      paths: paths,
-      snapshots: snapshots,
-      profile: profile
-    ) else {
+    guard
+      let result = await remoteContentImportResultAsync(
+        paths: paths,
+        snapshots: snapshots,
+        profile: profile
+      )
+    else {
       setPublishActionMessage("已取消导入远端文章。", status: .warning)
       return .empty(outcome: .cancelled)
     }
@@ -45,7 +58,11 @@ extension PublishingStore {
       setPublishActionMessage(CoreL10n.text("站点或仓库配置已变化，请重新预览远端文章导入。"), status: .warning)
       return .empty(outcome: .cancelled)
     }
-    let mergedOperation = mergeImportedDraftsOperation(result, store: store)
+    let mergedOperation = mergeImportedDraftsOperation(
+      result,
+      expectedBaselinesByRepositoryPath: expectedBaselinesByRepositoryPath,
+      store: store
+    )
     let mergedSummary = mergedOperation.summary
     let summary = LocalContentImportMergeSummary(
       insertedCount: mergedSummary.insertedCount,
@@ -62,10 +79,12 @@ extension PublishingStore {
       selectedDraftID = imported.id
     }
     if result.skippedPaths.isEmpty, result.issues.isEmpty {
-      setPublishActionMessage(
-        "已从远端文章变更导入 \(summary.insertedCount) 篇、更新 \(summary.updatedCount) 篇。",
-        status: .success
-      )
+      if mergedSummary.skippedCount == 0 {
+        setPublishActionMessage(
+          "已从远端文章变更导入 \(summary.insertedCount) 篇、更新 \(summary.updatedCount) 篇。",
+          status: .success
+        )
+      }
     } else {
       let detail = result.issues.first?.message ?? "路径或内容未通过导入校验"
       setPublishActionMessage(
@@ -291,11 +310,13 @@ extension PublishingStore {
         importService: importService
       )
     }
-    let result = await withTaskCancellationHandler(operation: {
-      await work.value
-    }, onCancel: {
-      work.cancel()
-    })
+    let result = await withTaskCancellationHandler(
+      operation: {
+        await work.value
+      },
+      onCancel: {
+        work.cancel()
+      })
     guard !Task.isCancelled else { return nil }
     return result
   }

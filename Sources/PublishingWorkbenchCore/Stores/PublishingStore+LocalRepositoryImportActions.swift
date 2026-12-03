@@ -279,6 +279,10 @@ extension PublishingStore {
       setPublishActionMessage("选择本地仓库后才能导入文章。", status: .warning)
       return .empty(outcome: .recorded)
     }
+    guard localImportOperationContext == nil else {
+      setPublishActionMessage("已有从本地仓库导入文章的任务正在运行。", status: .warning)
+      return .empty(outcome: .cancelled)
+    }
     let profile = store.activeProfile
     let operation = LocalRepositoryOperationContext(profile: profile)
     localImportOperationContext = operation

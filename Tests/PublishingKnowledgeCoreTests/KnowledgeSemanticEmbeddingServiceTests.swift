@@ -124,4 +124,41 @@ final class KnowledgeSemanticEmbeddingServiceTests: XCTestCase {
       384
     )
   }
+
+  func testContextualMeanV2IdentifierAvailabilityAndVectorNormalization() {
+    let service = KnowledgeSemanticEmbeddingService()
+
+    XCTAssertEqual(
+      service.availability(forStoredModelIdentifier: "apple-contextual-bert-r1-mean-v2"),
+      .temporarilyUnavailable
+    )
+    XCTAssertEqual(
+      service.availability(forStoredModelIdentifier: "apple-contextual-bert-r1-mean-v1"),
+      .temporarilyUnavailable
+    )
+    XCTAssertEqual(
+      service.availability(forStoredModelIdentifier: "retired-custom-model-v1"),
+      .retired
+    )
+    XCTAssertEqual(service.encodingVersion(for: "local-semantic-hash-v2"), "features-v2")
+    XCTAssertNil(service.encodingVersion(for: "apple-contextual-bert-r1-mean-v2"))
+
+    let pooled = KnowledgeSemanticVector(
+      modelIdentifier: "apple-contextual-bert-r1-mean-v2",
+      values: [3, 4],
+      minimumSimilarity: 0.3
+    )
+    XCTAssertFalse(pooled.isEmpty)
+    XCTAssertEqual(pooled.values[0], 0.6, accuracy: 0.000_1)
+    XCTAssertEqual(pooled.values[1], 0.8, accuracy: 0.000_1)
+
+    let zero = KnowledgeSemanticVector(
+      modelIdentifier: "apple-contextual-bert-r1-mean-v2",
+      values: [0, 0],
+      minimumSimilarity: 0.3
+    )
+    XCTAssertTrue(zero.isEmpty)
+
+    service.prepareContextualModelIfNeeded(for: "Local contextual embedding preparation")
+  }
 }

@@ -201,6 +201,58 @@ final class MarkdownThreeWayMergeServiceTests: XCTestCase {
     assertUnsupported(tooManyLines, reason: .tooManyLines)
   }
 
+  func testCombineMergeLinesConcatenatesHunksWithoutSpuriousBlankLines() throws {
+    let midDoc = try ready(
+      base: "head\nbase1\nbase2\ntail\n",
+      local: "head\nlocal1\nlocal2\ntail\n",
+      remote: "head\nremote1\nremote2\ntail\n"
+    )
+    let midConflict = try XCTUnwrap(midDoc.bodyConflicts.first)
+    XCTAssertEqual(
+      midDoc.resolvedDocument(frontMatterChoices: [:], bodyChoices: [midConflict.id: .both]),
+      "head\nlocal1\nlocal2\nremote1\nremote2\ntail\n"
+    )
+
+    let mixedEOF = try ready(
+      base: "head\nold",
+      local: "head\nlocal",
+      remote: "head\nremote\n"
+    )
+    let eofConflict = try XCTUnwrap(mixedEOF.bodyConflicts.first)
+    XCTAssertEqual(
+      mixedEOF.resolvedDocument(frontMatterChoices: [:], bodyChoices: [eofConflict.id: .both]),
+      "head\nlocal\nremote\n"
+    )
+
+    let deleteVersusEdit = try ready(
+      base: "head\nold\ntail\n",
+      local: "head\ntail\n",
+      remote: "head\nremote\ntail\n"
+    )
+    let deleteConflict = try XCTUnwrap(deleteVersusEdit.bodyConflicts.first)
+    XCTAssertEqual(
+      deleteVersusEdit.resolvedDocument(
+        frontMatterChoices: [:],
+        bodyChoices: [deleteConflict.id: .both]
+      ),
+      "head\nremote\ntail\n"
+    )
+
+    let explicitBlank = try ready(
+      base: "head\nold\ntail\n",
+      local: "head\nlocal\n\ntail\n",
+      remote: "head\nremote\ntail\n"
+    )
+    let blankConflict = try XCTUnwrap(explicitBlank.bodyConflicts.first)
+    XCTAssertEqual(
+      explicitBlank.resolvedDocument(
+        frontMatterChoices: [:],
+        bodyChoices: [blankConflict.id: .both]
+      ),
+      "head\nlocal\n\nremote\ntail\n"
+    )
+  }
+
   private func ready(base: String, local: String, remote: String) throws
     -> MarkdownThreeWayMergePlan
   {

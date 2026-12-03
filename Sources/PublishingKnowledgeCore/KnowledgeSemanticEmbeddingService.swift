@@ -108,7 +108,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
   }
 
   private let lock = NSLock()
-  private let contextualInferenceLock = NSLock()
+  private static let contextualInferenceLock = NSLock()
   private var contextualModels: [String: NLContextualEmbedding] = [:]
   private var loadedContextualModelIDs: Set<String> = []
   private var preparingContextualModelIDs: Set<String> = []
@@ -233,7 +233,9 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
       let didLoad: Bool
       if model.hasAvailableAssets {
         do {
-          try model.load()
+          try Self.contextualInferenceLock.withLock {
+            try model.load()
+          }
           didLoad = true
         } catch {
           didLoad = false
@@ -398,21 +400,25 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     guard isLoaded else { return nil }
 
     let input = clipped(text, maximumCharacters: 1_600)
-    contextualInferenceLock.lock()
-    defer { contextualInferenceLock.unlock() }
-    guard let result = try? model.embeddingResult(for: input, language: language) else {
-      return nil
-    }
     var aggregate = [Double](repeating: 0, count: model.dimension)
     var count = 0
+    Self.contextualInferenceLock.lock()
+    defer { Self.contextualInferenceLock.unlock() }
+    let result: NLContextualEmbeddingResult
+    do {
+      result = try model.embeddingResult(for: input, language: language)
+    } catch {
+      return nil
+    }
     result.enumerateTokenVectors(in: input.startIndex..<input.endIndex) { vector, _ in
-      guard !Task.isCancelled else { return true }
-      guard vector.count == aggregate.count else { return false }
-      for index in aggregate.indices {
-        aggregate[index] += vector[index]
+      guard !Task.isCancelled else { return false }
+      if vector.count == aggregate.count {
+        for index in aggregate.indices {
+          aggregate[index] += vector[index]
+        }
+        count += 1
       }
-      count += 1
-      return false
+      return true
     }
     guard !Task.isCancelled, count > 0 else { return nil }
     return KnowledgeSemanticVector(
@@ -432,7 +438,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
   }
 
   private func contextualIdentifier(for model: NLContextualEmbedding) -> String {
-    "apple-contextual-\(model.modelIdentifier)-r\(model.revision)-mean-v1"
+    "apple-contextual-\(model.modelIdentifier)-r\(model.revision)-mean-v2"
   }
 
   private func detectedLanguage(for text: String) -> NLLanguage {

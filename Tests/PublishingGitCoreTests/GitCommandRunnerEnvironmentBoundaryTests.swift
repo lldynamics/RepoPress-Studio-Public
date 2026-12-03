@@ -31,4 +31,22 @@ final class GitCommandRunnerEnvironmentBoundaryTests: XCTestCase {
       root.resolvingSymlinksInPath().deletingLastPathComponent().path)
     XCTAssertEqual(environment["GIT_DISCOVERY_ACROSS_FILESYSTEM"], "0")
   }
+
+  func testIsolatedEnvironmentEnforcesProxySslVerifyAndCLocale() throws {
+    let root = URL(fileURLWithPath: "/tmp/selected-site", isDirectory: true)
+    let environment = GitCommandRunner.isolatedGitEnvironment(rootURL: root)
+    XCTAssertEqual(environment["LC_ALL"], "C")
+    let count = try XCTUnwrap(environment["GIT_CONFIG_COUNT"].flatMap(Int.init))
+    XCTAssertGreaterThanOrEqual(count, 12)
+
+    var configured: [String: String] = [:]
+    for index in 0..<count {
+      let key = try XCTUnwrap(environment["GIT_CONFIG_KEY_\(index)"])
+      let value = try XCTUnwrap(environment["GIT_CONFIG_VALUE_\(index)"])
+      configured[key] = value
+    }
+    XCTAssertEqual(configured["http.proxy"], "")
+    XCTAssertEqual(configured["https.proxy"], "")
+    XCTAssertEqual(configured["http.sslVerify"], "true")
+  }
 }

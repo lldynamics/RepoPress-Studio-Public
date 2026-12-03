@@ -119,6 +119,16 @@ extension WorkbenchDataRootMigrator {
       MigrationPayloadItem(url: persistence.recordStoreDirectoryURL, expectedKind: .directory),
       MigrationPayloadItem(url: persistence.draftRecoveryJournalURL, expectedKind: .regularFile),
       MigrationPayloadItem(
+        url: RepositoryWorktreePushRecoveryStore(
+          workbenchFileURL: layout.workbenchFileURL
+        ).directoryURL,
+        expectedKind: .directory
+      ),
+      MigrationPayloadItem(
+        url: layout.workbenchFileURL.appendingPathExtension("article-moves"),
+        expectedKind: .directory
+      ),
+      MigrationPayloadItem(
         url: operationLedgerPersistence.fileURL,
         expectedKind: .regularFile
       ),

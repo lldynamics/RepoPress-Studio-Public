@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PublishingKnowledgeCore
 import SwiftUI
@@ -25,6 +26,7 @@ struct RSSSubscriptionDiscoveryView: View {
   let onCancel: () -> Void
   let onAdd: ([URL]) -> Void
   @State private var selectedURLs: Set<URL>
+  @State private var copiedFeedURL: URL?
 
   init(
     discovery: RSSSubscriptionDiscovery,
@@ -42,15 +44,32 @@ struct RSSSubscriptionDiscoveryView: View {
       Label("发现结果", systemImage: "dot.radiowaves.left.and.right")
         .font(.workbenchTitle2.weight(.semibold))
 
-      Text(
-        String(
-          format: String(localized: "在 %@ 找到 %lld 个 RSS / Atom 订阅。"),
-          sourceDisplayName,
-          Int64(discovery.feedURLs.count)
+      HStack(alignment: .firstTextBaseline) {
+        Text(
+          String(
+            format: String(localized: "在 %@ 找到 %lld 个 RSS / Atom 订阅。"),
+            sourceDisplayName,
+            Int64(discovery.feedURLs.count)
+          )
         )
-      )
-      .foregroundStyle(.workbenchSecondary)
-      .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(.workbenchSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+
+        Spacer()
+
+        if discovery.feedURLs.count > 1 {
+          let selectedAll = selectedURLs.count == discovery.feedURLs.count
+          Button(selectedAll ? "取消全选" : "选择全部") {
+            if selectedAll {
+              selectedURLs.removeAll()
+            } else {
+              selectedURLs = Set(discovery.feedURLs)
+            }
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("rss-discovery-select-all")
+        }
+      }
 
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
@@ -107,6 +126,10 @@ struct RSSSubscriptionDiscoveryView: View {
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 560, minHeight: 420)
+    .onExitCommand {
+      onCancel()
+      dismiss()
+    }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-subscription-discovery")
   }
@@ -120,20 +143,39 @@ struct RSSSubscriptionDiscoveryView: View {
   }
 
   private func candidateRow(_ url: URL, title: LocalizedStringKey) -> some View {
-    Toggle(isOn: selectionBinding(for: url)) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title)
-          .font(.workbenchMetadata.weight(.medium))
-        Text(verbatim: url.absoluteString)
-          .font(.workbenchMetadata.monospaced())
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(2)
-          .textSelection(.enabled)
+    HStack(alignment: .top, spacing: WorkbenchSpacing.control) {
+      Toggle(isOn: selectionBinding(for: url)) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title)
+            .font(.workbenchMetadata.weight(.medium))
+          Text(verbatim: url.absoluteString)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(2)
+            .textSelection(.enabled)
+        }
       }
+      .toggleStyle(.checkbox)
+      .accessibilityLabel(title)
+      .accessibilityValue(Text(verbatim: url.absoluteString))
+
+      Spacer(minLength: 0)
+
+      Button {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        copiedFeedURL = url
+      } label: {
+        if copiedFeedURL == url {
+          Label("已复制", systemImage: "checkmark")
+            .foregroundStyle(WorkbenchTheme.success)
+        } else {
+          Label("复制地址", systemImage: "doc.on.doc")
+        }
+      }
+      .buttonStyle(.borderless)
+      .font(.workbenchMetadata)
     }
-    .toggleStyle(.checkbox)
-    .accessibilityLabel(title)
-    .accessibilityValue(Text(verbatim: url.absoluteString))
   }
 
   private func selectionBinding(for url: URL) -> Binding<Bool> {

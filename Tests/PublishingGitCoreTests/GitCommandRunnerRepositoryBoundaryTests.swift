@@ -74,6 +74,36 @@ final class GitCommandRunnerRepositoryBoundaryTests: XCTestCase {
     }
   }
 
+  func testLinkedWorktreeRejectsInvalidCommonMetadataBeforeRunningGit() async throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let metadata = root.appendingPathComponent("metadata", isDirectory: true)
+    let common = root.appendingPathComponent("common", isDirectory: true)
+    let regularFile = root.appendingPathComponent("regular-file")
+    let linkedDirectory = root.appendingPathComponent("directory-alias")
+    try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: common, withIntermediateDirectories: true)
+    try Data().write(to: regularFile)
+    try FileManager.default.createSymbolicLink(at: linkedDirectory, withDestinationURL: common)
+    try "gitdir: metadata\n".write(
+      to: root.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    let runner = GitCommandRunner(executableURL: try fakeGit(at: root))
+    let pointer = metadata.appendingPathComponent("commondir")
+
+    for (path, diagnostic) in [
+      ("../regular-file\n", "Git 元数据目录无法安全打开"),
+      ("../directory-alias\n", "Git 元数据目录是符号链接"),
+      (String(repeating: "a", count: 1_048_577), "Git commondir 指针无效"),
+    ] {
+      try path.write(to: pointer, atomically: true, encoding: .utf8)
+      let result = await runner.runAsync(["status"], rootURL: root)
+      XCTAssertEqual(result.terminationStatus, 126, result.output)
+      XCTAssertTrue(result.output.contains(diagnostic), result.output)
+    }
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: root.appendingPathComponent("launched").path))
+  }
+
   func testRepositoryConfigScannerBlocksParserDifferentialsAndSubmoduleConfigs() async throws {
     let maliciousConfigs = [
       "[core] sshCommand = id #]\n",
@@ -466,6 +496,81 @@ final class GitCommandRunnerRepositoryBoundaryTests: XCTestCase {
         repoName: "site",
         root: root
       )
+    )
+  }
+
+  func testRepositoryConfigScannerBlocksNetworkTrailerLFSAndPartialCloneSettings() async throws {
+    let blockedConfigs = [
+      "[http]\nsslVerify = false\n",
+      "[https]\nproxy = http://proxy.invalid:8080\n",
+      "[trailer \"signoff\"]\ncommand = id\n",
+      "[lfs]\nurl = https://lfs.invalid/objects\n",
+      "[remote \"origin\"]\nproxy = http://proxy.invalid:8080\n",
+      "[remote \"origin\"]\npromisor = true\n",
+      "[extensions]\npartialclone = origin\n",
+    ]
+    for config in blockedConfigs {
+      let base = try directory()
+      defer { do { try FileManager.default.removeItem(at: base) } catch {} }
+      let gitDir = base.appendingPathComponent(".git", isDirectory: true)
+      try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+      try config.write(
+        to: gitDir.appendingPathComponent("config"),
+        atomically: true,
+        encoding: .utf8
+      )
+      let runner = GitCommandRunner(executableURL: try fakeGit(at: base))
+      XCTAssertEqual(Self.runSync(runner, root: base).terminationStatus, 126, config)
+      XCTAssertEqual(Self.runControlled(runner, root: base).terminationStatus, 126, config)
+      let asyncResult = await runner.runAsync(["status"], rootURL: base)
+      XCTAssertEqual(asyncResult.terminationStatus, 126, config)
+      XCTAssertFalse(
+        FileManager.default.fileExists(atPath: base.appendingPathComponent("launched").path),
+        config
+      )
+    }
+  }
+
+  func testSymlinkedGitEntryAndInteriorGitdirSymlinksAreRejected() async throws {
+    let symlinkedBase = try directory()
+    defer { do { try FileManager.default.removeItem(at: symlinkedBase) } catch {} }
+    let realGitDir = symlinkedBase.appendingPathComponent("real-git", isDirectory: true)
+    try FileManager.default.createDirectory(at: realGitDir, withIntermediateDirectories: true)
+    try "[core]\nbare = false\n".write(
+      to: realGitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(
+      at: symlinkedBase.appendingPathComponent(".git"),
+      withDestinationURL: realGitDir
+    )
+    let symlinkRunner = GitCommandRunner(executableURL: try fakeGit(at: symlinkedBase))
+    XCTAssertEqual(Self.runSync(symlinkRunner, root: symlinkedBase).terminationStatus, 126)
+    XCTAssertEqual(Self.runControlled(symlinkRunner, root: symlinkedBase).terminationStatus, 126)
+    let symlinkAsync = await symlinkRunner.runAsync(["status"], rootURL: symlinkedBase)
+    XCTAssertEqual(symlinkAsync.terminationStatus, 126)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: symlinkedBase.appendingPathComponent("launched").path)
+    )
+
+    let interiorBase = try directory()
+    defer { do { try FileManager.default.removeItem(at: interiorBase) } catch {} }
+    let repoRoot = interiorBase.appendingPathComponent("repo", isDirectory: true)
+    let realMeta = repoRoot.appendingPathComponent("real-meta/worktree", isDirectory: true)
+    try FileManager.default.createDirectory(at: realMeta, withIntermediateDirectories: true)
+    try "[core]\nbare = false\n".write(
+      to: realMeta.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(
+      at: repoRoot.appendingPathComponent("alias"),
+      withDestinationURL: repoRoot.appendingPathComponent("real-meta", isDirectory: true)
+    )
+    try "gitdir: alias/worktree\n".write(
+      to: repoRoot.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    let interiorRunner = GitCommandRunner(executableURL: try fakeGit(at: interiorBase))
+    XCTAssertEqual(Self.runSync(interiorRunner, root: repoRoot).terminationStatus, 126)
+    XCTAssertEqual(Self.runControlled(interiorRunner, root: repoRoot).terminationStatus, 126)
+    let interiorAsync = await interiorRunner.runAsync(["status"], rootURL: repoRoot)
+    XCTAssertEqual(interiorAsync.terminationStatus, 126)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: interiorBase.appendingPathComponent("launched").path)
     )
   }
 }

@@ -11,6 +11,7 @@ extension WorkbenchStore {
     categories: [String] = [],
     asGeneralDraft: Bool = false,
     targetProfile: SiteProfile? = nil,
+    visibility: ArticleVisibility? = nil,
     selectCreatedDraft: Bool = true
   ) -> ArticleDraft {
     publishingStore.createDraftWithContent(
@@ -21,6 +22,7 @@ extension WorkbenchStore {
       categories: categories,
       asGeneralDraft: asGeneralDraft,
       targetProfile: targetProfile,
+      visibility: visibility,
       selectCreatedDraft: selectCreatedDraft,
       store: self
     )

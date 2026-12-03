@@ -33,9 +33,15 @@ python3 script/check_swift_module_boundaries.py --describe-policy
 | `PublishingPreviewCore` | 本地预览计划、页面就绪探测、文件观察与信任校验；站点配置和草稿参与的规划仍由上层适配 |
 | `PublishingBackupCore` | 工作区交换格式与有界编解码；站点配置映射和工作区恢复仍由上层组合 |
 | `PublishingSyncCore` | 仓库同步审阅值、受保护的快进与变基服务；通过窄协议读取站点仓库身份 |
+| `PublishingBrowserWorkbenchCore` | 浏览器工作台 HTTP/1.1 与 Gzip 编解码、配对/受信任局域网访问控制、静态 SVG XML 白名单校验与图片上传暂存；仅依赖 `PublishingDomainContracts` 与系统库，不依赖工作台 Store 或 AppKit |
 | `PublishingWorkbenchCore` | 跨域编排、Store 与兼容适配；兼容导出集中于指定 umbrella 文件 |
 | `PersonalSitePublisherMac` | macOS UI 与应用装配；直接使用领域模块时明确声明直接依赖 |
 | `Tests/<target>` | 测试目标同样受精确依赖策略约束；不能用测试工程绕过生产边界 |
+
+Linux 的 `Sources/RepoPressWorkbenchServer/` 由 Node.js 直接运行。它复用
+Mac 工作台的网页资源和同源写作接口，自行管理会话、HTTP 监听和 Markdown 文件，
+分别通过 [Linux 工作台指南](quick-start.en.md#run-the-writing-workbench-on-linux)
+和 [浏览器工作台定向门禁](../script/README.md#单项检查)维护运行与验收入口。
 
 公共值类型优先放在合适的契约模块，领域实现留在所属 Core，跨域工作流由上层组合。不要为了复用一个类型让底层反向依赖工作台。不要通过新增 re-export 隐藏消费者的真实依赖。
 

@@ -134,7 +134,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     XCTAssertNotEqual(first.text, second.text)
 
     try library.setAllowsRemoteAIUse(false, documentID: documentID)
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.read(documentID: documentID, chunkID: hit.chunkID, cursor: cursor)
     ) { error in
       XCTAssertEqual(error as? WorkbenchAgentKnowledgeError, .notAllowed)
@@ -206,7 +206,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     XCTAssertTrue(result.text.contains("不依赖本地语义索引"))
     XCTAssertFalse(try XCTUnwrap(library.document(id: documentID)).allowsLocalSemanticIndex)
     try library.setAllowsRemoteAIUse(false, documentID: documentID)
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.read(documentID: documentID, chunkID: hit.chunkID)
     ) { error in
       XCTAssertEqual(error as? WorkbenchAgentKnowledgeError, .notAllowed)
@@ -229,7 +229,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     let hits = try await service.search(query: "跨文档片段")
     let hit = try XCTUnwrap(hits.first { $0.documentID == firstID })
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.read(documentID: secondID, chunkID: hit.chunkID)
     ) { error in
       XCTAssertEqual(error as? WorkbenchAgentKnowledgeError, .missingDocument)
@@ -256,7 +256,7 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     XCTAssertEqual(updated.updatedCount, 1)
     try library.setAllowsRemoteAIUse(true, documentID: documentID)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.read(documentID: documentID, chunkID: hit.chunkID)
     ) { error in
       XCTAssertEqual(error as? WorkbenchAgentKnowledgeError, .missingDocument)

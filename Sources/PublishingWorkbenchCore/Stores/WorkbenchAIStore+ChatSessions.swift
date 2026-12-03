@@ -416,40 +416,25 @@ extension WorkbenchAIStore {
       explicitContextPrompt = frozenPrompt
       knowledgeContext = frozenContext
     }
-    let sanitizedFocusedParagraph = focusedParagraph.map { paragraph in
-      var updated = paragraph
-      updated.title = privacyService.sanitize(paragraph.title).text
-      updated.text = privacyService.sanitize(paragraph.text).text
-      return updated
-    }
-    let sanitizedSuggestions = store.relatedArticleSuggestions(for: artifacts.draft).map {
-      suggestion in
-      var updated = suggestion
-      updated.sourceTitle = privacyService.sanitize(suggestion.sourceTitle).text
-      updated.targetTitle = privacyService.sanitize(suggestion.targetTitle).text
-      updated.targetPath = privacyService.sanitize(suggestion.targetPath).text
-      updated.reason = privacyService.sanitize(suggestion.reason).text
-      updated.sharedLabels = suggestion.sharedLabels.map { privacyService.sanitize($0).text }
-      return updated
-    }
-    return AIPublishingChatRequest(
-      draft: privacyService.sanitizedDraft(artifacts.draft),
+    return privacyService.makeRedactedChatRequest(
+      draft: artifacts.draft,
       profile: artifacts.profile,
-      messages: privacyService.sanitizedChatMessages(session.messages),
+      messages: session.messages,
       contextMode: session.contextMode,
       knowledgePolicy: session.knowledgePolicy,
-      knowledgeContext: privacyService.sanitizedKnowledgeContext(knowledgeContext),
+      knowledgeContext: knowledgeContext,
       modelGrade: session.modelGrade,
       reasoningLevel: session.reasoningLevel,
       selectedModel: session.selectedModel.nilIfEmpty,
-      preflightIssues: artifacts.preflightIssues, publishPackage: artifacts.publishPackage,
-      remoteReviewDraft: artifacts.remoteReviewDraft, workflowContext: artifacts.workflowContext,
-      focusedParagraph: sanitizedFocusedParagraph,
-      editorSelection: privacyService.sanitizedEditorSelection(editorSelection),
-      unredactedBaselineDraft: artifacts.draft, unredactedEditorSelection: editorSelection,
+      preflightIssues: artifacts.preflightIssues,
+      publishPackage: artifacts.publishPackage,
+      remoteReviewDraft: artifacts.remoteReviewDraft,
+      workflowContext: artifacts.workflowContext,
+      focusedParagraph: focusedParagraph,
+      editorSelection: editorSelection,
       explicitContextReferences: explicitContextReferences,
-      explicitContextPrompt: explicitContextPrompt.map { privacyService.sanitize($0).text },
-      relatedSuggestions: sanitizedSuggestions,
+      explicitContextPrompt: explicitContextPrompt,
+      relatedSuggestions: store.relatedArticleSuggestions(for: artifacts.draft),
       automationDraftVersions: Dictionary(
         uniqueKeysWithValues: store.drafts.map { ($0.id, $0.updatedAt) })
     )

@@ -46,6 +46,27 @@ private final class LocalPublishJournalRemovalFailure: FileManager {
 }
 
 final class LocalPublishPreviewServiceTests: XCTestCase {
+  private let transactionStateDirectory = FileManager.default.temporaryDirectory
+    .appendingPathComponent("RepoPressPublishState-\(UUID().uuidString)", isDirectory: true)
+
+  override func setUpWithError() throws {
+    try super.setUpWithError()
+    try FileManager.default.createDirectory(
+      at: transactionStateDirectory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: transactionStateDirectory)
+    try super.tearDownWithError()
+  }
+
+  private func makeService(fileManager: FileManager = .default) -> LocalPublishPreviewService {
+    LocalPublishPreviewService(
+      fileManager: fileManager, transactionStateDirectory: transactionStateDirectory)
+  }
+
   func testStableFileResourceIdentifierDoesNotUseRandomizedHashing() {
     XCTAssertEqual(stableLocalPublishFileIdentifier(NSNumber(value: 42)), 42)
     XCTAssertEqual(
@@ -78,7 +99,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
 
-    let preview = LocalPublishPreviewService().preview(package: package, profile: profile)
+    let preview = makeService().preview(package: package, profile: profile)
     let markdownDiff = try XCTUnwrap(preview.fileDiffs.first(where: { $0.kind == .markdown }))
 
     XCTAssertEqual(markdownDiff.status, .modified)
@@ -101,7 +122,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let preview = service.preview(package: package, rootURL: rootURL)
     let diff = try XCTUnwrap(preview.fileDiffs.first)
@@ -143,7 +164,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
 
-    let preview = LocalPublishPreviewService().preview(package: package, profile: profile)
+    let preview = makeService().preview(package: package, profile: profile)
 
     XCTAssertTrue(preview.issues.isEmpty)
     XCTAssertEqual(preview.fileDiffs.first(where: { $0.kind == .markdown })?.status, .modified)
@@ -168,7 +189,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    let preview = LocalPublishPreviewService().preview(package: package, rootURL: rootURL)
+    let preview = makeService().preview(package: package, rootURL: rootURL)
     let lineDiff = try XCTUnwrap(preview.fileDiffs.first?.lineDiff)
 
     XCTAssertTrue(lineDiff.contains("-line-100"))
@@ -195,7 +216,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       bodyMarkdown: "Updated body that should produce the same preview off the caller's executor."
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let synchronousPreview = service.preview(package: package, profile: profile)
     let asynchronousPreview = await service.previewAsync(package: package, profile: profile)
@@ -221,7 +242,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         ),
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let synchronousPreview = service.preview(package: package, profile: profile)
     let asynchronousPreview = await service.previewAsync(package: package, profile: profile)
@@ -236,7 +257,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     let package = publishPackage(
       files: [.init(kind: .markdown, repositoryPath: "content/posts/test.md", content: "test")]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let synchronousPreview = service.preview(package: package, profile: profile)
     let asynchronousPreview = await service.previewAsync(package: package, profile: profile)
@@ -265,7 +286,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
 
-    let written = try LocalPublishPreviewService().write(package: package, profile: profile)
+    let written = try makeService().write(package: package, profile: profile)
     let targetURL = rootURL.appendingPathComponent("content/posts/new-draft.md")
     let content = try String(contentsOf: targetURL, encoding: .utf8)
 
@@ -292,7 +313,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
 
-    let written = try await LocalPublishPreviewService().writeAsync(
+    let written = try await makeService().writeAsync(
       package: package, profile: profile)
     let targetURL = rootURL.appendingPathComponent("content/posts/async-draft.md")
     let content = try String(contentsOf: targetURL, encoding: .utf8)
@@ -318,7 +339,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     XCTAssertThrowsError(try service.write(package: package, profile: profile)) { error in
       guard case .notGitRepositoryRoot(let path)? = error as? LocalPublishPreviewError,
@@ -360,7 +381,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       repositorySHA: "old-remote-sha"
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let preview = service.preview(package: package, profile: profile)
 
@@ -391,7 +412,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     guard case .fileDigest(_)? = preview.fileDiffs.first?.baselineState else {
       return XCTFail("Expected the preview to record the existing file digest")
@@ -423,7 +444,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     XCTAssertEqual(preview.fileDiffs.first?.baselineState, .missing)
     try "external new file".write(to: destinationURL, atomically: true, encoding: .utf8)
@@ -452,7 +473,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
 
     XCTAssertEqual(
@@ -475,7 +496,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     let externalBytes = Data("late external markdown edit".utf8)
     var hookCalls = 0
@@ -509,7 +530,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     XCTAssertEqual(preview.fileDiffs.first?.baselineState, .missing)
     let externalBytes = Data("late external creation".utf8)
@@ -544,7 +565,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     let originalBytes = Data("old content\n".utf8)
     let externalBytes = Data("late isolated creation".utf8)
@@ -595,7 +616,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     let externalBytes = Data("late external delete edit".utf8)
     var hookCalls = 0
@@ -629,7 +650,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     let externalBytes = Data("late external delete replacement".utf8)
     var hookCalls = 0
@@ -669,7 +690,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         ),
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
 
     let written = try service.writeWithEvidence(
@@ -725,12 +746,13 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     draft.slug = "autosave"
     draft.bodyMarkdown = "Autosave content"
     let autosaveDraft = draft
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let secondPreview = service.preview(package: second, profile: profile)
     let journal = service.localPublishTransactionURL(for: root)
     let aliasedJournal = service.localPublishTransactionURL(for: aliasedRoot)
     let observer = LocalPublishAccessObserver(root: aliasedRoot, journal: aliasedJournal)
-    let otherService = LocalPublishPreviewService(fileManager: observer)
+    let otherService = makeService(fileManager: observer)
+    let independentService = makeService()
     let firstPaused = DispatchSemaphore(value: 0)
     let releaseFirst = DispatchSemaphore(value: 0)
     let otherRepositoryFinished = DispatchSemaphore(value: 0)
@@ -795,7 +817,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         group.leave()
       }
       do {
-        let written = try LocalPublishPreviewService().write(package: second, rootURL: otherRoot)
+        let written = try independentService.write(package: second, rootURL: otherRoot)
         XCTAssertEqual(written, ["content/posts/existing.md"])
       } catch {
         XCTFail("Writing to the independent repository should succeed: \(error)")
@@ -839,10 +861,10 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    let preview = LocalPublishPreviewService().preview(package: package, rootURL: rootURL)
+    let preview = makeService().preview(package: package, rootURL: rootURL)
 
     XCTAssertEqual(preview.fileDiffs.first?.status, .unsafePath)
-    XCTAssertThrowsError(try LocalPublishPreviewService().write(package: package, rootURL: rootURL))
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
     XCTAssertEqual(try String(contentsOf: outsideURL, encoding: .utf8), "outside content")
   }
 
@@ -875,7 +897,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     )
     let package = PublishPackageBuilder().build(draft: draft, profile: profile)
 
-    let preview = LocalPublishPreviewService().preview(package: package, profile: profile)
+    let preview = makeService().preview(package: package, profile: profile)
     let imageDiff = try XCTUnwrap(preview.fileDiffs.first(where: { $0.kind == .image }))
 
     XCTAssertEqual(imageDiff.status, .unsafePath)
@@ -900,7 +922,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    let preview = LocalPublishPreviewService().preview(package: package, rootURL: rootURL)
+    let preview = makeService().preview(package: package, rootURL: rootURL)
 
     XCTAssertEqual(preview.fileDiffs.first?.status, .unchanged)
     XCTAssertTrue(preview.changedFileDiffs.isEmpty)
@@ -918,7 +940,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    let preview = LocalPublishPreviewService().preview(package: package, rootURL: rootURL)
+    let preview = makeService().preview(package: package, rootURL: rootURL)
     let sourceState = try XCTUnwrap(preview.fileDiffs.first?.sourceState)
 
     XCTAssertEqual(sourceState.byteSize, Int64(sourceData.count))
@@ -942,7 +964,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         .init(kind: .image, repositoryPath: "images/cover.jpg", sourceFilePath: sourceURL.path)
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     try Data("other image bytes".utf8).write(to: sourceURL)
 
@@ -970,7 +992,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         .init(kind: .image, repositoryPath: "images/cover.jpg", sourceFilePath: sourceURL.path)
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     try FileManager.default.removeItem(at: sourceURL)
     try FileManager.default.moveItem(at: replacementURL, to: sourceURL)
@@ -999,7 +1021,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         .init(kind: .image, repositoryPath: "images/cover.jpg", sourceFilePath: sourceURL.path)
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let preview = service.preview(package: package, rootURL: rootURL)
     try FileManager.default.removeItem(at: sourceURL)
     try FileManager.default.createSymbolicLink(at: sourceURL, withDestinationURL: outsideURL)
@@ -1031,7 +1053,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    XCTAssertThrowsError(try LocalPublishPreviewService().write(package: package, rootURL: rootURL))
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
     { error in
       guard case .unsafeSource("images/cover.jpg")? = error as? LocalPublishPreviewError else {
         return XCTFail("Expected unsafeSource, got \(error)")
@@ -1061,7 +1083,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
           kind: .markdown, repositoryPath: "content/posts/escape.md", content: "must not escape")
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let preview = service.preview(package: package, rootURL: rootURL)
     XCTAssertEqual(preview.fileDiffs.first?.status, .unsafePath)
@@ -1098,7 +1120,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    XCTAssertThrowsError(try LocalPublishPreviewService().write(package: package, rootURL: rootURL))
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
     XCTAssertEqual(try String(contentsOf: outsideImageURL, encoding: .utf8), "outside original")
   }
 
@@ -1120,7 +1142,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    XCTAssertThrowsError(try LocalPublishPreviewService().write(package: package, rootURL: rootURL))
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
     XCTAssertEqual(try String(contentsOf: existingURL, encoding: .utf8), "old content\n")
   }
 
@@ -1142,7 +1164,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       atomically: true,
       encoding: .utf8
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let transaction = LocalPublishTransaction(
       phase: .applying,
       rollbackDirectoryPath: rollbackDirectory.path,
@@ -1187,9 +1209,9 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       defer { try? FileManager.default.removeItem(at: root) }
       let repositoryPath = "content/posts/existing.md"
       let target = root.appendingPathComponent(repositoryPath)
-      let retryService = LocalPublishPreviewService()
+      let retryService = makeService()
       let journal = retryService.localPublishTransactionURL(for: root)
-      let interruptedService = LocalPublishPreviewService(
+      let interruptedService = makeService(
         fileManager: LocalPublishJournalRemovalFailure(journal: journal))
       let package = publishPackage(files: [
         .init(kind: .markdown, repositoryPath: repositoryPath, content: "published bytes"),
@@ -1233,7 +1255,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         let backup = archive.appendingPathComponent("0-backup")
         if originallyExisted { try Data("original".utf8).write(to: backup) }
         try Data("published".utf8).write(to: target)
-        let service = LocalPublishPreviewService()
+        let service = makeService()
         let journal = service.localPublishTransactionURL(for: root)
         try service.persistLocalPublishTransaction(
           LocalPublishTransaction(
@@ -1272,7 +1294,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
     let isolated = archive.appendingPathComponent("recovery-current-interrupted")
     try Data("unverified user edit".utf8).write(to: isolated)
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let journal = service.localPublishTransactionURL(for: root)
     try service.persistLocalPublishTransaction(
       LocalPublishTransaction(
@@ -1303,7 +1325,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         try Data("interrupted publish".utf8).write(to: target)
         let intended = try localPublishFileState(at: target, fileManager: .default)
         let original = try localPublishFileState(at: backup, fileManager: .default)
-        let service = LocalPublishPreviewService()
+        let service = makeService()
         let journal = service.localPublishTransactionURL(for: root)
         try JSONEncoder().encode(
           LocalPublishTransaction(
@@ -1354,7 +1376,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
           )
         )
       }
-      let service = LocalPublishPreviewService()
+      let service = makeService()
       try JSONEncoder().encode(
         LocalPublishTransaction(
           phase: .applying, rollbackDirectoryPath: archive.path, entries: entries)
@@ -1393,7 +1415,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       )
       if index == 2 { try Data("already restored".utf8).write(to: target) }
     }
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let journal = service.localPublishTransactionURL(for: root)
     try JSONEncoder().encode(
       LocalPublishTransaction(
@@ -1421,7 +1443,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
     try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
     try Data("original".utf8).write(to: archive.appendingPathComponent("0-backup"))
     try Data("original".utf8).write(to: root.appendingPathComponent("article.md"))
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let journal = service.localPublishTransactionURL(for: root)
     try JSONEncoder().encode(
       LocalPublishTransaction(
@@ -1454,7 +1476,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       atomically: true,
       encoding: .utf8
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let transaction = LocalPublishTransaction(
       phase: .applying,
       rollbackDirectoryPath: rollbackDirectory.path,
@@ -1494,7 +1516,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    let written = try LocalPublishPreviewService().write(package: package, rootURL: rootURL)
+    let written = try makeService().write(package: package, rootURL: rootURL)
 
     XCTAssertEqual(written, ["images/cover.jpg"])
     XCTAssertEqual(try Data(contentsOf: destinationURL), Data("new image".utf8))
@@ -1520,7 +1542,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
         )
       ]
     )
-    let service = LocalPublishPreviewService()
+    let service = makeService()
 
     let preview = service.preview(package: package, rootURL: rootURL)
     let written = try service.write(package: package, rootURL: rootURL)

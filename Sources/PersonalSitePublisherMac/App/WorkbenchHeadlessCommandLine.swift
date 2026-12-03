@@ -22,13 +22,14 @@ enum RepoPressEntryPoint {
 enum WorkbenchHeadlessCommandLine {
   static let usage = """
     Usage:
-      PersonalSitePublisherMac --headless --data-root /absolute/RepoPressData [--allow-writes]
-      PersonalSitePublisherMac --mcp --data-root /absolute/RepoPressData [--allow-writes]
+      PersonalSitePublisherMac --headless --data-root /absolute/RepoPressData [--allow-writes] [--allow-local-build] [--exclude-private]
+      PersonalSitePublisherMac --mcp --data-root /absolute/RepoPressData [--allow-writes] [--allow-local-build] [--exclude-private]
     --headless: One JSON request per line on stdin; one JSON response per line on stdout.
       Request: {"version":1,"id":"1","command":"capabilities","arguments":{}}
       Exit: 0 = every request succeeded; 1 = a request failed; 2 = usage or I/O error.
-    --mcp: Standard MCP JSON-RPC 2.0 server over stdio (newline-delimited JSON).
-    Writes require --allow-writes; drafts.* writes require current revision tokens and a closed GUI workspace, while inbox.stage is non-blocking.
+    --mcp: Standard MCP JSON-RPC 2.0 server over stdio (newline-delimited JSON); private drafts are always excluded.
+    Writes require --allow-writes; exclusive writes require current revision tokens and a closed GUI workspace, while inbox.stage is non-blocking.
+    Local SSG build checks require --allow-local-build and run inside an isolated temporary snapshot.
     """
 
   enum Mode: Equatable {
@@ -48,9 +49,20 @@ enum WorkbenchHeadlessCommandLine {
       }
       guard let root = options.root else { throw CommandLineError.usage }
       if options.mode == .mcp {
-        return try runMCP(root: root, writes: options.writes, input: input, output: output)
+        return try runMCP(
+          root: root,
+          writes: options.writes,
+          localBuild: options.localBuild,
+          input: input,
+          output: output
+        )
       }
-      let service = WorkbenchHeadlessService(dataRootURL: root, allowsWrites: options.writes)
+      let service = WorkbenchHeadlessService(
+        dataRootURL: root,
+        allowsWrites: options.writes,
+        allowsLocalBuild: options.localBuild,
+        excludesPrivateDrafts: options.excludePrivate
+      )
       var line = Data()
       var oversized = false
       var failed = false
@@ -99,10 +111,15 @@ enum WorkbenchHeadlessCommandLine {
   private static func runMCP(
     root: URL,
     writes: Bool,
+    localBuild: Bool,
     input: FileHandle,
     output: FileHandle
   ) throws -> Int32 {
-    let server = WorkbenchMCPServer(dataRootURL: root, allowsWrites: writes)
+    let server = WorkbenchMCPServer(
+      dataRootURL: root,
+      allowsWrites: writes,
+      allowsLocalBuild: localBuild
+    )
     var line = Data()
     var oversized = false
     func respond() throws {
@@ -161,6 +178,8 @@ enum WorkbenchHeadlessCommandLine {
     var mode: Mode = .headless
     var root: URL?
     var writes = false
+    var localBuild = false
+    var excludePrivate = false
     var help = false
   }
 
@@ -177,6 +196,8 @@ enum WorkbenchHeadlessCommandLine {
         sawMode = true
         options.mode = .mcp
       case "--allow-writes" where !options.writes: options.writes = true
+      case "--allow-local-build" where !options.localBuild: options.localBuild = true
+      case "--exclude-private" where !options.excludePrivate: options.excludePrivate = true
       case "--help" where !options.help: options.help = true
       case "--data-root" where options.root == nil:
         index += 1

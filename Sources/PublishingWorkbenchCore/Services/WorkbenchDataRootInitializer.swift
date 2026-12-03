@@ -81,6 +81,7 @@ public struct WorkbenchDataRootInitializer: Sendable {
       throw WorkbenchDataRootInitializationError.rootIsNotNew(initialProbe)
     }
     let layout = WorkbenchDataRootLayout(rootURL: rootURL)
+    try layout.validateDestinationParent(fileManager: fileManager)
     do {
       try fileManager.createDirectory(at: layout.rootURL, withIntermediateDirectories: true)
     } catch {
@@ -134,7 +135,11 @@ public struct WorkbenchDataRootInitializer: Sendable {
     in layout: WorkbenchDataRootLayout,
     fileManager: FileManager
   ) throws {
-    if !fileManager.fileExists(atPath: layout.workbenchFileURL.path) {
+    let hasWorkbenchState =
+      fileManager.fileExists(atPath: layout.workbenchFileURL.path)
+      || fileManager.fileExists(atPath: layout.workbenchLastKnownGoodURL.path)
+      || layout.hasWorkbenchRecordStoreDatabase(fileManager: fileManager)
+    if !hasWorkbenchState {
       let profile = SiteProfile.defaultProfile
       let snapshot = WorkbenchSnapshot(
         profiles: [profile],
@@ -214,7 +219,8 @@ public struct WorkbenchDataRootInitializer: Sendable {
           cleanupFailures.append("\(url.path)：\(cleanupError.localizedDescription)")
         }
       }
-      let detail = cleanupFailures.isEmpty
+      let detail =
+        cleanupFailures.isEmpty
         ? error.localizedDescription
         : "\(error.localizedDescription)；安装回滚清理失败：\(cleanupFailures.joined(separator: "；"))"
       throw WorkbenchDataRootInitializationError.componentInstallFailed(
@@ -224,7 +230,17 @@ public struct WorkbenchDataRootInitializer: Sendable {
   }
 
   func validateCompleteRoot(_ layout: WorkbenchDataRootLayout) throws {
-    guard try WorkbenchPersistence(fileURL: layout.workbenchFileURL).load() != nil else {
+    let fileManager = FileManager.default
+    let hasPrimaryOrBackup =
+      fileManager.fileExists(atPath: layout.workbenchFileURL.path)
+      || fileManager.fileExists(atPath: layout.workbenchLastKnownGoodURL.path)
+    if hasPrimaryOrBackup {
+      guard try WorkbenchPersistence(fileURL: layout.workbenchFileURL).load() != nil else {
+        throw WorkbenchDataRootInitializationError.componentBootstrapFailed(
+          "workbench.json did not contain a snapshot"
+        )
+      }
+    } else if !layout.hasWorkbenchRecordStoreDatabase(fileManager: fileManager) {
       throw WorkbenchDataRootInitializationError.componentBootstrapFailed(
         "workbench.json did not contain a snapshot"
       )
@@ -236,7 +252,8 @@ public struct WorkbenchDataRootInitializer: Sendable {
       forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
     )
     guard attachmentValues.isDirectory == true,
-          attachmentValues.isSymbolicLink != true else {
+      attachmentValues.isSymbolicLink != true
+    else {
       throw WorkbenchDataRootInitializationError.componentBootstrapFailed(
         "ManagedAttachments was not a regular directory"
       )

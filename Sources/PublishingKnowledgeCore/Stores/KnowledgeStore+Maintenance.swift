@@ -166,12 +166,16 @@ extension KnowledgeStore {
     }
   }
 
-  public func stageRestore(from backupURL: URL) async -> Bool {
+  public func stageRestore(
+    from backupURL: URL, expectedPreview: KnowledgeLibraryBackupPreview? = nil,
+    to stagingURL: URL? = nil
+  ) async -> Bool {
     let busyOperationID = beginBusyOperation()
     statusMessage = "正在准备资料库恢复…"
     defer { finishBusyOperation(busyOperationID) }
     do {
-      _ = try await service.stageRestore(from: backupURL)
+      _ = try await service.stageRestore(
+        from: backupURL, expectedPreview: expectedPreview, to: stagingURL)
       statusMessage = "恢复包已安全暂存，应用重新启动后生效。"
       lastError = nil
       return true

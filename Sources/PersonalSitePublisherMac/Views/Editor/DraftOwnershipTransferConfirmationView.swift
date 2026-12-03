@@ -1,11 +1,53 @@
 import PublishingWorkbenchCore
 import SwiftUI
 
+enum DraftOwnershipTransferFilter {
+  static func filteredItems(
+    _ items: [DraftOwnershipTransferItem],
+    searchText: String,
+    conflictsOnly: Bool
+  ) -> [DraftOwnershipTransferItem] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return items.filter { item in
+      if conflictsOnly && item.conflicts.isEmpty {
+        return false
+      }
+      guard !query.isEmpty else { return true }
+      return item.title.localizedCaseInsensitiveContains(query)
+        || item.sourceProfileName.localizedCaseInsensitiveContains(query)
+        || item.targetProfileName.localizedCaseInsensitiveContains(query)
+        || (item.targetMarkdownPath?.localizedCaseInsensitiveContains(query) == true)
+        || (item.targetPermalink?.localizedCaseInsensitiveContains(query) == true)
+    }
+  }
+
+  static func conflictSummaryText(for plan: DraftOwnershipTransferPlan) -> String {
+    plan.items
+      .filter { !$0.conflicts.isEmpty }
+      .map { item in
+        let details = item.conflicts.map { "\($0.title)：\($0.message)" }.joined(separator: "；")
+        return "\(item.title) — \(details)"
+      }
+      .joined(separator: "\n")
+  }
+}
+
 struct DraftOwnershipTransferConfirmationView: View {
   let plan: DraftOwnershipTransferPlan
   let onConfirm: (DraftOwnershipTransferPlan) -> Bool
 
   @Environment(\.dismiss) private var dismiss
+  @State private var searchText = ""
+  @State private var conflictsOnly = false
+  @State private var didCopyConflicts = false
+
+  private var visibleItems: [DraftOwnershipTransferItem] {
+    DraftOwnershipTransferFilter.filteredItems(
+      plan.items,
+      searchText: searchText,
+      conflictsOnly: conflictsOnly
+    )
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -14,13 +56,23 @@ struct DraftOwnershipTransferConfirmationView: View {
       Divider()
 
       ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
           if !plan.conflicts.isEmpty {
             conflictSummary
           }
 
-          ForEach(plan.items) { item in
-            transferItem(item)
+          if plan.items.count > 1 {
+            filterToolbar
+          }
+
+          if visibleItems.isEmpty {
+            Text("未找到匹配的待转移文章。")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+          } else {
+            ForEach(visibleItems) { item in
+              transferItem(item)
+            }
           }
 
           Label(
@@ -36,7 +88,7 @@ struct DraftOwnershipTransferConfirmationView: View {
 
       Divider()
 
-      HStack(spacing: 10) {
+      HStack(spacing: WorkbenchSpacing.control) {
         Spacer()
 
         Button(String(localized: "取消"), role: .cancel) {
@@ -57,6 +109,47 @@ struct DraftOwnershipTransferConfirmationView: View {
       .padding(WorkbenchSpacing.content)
     }
     .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 620)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("draft-ownership-transfer-sheet")
+  }
+
+  private var filterToolbar: some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+        TextField(String(localized: "筛选文章标题或目标路径"), text: $searchText)
+          .textFieldStyle(.plain)
+          .font(.workbenchMetadata)
+          .accessibilityLabel("筛选待转移文章")
+          .accessibilityIdentifier("ownership-transfer-search")
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("清空文章筛选")
+          .accessibilityIdentifier("ownership-transfer-search-clear")
+        }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .background(
+        WorkbenchBackgroundStyle.control,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+
+      if !plan.conflicts.isEmpty {
+        Toggle("仅看冲突项", isOn: $conflictsOnly)
+          .toggleStyle(.checkbox)
+          .font(.workbenchMetadata)
+          .accessibilityIdentifier("ownership-transfer-conflicts-only")
+      }
+    }
   }
 
   private var header: some View {
@@ -87,14 +180,35 @@ struct DraftOwnershipTransferConfirmationView: View {
   }
 
   private var conflictSummary: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label {
-        Text("发现 \(plan.conflicts.count) 项冲突，当前操作不会执行")
-      } icon: {
-        Image(systemName: "exclamationmark.triangle.fill")
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Label {
+          Text("发现 \(plan.conflicts.count) 项冲突，当前操作不会执行")
+        } icon: {
+          Image(systemName: "exclamationmark.triangle.fill")
+        }
+        .font(.workbenchHeadline)
+        .foregroundStyle(WorkbenchTheme.risk)
+
+        Spacer()
+
+        Button {
+          ClipboardWriter.copy(
+            DraftOwnershipTransferFilter.conflictSummaryText(for: plan),
+            successMessage: String(localized: "已复制冲突详情。")
+          ) { _ in
+            didCopyConflicts = true
+          }
+        } label: {
+          Label(
+            didCopyConflicts ? "已复制冲突" : "复制冲突摘要",
+            systemImage: didCopyConflicts ? "checkmark" : "doc.on.doc"
+          )
+          .font(.workbenchMetadata)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("ownership-transfer-copy-conflicts")
       }
-      .font(.workbenchHeadline)
-      .foregroundStyle(WorkbenchTheme.risk)
 
       Text("修改重复文章的 slug 或日期后，再重新选择目标站点。")
         .font(.workbenchMetadata)

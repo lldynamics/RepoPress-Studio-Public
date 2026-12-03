@@ -167,7 +167,7 @@ public enum MarkdownEmbeddedHTMLService {
             html: html,
             isBlock: isBlock
           ))
-          edits.append((token.range, replacementToken))
+          edits.append((token.range, isBlock ? "\n\n\(replacementToken)\n\n" : replacementToken))
           consumedTokenIndices.insert(index)
           continue
         }
@@ -208,7 +208,7 @@ public enum MarkdownEmbeddedHTMLService {
           html: sanitized.html,
           isBlock: isBlock
         ))
-        edits.append((fragmentRange, replacementToken))
+        edits.append((fragmentRange, isBlock ? "\n\n\(replacementToken)\n\n" : replacementToken))
       }
     }
 
@@ -235,14 +235,15 @@ public enum MarkdownEmbeddedHTMLService {
     var restored = renderedHTML
     for replacement in replacements where replacement.isBlock {
       restored = restored
-        .replacingOccurrences(
-          of: "<p>\(replacement.token)</p>\n",
-          with: "\(replacement.html)\n"
+        .replacingOccurrences(of: "<p>\(replacement.token)</p>\n", with: "\(replacement.html)\n")
+        .replacingOccurrences(of: "<p>\(replacement.token)</p>", with: replacement.html)
+      if restored.contains(replacement.token) {
+        restored = replacingStandaloneBlockToken(
+          replacement.token,
+          with: replacement.html,
+          in: restored
         )
-        .replacingOccurrences(
-          of: "<p>\(replacement.token)</p>",
-          with: replacement.html
-        )
+      }
     }
     return restoreInlineTokens(
       in: restored,
@@ -517,6 +518,18 @@ public enum MarkdownEmbeddedHTMLService {
         issues.append(removedAttributeIssue(attribute: attribute, token: token))
         continue
       }
+      if name == "id", let rawValue = value, isReservedPreviewToken(rawValue) {
+        issues.append(removedAttributeIssue(attribute: attribute, token: token))
+        continue
+      }
+      if name == "class", let rawValue = value {
+        let sanitized = sanitizedClassListValue(rawValue)
+        if sanitized.hadReservedToken {
+          issues.append(removedAttributeIssue(attribute: attribute, token: token))
+        }
+        guard let safeClass = sanitized.value else { continue }
+        value = safeClass
+      }
       if URLAttributes.contains(name), let value,
          !isSafeURL(value, attribute: name) {
         issues.append(MarkdownEmbeddedHTMLIssue(
@@ -546,34 +559,6 @@ public enum MarkdownEmbeddedHTMLService {
     let suffix = token.isSelfClosing || voidTags.contains(token.name) ? " />" : ">"
     let joinedAttributes = attributes.isEmpty ? "" : " " + attributes.joined(separator: " ")
     return ("<\(token.name)\(joinedAttributes)\(suffix)", issues)
-  }
-
-  private static func isSafeURL(_ value: String, attribute: String) -> Bool {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    let normalized = trimmed.unicodeScalars.filter {
-      !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)
-    }.map(String.init).joined().lowercased()
-    guard !trimmed.isEmpty, !normalized.hasPrefix("//") else { return false }
-    if trimmed.hasPrefix("#") || trimmed.hasPrefix("/") || trimmed.hasPrefix("./") || trimmed.hasPrefix("../") {
-      return true
-    }
-    guard let components = URLComponents(string: normalized), let scheme = components.scheme?.lowercased() else {
-      return !trimmed.contains(":")
-    }
-    if attribute == "href" {
-      return ["http", "https", "mailto"].contains(scheme)
-    }
-    if scheme == "publisher-asset" { return true }
-    if scheme == "data", attribute == "src" {
-      let allowedMIMETypes = [
-        "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"
-      ]
-      return allowedMIMETypes.contains { mimeType in
-        normalized.hasPrefix("data:\(mimeType);")
-          || normalized.hasPrefix("data:\(mimeType),")
-      }
-    }
-    return false
   }
 
   private static func unsupportedIssues(

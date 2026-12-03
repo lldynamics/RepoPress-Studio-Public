@@ -155,4 +155,33 @@ extension AppUpdateConfigurationTests {
       "https://updates.example.com/appcast.xml"
     )
   }
+
+  @MainActor
+  func testUpdateControllerClearsStaleFeedURLFromUserDefaultsOnInit() {
+    let key = "SUFeedURL"
+    let originalValue = UserDefaults.standard.object(forKey: key)
+    defer {
+      if let originalValue {
+        UserDefaults.standard.set(originalValue, forKey: key)
+      } else {
+        UserDefaults.standard.removeObject(forKey: key)
+      }
+    }
+
+    UserDefaults.standard.set("https://stale.example.com/appcast.xml", forKey: key)
+    let configuration = AppUpdateConfiguration(
+      infoDictionary: [
+        "SUFeedURL": "https://updates.example.com/appcast.xml",
+        "SUPublicEDKey": "public-key",
+        "RepoPressUpdateChannel": "stable",
+      ]
+    )
+    let controller = AppUpdateController(configuration: configuration, startsUpdater: false)
+
+    XCTAssertNil(UserDefaults.standard.object(forKey: key))
+    XCTAssertEqual(
+      controller.effectiveLockedFeedURLString,
+      "https://updates.example.com/appcast.xml"
+    )
+  }
 }

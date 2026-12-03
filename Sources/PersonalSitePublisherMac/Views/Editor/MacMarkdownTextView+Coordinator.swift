@@ -11,25 +11,34 @@ extension MacMarkdownTextView {
     @Binding var text: String
     @Binding var selectedRange: NSRange
     @Binding var isFrontMatterSelection: Bool
-    var bodyMarkdown: String
+    var currentDocumentID: UUID?
+    var bodyMarkdown: String {
+      didSet { cachedSourceLineIndex = nil }
+    }
     var bodyUTF16Offset: Int
     var isFrontMatterFolded = false
     var requiresFrontMatterEnvelope: Bool
     var hasValidDocumentBodyMapping: Bool
     var allowsLiveBodyChanges: Bool
     var isAwaitingDocumentValidation = false
-    var sourceLineIndex: MarkdownSourceLineIndex
+    private var cachedSourceLineIndex: MarkdownSourceLineIndex?
+    var sourceLineIndex: MarkdownSourceLineIndex {
+      if let cachedSourceLineIndex { return cachedSourceLineIndex }
+      let index = MarkdownSourceLineIndex(bodyMarkdown)
+      cachedSourceLineIndex = index
+      return index
+    }
     var representedText: String
     var documentEnvelope: MarkdownDocumentEnvelope
-    let onStatisticsChanged: (MarkdownEditorStatistics) -> Void
-    let onPasteMessage: (String) -> Void
-    var onGhostTextAccepted: (String) -> Void
-    var onGhostTextDismissed: () -> Void
-    var onSSGSnippetShortcut: (MarkdownCompletionCandidate) -> Void
+    var onStatisticsChanged: ((MarkdownEditorStatistics) -> Void)?
+    var onPasteMessage: ((String) -> Void)?
+    var onGhostTextAccepted: ((String) -> Void)?
+    var onGhostTextDismissed: (() -> Void)?
+    var onSSGSnippetShortcut: ((MarkdownCompletionCandidate) -> Void)?
     let contextualAnchorPublication: MarkdownContextualAnchorPublication
-    let onDroppedFiles: ([URL]) -> Void
-    let onDroppedMarkdown: (String, NSRange, KnowledgeCitation?) -> Void
-    let onLiveBodyChange: (String, String) -> Void
+    var onDroppedFiles: (([URL]) -> Void)?
+    var onDroppedMarkdown: ((String, NSRange, KnowledgeCitation?) -> Void)?
+    var onLiveBodyChange: ((String, String) -> Void)?
     weak var textView: NSTextView?
     weak var commandTarget: MarkdownEditorCommandTarget?
     let syntaxHighlightDebouncer = MarkdownSyntaxHighlightDebouncer()
@@ -47,7 +56,7 @@ extension MacMarkdownTextView {
     var foldedBodyHeadingLocations: Set<Int> = []
     var activeFoldedSections: [MarkdownFoldableSection] = []
     var activeFoldedDocumentRanges: [NSRange] = []
-    var onAutoUnfoldBodyHeadingLocations: (Set<Int>) -> Void = { _ in }
+    var onAutoUnfoldBodyHeadingLocations: ((Set<Int>) -> Void)? = { _ in }
     var pendingSyntaxHighlightPlan: MarkdownSyntaxHighlightPlan?
     var syntaxCodeBlockRanges: [NSRange]?
     var syntaxDocumentRevision: UInt64 = 0
@@ -73,8 +82,8 @@ extension MacMarkdownTextView {
     var lastCommittedSelectedRange: NSRange
     var lastCommittedIsFrontMatterSelection: Bool
     var pendingTextBindingValue: String?
-    var onDocumentTextCommitted: (String, String) -> Void
-    var onTerminationSessionFlush: () -> Void
+    var onDocumentTextCommitted: ((String, String) -> Void)?
+    var onTerminationSessionFlush: (() -> Void)?
     var pendingSelectedRangeBindingValue: NSRange?
     var pendingFrontMatterBindingValue: Bool?
     var bindingFlushTask: Task<Void, Never>?
@@ -141,6 +150,7 @@ extension MacMarkdownTextView {
 
     init(
       text: Binding<String>,
+      documentID: UUID? = nil,
       bodyMarkdown: String,
       bodyUTF16Offset: Int,
       bindingFlushClock: any Clock<Duration> = ContinuousClock(),
@@ -172,6 +182,7 @@ extension MacMarkdownTextView {
       onDroppedMarkdown: @escaping (String, NSRange, KnowledgeCitation?) -> Void
     ) {
       _text = text
+      self.currentDocumentID = documentID
       self.bodyMarkdown = bodyMarkdown
       self.bodyUTF16Offset = bodyUTF16Offset
       self.bindingFlushClock = bindingFlushClock
@@ -183,7 +194,6 @@ extension MacMarkdownTextView {
       requiresFrontMatterEnvelope = bodyUTF16Offset > 0 || hasDelimitedFrontMatter
       hasValidDocumentBodyMapping = !requiresFrontMatterEnvelope || hasDelimitedFrontMatter
       self.allowsLiveBodyChanges = allowsLiveBodyChanges
-      sourceLineIndex = MarkdownSourceLineIndex(bodyMarkdown)
       representedText = text.wrappedValue
       _selectedRange = selectedRange
       _isFrontMatterSelection = isFrontMatterSelection
@@ -263,6 +273,22 @@ extension MacMarkdownTextView {
         onDroppedFiles: onDroppedFiles,
         onDroppedMarkdown: { _, _, _ in }
       )
+    }
+
+    func clearCallbacksForDismantle() {
+      onStatisticsChanged = nil
+      onPasteMessage = nil
+      onGhostTextAccepted = nil
+      onGhostTextDismissed = nil
+      onSSGSnippetShortcut = nil
+      onDroppedFiles = nil
+      onDroppedMarkdown = nil
+      onLiveBodyChange = nil
+      onAutoUnfoldBodyHeadingLocations = nil
+      onDocumentTextCommitted = nil
+      onTerminationSessionFlush = nil
+      statisticsSession.currentContext = nil
+      statisticsSession.onStatisticsChanged = nil
     }
 
     deinit {

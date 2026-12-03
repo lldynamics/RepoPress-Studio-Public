@@ -25,12 +25,10 @@ public struct MarkdownCodeBlockEditingService: Sendable {
     in source: NSString,
     for targetRange: NSRange
   ) -> InteriorContext? {
-    guard targetRange.location >= 0,
-      targetRange.length >= 0,
-      NSMaxRange(targetRange) <= source.length
-    else {
-      return nil
-    }
+    guard targetRange.location >= 0, targetRange.length >= 0,
+      NSMaxRange(targetRange) <= source.length,
+      Range(targetRange, in: source as String) != nil
+    else { return nil }
 
     let blocks = scanFencedBlocks(in: source)
     let newline = preferredNewline(in: source as String)
@@ -64,11 +62,11 @@ public struct MarkdownCodeBlockEditingService: Sendable {
     affectedRange: NSRange,
     command: MarkdownLineEditingCommand
   ) -> MarkdownSmartEdit? {
-    guard let context = Self.enclosingInterior(in: source, for: affectedRange),
+    guard selection.location >= 0, selection.length >= 0, NSMaxRange(selection) <= source.length,
+      Range(selection, in: source as String) != nil,
+      let context = Self.enclosingInterior(in: source, for: affectedRange),
       context.interiorRange.length > 0
-    else {
-      return nil
-    }
+    else { return nil }
 
     // Slice using `contentRangeWithoutTrailingFenceNewline` for move/duplicate so lines cannot move
     // past the closing fence newline, while deleteLine may consume the trailing newline of the

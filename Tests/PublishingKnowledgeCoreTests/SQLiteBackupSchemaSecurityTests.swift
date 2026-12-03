@@ -146,6 +146,76 @@ final class SQLiteBackupSchemaSecurityTests: XCTestCase {
     XCTAssertNoThrow(try RSSReaderBackupService().inspectBackup(at: rssSnapshot))
   }
 
+  func testRSSBackupInspectionAcceptsSchemaV8AndValidatesV9V10HighlightColumns() throws {
+    let root = try temporaryRoot()
+    defer {
+      do {
+        try FileManager.default.removeItem(at: root)
+      } catch {}
+    }
+
+    let liveURL = root.appendingPathComponent("live-reader.sqlite")
+    let url = root.appendingPathComponent("reader.sqlite")
+    let feed = RSSFeed(
+      title: "Schema Feed",
+      url: try XCTUnwrap(URL(string: "https://example.com/feed.xml"))
+    )
+    let article = RSSArticle(
+      id: "schema-art-1",
+      feedID: feed.id,
+      title: "Schema Article",
+      link: URL(string: "https://example.com/article"),
+      contentHTML: "<p>Body</p>"
+    )
+    do {
+      let db = try RSSReaderDatabase(fileURL: liveURL)
+      try db.upsertFeed(feed)
+      try db.upsertArticles([article])
+    }
+    _ = try RSSReaderBackupService().createBackup(from: liveURL, at: url)
+
+    try execute(
+      """
+      DROP TABLE rss_article_highlights;
+      CREATE TABLE rss_article_highlights (
+        id TEXT PRIMARY KEY NOT NULL,
+        article_id TEXT NOT NULL REFERENCES rss_articles(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+      );
+      PRAGMA user_version = 8;
+      PRAGMA journal_mode = DELETE;
+      """,
+      at: url
+    )
+    let v8Inspection = try RSSReaderBackupService().inspectBackup(at: url)
+    XCTAssertEqual(v8Inspection.databaseSchemaVersion, 8)
+    XCTAssertEqual(v8Inspection.articleCount, 1)
+
+    try execute("PRAGMA user_version = 9; PRAGMA journal_mode = DELETE;", at: url)
+    XCTAssertThrowsError(try RSSReaderBackupService().inspectBackup(at: url))
+
+    try execute(
+      "ALTER TABLE rss_article_highlights ADD COLUMN color TEXT NOT NULL DEFAULT 'amber';",
+      at: url
+    )
+    let v9Inspection = try RSSReaderBackupService().inspectBackup(at: url)
+    XCTAssertEqual(v9Inspection.databaseSchemaVersion, 9)
+
+    try execute("PRAGMA user_version = 10; PRAGMA journal_mode = DELETE;", at: url)
+    XCTAssertThrowsError(try RSSReaderBackupService().inspectBackup(at: url))
+
+    try execute("ALTER TABLE rss_article_highlights ADD COLUMN source_offset INTEGER;", at: url)
+    XCTAssertThrowsError(try RSSReaderBackupService().inspectBackup(at: url))
+
+    try execute("ALTER TABLE rss_article_highlights ADD COLUMN source_version TEXT;", at: url)
+    let v10Inspection = try RSSReaderBackupService().inspectBackup(at: url)
+    XCTAssertEqual(v10Inspection.databaseSchemaVersion, 10)
+  }
+
   private func temporaryRoot() throws -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "SQLiteBackupSchemaSecurity-\(UUID().uuidString)")

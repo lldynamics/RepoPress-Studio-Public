@@ -31,12 +31,15 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   struct Entry: Codable {
     var baselineKind: RecordKind? = nil
     var baselineRevision: String? = nil
+    var normalizedBaselineRevision: String? = nil
     var baselineDeletedAt: Date? = nil
     var pendingKind: RecordKind? = nil
     var pendingRevision: String? = nil
     var pendingDeletedAt: Date? = nil
     var currentRevision: String? = nil
     var systemFields: Data? = nil
+
+    var localBaselineRevision: String? { normalizedBaselineRevision ?? baselineRevision }
   }
 
   private struct PendingAcknowledgement {
@@ -177,7 +180,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       // A pre-delete intent whose document still exists means the local delete
       // did not commit or the note was restored. Reconcile it back to an upsert.
       if entry.pendingKind == .tombstone {
-        if entry.baselineKind == .note, entry.baselineRevision == revision {
+        if entry.baselineKind == .note, entry.localBaselineRevision == revision {
           entry.pendingKind = nil
           entry.pendingRevision = nil
           entry.pendingDeletedAt = nil
@@ -186,7 +189,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
           entry.pendingRevision = revision
           entry.pendingDeletedAt = nil
         }
-      } else if entry.baselineKind != .note || entry.baselineRevision != revision {
+      } else if entry.baselineKind != .note || entry.localBaselineRevision != revision {
         entry.pendingKind = .note
         entry.pendingRevision = revision
         entry.pendingDeletedAt = nil
@@ -253,11 +256,9 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     defer { endMutation() }
     try loadIfNeeded()
     switch change {
-    case .note(let note, let sha256, let systemFields):
-      guard try Self.revision(for: note) == sha256 else {
-        throw KnowledgeLibraryError.databaseIntegrity("iCloud 笔记内容摘要不匹配。")
-      }
-      try await service.validateNotesForImportAsync([Self.knowledgeNote(note)])
+    case .note(let rawNote, let sha256, let systemFields):
+      let note = try await prepareRemoteNote(rawNote, sha256: sha256)
+      let normalizedRevision = try Self.revision(for: note)
       var updated = state ?? SidecarState()
       let key = Self.key(note.id)
       var entry = updated.entries[key] ?? Entry()
@@ -267,18 +268,20 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
 
       if entry.pendingKind == .tombstone {
         return try await handleRemoteLiveAgainstPendingTombstone(
-          note: note, sha256: sha256, systemFields: systemFields,
+          note: note, sha256: sha256, normalizedRevision: normalizedRevision,
+          systemFields: systemFields,
           localRevision: localRevision, key: key, entry: &entry, updated: &updated)
       }
 
-      if localRevision == sha256 {
+      if localRevision == normalizedRevision {
         entry.baselineKind = .note
         entry.baselineRevision = sha256
+        entry.normalizedBaselineRevision = normalizedRevision
         entry.baselineDeletedAt = nil
         entry.pendingKind = nil
         entry.pendingRevision = nil
         entry.pendingDeletedAt = nil
-        entry.currentRevision = sha256
+        entry.currentRevision = normalizedRevision
         entry.systemFields = systemFields
         updated.entries[key] = entry
         try persist(updated)
@@ -297,20 +300,22 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       }
 
       await beforeRemoteApplyCommit?()
-      let baselineRevision = entry.baselineKind == .note ? entry.baselineRevision : nil
+      let baselineRevision = entry.baselineKind == .note ? entry.localBaselineRevision : nil
       let hasPendingLocalChange = entry.pendingKind != nil
       let mutation = try await performKnowledgeLibraryIO { [service] in
         try service.applyCloudNoteMutation(
           id: note.id, replacement: Self.knowledgeNote(note), remoteRevision: sha256,
+          normalizedRevision: normalizedRevision,
           baselineRevision: baselineRevision, hasPendingLocalChange: hasPendingLocalChange)
       }
       entry.baselineKind = .note
       entry.baselineRevision = sha256
+      entry.normalizedBaselineRevision = normalizedRevision
       entry.baselineDeletedAt = nil
       entry.pendingKind = nil
       entry.pendingRevision = nil
       entry.pendingDeletedAt = nil
-      entry.currentRevision = sha256
+      entry.currentRevision = normalizedRevision
       entry.systemFields = systemFields
       updated.entries[key] = entry
       try persist(updated)
@@ -333,15 +338,16 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       }
 
       await beforeRemoteApplyCommit?()
-      let baselineRevision = entry.baselineKind == .note ? entry.baselineRevision : nil
+      let baselineRevision = entry.baselineKind == .note ? entry.localBaselineRevision : nil
       let hasPendingLocalChange = entry.pendingKind != nil
       let mutation = try await performKnowledgeLibraryIO { [service] in
         try service.applyCloudNoteMutation(
-          id: id, replacement: nil, remoteRevision: remoteRevision,
+          id: id, replacement: nil, remoteRevision: remoteRevision, normalizedRevision: nil,
           baselineRevision: baselineRevision, hasPendingLocalChange: hasPendingLocalChange)
       }
       entry.baselineKind = .tombstone
       entry.baselineRevision = remoteRevision
+      entry.normalizedBaselineRevision = nil
       entry.baselineDeletedAt = deletedAt
       entry.pendingKind = nil
       entry.pendingRevision = nil
@@ -386,6 +392,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     let current = try await localNoteForSync(documentID: id)
     entry.baselineKind = acknowledgement.kind
     entry.baselineRevision = revision
+    entry.normalizedBaselineRevision = nil
     entry.baselineDeletedAt = acknowledgement.deletedAt
     entry.systemFields = systemFields
 
@@ -452,6 +459,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     for key in updated.entries.keys {
       updated.entries[key]?.baselineKind = nil
       updated.entries[key]?.baselineRevision = nil
+      updated.entries[key]?.normalizedBaselineRevision = nil
       updated.entries[key]?.baselineDeletedAt = nil
       updated.entries[key]?.systemFields = nil
     }
@@ -542,11 +550,24 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   /// Remote records and local scans must not observe the prepared-only state.
   public func performLocalDeletion<Result: Sendable>(
     ids: Set<UUID>,
+    expectedRecycledAt: [UUID: Date]? = nil,
     operation: @Sendable () async throws -> Result
   ) async throws -> Result {
     await beginMutation()
     defer { endMutation() }
-    try await recordLocalDeletionIntent(ids: ids)
+    let eligibleIDs: Set<UUID>
+    if let expectedRecycledAt {
+      let recycled = try await service.recycledDocumentsAsync()
+      eligibleIDs = Set(
+        recycled.compactMap { entry in
+          ids.contains(entry.id) && expectedRecycledAt[entry.id] == entry.deletedAt ? entry.id : nil
+        })
+    } else {
+      eligibleIDs = ids
+    }
+    if !eligibleIDs.isEmpty {
+      try await recordLocalDeletionIntent(ids: eligibleIDs)
+    }
     return try await operation()
   }
 
@@ -684,52 +705,10 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     }
   }
 
-  /// Used only when the package encoder rejects a note above its hard limit.
-  /// Hash fields and attachment bytes incrementally so one oversized note does
-  /// not prevent other notes from entering the sync queue.
-  private static func fallbackRevision(for note: RPNote) -> String {
-    struct Metadata: Encodable {
-      let id: UUID
-      let title: String
-      let tags: [String]
-      let createdAt: Date
-      let isArchived: Bool
-      let sourceURL: URL?
-      let markdown: String
-      let attachments: [AttachmentMetadata]
-    }
-    struct AttachmentMetadata: Encodable {
-      let id: UUID
-      let fileName: String
-      let mimeType: String
-      let byteCount: Int
-    }
-    let metadata = Metadata(
-      id: note.id,
-      title: note.title,
-      tags: note.tags,
-      createdAt: note.createdAt,
-      isArchived: note.isArchived,
-      sourceURL: note.sourceURL,
-      markdown: note.markdown,
-      attachments: note.attachments.map {
-        AttachmentMetadata(
-          id: $0.id, fileName: $0.fileName, mimeType: $0.mimeType, byteCount: $0.data.count)
-      }
-    )
-    var hasher = SHA256()
-    if let data = try? JSONEncoder().encode(metadata) { hasher.update(data: data) }
-    for attachment in note.attachments {
-      hasher.update(data: attachment.data)
-    }
-    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-  }
-
   private static func tombstoneRevision(id: UUID, deletedAt: Date) -> String {
     let value = "tombstone|\(key(id))|\(deletedAt.timeIntervalSince1970.bitPattern)"
     return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
   private static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
-
 }

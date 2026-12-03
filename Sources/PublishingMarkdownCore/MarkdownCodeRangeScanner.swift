@@ -90,6 +90,48 @@ public enum MarkdownCodeRangeScanner {
     )
   }
 
+  struct ParsedFenceLine {
+    var marker: Character
+    var count: Int
+    var info: String
+  }
+
+  static func parseFenceLine(_ line: String) -> ParsedFenceLine? {
+    let spaces = line.prefix { $0 == " " }.count
+    guard spaces <= 3, !line.dropFirst(spaces).hasPrefix("\t") else { return nil }
+    let trimmed = line.dropFirst(spaces).trimmingCharacters(in: .whitespaces)
+    guard let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+    let run = trimmed.prefix { $0 == marker }
+    guard run.count >= 3 else { return nil }
+    let info = String(trimmed.dropFirst(run.count)).trimmingCharacters(in: .whitespaces)
+    return ParsedFenceLine(marker: marker, count: run.count, info: info)
+  }
+
+  static func isOpeningFenceLine(_ line: String) -> Bool {
+    guard let fence = parseFenceLine(line) else { return false }
+    return fence.marker != "`" || !fence.info.contains("`")
+  }
+
+  static func isInsideFencedCodeBlock(_ source: NSString, before location: Int) -> Bool {
+    guard location > 0 else { return false }
+    let prefix = source.substring(to: min(location, source.length))
+    var activeFence: (marker: Character, count: Int)?
+    prefix.enumerateLines { line, _ in
+      guard let fence = parseFenceLine(line) else { return }
+      if let active = activeFence {
+        if fence.marker == active.marker,
+          fence.count >= active.count,
+          fence.info.isEmpty
+        {
+          activeFence = nil
+        }
+      } else if fence.marker != "`" || !fence.info.contains("`") {
+        activeFence = (fence.marker, fence.count)
+      }
+    }
+    return activeFence != nil
+  }
+
   static func containsFenceLine(in source: NSString, range: NSRange) -> Bool {
     guard range.location != NSNotFound,
       range.location >= 0,

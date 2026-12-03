@@ -147,6 +147,28 @@ extension RepositoryWorkspaceView {
           .accessibilityIdentifier("repository-action-open-images")
         }
 
+        Button {
+          revealActiveRepositoryInFinder()
+        } label: {
+          Label("在访达中显示", systemImage: "arrow.up.forward.app")
+        }
+        .buttonStyle(.bordered)
+        .disabled(!hasSelectedRepository)
+        .help(String(localized: "在访达中打开当前站点的本地仓库文件夹"))
+        .accessibilityIdentifier("repository-action-reveal-in-finder")
+
+        if let previewAction = localSitePreviewCommandAction {
+          Button {
+            previewAction.open()
+          } label: {
+            Label("本地预览", systemImage: "play.rectangle")
+          }
+          .buttonStyle(.bordered)
+          .disabled(!hasSelectedRepository)
+          .help(String(localized: "打开本地站点实时预览面板"))
+          .accessibilityIdentifier("repository-action-open-local-preview")
+        }
+
       }
       .controlSize(.regular)
     }

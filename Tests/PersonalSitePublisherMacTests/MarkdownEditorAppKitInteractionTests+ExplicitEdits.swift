@@ -1975,7 +1975,8 @@ extension MarkdownRejectedBodyEditTests {
     // This is the callback installed by the mounted representable, including
     // its real SwiftUI environment and StateObject ownership. Repeated stale
     // delivery must not rebase over the accepted body or duplicate the copy.
-    secondCoordinator.onLiveBodyChange(draft.bodyMarkdown, rejectedBody)
+    let onLiveBodyChange = try XCTUnwrap(secondCoordinator.onLiveBodyChange)
+    onLiveBodyChange(draft.bodyMarkdown, rejectedBody)
     XCTAssertEqual(second.editorSession.rejectedBodyEdit?.recoveryDraftID, recoveryID)
     XCTAssertEqual(store.draftBodyEditorBuffer(for: draft.id).bodyMarkdown, acceptedBody)
     XCTAssertEqual(

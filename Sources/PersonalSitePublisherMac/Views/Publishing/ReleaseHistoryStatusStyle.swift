@@ -7,7 +7,7 @@ enum ReleaseHistoryStatusStyle {
     case .success:
       return AnyShapeStyle(WorkbenchTheme.success)
     case .running:
-      return AnyShapeStyle(WorkbenchTheme.warning)
+      return AnyShapeStyle(WorkbenchTheme.progress)
     case .failed:
       return AnyShapeStyle(WorkbenchTheme.risk)
     case .unknown:
@@ -19,7 +19,9 @@ enum ReleaseHistoryStatusStyle {
     switch status {
     case .succeeded:
       return AnyShapeStyle(WorkbenchTheme.success)
-    case .deploying, .pendingDeployment, .pendingRemoteRecovery, .pendingRetry, .pendingReview:
+    case .deploying, .pendingDeployment:
+      return AnyShapeStyle(WorkbenchTheme.progress)
+    case .pendingRemoteRecovery, .pendingRetry, .pendingReview:
       return AnyShapeStyle(WorkbenchTheme.warning)
     case .failed:
       return AnyShapeStyle(WorkbenchTheme.risk)

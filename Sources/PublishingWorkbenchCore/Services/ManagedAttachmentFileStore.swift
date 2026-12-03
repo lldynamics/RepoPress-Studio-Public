@@ -62,7 +62,8 @@ public struct ManagedAttachmentFileStore: Sendable {
   /// idempotent and returns the already-managed regular file.
   public func storeFile(
     at sourceURL: URL,
-    attachmentID: UUID
+    attachmentID: UUID,
+    allowsExistingFile: Bool = true
   ) throws -> URL {
     let fileManager = FileManager.default
     let standardizedSourceURL = sourceURL.standardizedFileURL
@@ -86,12 +87,18 @@ public struct ManagedAttachmentFileStore: Sendable {
       isDirectory: false
     )
 
+    var ownsAttachmentDirectory = false
     do {
+      if !allowsExistingFile {
+        try fileManager.createDirectory(
+          at: rootDirectoryURL, withIntermediateDirectories: true)
+      }
       try fileManager.createDirectory(
         at: attachmentDirectoryURL,
-        withIntermediateDirectories: true
+        withIntermediateDirectories: allowsExistingFile
       )
-      if isRegularFile(at: destinationURL, fileManager: fileManager) {
+      ownsAttachmentDirectory = !allowsExistingFile
+      if allowsExistingFile, isRegularFile(at: destinationURL, fileManager: fileManager) {
         return destinationURL
       }
 
@@ -129,10 +136,12 @@ public struct ManagedAttachmentFileStore: Sendable {
       // first atomic move wins; the losing move reports “file exists”, which
       // is a successful idempotent result once the winner's regular file is
       // visible.
-      if isRegularFile(at: destinationURL, fileManager: fileManager) {
+      if allowsExistingFile, isRegularFile(at: destinationURL, fileManager: fileManager) {
         return destinationURL
       }
-      try? removeDirectoryIfEmpty(attachmentDirectoryURL, fileManager: fileManager)
+      if allowsExistingFile || ownsAttachmentDirectory {
+        try? removeDirectoryIfEmpty(attachmentDirectoryURL, fileManager: fileManager)
+      }
       throw ManagedAttachmentFileStoreError.storageFailed(
         path: standardizedSourceURL.path,
         reason: error.localizedDescription

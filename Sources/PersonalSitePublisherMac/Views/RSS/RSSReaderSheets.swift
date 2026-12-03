@@ -55,12 +55,8 @@ struct RSSHighlightEditorSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Label("保存高亮与批注", systemImage: "highlighter")
-          .font(.workbenchHeadline)
-        Spacer()
-        Button("取消", role: .cancel) { dismiss() }
-      }
+      Label("保存高亮与批注", systemImage: "highlighter")
+        .font(.workbenchHeadline)
 
       Text("高亮文字")
         .font(.workbenchMetadata.weight(.semibold))
@@ -72,7 +68,8 @@ struct RSSHighlightEditorSheet: View {
       .frame(minHeight: 70, maxHeight: 150)
       .padding(WorkbenchSpacing.card)
       .background(
-        .quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+        WorkbenchBackgroundStyle.subtle,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
 
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         Text("语义高亮色彩")
@@ -120,20 +117,25 @@ struct RSSHighlightEditorSheet: View {
       TextEditor(text: $note)
         .font(.workbenchBody)
         .frame(minHeight: 110)
-        .overlay(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card).stroke(.quaternary))
+        .overlay(
+          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+            .stroke(WorkbenchBorderStyle.hairline)
+        )
         .accessibilityLabel("高亮批注")
 
       TextField("标签，用逗号分隔（可选）", text: $tagsText)
         .textFieldStyle(.roundedBorder)
         .accessibilityLabel("高亮标签")
 
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         if isSaveUnavailable {
           Label("正在完成另一项 RSS 操作，请稍候保存。", systemImage: "clock")
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
         }
         Spacer()
+        Button("取消", role: .cancel) { dismiss() }
+          .keyboardShortcut(.cancelAction)
         Button("保存", action: save)
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
@@ -142,7 +144,8 @@ struct RSSHighlightEditorSheet: View {
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(width: 560)
+    .workbenchSheetSize(.detail)
+    .onExitCommand { dismiss() }
     .onAppear {
       // Keep the editor fully keyboard reachable without stealing focus from
       // the selected text or the user's current navigation context.
@@ -174,23 +177,21 @@ struct RSSArticleTagsSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Label("编辑文章标签", systemImage: "tag")
-          .font(.workbenchHeadline)
-        Spacer()
-        Button("取消", role: .cancel) { dismiss() }
-      }
+      Label("编辑文章标签", systemImage: "tag")
+        .font(.workbenchHeadline)
       Text(article.title)
         .font(.workbenchMetadata.weight(.semibold))
         .lineLimit(2)
       TextField("标签，用逗号分隔", text: $tagsText)
         .textFieldStyle(.roundedBorder)
         .accessibilityLabel("文章标签")
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         Text("标签用于后续检索与资料整理。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
         Spacer()
+        Button("取消", role: .cancel) { dismiss() }
+          .keyboardShortcut(.cancelAction)
         Button("保存") {
           onSave(
             tagsText
@@ -205,7 +206,8 @@ struct RSSArticleTagsSheet: View {
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(width: 430)
+    .workbenchSheetSize(.compact)
+    .onExitCommand { dismiss() }
   }
 }
 

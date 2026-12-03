@@ -50,6 +50,7 @@ struct QueueDocumentForRepoPressIntent: AppIntent {
       "public.jpeg",
       "public.png",
       "public.heic",
+      "public.heif",
       "org.webmproject.webp",
     ],
     inputConnectionBehavior: .connectToPreviousIntentResult
@@ -542,10 +543,11 @@ private enum ShortcutIntakeStore {
   }
 
   private static func isSupported(_ file: IntentFile) -> Bool {
-    let fileName = file.filename as NSString
-    guard supportedFilenameExtensions.contains(fileName.pathExtension.lowercased()) else {
+    let ext = (file.filename as NSString).pathExtension.lowercased()
+    guard supportedFilenameExtensions.contains(ext) else {
       return false
     }
+    if ext == "mdx" { return true }
     guard let type = file.type else { return true }
     return type.conforms(to: .pdf)
       || type.conforms(to: .plainText)
@@ -554,6 +556,7 @@ private enum ShortcutIntakeStore {
       || type.conforms(to: .jpeg)
       || type.conforms(to: .png)
       || type.conforms(to: .heic)
+      || type.conforms(to: .heif)
       || type.conforms(to: .webP)
   }
 

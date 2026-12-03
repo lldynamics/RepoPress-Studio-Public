@@ -77,6 +77,38 @@ final class KnowledgeLibraryManagementTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
   }
 
+  @MainActor
+  func testConfirmedRecycleDeletionDoesNotDeleteRestoredOrRecycledAgainDocuments() async throws {
+    let rootURL = temporaryDirectory(named: "knowledge-confirmed-recycle-bin")
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let service = KnowledgeLibraryService(rootURL: rootURL)
+    let restored = KnowledgeNote(title: "Restored", markdown: "Keep this note active")
+    let recycledAgain = KnowledgeNote(title: "Recycled again", markdown: "Keep the new trash entry")
+    let eligible = KnowledgeNote(title: "Eligible", markdown: "This trashed note can be deleted")
+    for note in [restored, recycledAgain, eligible] {
+      _ = try service.createNote(note)
+    }
+    let store = KnowledgeStore(service: service)
+    await store.reload()
+    let moved = await store.moveToRecycleBin([restored.id, recycledAgain.id, eligible.id])
+    XCTAssertTrue(moved)
+    let confirmed = Dictionary(
+      uniqueKeysWithValues: store.recycledDocuments.map { ($0.id, $0.deletedAt) })
+    let persisted = try service.recycledDocuments()
+    XCTAssertEqual(
+      confirmed, Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0.deletedAt) }))
+    try service.restoreFromRecycleBin(documentIDs: [restored.id, recycledAgain.id])
+    try service.moveToRecycleBin(documentIDs: [recycledAgain.id])
+
+    let summary = await store.permanentlyDeleteRecycledDocuments(confirmed: confirmed)
+    XCTAssertEqual(summary.removedDocumentCount, 1)
+    XCTAssertEqual(summary.failedDocumentCount, 2)
+    XCTAssertEqual(try service.documents().map(\.id), [restored.id])
+    XCTAssertEqual(try service.recycledDocuments().map(\.id), [recycledAgain.id])
+    XCTAssertEqual(try service.note(documentID: restored.id)?.markdown, restored.markdown)
+    XCTAssertEqual(try service.note(documentID: recycledAgain.id)?.markdown, recycledAgain.markdown)
+  }
+
   func testBatchMetadataAnnotationsAndBacklinksPersist() async throws {
     let rootURL = temporaryDirectory(named: "knowledge-management")
     defer { try? FileManager.default.removeItem(at: rootURL) }

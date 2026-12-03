@@ -36,6 +36,7 @@ for notice_file in \
 done
 cp "$ROOT_DIR/script/sign_sparkle_framework.sh" "$FIXTURE_ROOT/script/"
 cp "$ROOT_DIR/script/generate_direct_appcast.sh" "$FIXTURE_ROOT/script/"
+cp "$ROOT_DIR/script/bundle_output_lock.sh" "$FIXTURE_ROOT/script/"
 cat >"$FIXTURE_ROOT/Packaging/Downloader.entitlements" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,6 +64,8 @@ set -euo pipefail
 echo "fixture source boundary: clean"
 STUB
 
+mkdir -p "$FIXTURE_ROOT/Sources/PersonalSitePublisherMac/Resources"
+cp "$ROOT_DIR"/Sources/PersonalSitePublisherMac/Resources/workbench* "$FIXTURE_ROOT/Sources/PersonalSitePublisherMac/Resources/"
 cat >"$FIXTURE_ROOT/script/build_and_run.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -82,6 +85,9 @@ mkdir -p \
   "$sparkle_version/XPCServices/Installer.xpc" \
   "$sparkle_version/XPCServices/Downloader.xpc" \
   "$sparkle_version/Updater.app"
+for asset in "$DIRECT_TEST_ROOT"/Sources/PersonalSitePublisherMac/Resources/workbench*; do
+  cp "$asset" "$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/"
+done
 for block_preview_asset in mermaid.min.js katex.min.js mermaid-LICENSE.txt katex-LICENSE.txt; do
   printf 'fixture %s\n' "$block_preview_asset" \
     >"$app/Contents/Resources/PersonalSitePublisherMac_PersonalSitePublisherMac.bundle/$block_preview_asset"
@@ -149,6 +155,7 @@ ln -s Versions/Current/Sparkle "$sparkle/Sparkle"
 ln -s Versions/Current/Autoupdate "$sparkle/Autoupdate"
 ln -s Versions/Current/Updater.app "$sparkle/Updater.app"
 ln -s Versions/Current/XPCServices "$sparkle/XPCServices"
+revision="${FIXTURE_BUILT_SOURCE_REVISION:-$(git -C "$DIRECT_TEST_ROOT" rev-parse HEAD)}"
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -156,8 +163,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.jinfang.PersonalSitePublisherMac</string>
   <key>CFBundleShortVersionString</key><string>1.2</string>
   <key>CFBundleVersion</key><string>3</string>
+  <key>PersonalSitePublisherSourceRevision</key><string>$revision</string>
+  <key>PersonalSitePublisherSourceState</key><string>clean</string>
   <key>PersonalSitePublisherDistributionChannel</key><string>Direct</string>
-  <key>SUEnableInstallerLauncherService</key><true/>
   <key>SUFeedURL</key><string>${REPOPRESS_UPDATE_FEED_URL:-}</string>
   <key>SUPublicEDKey</key><string>${REPOPRESS_UPDATE_PUBLIC_ED_KEY:-}</string>
   <key>RepoPressUpdateChannel</key><string>${REPOPRESS_UPDATE_CHANNEL:-stable}</string>
@@ -242,7 +250,10 @@ if [[ "${1:-}" == "notarytool" && "${2:-}" == "submit" ]]; then
       echo "fixture DMG reached notarization before Developer ID signing" >&2
       exit 3
     }
-    printf '{"id":"fixture-dmg-submission","status":"%s"}\n' "$status"
+    if [[ "${FIXTURE_NOTARY_CHECKOUT_DRIFT:-}" == "1" ]]; then
+      printf 'changed after signing\n' >"$DIRECT_TEST_ROOT/late-checkout-change.txt"
+    fi
+    printf '{"id":"fixture-dmg-submission","status":"%s"}\n' "${FIXTURE_DMG_NOTARY_STATUS:-$status}"
   else
     printf '{"id":"fixture-app-submission","status":"%s"}\n' "$status"
   fi
@@ -257,8 +268,54 @@ STUB
 cat >"$BIN_DIR/hdiutil" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-output="${!#}"
-printf 'fixture notarized dmg\n' >"$output"
+case "$1" in
+  create)
+    output="${!#}"
+    while [[ "$1" != "-srcfolder" ]]; do shift; done
+    folder="$2"
+    if [[ "${FIXTURE_STALE_DMG:-}" == "1" ]]; then
+      printf 'different same-team executable\n' >"$folder/RepoPress Studio.app/Contents/MacOS/PersonalSitePublisherMac"
+    fi
+    /usr/bin/ditto -c -k "$folder" "$output"
+    ;;
+  attach)
+    [[ " $* " == *" -readonly "* ]] || exit 2
+    archive="${!#}"
+    while [[ "$1" != "-mountpoint" ]]; do shift; done
+    /usr/bin/ditto -x -k "$archive" "$2"
+    ;;
+  detach)
+    [[ "$2" == */dmg-contents.* ]] || exit 2
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+
+cat >"$BIN_DIR/promotion-python" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" -ge 3 && "$2" == */.repopress-release-build* && -d "$2/candidate" ]]; then
+  {
+    cat <<'PY'
+import os
+from pathlib import Path
+replace_file = os.replace
+
+
+def fail_one_promotion(source, destination):
+    path = Path(source)
+    if path.parent.name == "candidate" and path.suffix == ".dmg":
+        raise OSError("simulated failure installing the staged DMG")
+    return replace_file(source, destination)
+
+
+os.replace = fail_one_promotion
+PY
+    cat
+  } | /usr/bin/python3 "$@"
+else
+  exec /usr/bin/python3 "$@"
+fi
 STUB
 
 cat >"$BIN_DIR/spctl" <<'STUB'
@@ -399,6 +456,14 @@ grep -Fq "configure before release" <<<"$dry_output" \
 grep -Fq "did not build, sign, contact Apple, or prove notarization" <<<"$dry_output" \
   || fail "dry-run overstated its evidence"
 
+github_dry_output="$(env "${common_environment[@]}" bash "$ROOT_DIR/script/package_direct_release.sh" --github-releases --dry-run)"
+grep -Fq '/releases/download/v1.2-build3' <<<"$github_dry_output" \
+  || fail "GitHub ZIP directory must use the configured version and build"
+if env "${common_environment[@]}" REPOPRESS_UPDATE_CHANNEL=beta \
+  bash "$ROOT_DIR/script/package_direct_release.sh" --github-releases --dry-run >/dev/null 2>&1; then
+  fail "GitHub latest feed accepted a beta release"
+fi
+
 if env "${common_environment[@]}" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --dry-run --output-dir "$FIXTURE_ROOT" >/dev/null 2>&1; then
@@ -414,6 +479,16 @@ prepared_app="$FIXTURE_ROOT/artifacts/prepare/prepared-RepoPress-Studio-1.2/Repo
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :PersonalSitePublisherDistributionChannel' \
   "$prepared_app/Contents/Info.plist")" == "Direct" ]] \
   || fail "prepare mode did not preserve the Direct channel marker"
+env "${common_environment[@]}" PERSONAL_SITE_PUBLISHER_DIST_DIR="$TMP_DIR/github-build" \
+  bash "$ROOT_DIR/script/package_direct_release.sh" \
+  --github-releases --prepare --output-dir "$FIXTURE_ROOT/artifacts/github" >/dev/null
+github_info="$FIXTURE_ROOT/artifacts/github/prepared-RepoPress-Studio-1.2/RepoPress Studio.app/Contents/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$github_info")" \
+  == "https://github.com/lldynamics/RepoPress-Studio-Public/releases/latest/download/stable-appcast.xml" ]] \
+  || fail "prepared app omitted the stable GitHub feed"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$github_info")" \
+  == "8JyukKi8EaTKEk1poKBmtMeCsnOh6zAlMhfJebGCQDI=" ]] \
+  || fail "GitHub release does not contain the stable build 15 update key"
 for notice_file in \
   NOTICE-MANIFEST.txt \
   Sparkle-LICENSE.txt \
@@ -545,7 +620,7 @@ if "--options" in dmg_line or "--deep" in dmg_line:
     raise SystemExit(f"DMG signing used an inappropriate nested-code option: {dmg_line}")
 PY
 
-python3 - "$manifest_path" <<'PY'
+python3 - "$manifest_path" "$(git -C "$FIXTURE_ROOT" rev-parse HEAD)" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -562,6 +637,7 @@ assert payload["notarization"]["app"]["status"] == "Accepted", payload
 assert payload["notarization"]["dmg"]["status"] == "Accepted", payload
 assert payload["updates"]["channel"] == "stable", payload
 assert payload["artifacts"]["appcast"]["path"] == "stable-appcast.xml", payload
+assert payload["source"]["commit"] == sys.argv[2], payload
 assert payload["source"]["isDirty"] is False, payload
 assert payload["reproducibility"]["byteForByteReproducible"] is False, payload
 PY
@@ -575,6 +651,79 @@ env "${common_environment[@]}" \
   DIRECT_DISTRIBUTION_APPCAST_PATH="$appcast_path" \
   bash "$ROOT_DIR/script/package_direct_release.sh" \
     --validate --output-dir "$release_output" >/dev/null
+
+snapshot_release() {
+  python3 - "$release_output" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+entries = []
+for path in sorted(root.rglob("*")):
+    relative = path.relative_to(root).as_posix()
+    if path.is_symlink():
+        entries.append((relative, "symlink", str(path.readlink())))
+    elif path.is_file():
+        entries.append((relative, "file", hashlib.sha256(path.read_bytes()).hexdigest()))
+    else:
+        entries.append((relative, "directory"))
+print(json.dumps(entries))
+PY
+}
+release_snapshot="$(snapshot_release)"
+expect_rebuild_failure() {
+  local expected_diagnostic="$1"
+  shift
+  local output=""
+  if output="$(env "${common_environment[@]}" \
+    DIRECT_DISTRIBUTION_APPLICATION_IDENTITY="$identity" \
+    DIRECT_DISTRIBUTION_NOTARY_PROFILE="Fixture-Notary" \
+    REPOPRESS_UPDATE_FEED_URL="https://updates.example.invalid/stable-appcast.xml" \
+    REPOPRESS_UPDATE_PUBLIC_ED_KEY="IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=" \
+    REPOPRESS_UPDATE_DOWNLOAD_URL_PREFIX="https://updates.example.invalid/downloads" \
+    "$@" bash "$ROOT_DIR/script/package_direct_release.sh" --release --output-dir "$release_output" 2>&1)"; then
+    fail "same-version rebuild unexpectedly accepted: $expected_diagnostic"
+  fi
+  grep -Fq "$expected_diagnostic" <<<"$output" || fail "wrong rebuild diagnostic: $output"
+  [[ "$(snapshot_release)" == "$release_snapshot" ]] \
+    || fail "failed rebuild changed the previous complete release"
+}
+
+expect_rebuild_failure "did not return Accepted" FIXTURE_DMG_NOTARY_STATUS=Invalid
+expect_rebuild_failure "DMG app content differs" FIXTURE_STALE_DMG=1
+expect_rebuild_failure "built app source identity differs" FIXTURE_BUILT_SOURCE_REVISION=1111111111111111111111111111111111111111
+expect_rebuild_failure "promotion failed and old outputs were restored" PYTHON_TOOL="$BIN_DIR/promotion-python"
+expect_rebuild_failure "release source checkout changed" FIXTURE_NOTARY_CHECKOUT_DRIFT=1
+rm "$FIXTURE_ROOT/late-checkout-change.txt"
+
+tampered_source="$FIXTURE_ROOT/artifacts/tampered-source"
+mkdir "$tampered_source"
+python3 - "$manifest_path" "$tampered_source/${manifest_path##*/}" "$tampered_source/sums.sha256" \
+  "$zip_path" "$dmg_path" "$appcast_path" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+original, manifest, sums, zip_path, dmg_path, appcast = map(Path, sys.argv[1:])
+payload = json.loads(original.read_text())
+payload["source"]["commit"] = "2" * 40
+manifest.write_text(json.dumps(payload))
+sums.write_text("".join(
+    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+    for path in (manifest, zip_path, dmg_path, appcast)
+))
+PY
+if tampered_source_output="$(env "${common_environment[@]}" \
+  bash "$ROOT_DIR/script/package_direct_release.sh" --validate --output-dir "$release_output" \
+    --app-bundle "$signed_app" --dmg "$dmg_path" --zip "$zip_path" --appcast "$appcast_path" \
+    --manifest "$tampered_source/${manifest_path##*/}" --checksums "$tampered_source/sums.sha256" 2>&1)"; then
+  fail "validate mode accepted a manifest claiming another source revision"
+fi
+grep -Fq "source manifest does not match the clean revision in the signed app" <<<"$tampered_source_output" \
+  || fail "source identity mismatch failed without an explicit diagnostic"
 
 for notice_file in \
   NOTICE-MANIFEST.txt \

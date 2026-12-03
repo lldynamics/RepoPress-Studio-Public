@@ -3,6 +3,17 @@ import XCTest
 @testable import PublishingMarkdownCore
 
 final class MarkdownCodeBlockEditingServiceTests: XCTestCase {
+  func testFenceStateOnlyClosesForMatchingMarkerAndSufficientLength() {
+    let open = "~~~~swift\nlet value = 1\n"
+    for interior in ["~~~\n", "````\n", "~~~~ with-info\n"] {
+      let prefix = open + interior + "another line\n"
+      let source = prefix as NSString
+      XCTAssertTrue(MarkdownCodeRangeScanner.isInsideFencedCodeBlock(source, before: source.length))
+    }
+    let closed = (open + "~~~~~\n\nOutside the fence\n") as NSString
+    XCTAssertFalse(MarkdownCodeRangeScanner.isInsideFencedCodeBlock(closed, before: closed.length))
+  }
+
   private let service = MarkdownAdvancedEditingService()
 
   func testDeletingLastInteriorLinePreservesClosingFenceNewline() throws {

@@ -144,11 +144,14 @@ extension RepositoryWorkspaceView {
   }
 
   private func localChangedFileIdentity(_ file: RepositoryChangedFile) -> some View {
-    HStack(spacing: 10) {
+    let badgeColor = changeBadgeColor(for: file.kind)
+    return HStack(spacing: 10) {
       Text(file.kind.localizedDisplayName)
-        .font(.workbenchMetadata)
-        .frame(width: 58, alignment: .leading)
-        .foregroundStyle(.workbenchSecondary)
+        .font(.workbenchMetadata.weight(.semibold))
+        .foregroundStyle(badgeColor)
+        .padding(.horizontal, WorkbenchSpacing.tight)
+        .padding(.vertical, 2)
+        .background(badgeColor.opacity(0.12), in: Capsule())
       WorkbenchPathIdentity(path: file.path)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,8 +159,64 @@ extension RepositoryWorkspaceView {
     .accessibilityIdentifier("repository-local-file-\(file.accessibilityIdentifierToken)-identity")
   }
 
+  private func changeBadgeColor(for kind: RepositoryChangeKind) -> Color {
+    switch kind {
+    case .added, .untracked: WorkbenchTheme.success
+    case .deleted: WorkbenchTheme.risk
+    case .modified, .renamed, .other: WorkbenchTheme.info
+    }
+  }
+
   private func localChangedFileActions(_ file: RepositoryChangedFile) -> some View {
-    HStack(spacing: 8) {
+    let matchedDraftID = matchingDraftID(forChangedPath: file.path)
+    let existingURL = file.kind == .deleted ? nil : changedFileRepositoryURL(file)
+    return HStack(spacing: WorkbenchSpacing.icon) {
+      if let matchedDraftID {
+        Button {
+          _ = store.focusDraft(matchedDraftID, section: .writing)
+        } label: {
+          Image(systemName: "square.and.pencil")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(String(localized: "编辑文章"))
+        .accessibilityLabel(String(localized: "编辑文章"))
+        .accessibilityIdentifier(
+          "repository-local-file-\(file.accessibilityIdentifierToken)-open-draft")
+      }
+
+      if existingURL != nil {
+        Button {
+          revealChangedFileInFinder(file)
+        } label: {
+          Image(systemName: "folder")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(String(localized: "在访达中显示"))
+        .accessibilityLabel(String(localized: "在访达中显示"))
+        .accessibilityIdentifier(
+          "repository-local-file-\(file.accessibilityIdentifierToken)-reveal")
+      }
+
+      Button {
+        copy(file.path, message: String(localized: "已复制相对路径"))
+      } label: {
+        Image(systemName: "doc.on.doc")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .padding(2)
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .help(String(localized: "复制相对路径"))
+      .accessibilityLabel(String(localized: "复制相对路径"))
+      .accessibilityIdentifier(
+        "repository-local-file-\(file.accessibilityIdentifierToken)-copy-path")
+
       Text(file.status)
         .font(.workbenchMetadata.monospaced())
         .foregroundStyle(.workbenchSecondary)
@@ -234,31 +293,13 @@ struct RepositoryChangedFileDisclosureRow<Identity: View, Actions: View, DiffAct
               }
             }
             if source == .remote {
-              Text(lineDiff)
-                .font(.workbenchMetadata.monospaced())
-                .textSelection(.enabled)
-                .lineLimit(16)
-                .padding(WorkbenchSpacing.card)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                  WorkbenchBackgroundStyle.control,
-                  in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-                )
+              diffPreviewBlock(lineDiff: lineDiff)
                 .accessibilityLabel("远端 diff 预览")
                 .accessibilityValue(file.path)
                 .accessibilityIdentifier(
                   "repository-remote-file-\(file.accessibilityIdentifierToken)-diff")
             } else {
-              Text(lineDiff)
-                .font(.workbenchMetadata.monospaced())
-                .textSelection(.enabled)
-                .lineLimit(16)
-                .padding(WorkbenchSpacing.card)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                  WorkbenchBackgroundStyle.control,
-                  in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-                )
+              diffPreviewBlock(lineDiff: lineDiff)
                 .accessibilityLabel("本地 diff 预览")
                 .accessibilityValue(file.path)
                 .accessibilityIdentifier(
@@ -365,5 +406,47 @@ struct RepositoryChangedFileDisclosureRow<Identity: View, Actions: View, DiffAct
 
   private func selectFile() {
     selection = RepositoryChangedFileSelection(source: source, file: file)
+  }
+
+  private func diffPreviewBlock(lineDiff: String) -> some View {
+    let previewLines = Array(RepositoryDiffPresentation.parse(lineDiff).lines.prefix(16))
+    return VStack(alignment: .leading, spacing: 1) {
+      ForEach(previewLines) { line in
+        Text(verbatim: line.text.isEmpty ? " " : line.text)
+          .font(.workbenchMetadata.monospaced())
+          .foregroundStyle(previewDiffForeground(line.kind))
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, WorkbenchSpacing.tight)
+          .padding(.vertical, 1)
+          .background(previewDiffBackground(line.kind))
+      }
+    }
+    .textSelection(.enabled)
+    .padding(WorkbenchSpacing.icon)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+  }
+
+  private func previewDiffForeground(_ kind: RepositoryDiffPresentation.LineKind) -> Color {
+    switch kind {
+    case .addition: WorkbenchTheme.success
+    case .deletion: WorkbenchTheme.risk
+    case .hunkHeader: WorkbenchTheme.info
+    case .metadata: WorkbenchTheme.secondaryText
+    case .context: .primary
+    }
+  }
+
+  private func previewDiffBackground(_ kind: RepositoryDiffPresentation.LineKind) -> Color {
+    switch kind {
+    case .addition: WorkbenchTheme.success.opacity(0.08)
+    case .deletion: WorkbenchTheme.risk.opacity(0.08)
+    case .hunkHeader: WorkbenchTheme.info.opacity(0.08)
+    case .metadata, .context: .clear
+    }
   }
 }

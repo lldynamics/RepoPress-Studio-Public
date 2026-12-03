@@ -9,6 +9,7 @@ final class MarkdownLiveBlockPreviewSession {
     let width: Int
     let fontSize: Int
     let dark: Bool
+    let highContrast: Bool
   }
   private var images: [Key: NSImage] = [:]
   private var order: [Key] = []
@@ -38,13 +39,14 @@ final class MarkdownLiveBlockPreviewSession {
 
   func image(
     for block: MarkdownLiveBlock, width: CGFloat, fontSize: CGFloat, dark: Bool,
+    highContrast: Bool = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
     onReady: @escaping @MainActor () -> Void
   ) -> NSImage? {
     guard isEnabled, width.isFinite, width >= 200, fontSize.isFinite else { return nil }
     let key = Key(
       kind: block.kind, source: block.source, width: Int(min(1200, width)),
       fontSize: Int(min(128, max(1, fontSize))),
-      dark: dark)
+      dark: dark, highContrast: highContrast)
     if let image = images[key] {
       order.removeAll { $0 == key }
       order.append(key)

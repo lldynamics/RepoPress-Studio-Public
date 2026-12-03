@@ -153,7 +153,7 @@ struct WritingMultiDocumentWorkspaceView: View {
     let _ = draftList.presentationRevision
     VStack(spacing: 0) {
       if !isFocusModeActive,
-        tabDisplayItems.count > 1 || effectiveSecondaryDraftID != nil || isCompactHeaderEnabled
+        !tabDisplayItems.isEmpty || effectiveSecondaryDraftID != nil
       {
         WritingWorkspaceTabBarView(
           items: tabDisplayItems,
@@ -191,7 +191,8 @@ struct WritingMultiDocumentWorkspaceView: View {
           onCloseSplit: {
             tabsState.closeSecondaryPane()
             syncWindowSelection()
-          }
+          },
+          onCreateNewDraft: createDraftInCurrentScope
         )
         Divider()
       }
@@ -345,6 +346,7 @@ struct WritingMultiDocumentWorkspaceView: View {
         }
       )
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier(
       pane == .primary ? "writing-primary-editor-pane" : "writing-secondary-editor-pane"
     )
@@ -479,31 +481,96 @@ struct WritingMultiDocumentWorkspaceView: View {
     }
   }
 
+  private func createDraftInCurrentScope() {
+    if store.draftListContentScope == .general {
+      store.createGeneralDraft()
+    } else {
+      store.createDraft()
+    }
+    if let createdID = store.selectedDraftID {
+      tabsState.selectDraft(createdID)
+      syncWindowSelection()
+    }
+  }
+
+  @ViewBuilder
   private var emptyWritingState: some View {
-    GuidedEmptyStateView(
-      title: "创作你的首篇文章",
-      message: "新建草稿，或从本地站点文件夹导入已有文章。",
-      systemImage: "square.and.pencil",
-      actions: [
-        GuidedEmptyStateAction(
-          id: "create-markdown-draft",
-          title: "新建 Markdown 草稿",
-          subtitle: "创建本地空白文章，开始文字与图文排版",
-          systemImage: "doc.badge.plus",
-          action: {
-            store.createDraft()
-          }
-        ),
-        GuidedEmptyStateAction(
-          id: "select-local-site-repository",
-          title: "选择本地站点仓库",
-          subtitle: "前往站点页选择本地文件夹，再导入已有文章",
-          systemImage: "arrow.triangle.2.circlepath",
-          action: {
-            store.selectSection(.sync)
-          }
-        ),
-      ]
-    )
+    let visibleDrafts = store.visibleDrafts
+    let hasConfiguredRepository = !store.activeProfile.localRepositoryRootPath
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .isEmpty
+
+    if let recentDraft = visibleDrafts.max(by: { $0.updatedAt < $1.updatedAt }) {
+      let recentTitle = displayTitle(for: recentDraft)
+      GuidedEmptyStateView(
+        title: "当前未打开文章",
+        message: "从左侧文章列表选择一篇，或直接继续最近编辑的文章。",
+        systemImage: "doc.text",
+        actions: [
+          GuidedEmptyStateAction(
+            id: "reopen-recent-draft",
+            title: "继续编辑：\(recentTitle)",
+            subtitle: "重新打开最近修改的文章",
+            systemImage: "clock.arrow.circlepath",
+            action: {
+              tabsState.selectDraft(recentDraft.id)
+              syncWindowSelection()
+            }
+          ),
+          GuidedEmptyStateAction(
+            id: "create-markdown-draft",
+            title: store.draftListContentScope == .general
+              ? "新建仅本地草稿"
+              : "新建 Markdown 草稿",
+            subtitle: "创建空白文章，立即开始写作",
+            systemImage: "doc.badge.plus",
+            action: createDraftInCurrentScope
+          ),
+        ]
+      )
+    } else if store.draftListContentScope == .general {
+      GuidedEmptyStateView(
+        title: "还没有仅本地草稿",
+        message: "仅本地草稿不会直接发布到站点，适合存放跨站点灵感与通用底稿。",
+        systemImage: "tray",
+        actions: [
+          GuidedEmptyStateAction(
+            id: "create-general-draft",
+            title: "新建仅本地草稿",
+            subtitle: "创建跨站点本地文章草稿",
+            systemImage: "doc.badge.plus",
+            action: createDraftInCurrentScope
+          )
+        ]
+      )
+    } else {
+      GuidedEmptyStateView(
+        title: hasConfiguredRepository ? "当前站点还没有文章" : "创作你的首篇文章",
+        message: hasConfiguredRepository
+          ? "新建 Markdown 草稿，或前往发布与站点页扫描导入已有文章。"
+          : "新建草稿，或从本地站点文件夹导入已有文章。",
+        systemImage: "square.and.pencil",
+        actions: [
+          GuidedEmptyStateAction(
+            id: "create-markdown-draft",
+            title: "新建 Markdown 草稿",
+            subtitle: "创建本地空白文章，开始文字与图文排版",
+            systemImage: "doc.badge.plus",
+            action: createDraftInCurrentScope
+          ),
+          GuidedEmptyStateAction(
+            id: "select-local-site-repository",
+            title: hasConfiguredRepository ? "前往站点页扫描导入" : "选择本地站点仓库",
+            subtitle: hasConfiguredRepository
+              ? "重新扫描本地仓库或导入已有 Markdown 文章"
+              : "前往站点页选择本地文件夹，再导入已有文章",
+            systemImage: "arrow.triangle.2.circlepath",
+            action: {
+              store.selectSection(.sync)
+            }
+          ),
+        ]
+      )
+    }
   }
 }

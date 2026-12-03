@@ -1,6 +1,6 @@
-import PublishingGitCore
 import Darwin
 import Foundation
+import PublishingGitCore
 import XCTest
 import os
 
@@ -477,10 +477,21 @@ final class RepositoryPublishPreflightServiceTests: XCTestCase {
 
   func testEscapingSymlinkCannotRunAgainstOriginalOrExternalTree() throws {
     let fixture = try makeAdditionalFixture(kind: .astro, config: "package.json")
-    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    defer {
+      do {
+        try FileManager.default.removeItem(at: fixture.base)
+      } catch {}
+    }
+    let externalTarget = try TestWorkbenchFactory.temporaryDirectoryURL(
+      prefix: "PreflightExternalTarget")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: externalTarget)
+      } catch {}
+    }
     try FileManager.default.createSymbolicLink(
       at: fixture.root.appendingPathComponent("external"),
-      withDestinationURL: FileManager.default.homeDirectoryForCurrentUser
+      withDestinationURL: externalTarget
     )
     let recorder = CommandRecorder(results: [])
     let service = RepositoryPublishPreflightService(

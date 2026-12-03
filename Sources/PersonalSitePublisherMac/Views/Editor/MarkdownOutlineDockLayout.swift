@@ -85,6 +85,7 @@ struct MarkdownOutlineDockLayout<Editor: View, Outline: View>: View {
 
           editor
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("markdown-outline-editor-area")
 
           if isDocked && side == .right {

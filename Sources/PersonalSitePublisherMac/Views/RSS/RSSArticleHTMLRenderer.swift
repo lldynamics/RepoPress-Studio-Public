@@ -25,10 +25,6 @@ enum RSSArticleHTMLRenderer {
     "tr", "u", "ul",
   ]
   private static let voidTags: Set<String> = ["br", "hr", "img"]
-  private static let commentExpression = try? NSRegularExpression(
-    pattern: "<!--[\\s\\S]*?-->",
-    options: [.caseInsensitive]
-  )
   private static let dangerousBlockPattern =
     "<(script|style|iframe|object|embed|form|svg|math|noscript|template)\\b[^>]*>"
   private static let dangerousBlockExpression = try? NSRegularExpression(
@@ -233,46 +229,14 @@ enum RSSArticleHTMLRenderer {
     let normalizedProgress = min(
       max(initialReadingProgress.isFinite ? initialReadingProgress : 0, 0), 1)
 
-    var headerHTML = ""
-    if let title, !title.isEmpty {
-      var metaItems: [String] = []
-      if let feedTitle, !feedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        metaItems.append(
-          "<span class=\"rss-meta-item\">\(escapeText(feedTitle.trimmingCharacters(in: .whitespacesAndNewlines)))</span>"
-        )
-      }
-      if let author, !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        metaItems.append(
-          "<span class=\"rss-meta-item\">\(escapeText(author.trimmingCharacters(in: .whitespacesAndNewlines)))</span>"
-        )
-      }
-      if let publishedAt {
-        let dateText = formattedPublicationDate(publishedAt, locale: locale)
-        metaItems.append("<span class=\"rss-meta-item\">\(escapeText(dateText))</span>")
-      }
-      if let readingMinutes, readingMinutes > 0 {
-        let readingTime = CoreL10n.format(
-          "约 %lld 分钟读完", locale: locale, arguments: [Int64(readingMinutes)])
-        metaItems.append("<span class=\"rss-meta-item\">\(escapeText(readingTime))</span>")
-      }
-
-      let metaHTML =
-        metaItems.isEmpty
-        ? ""
-        : """
-          <div class="rss-article-meta">
-            \(metaItems.joined(separator: " · "))
-          </div>
-        """
-
-      headerHTML = """
-        <header class="rss-article-header">
-          <h1 class="rss-article-title">\(escapeText(title))</h1>
-          \(metaHTML)
-        </header>
-        <hr class="rss-header-divider" />
-        """
-    }
+    let headerHTML = renderArticleHeader(
+      title: title,
+      feedTitle: feedTitle,
+      author: author,
+      publishedAt: publishedAt,
+      readingMinutes: readingMinutes,
+      locale: locale
+    )
 
     return """
       <!doctype html>
@@ -303,7 +267,7 @@ enum RSSArticleHTMLRenderer {
           .rss-meta-item { display: inline-flex; align-items: center; gap: 4px; }
           .rss-header-divider { border: 0; border-top: 1px solid rgba(127, 127, 127, 0.28); margin: 1em 0 1.5em 0; }
           h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.1em 0 0.55em; }
-          p, div, article, section, blockquote, pre, ul, ol, table, figure, details { margin: var(--rss-paragraph-spacing) 0; }
+          p, blockquote, pre, ul, ol, table, figure, details { margin: var(--rss-paragraph-spacing) 0; }
           p, blockquote, li { text-align: var(--rss-text-align); text-justify: inter-character; hanging-punctuation: first allow-end last; line-break: strict; word-break: normal; overflow-wrap: break-word; }
           ul, ol { padding-left: 1.6em; }
           blockquote { margin-left: 0; padding: 0.1em 1em; border-left: 3px solid var(--rss-secondary-foreground); color: var(--rss-secondary-foreground); }
@@ -320,8 +284,8 @@ enum RSSArticleHTMLRenderer {
           .rss-code-string { color: var(--rss-code-string); -webkit-text-fill-color: var(--rss-code-string); }
           .rss-code-number { color: var(--rss-code-number); -webkit-text-fill-color: var(--rss-code-number); }
           .rss-code-comment { color: var(--rss-code-comment); -webkit-text-fill-color: var(--rss-code-comment); font-style: italic; }
-          table { border-collapse: collapse; width: 100%; max-width: 100%; table-layout: fixed; }
-          th, td { border: 1px solid rgba(127, 127, 127, 0.35); padding: 0.35em 0.55em; text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+          table { display: block; overflow-x: auto; border-collapse: collapse; width: max-content; min-width: 100%; max-width: 100%; table-layout: auto; }
+          th, td { border: 1px solid rgba(127, 127, 127, 0.35); padding: 0.35em 0.55em; text-align: left; vertical-align: top; overflow-wrap: break-word; }
           a { color: var(--rss-link); }
           img, video, iframe, svg, canvas { max-width: 100%; height: auto; }
           img { height: auto; border-radius: 8px; }
@@ -372,6 +336,24 @@ enum RSSArticleHTMLRenderer {
     return snapshot.hasRenderableContent ? snapshot : content
   }
 
+  private static func removingHTMLComments(from source: String) -> String {
+    var cursor = source.startIndex
+    var result = ""
+    while let opening = source.range(of: "<!--", options: .literal, range: cursor..<source.endIndex)
+    {
+      result += source[cursor..<opening.lowerBound]
+      result += " "
+      guard
+        let closing = source.range(
+          of: "-->", options: .literal, range: opening.upperBound..<source.endIndex
+        )
+      else { return result }
+      cursor = closing.upperBound
+    }
+    result += source[cursor...]
+    return result
+  }
+
   private static func sanitizedBody(
     source: String,
     baseURL: URL?,
@@ -380,11 +362,7 @@ enum RSSArticleHTMLRenderer {
     mediaCacheDirectoryURL: URL?,
     locale: Locale = .autoupdatingCurrent
   ) -> SanitizedBody {
-    let withoutComments = replacingMatches(
-      in: source,
-      using: commentExpression,
-      with: " "
-    )
+    let withoutComments = removingHTMLComments(from: source)
     let withoutVoidDangerous = replacingMatches(
       in: withoutComments, using: dangerousVoidExpression, with: " ")
     let withoutPairedDangerous = replacingMatches(
@@ -762,7 +740,7 @@ enum RSSArticleHTMLRenderer {
     return localURL
   }
 
-  private static func escapeText(_ value: String) -> String {
+  static func escapeText(_ value: String) -> String {
     replacingMatches(in: value, using: unsafeAmpersandExpression, with: "&amp;")
       .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
   }

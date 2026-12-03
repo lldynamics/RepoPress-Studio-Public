@@ -1,0 +1,5 @@
+// Single source of truth for Apple Developer team, bundle, and shared container identity.
+DEVELOPMENT_TEAM = 3H8UVVUCP3
+REPOPRESS_BUNDLE_IDENTIFIER = com.jinfang.PersonalSitePublisherMac
+REPOPRESS_APP_GROUP_IDENTIFIER = 3H8UVVUCP3.com.jinfang.repopress.intake
+REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER = iCloud.com.chengjinfang.repopress

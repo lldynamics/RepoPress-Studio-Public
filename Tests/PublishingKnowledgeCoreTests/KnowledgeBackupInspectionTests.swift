@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
@@ -5,6 +6,37 @@ import XCTest
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeBackupInspectionTests: XCTestCase {
+  func testReviewedStandaloneBackupRejectsChangedContentWithIdenticalSummary() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("Library", isDirectory: true)
+    let package = root.appendingPathComponent("reviewed.pslibrarybackup", isDirectory: true)
+    let service = KnowledgeLibraryService(rootURL: source)
+    _ = try service.createNote(KnowledgeNote(title: "Sample", markdown: "Original text"))
+    let reviewed = try service.createBackupSynchronously(at: package, applicationVersion: "1.0")
+    let backup = KnowledgeLibraryBackupService(rootURL: source)
+    var manifest = try backup.validatedBackup(at: package).manifest
+    let index = try XCTUnwrap(
+      manifest.files.firstIndex { $0.relativePath.hasPrefix("normalized/") })
+    let payloadURL = package.appendingPathComponent(manifest.files[index].relativePath)
+    var changed = try Data(contentsOf: payloadURL)
+    changed[0] = try XCTUnwrap(changed.first) ^ 1
+    try changed.write(to: payloadURL)
+    manifest.files[index].sha256 = SHA256.hash(data: changed).map { String(format: "%02x", $0) }
+      .joined()
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(manifest).write(to: package.appendingPathComponent("manifest.json"))
+
+    let replacement = try backup.inspectBackup(at: package)
+    XCTAssertEqual(replacement.createdAt, reviewed.createdAt)
+    XCTAssertEqual(replacement.totalByteCount, reviewed.totalByteCount)
+    XCTAssertEqual(replacement.sampleTitles, reviewed.sampleTitles)
+    XCTAssertThrowsError(try backup.stageRestore(from: package, expectedPreview: reviewed))
+    let pending = KnowledgeLibraryBackupService.pendingRestoreURL(for: source)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
+  }
+
   func testCreatesReadableSnapshotWhenDatabaseSpansMoreThanOneBackupPage() throws {
     let rootURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("knowledge-multi-page-backup-\(UUID().uuidString)", isDirectory: true)

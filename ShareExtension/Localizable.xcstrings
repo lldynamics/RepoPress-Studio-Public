@@ -209,6 +209,38 @@
         }
       }
     },
+    "已识别 %1$lld 个标签 · 批注 %2$lld 字（⌘Return 保存）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld tag(s) detected · Note: %2$lld char(s) (⌘Return to save)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已识别 %1$lld 个标签 · 批注 %2$lld 字（⌘Return 保存）"
+          }
+        }
+      }
+    },
+    "已跳过 %1$lld 个无法读取的附件（首项：%2$@）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %1$lld unreadable attachment(s) (first: %2$@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 %1$lld 个无法读取的附件（首项：%2$@）"
+          }
+        }
+      }
+    },
     "已跳过无法读取的附件：%@": {
       "localizations": {
         "en": {
@@ -237,6 +269,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "批注"
+          }
+        }
+      }
+    },
+    "提示：批注支持多行输入，按 ⌘Return 直接保存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tip: Notes support multiple lines. Press ⌘Return to save."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示：批注支持多行输入，按 ⌘Return 直接保存。"
           }
         }
       }
@@ -493,22 +541,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义标题（留空使用默认标题）"
-          }
-        }
-      }
-    },
-    "补充一句批注或想法（可选）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add a quick note or thought (optional)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "补充一句批注或想法（可选）"
           }
         }
       }

@@ -52,7 +52,7 @@ extension AIPublishingAssistantService {
   /// performs provider normalization first, then the privacy transform
   /// redacts normalized messages before canonical encoding.
   func prepareTransport(
-    for request: AIPublishingChatRequest,
+    for rawRequest: AIPublishingChatRequest,
     config: AIProviderConfig,
     privacyService: AIOutboundPayloadPrivacyService,
     modelBudget: AIModelBudgetSnapshot? = nil,
@@ -62,6 +62,7 @@ extension AIPublishingAssistantService {
     now: Date = Date(),
     nonce: UUID = UUID()
   ) throws -> AIPreparedPublishingChatTransport {
+    let request = redactingForProtectedEditIfNeeded(rawRequest, privacyService: privacyService)
     let taskConfig = try resolvedChatTaskConfig(
       for: request, config: privacyService.sanitizedProviderConfig(config))
     let variant = transportVariant ?? preferredTransportVariant(for: taskConfig)
@@ -74,6 +75,7 @@ extension AIPublishingAssistantService {
     let payload = privacyService.prepare(
       preparedRequest: preparedRequest,
       taskConfig: taskConfig,
+      redactionMap: request.outboundRedactionState?.map,
       contextCounts: contextCounts.isEmpty
         ? outboundContextCounts(
           references: request.explicitContextReferences,

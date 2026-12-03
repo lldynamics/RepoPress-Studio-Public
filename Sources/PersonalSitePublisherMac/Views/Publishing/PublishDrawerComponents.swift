@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingCoreSupport
 import SwiftUI
 
 struct PublishDrawerCard<Content: View>: View {

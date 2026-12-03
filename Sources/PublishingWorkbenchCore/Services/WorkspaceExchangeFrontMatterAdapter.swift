@@ -133,8 +133,10 @@ enum WorkspaceExchangeFrontMatterAdapter {
       throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("原头存在多个封面字段"))
     }
     guard let key = present.first else { return }
+    let normalizedPublishPath = String(
+      attachment.relativePublishPath.drop(while: { $0 == "/" }))
     guard let path = source.string(for: key),
-      path == attachment.relativePublishPath || path == "/" + attachment.relativePublishPath
+      String(path.drop(while: { $0 == "/" })) == normalizedPublishPath
     else {
       throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("封面路径无法对应交换包中的附件"))
     }

@@ -1,4 +1,5 @@
 import Foundation
+import PublishingDomainContracts
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -222,6 +223,53 @@ struct ShortcutExecutionPromptModifier: ViewModifier {
       return url.absoluteString
     case nil:
       return ""
+    }
+  }
+}
+
+extension ContentView {
+  func rescanWorkspaceImages() {
+    imageBrowserSession.refreshRequestID = UUID()
+    Task { @MainActor in
+      await store.refreshImageWorkbenchSiteSummaryInBackground(force: true)
+    }
+  }
+
+  func selectWorkspaceSection(_ section: WorkspaceSection) {
+    guard windowSession.selectedSection != section else { return }
+
+    var transaction = Transaction(animation: nil)
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      windowSession.selectSection(section) { selectedSection in
+        guard store.selectedSection != selectedSection else { return }
+        store.selectSection(selectedSection)
+      }
+    }
+  }
+
+  func selectWindowDraft(_ draftID: UUID?) {
+    windowSession.selectDraft(draftID) { selectedDraftID in
+      activateSharedContext(
+        section: windowSession.selectedSection,
+        draftID: selectedDraftID
+      )
+    }
+  }
+
+  func focusWindowDraft(_ draftID: UUID, section: WorkspaceSection) {
+    var transaction = Transaction(animation: nil)
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      windowSession.selectContext(
+        section: section,
+        draftID: draftID
+      ) { selectedSection, selectedDraftID in
+        activateSharedContext(
+          section: selectedSection,
+          draftID: selectedDraftID
+        )
+      }
     }
   }
 }

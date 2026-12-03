@@ -189,8 +189,8 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
 
   private static let payloadDigestField = "sha256"
   private static let attachmentNoteField = "noteID"
-  private static let maximumRecordsPerBatch = 200
-  private static let maximumBytesPerBatch = 128 * 1024 * 1024
+  static let maximumRecordsPerBatch = 200
+  static let maximumBytesPerBatch = 128 * 1024 * 1024
 
   private let injectedContainer: CKContainer?
   private let entitlementCheck: (@Sendable () -> Bool)?
@@ -229,7 +229,10 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   /// Note records fetched in the current zone fetch, applied once it completes.
   var bufferedRemoteChanges: [BufferedRemoteChange] = []
   /// Notes already put into a batch during the current send, so a failed group is not retried in a loop.
-  private var attemptedInCurrentSend: Set<String> = []
+  var attemptedInCurrentSend: Set<String> = []
+  var currentMaxRecordsPerBatch = maximumRecordsPerBatch
+  var currentMaxBytesPerBatch = maximumBytesPerBatch
+  var didSplitBatchInCurrentSend = false
   var perNoteErrors: [UUID: String] = [:]
   private var startInProgress = false
   private var lifecycleGeneration = 0
@@ -291,6 +294,9 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     deferredSerialization = nil
     fetchInProgress = false
     zoneReady = false
+    currentMaxRecordsPerBatch = Self.maximumRecordsPerBatch
+    currentMaxBytesPerBatch = Self.maximumBytesPerBatch
+    didSplitBatchInCurrentSend = false
     status = .checkingAccount
     do {
       // CKContainer construction can trap when the signed app lacks the iCloud
@@ -357,7 +363,9 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
       if saved.zoneEstablished, serialization == nil {
         do {
           _ = try await cloudContainer.privateCloudDatabase.recordZone(for: zoneID)
-        } catch let error as CKError where error.code == .zoneNotFound {
+        } catch let error as CKError
+          where error.code == .zoneNotFound || error.code == .userDeletedZone
+        {
           guard generation == lifecycleGeneration, isEnabled else { return }
           await requireZoneRecovery(message: "Could not persist the missing iCloud zone state")
           return
@@ -475,84 +483,11 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
       await handleSentDatabaseChanges(result, syncEngine: syncEngine)
     case .willSendChanges, .didSendChanges:
       attemptedInCurrentSend = []
+      didSplitBatchInCurrentSend = false
     case .sentRecordZoneChanges(let result):
       await handleSentRecordZoneChanges(result, syncEngine: syncEngine)
     default:
       break
-    }
-  }
-
-  public func nextRecordZoneChangeBatch(
-    _ context: CKSyncEngine.SendChangesContext,
-    syncEngine: CKSyncEngine
-  ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-    guard isEnabled, engine === syncEngine,
-      RPNoteCloudBootstrapPolicy.maySeedLocalChanges(persistentState),
-      !unsafeStateAfterApplyFailure
-    else {
-      return nil
-    }
-    let scope = context.options.scope
-    let pendingSaves = syncEngine.state.pendingRecordZoneChanges.compactMap {
-      change -> CKRecord.ID? in
-      guard scope.contains(change), case .saveRecord(let recordID) = change,
-        recordID.zoneID == zoneID
-      else { return nil }
-      return recordID
-    }
-    guard !pendingSaves.isEmpty else { return nil }
-    do {
-      let changes = try await adapter.localChanges()
-      let changedNames = Set(changes.map { Self.key($0.id) })
-      // Pending saves without a local change were already sent, or name records this
-      // engine no longer produces. Groups are rebuilt from local changes on every batch.
-      let stale = pendingSaves.filter { !changedNames.contains($0.recordName) }
-      if !stale.isEmpty {
-        syncEngine.state.remove(pendingRecordZoneChanges: stale.map { .saveRecord($0) })
-      }
-      let pendingNames = Set(pendingSaves.map(\.recordName))
-
-      var recordsToSave: [CKRecord] = []
-      var recordIDsToDelete: [CKRecord.ID] = []
-      var batchBytes = 0
-      for change in changes.sorted(by: { Self.key($0.id) < Self.key($1.id) }) {
-        let name = Self.key(change.id)
-        guard pendingNames.contains(name), !attemptedInCurrentSend.contains(name) else { continue }
-        let group: RecordGroup
-        do {
-          group = try await makeRecordGroup(for: change)
-        } catch {
-          setNoteFailure(id: change.id, error: error)
-          attemptedInCurrentSend.insert(name)
-          syncEngine.state.remove(pendingRecordZoneChanges: [
-            .saveRecord(Self.recordID(change.id, zoneID: zoneID))
-          ])
-          continue
-        }
-        let wouldOverflow =
-          recordsToSave.count + group.records.count > Self.maximumRecordsPerBatch
-          || batchBytes + group.byteCount > Self.maximumBytesPerBatch
-        if !recordsToSave.isEmpty, wouldOverflow {
-          await releaseStagedAssets(of: group)
-          break
-        }
-        await adapter.prepareForSend(change)
-        attemptedInCurrentSend.insert(name)
-        recordsToSave += group.records
-        recordIDsToDelete += group.deletions
-        batchBytes += group.byteCount
-      }
-      guard !recordsToSave.isEmpty || !recordIDsToDelete.isEmpty else { return nil }
-      // A note and the attachment records it references commit together or not at all,
-      // so no other device can fetch a note whose attachments are missing.
-      return CKSyncEngine.RecordZoneChangeBatch(
-        recordsToSave: recordsToSave,
-        recordIDsToDelete: recordIDsToDelete,
-        atomicByZone: true
-      )
-    } catch {
-      status = .failed(error.localizedDescription)
-      return nil
     }
   }
 
@@ -590,7 +525,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     guard result.zoneID == zoneID, !unsafeStateAfterApplyFailure else { return }
     if let error = result.error {
       discardBufferedRemoteChanges()
-      guard error.code == .zoneNotFound else {
+      guard error.code == .zoneNotFound || error.code == .userDeletedZone else {
         unsafeStateAfterApplyFailure = true
         status = .failed("Could not fetch iCloud notes: \(error.localizedDescription)")
         return
@@ -753,55 +688,6 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     if !pending.isEmpty { engine.state.add(pendingRecordZoneChanges: pending) }
   }
 
-  private struct RecordGroup {
-    var records: [CKRecord]
-    var deletions: [CKRecord.ID]
-    var byteCount: Int
-    var assetURLs: [URL]
-  }
-
-  /// The note record plus the attachment records it adds, replaces, or no longer uses.
-  private func makeRecordGroup(for change: RPNoteCloudLocalChange) async throws -> RecordGroup {
-    let plan = try withRecordCodec {
-      try RPNoteCloudRecordCodec.upload(
-        change, baselines: persistentState.attachmentBaselines, zoneID: zoneID)
-    }
-    var group = RecordGroup(
-      records: [], deletions: plan.deletions, byteCount: plan.byteCount, assetURLs: [])
-    do {
-      for save in plan.saves {
-        if let bytes = save.assetData, let field = save.assetField {
-          let staged = try await adapter.stageAsset(bytes)
-          group.assetURLs.append(staged)
-          save.record[field] = CKAsset(fileURL: staged)
-        }
-        group.records.append(save.record)
-      }
-    } catch {
-      // No revision becomes in-flight until the entire group's staging succeeds.
-      for url in group.assetURLs { await adapter.finishAsset(url) }
-      throw error
-    }
-    for save in plan.saves {
-      let assetURL = save.assetField.flatMap { (save.record[$0] as? CKAsset)?.fileURL }
-      trackInFlight(save.record.recordID.recordName, revision: save.revision, assetURL: assetURL)
-    }
-    perNoteErrors.removeValue(forKey: change.id)
-    return group
-  }
-
-  private func trackInFlight(_ recordName: String, revision: String, assetURL: URL?) {
-    var entry = inFlight[recordName] ?? InFlightSave(revision: revision, assetURLs: [])
-    entry.revision = revision
-    if let assetURL { entry.assetURLs.append(assetURL) }
-    inFlight[recordName] = entry
-  }
-
-  private func releaseStagedAssets(of group: RecordGroup) async {
-    for record in group.records { inFlight.removeValue(forKey: record.recordID.recordName) }
-    for url in group.assetURLs { await adapter.finishAsset(url) }
-  }
-
   private func handleSentDatabaseChanges(
     _ result: CKSyncEngine.Event.SentDatabaseChanges,
     syncEngine: CKSyncEngine
@@ -934,11 +820,14 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     case .unknownItem:
       persistentState.attachmentBaselines.removeValue(forKey: name)
       syncEngine.state.add(pendingRecordZoneChanges: [noteChange])
-    case .batchRequestFailed, .zoneNotFound:
+    case .batchRequestFailed, .zoneNotFound, .userDeletedZone:
       // The note record in the same atomic batch reports and handles the actual failure.
       break
-    case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-      .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
+    case .limitExceeded:
+      splitBatchLimitsIfNeeded()
+      status = .failed(failure.error.localizedDescription)
+    case .quotaExceeded, .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
+      .notAuthenticated, .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
       status = .failed(failure.error.localizedDescription)
     default:
       syncEngine.state.remove(pendingRecordZoneChanges: [noteChange])
@@ -947,7 +836,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private func setNoteFailure(id: UUID, error: Error) {
+  func setNoteFailure(id: UUID, error: Error) {
     if let syncError = error as? SyncError, syncError == .noteExceedsAutomaticLimit {
       perNoteErrors[id] = "该笔记超过 iCloud 自动同步的 64 MiB 上限；本地笔记已保留。"
     } else {
@@ -995,7 +884,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
+  static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
 
   static func recordID(_ id: UUID, zoneID: CKRecordZone.ID) -> CKRecord.ID {
     CKRecord.ID(recordName: key(id), zoneID: zoneID)

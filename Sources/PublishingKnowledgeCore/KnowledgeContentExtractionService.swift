@@ -188,7 +188,11 @@ package struct KnowledgeContentExtractionService {
     guard let document = PDFDocument(data: data) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
     }
+    guard document.pageCount <= 2_000 else {
+      throw KnowledgeLibraryError.sourceLimitExceeded(sourceName)
+    }
     var sections: [KnowledgeExtractedSection] = []
+    var remainingTextBytes = 16 * 1_024 * 1_024
     var emptyPageCount = 0
     var ocrAttemptCount = 0
     var ocrRecognizedCount = 0
@@ -205,6 +209,10 @@ package struct KnowledgeContentExtractionService {
       }
       let pageText = page.string?.trimmedForPublishing ?? ""
       if !pageText.isEmpty {
+        remainingTextBytes -= pageText.utf8.count
+        guard remainingTextBytes >= 0 else {
+          throw KnowledgeLibraryError.sourceLimitExceeded(sourceName)
+        }
         sections.append(KnowledgeExtractedSection(locator: "第 \(index + 1) 页", text: pageText))
         continue
       }
@@ -245,6 +253,10 @@ package struct KnowledgeContentExtractionService {
         if recognizedText.isEmpty {
           emptyPageCount += 1
         } else {
+          remainingTextBytes -= recognizedText.utf8.count
+          guard remainingTextBytes >= 0 else {
+            throw KnowledgeLibraryError.sourceLimitExceeded(sourceName)
+          }
           ocrRecognizedCount += 1
           sections.append(
             KnowledgeExtractedSection(
@@ -254,6 +266,8 @@ package struct KnowledgeContentExtractionService {
         }
       } catch is CancellationError {
         throw CancellationError()
+      } catch let error as KnowledgeLibraryError where remainingTextBytes < 0 {
+        throw error
       } catch {
         try execution?.checkCancellation()
         emptyPageCount += 1

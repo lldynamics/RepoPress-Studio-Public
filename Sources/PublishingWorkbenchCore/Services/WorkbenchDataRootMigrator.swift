@@ -177,6 +177,7 @@ public struct WorkbenchDataRootMigrator: Sendable {
     for destinationLayout: WorkbenchDataRootLayout,
     fileManager: FileManager
   ) throws -> URL {
+    try destinationLayout.validateDestinationParent(fileManager: fileManager)
     let parentURL = destinationLayout.rootURL.deletingLastPathComponent()
     if itemExists(at: parentURL, fileManager: fileManager) {
       guard isDirectory(at: parentURL) else {

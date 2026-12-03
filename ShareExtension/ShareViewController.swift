@@ -1,9 +1,17 @@
 import AppKit
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 import os
 
-final class ShareViewController: NSViewController {
+final class ShareViewController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+  private static let warningTextColor = NSColor(name: nil) { appearance in
+    let isDark = appearance.bestMatch(from: [.darkAqua, .vibrantDark]) != nil
+    return isDark
+      ? NSColor(srgbRed: 0.98, green: 0.76, blue: 0.28, alpha: 1)
+      : NSColor(srgbRed: 0.66, green: 0.36, blue: 0.02, alpha: 1)
+  }
+
   private let titleLabel = NSTextField(labelWithString: ShareL10n.text("速存到 RepoPress"))
   private let detailLabel = NSTextField(
     wrappingLabelWithString: ShareL10n.text("正在读取共享内容…")
@@ -15,7 +23,9 @@ final class ShareViewController: NSViewController {
   private let itemTitleField = NSTextField(string: "")
   private let folderPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
   private let tagsField = NSTextField(string: "")
-  private let annotationField = NSTextField(string: "")
+  private let annotationScrollView = NSScrollView()
+  private let annotationTextView = NSTextView()
+  private let formHintLabel = NSTextField(wrappingLabelWithString: "")
 
   private let cancelButton = NSButton(title: ShareL10n.text("取消"), target: nil, action: nil)
   private let saveButton = NSButton(
@@ -38,7 +48,7 @@ final class ShareViewController: NSViewController {
     detailLabel.maximumNumberOfLines = 3
     detailLabel.lineBreakMode = .byTruncatingMiddle
 
-    warningLabel.textColor = .systemOrange
+    warningLabel.textColor = Self.warningTextColor
     warningLabel.font = .systemFont(ofSize: 12)
     warningLabel.maximumNumberOfLines = 0
     warningLabel.isHidden = true
@@ -92,6 +102,8 @@ final class ShareViewController: NSViewController {
 
     NSLayoutConstraint.activate([
       headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+      detailLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+      warningLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
       formStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
       buttonRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
       rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
@@ -99,6 +111,7 @@ final class ShareViewController: NSViewController {
       rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
       rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
       view.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
+      view.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
     ])
 
     self.view = view
@@ -116,56 +129,101 @@ final class ShareViewController: NSViewController {
     tagsField.placeholderString = ShareL10n.text("多个标签用逗号分隔（可选）")
     tagsField.setAccessibilityLabel(ShareL10n.text("资料标签"))
     tagsField.setAccessibilityIdentifier("share-quick-save-tags")
+    tagsField.delegate = self
 
-    annotationField.placeholderString = ShareL10n.text("补充一句批注或想法（可选）")
-    annotationField.usesSingleLineMode = false
-    annotationField.cell?.wraps = true
-    annotationField.cell?.isScrollable = false
-    annotationField.lineBreakMode = .byWordWrapping
-    annotationField.setAccessibilityLabel(ShareL10n.text("补充批注"))
-    annotationField.setAccessibilityIdentifier("share-quick-save-annotation")
-    annotationField.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+    annotationScrollView.hasVerticalScroller = true
+    annotationScrollView.borderType = .bezelBorder
+    annotationScrollView.autohidesScrollers = true
+    annotationScrollView.translatesAutoresizingMaskIntoConstraints = false
+    annotationScrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+    annotationScrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 132).isActive = true
+
+    annotationTextView.isRichText = false
+    annotationTextView.allowsUndo = true
+    annotationTextView.font = .systemFont(ofSize: NSFont.systemFontSize)
+    annotationTextView.textColor = .labelColor
+    annotationTextView.drawsBackground = true
+    annotationTextView.backgroundColor = .textBackgroundColor
+    annotationTextView.textContainerInset = NSSize(width: 4, height: 6)
+    annotationTextView.isVerticallyResizable = true
+    annotationTextView.isHorizontallyResizable = false
+    annotationTextView.autoresizingMask = [.width]
+    annotationTextView.textContainer?.widthTracksTextView = true
+    annotationTextView.setAccessibilityLabel(ShareL10n.text("补充批注"))
+    annotationTextView.setAccessibilityIdentifier("share-quick-save-annotation")
+    annotationTextView.delegate = self
+    annotationScrollView.documentView = annotationTextView
+
+    formHintLabel.font = .systemFont(ofSize: 11)
+    formHintLabel.textColor = .secondaryLabelColor
+    formHintLabel.maximumNumberOfLines = 2
+    formHintLabel.setAccessibilityIdentifier("share-quick-save-form-hint")
 
     formStack.orientation = .vertical
     formStack.alignment = .leading
     formStack.spacing = 10
     formStack.isHidden = true
 
+    let annotationLabelTitle = ShareL10n.text("批注")
     let rows: [(String, NSView)] = [
       (ShareL10n.text("标题"), itemTitleField),
       (ShareL10n.text("目录"), folderPopUp),
       (ShareL10n.text("标签"), tagsField),
-      (ShareL10n.text("批注"), annotationField),
+      (annotationLabelTitle, annotationScrollView),
     ]
+    var rowLabels: [NSTextField] = []
     for (labelText, control) in rows {
       let label = NSTextField(labelWithString: labelText)
       label.font = .systemFont(ofSize: 12, weight: .medium)
       label.textColor = .secondaryLabelColor
       label.alignment = .right
+      label.setContentHuggingPriority(.required, for: .horizontal)
+      label.setContentCompressionResistancePriority(.required, for: .horizontal)
       label.translatesAutoresizingMaskIntoConstraints = false
-      label.widthAnchor.constraint(equalToConstant: 52).isActive = true
+      label.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+      if let first = rowLabels.first {
+        label.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
+      }
+      rowLabels.append(label)
 
       control.translatesAutoresizingMaskIntoConstraints = false
       let row = NSStackView(views: [label, control])
       row.orientation = .horizontal
-      row.alignment = labelText == ShareL10n.text("批注") ? .top : .centerY
+      row.alignment = labelText == annotationLabelTitle ? .top : .centerY
       row.spacing = 10
       formStack.addArrangedSubview(row)
       row.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
     }
+
+    let hintSpacer = NSView()
+    hintSpacer.translatesAutoresizingMaskIntoConstraints = false
+    if let first = rowLabels.first {
+      hintSpacer.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
+    } else {
+      hintSpacer.widthAnchor.constraint(equalToConstant: 52).isActive = true
+    }
+    formHintLabel.translatesAutoresizingMaskIntoConstraints = false
+    let hintRow = NSStackView(views: [hintSpacer, formHintLabel])
+    hintRow.orientation = .horizontal
+    hintRow.alignment = .top
+    hintRow.spacing = 10
+    formStack.addArrangedSubview(hintRow)
+    hintRow.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
   }
 
   private func reloadFolderChoices() {
     folderPopUp.removeAllItems()
     var choices: [IntakeFolderChoice] = [.preserveExisting, .unfiled]
-    folderPopUp.addItem(withTitle: ShareL10n.text("自动归档（默认位置）"))
-    folderPopUp.addItem(withTitle: ShareL10n.text("未归档资料"))
+    folderPopUp.menu?.addItem(
+      withTitle: ShareL10n.text("自动归档（默认位置）"), action: nil, keyEquivalent: "")
+    folderPopUp.menu?.addItem(
+      withTitle: ShareL10n.text("未归档资料"), action: nil, keyEquivalent: "")
 
     let syncedFolders = IntakeStagingStore.loadSyncedLibraryFolders()
     if !syncedFolders.isEmpty {
       folderPopUp.menu?.addItem(.separator())
       for folder in syncedFolders {
-        folderPopUp.addItem(withTitle: folder.name)
+        folderPopUp.menu?.addItem(withTitle: folder.name, action: nil, keyEquivalent: "")
         choices.append(.folder(id: folder.id, name: folder.name))
       }
     }
@@ -231,7 +289,8 @@ final class ShareViewController: NSViewController {
       : ShareL10n.format("共 %1$lld 项内容 · 首项：%2$@", loadedPayloads.count, primary.previewSummary)
     let onlySubscriptions = loadedPayloads.allSatisfy(\.isSubscription)
     tagsField.isEnabled = !onlySubscriptions
-    annotationField.isEnabled = !onlySubscriptions
+    annotationTextView.isEditable = !onlySubscriptions
+    annotationTextView.isSelectable = !onlySubscriptions
     folderPopUp.item(at: 1)?.isEnabled = !onlySubscriptions
     var visibleWarnings: [String] = []
     if loadedPayloads.contains(where: \.isSubscription) {
@@ -240,13 +299,81 @@ final class ShareViewController: NSViewController {
       )
     }
     if let firstWarning = warnings.first {
-      visibleWarnings.append(ShareL10n.format("已跳过无法读取的附件：%@", firstWarning))
+      if warnings.count > 1 {
+        visibleWarnings.append(
+          ShareL10n.format("已跳过 %1$lld 个无法读取的附件（首项：%2$@）", warnings.count, firstWarning)
+        )
+      } else {
+        visibleWarnings.append(ShareL10n.format("已跳过无法读取的附件：%@", firstWarning))
+      }
     }
     warningLabel.stringValue = visibleWarnings.joined(separator: "\n")
     warningLabel.isHidden = visibleWarnings.isEmpty
+    updateFormHintLabel(onlySubscriptions: onlySubscriptions)
     formStack.isHidden = false
     saveButton.isHidden = false
     view.window?.makeFirstResponder(itemTitleField)
+  }
+
+  func controlTextDidChange(_ obj: Notification) {
+    let onlySubscriptions = !loadedPayloads.isEmpty && loadedPayloads.allSatisfy(\.isSubscription)
+    updateFormHintLabel(onlySubscriptions: onlySubscriptions)
+  }
+
+  func textDidChange(_ notification: Notification) {
+    let onlySubscriptions = !loadedPayloads.isEmpty && loadedPayloads.allSatisfy(\.isSubscription)
+    updateFormHintLabel(onlySubscriptions: onlySubscriptions)
+  }
+
+  func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    if commandSelector == #selector(NSResponder.insertNewline(_:)),
+      NSApp.currentEvent?.modifierFlags.contains(.command) == true
+    {
+      confirmSave()
+      return true
+    }
+    if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+      cancelOperation(textView)
+      return true
+    }
+    return false
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    if !doneButton.isHidden {
+      finish()
+    } else {
+      cancelStaging()
+    }
+  }
+
+  private func updateFormHintLabel(onlySubscriptions: Bool) {
+    if onlySubscriptions {
+      formHintLabel.isHidden = true
+      return
+    }
+    formHintLabel.isHidden = false
+    let parsedTagCount =
+      tagsField.stringValue
+      .split { $0 == "," || $0 == "，" || $0 == "、" }
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .prefix(24)
+      .count
+    let noteLength =
+      annotationTextView.string
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .prefix(10_000)
+      .count
+    if parsedTagCount == 0 && noteLength == 0 {
+      formHintLabel.stringValue = ShareL10n.text("提示：批注支持多行输入，按 ⌘Return 直接保存。")
+    } else {
+      formHintLabel.stringValue = ShareL10n.format(
+        "已识别 %1$lld 个标签 · 批注 %2$lld 字（⌘Return 保存）",
+        parsedTagCount,
+        noteLength
+      )
+    }
   }
 
   @objc
@@ -271,7 +398,7 @@ final class ShareViewController: NSViewController {
       .split { $0 == "," || $0 == "，" || $0 == "、" }
       .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
       .filter { !$0.isEmpty }
-    let noteText = annotationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let noteText = annotationTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
     let selectedMenuIndex = folderPopUp.indexOfSelectedItem
     let folderChoice = resolveSelectedFolderChoice(menuIndex: selectedMenuIndex)
     return IntakeUserEdits(
@@ -296,7 +423,8 @@ final class ShareViewController: NSViewController {
     itemTitleField.isEnabled = isEnabled
     folderPopUp.isEnabled = isEnabled
     tagsField.isEnabled = isEnabled
-    annotationField.isEnabled = isEnabled
+    annotationTextView.isEditable = isEnabled
+    annotationTextView.isSelectable = isEnabled
     saveButton.isEnabled = isEnabled
   }
 
@@ -306,7 +434,7 @@ final class ShareViewController: NSViewController {
     edits: IntakeUserEdits
   ) async {
     defer { cleanupUnstagedFiles(in: payloads) }
-    var failures: [String] = loadWarnings
+    var failures: [String] = []
     for (index, payload) in payloads.enumerated() {
       if Task.isCancelled || hasCompletedRequest {
         return
@@ -348,8 +476,9 @@ final class ShareViewController: NSViewController {
     progressIndicator.stopAnimation(nil)
     progressIndicator.isHidden = true
     cancelButton.isHidden = true
+    announceStatus("\(titleLabel.stringValue)。\(detailLabel.stringValue)")
 
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
       self?.finish()
     }
   }
@@ -368,7 +497,21 @@ final class ShareViewController: NSViewController {
     progressIndicator.stopAnimation(nil)
     progressIndicator.isHidden = true
     cancelButton.isHidden = true
+    doneButton.keyEquivalent = "\r"
     doneButton.isHidden = false
+    view.window?.makeFirstResponder(doneButton)
+    announceStatus("\(titleLabel.stringValue)。\(detailLabel.stringValue)")
+  }
+
+  private func announceStatus(_ message: String) {
+    NSAccessibility.post(
+      element: view.window ?? view,
+      notification: .announcementRequested,
+      userInfo: [
+        .announcement: message,
+        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+      ]
+    )
   }
 
   private static func sweepStaleTemporaryShares() {
@@ -735,7 +878,20 @@ private enum IntakeLoader {
     if !sourceURL.pathExtension.isEmpty {
       destinationURL.appendPathExtension(sourceURL.pathExtension)
     }
-    try fileManager.copyItem(at: sourceURL, to: destinationURL)
+    do {
+      try IntakeStagingStore.copyRegularFileStream(
+        from: sourceURL,
+        to: destinationURL,
+        maximumByteCount: IntakeStagingStore.maximumFileBytes
+      )
+    } catch {
+      do {
+        try fileManager.removeItem(at: destinationURL)
+      } catch {
+        // Best-effort temporary cleanup.
+      }
+      throw error
+    }
     return destinationURL
   }
 
@@ -994,7 +1150,12 @@ private enum IntakeStagingStore {
           }
         }
         try cancellation.check()
-        try fileManager.copyItem(at: sourceURL, to: destinationURL)
+        try copyRegularFileStream(
+          from: sourceURL,
+          to: destinationURL,
+          maximumByteCount: maximumFileBytes,
+          cancellation: cancellation
+        )
         manifest = IntakeManifest(
           kind: .file,
           title: edits.customTitle,
@@ -1032,6 +1193,71 @@ private enum IntakeStagingStore {
         // Best-effort temporary cleanup.
       }
       throw error
+    }
+  }
+
+  nonisolated static func copyRegularFileStream(
+    from sourceURL: URL,
+    to destinationURL: URL,
+    maximumByteCount: Int,
+    cancellation: IntakeStagingCancellation? = nil
+  ) throws {
+    guard sourceURL.isFileURL, destinationURL.isFileURL else {
+      throw IntakeError.unsupportedItem
+    }
+    let sourceFD = sourceURL.path.withCString {
+      Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+    guard sourceFD >= 0 else {
+      throw errno == ELOOP ? IntakeError.unsupportedItem : IntakeError.unreadableItem
+    }
+    defer { Darwin.close(sourceFD) }
+
+    var sourceInfo = stat()
+    guard Darwin.fstat(sourceFD, &sourceInfo) == 0,
+      (sourceInfo.st_mode & S_IFMT) == S_IFREG
+    else {
+      throw IntakeError.unsupportedItem
+    }
+    guard sourceInfo.st_size >= 0, sourceInfo.st_size <= Int64(maximumByteCount) else {
+      throw IntakeError.fileTooLarge
+    }
+
+    let destFD = destinationURL.path.withCString {
+      Darwin.open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    }
+    guard destFD >= 0 else { throw IntakeError.unreadableItem }
+    defer { Darwin.close(destFD) }
+
+    var totalWritten = 0
+    var buffer = [UInt8](repeating: 0, count: 65_536)
+    while true {
+      try cancellation?.check()
+      let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> ssize_t in
+        guard let base = rawBuffer.baseAddress else { return -1 }
+        return Darwin.read(sourceFD, base, rawBuffer.count)
+      }
+      if bytesRead < 0 {
+        if errno == EINTR { continue }
+        throw IntakeError.unreadableItem
+      }
+      if bytesRead == 0 { break }
+      guard totalWritten + bytesRead <= maximumByteCount else {
+        throw IntakeError.fileTooLarge
+      }
+      var writtenOffset = 0
+      while writtenOffset < bytesRead {
+        let count = buffer.withUnsafeBytes { rawBuffer -> ssize_t in
+          guard let base = rawBuffer.baseAddress else { return -1 }
+          return Darwin.write(destFD, base.advanced(by: writtenOffset), bytesRead - writtenOffset)
+        }
+        if count < 0 {
+          if errno == EINTR { continue }
+          throw IntakeError.unreadableItem
+        }
+        writtenOffset += count
+      }
+      totalWritten += bytesRead
     }
   }
 }

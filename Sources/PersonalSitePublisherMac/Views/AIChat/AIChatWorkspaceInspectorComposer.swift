@@ -125,25 +125,42 @@ extension AIChatContextInspectorView {
         HStack(spacing: 8) {
           contextReferenceMenu
 
+          let isGeneralMode = ai.chatContextMode == .general
           AIChatImageAttachmentPicker(
             attachments: availableChatImageAttachments,
             selectedIDs: selectedChatImageAttachmentIDs,
             onToggle: toggleChatImageAttachment,
             onClear: { setSelectedImageAttachmentIDs([]) }
           )
-          .labelStyle(.iconOnly)
           .disabled(
-            inspectorDraft == nil
+            isGeneralMode
+              || inspectorDraft == nil
               || !currentAIProviderConfig.supportsImageInput
               || isChatBusy
           )
           .help(
-            currentAIProviderConfig.supportsImageInput
-              ? String(localized: "选择当前文章图片并发送给视觉模型")
-              : String(localized: "当前 AI 服务不支持图片输入")
+            isGeneralMode
+              ? String(localized: "通用对话不包含文章图片；切换到当前文章模式后可发送图片")
+              : (currentAIProviderConfig.supportsImageInput
+                ? String(localized: "选择当前文章图片并发送给视觉模型")
+                : String(localized: "当前 AI 服务不支持图片输入"))
           )
 
           Spacer(minLength: 8)
+
+          if !inputText.isEmpty && !isSending {
+            Button {
+              setInputText("")
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+                .padding(2)
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+            .help(String(localized: "清空输入内容"))
+            .accessibilityLabel(String(localized: "清空输入内容"))
+            .accessibilityIdentifier("ai-assistant-clear-input")
+          }
 
           Button(action: handleSendButton) {
             Label(

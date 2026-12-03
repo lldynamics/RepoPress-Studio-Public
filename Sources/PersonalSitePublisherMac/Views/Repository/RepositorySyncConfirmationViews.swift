@@ -63,7 +63,10 @@ struct RepositorySafeSyncConfirmationView: View {
         progressLabel: "正在安全同步远端"
       )
     }
-    .frame(minWidth: 640, idealWidth: 720, minHeight: 560, idealHeight: 700)
+    .workbenchSheetSize(.wide)
+    .onExitCommand {
+      if !isApplying { cancelAction() }
+    }
     .interactiveDismissDisabled(isApplying)
     .accessibilityIdentifier("repository-safe-sync-confirmation")
   }
@@ -140,13 +143,13 @@ struct RepositorySafeSyncConfirmationView: View {
     progressLabel: LocalizedStringKey
   ) -> some View {
     HStack(spacing: 12) {
-      Button("取消", action: cancelAction)
-        .keyboardShortcut(.cancelAction)
-        .disabled(isApplying)
-      Spacer()
       if isApplying {
         ProgressView().controlSize(.small).accessibilityLabel(progressLabel)
       }
+      Spacer()
+      Button("取消", action: cancelAction)
+        .keyboardShortcut(.cancelAction)
+        .disabled(isApplying)
       Button(confirmTitle, action: confirmAction)
         .workbenchProminentActionStyle()
         .keyboardShortcut(.defaultAction)
@@ -238,13 +241,13 @@ struct RepositoryRebaseSyncConfirmationView: View {
       }
       Divider()
       HStack(spacing: 12) {
-        Button("取消", action: cancelAction)
-          .keyboardShortcut(.cancelAction)
-          .disabled(isApplying)
-        Spacer()
         if isApplying {
           ProgressView().controlSize(.small).accessibilityLabel("正在变基同步")
         }
+        Spacer()
+        Button("取消", action: cancelAction)
+          .keyboardShortcut(.cancelAction)
+          .disabled(isApplying)
         Button("封存并变基同步", action: confirmAction)
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
@@ -253,7 +256,10 @@ struct RepositoryRebaseSyncConfirmationView: View {
       }
       .padding(WorkbenchSpacing.spacious)
     }
-    .frame(minWidth: 660, idealWidth: 740, minHeight: 580, idealHeight: 720)
+    .workbenchSheetSize(.wide)
+    .onExitCommand {
+      if !isApplying { cancelAction() }
+    }
     .interactiveDismissDisabled(isApplying)
     .accessibilityIdentifier("repository-rebase-sync-confirmation")
   }

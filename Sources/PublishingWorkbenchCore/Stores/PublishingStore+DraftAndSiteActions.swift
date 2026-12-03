@@ -210,10 +210,12 @@ extension PublishingStore {
   }
 
   public func deleteDraft(id draftID: UUID, store: WorkbenchStore) {
+    store.flushDraftBodyEditorBuffer(for: draftID)
     guard let draft = drafts.first(where: { $0.id == draftID }) else { return }
     let deletedSelectedDraft = selectedDraftID == draftID
     moveDraftToRecycleBin(draft, store: store)
     drafts.removeAll { $0.id == draftID }
+    store.discardDraftBodyEditorBuffer(for: draftID)
     draftNavigationHistory.remove(draftID)
     if deletedSelectedDraft || !drafts.contains(where: { $0.id == selectedDraftID }) {
       selectedDraftID = store.writingDrafts.first?.id

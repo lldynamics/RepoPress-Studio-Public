@@ -5,19 +5,98 @@ struct KnowledgeRecycleBinView: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var knowledge: KnowledgeStore
   @State private var selection = Set<UUID>()
+  @State private var searchText = ""
   @State private var isPermanentDeleteConfirmationPresented = false
+  @State private var confirmedRecycledAt: [UUID: Date] = [:]
+
+  private var filteredDocuments: [KnowledgeRecycledDocument] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return knowledge.recycledDocuments }
+    return knowledge.recycledDocuments.filter {
+      $0.document.title.localizedCaseInsensitiveContains(query)
+        || $0.document.sourceName.localizedCaseInsensitiveContains(query)
+    }
+  }
+
+  private var totalRecycledBytesText: String {
+    let total = knowledge.recycledDocuments.reduce(Int64(0)) {
+      $0 + max(0, $1.document.sourceByteCount)
+    }
+    return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+  }
+
+  private var selectedAllVisible: Bool {
+    !filteredDocuments.isEmpty
+      && filteredDocuments.allSatisfy { selection.contains($0.id) }
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
+    let countText = knowledge.recycledDocuments.count.formatted()
+    return VStack(spacing: 0) {
       HStack(spacing: 10) {
         Label("资料回收站", systemImage: "trash")
           .font(.workbenchHeadline)
-        Text("\(knowledge.recycledDocuments.count) 条")
+        Text("\(countText) 条 · \(totalRecycledBytesText)")
           .font(.workbenchMetadata.monospacedDigit())
           .foregroundStyle(.workbenchSecondary)
         Spacer()
+        if !knowledge.recycledDocuments.isEmpty {
+          Button(role: .destructive) {
+            confirmPermanentDeletion(of: Set(knowledge.recycledDocuments.map(\.id)))
+          } label: {
+            Label("清空回收站…", systemImage: "trash.slash")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .disabled(knowledge.isBusy)
+          .accessibilityIdentifier("knowledge-recycle-empty-all")
+        }
       }
       .padding(WorkbenchSpacing.content)
+
+      if !knowledge.recycledDocuments.isEmpty {
+        HStack(spacing: WorkbenchSpacing.control) {
+          HStack(spacing: WorkbenchSpacing.icon) {
+            Image(systemName: "magnifyingglass")
+              .foregroundStyle(.workbenchSecondary)
+              .accessibilityHidden(true)
+            TextField("搜索回收站资料", text: $searchText)
+              .textFieldStyle(.plain)
+              .accessibilityLabel("搜索回收站资料")
+              .accessibilityIdentifier("knowledge-recycle-search")
+            if !searchText.isEmpty {
+              Button {
+                searchText = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .foregroundStyle(.workbenchSecondary)
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("清空搜索词")
+              .accessibilityIdentifier("knowledge-recycle-search-clear")
+            }
+          }
+          .padding(.horizontal, WorkbenchSpacing.control)
+          .padding(.vertical, WorkbenchSpacing.icon)
+          .background(
+            WorkbenchBackgroundStyle.control,
+            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+          )
+
+          Button(selectedAllVisible ? "取消全选" : "选择全部") {
+            if selectedAllVisible {
+              selection.subtract(filteredDocuments.map(\.id))
+            } else {
+              selection.formUnion(filteredDocuments.map(\.id))
+            }
+          }
+          .buttonStyle(.borderless)
+          .disabled(filteredDocuments.isEmpty || knowledge.isBusy)
+          .accessibilityIdentifier("knowledge-recycle-select-all")
+        }
+        .padding(.horizontal, WorkbenchSpacing.content)
+        .padding(.bottom, WorkbenchSpacing.control)
+      }
 
       Divider()
 
@@ -28,9 +107,20 @@ struct KnowledgeRecycleBinView: View {
           systemImage: "trash",
           density: .fullPage
         )
+      } else if filteredDocuments.isEmpty {
+        EmptyStateView(
+          title: "没有匹配的回收站资料",
+          systemImage: "magnifyingglass",
+          density: .compactPane,
+          actionTitle: "清空搜索词",
+          actionSystemImage: "xmark.circle"
+        ) {
+          searchText = ""
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         List(selection: $selection) {
-          ForEach(knowledge.recycledDocuments) { recycled in
+          ForEach(filteredDocuments) { recycled in
             recycledRow(recycled)
               .tag(recycled.id)
               .contextMenu {
@@ -38,7 +128,7 @@ struct KnowledgeRecycleBinView: View {
                 Divider()
                 Button("永久删除…", role: .destructive) {
                   selection = [recycled.id]
-                  isPermanentDeleteConfirmationPresented = true
+                  confirmPermanentDeletion(of: selection)
                 }
               }
           }
@@ -70,7 +160,7 @@ struct KnowledgeRecycleBinView: View {
           .font(.workbenchMetadata.monospacedDigit())
           .foregroundStyle(.workbenchSecondary)
         Button("永久删除…", role: .destructive) {
-          isPermanentDeleteConfirmationPresented = true
+          confirmPermanentDeletion(of: selection)
         }
         .disabled(selection.isEmpty || knowledge.isBusy)
         Button("恢复所选") { restoreSelection() }
@@ -81,15 +171,16 @@ struct KnowledgeRecycleBinView: View {
       .padding(WorkbenchSpacing.content)
     }
     .frame(minWidth: 680, idealWidth: 780, minHeight: 480, idealHeight: 620)
+    .onExitCommand { dismiss() }
     .confirmationDialog(
       "永久删除所选资料？",
       isPresented: $isPermanentDeleteConfirmationPresented,
       titleVisibility: .visible
     ) {
-      Button("永久删除 \(selection.count) 条资料", role: .destructive) {
+      Button("永久删除 \(confirmedRecycledAt.count) 条资料", role: .destructive) {
         permanentlyDeleteSelection()
       }
-      Button("取消", role: .cancel) {}
+      Button("取消", role: .cancel) { confirmedRecycledAt = [:] }
     } message: {
       Text("这会清理资料库正文、网页归档、所有版本、标注、反向链接和检索索引。磁盘上的外部原始文件不会被删除，此操作无法撤销。")
     }
@@ -141,16 +232,21 @@ struct KnowledgeRecycleBinView: View {
     }
   }
 
+  private func confirmPermanentDeletion(of ids: Set<UUID>) {
+    confirmedRecycledAt = Dictionary(
+      uniqueKeysWithValues: knowledge.recycledDocuments
+        .filter { ids.contains($0.id) }.map { ($0.id, $0.deletedAt) })
+    isPermanentDeleteConfirmationPresented = !confirmedRecycledAt.isEmpty
+  }
+
   private func permanentlyDeleteSelection() {
-    let ids = selection
+    let confirmed = confirmedRecycledAt
+    confirmedRecycledAt = [:]
     Task {
-      var deletedCount = 0
-      for id in ids where await knowledge.deleteDocument(id) {
-        deletedCount += 1
-        selection.remove(id)
-      }
+      let summary = await knowledge.permanentlyDeleteRecycledDocuments(confirmed: confirmed)
+      selection.formIntersection(knowledge.recycledDocuments.map(\.id))
       EditorAccessibilityAnnouncementCenter.announce(
-        "已永久删除 \(deletedCount) 条资料。",
+        "已永久删除 \(summary.removedDocumentCount) 条资料。",
         priority: .medium
       )
     }

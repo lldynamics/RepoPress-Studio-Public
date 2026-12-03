@@ -215,9 +215,9 @@ package enum UntrustedXMLParserGuard {
       add(whitespaceString.count, to: parser, failure: .characterLimitExceeded)
     }
 
-    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+    func parser(_ parser: XMLParser, foundCDATA cdataBlock: Data) {
       add(
-        String(decoding: CDATABlock, as: UTF8.self).count,
+        String(decoding: cdataBlock, as: UTF8.self).count,
         to: parser,
         failure: .characterLimitExceeded
       )

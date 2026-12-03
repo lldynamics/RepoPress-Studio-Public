@@ -139,7 +139,7 @@ extension MacMarkdownTextView.Coordinator {
       }
     }
     if notifyingDocumentCommit, let nextText, previousText != nextText {
-      onDocumentTextCommitted(previousText, nextText)
+      onDocumentTextCommitted?(previousText, nextText)
     }
   }
 

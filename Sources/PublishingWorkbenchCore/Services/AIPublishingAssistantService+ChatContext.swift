@@ -57,9 +57,11 @@ extension AIPublishingAssistantService {
   }
 
   func renderedChatMessages(
-    for request: AIPublishingChatRequest,
+    for rawRequest: AIPublishingChatRequest,
     budget: AIPublishingPromptBudget
   ) -> (messages: [AIChatMessage], requiredArticleContext: AIChatMessage?) {
+    let privacy = AIOutboundPayloadPrivacyService()
+    let request = redactingForProtectedEditIfNeeded(rawRequest, privacyService: privacy)
     if request.contextMode == .general {
       var messages = [
         AIChatMessage(role: "system", content: generalChatSystemPrompt)
@@ -74,7 +76,7 @@ extension AIPublishingAssistantService {
         contentsOf: request.messages.suffix(12).map {
           AIChatMessage(role: $0.role.rawValue, content: chatContent(for: $0))
         })
-      return (AIOutboundPayloadPrivacyService().sanitizedMessagesForTransport(messages), nil)
+      return (privacy.sanitizedMessagesForTransport(messages), nil)
     }
 
     let actionContext = AIPublishingActionRequest(
@@ -87,30 +89,35 @@ extension AIPublishingAssistantService {
       workflowContext: request.workflowContext
     )
     let context = publishingContext(for: actionContext)
-    let privacy = AIOutboundPayloadPrivacyService()
+    let isProtectedEditRequest = ProtectedChatEdit(request).isRequested
     let focusedParagraphContext =
       request.focusedParagraph.map { paragraph in
-        """
+        let text =
+          isProtectedEditRequest
+          ? paragraph.text : privacy.sanitize(paragraph.text).text
+        return """
 
-        聚焦段落：
-        标题：\(paragraph.title)
-        内容：
-        \(String(privacy.sanitize(paragraph.text).text.prefix(2_000)))
-        """
+          聚焦段落：
+          标题：\(paragraph.title)
+          内容：
+          \(String(text.prefix(2_000)))
+          """
       } ?? ""
     let editorSelectionContext =
       request.editorSelection.map { selection in
-        """
+        let text =
+          isProtectedEditRequest
+          ? selection.selectedText : privacy.sanitize(selection.selectedText).text
+        return """
 
-        当前编辑器选区（用户明确选择）：
-        \(String(privacy.sanitize(selection.selectedText).text.prefix(4_000)))
-        """
+          当前编辑器选区（用户明确选择）：
+          \(String(text.prefix(4_000)))
+          """
       } ?? ""
     let relatedSuggestionsContext = relatedSuggestionsContext(request.relatedSuggestions)
     let edit = ProtectedChatEdit(request)
     let directEditKind = edit.directEditKind
     let translationTarget = edit.translationTarget
-    let isProtectedEditRequest = edit.isRequested
     let languageContext = chatLanguageContext(
       for: request, directEditKind: directEditKind, hasTranslationTarget: translationTarget != nil)
     let bodyHeading = "当前文章正文：\n"
@@ -200,6 +207,40 @@ extension AIPublishingAssistantService {
     // Checkpoint continuation re-compacts context. An editor operation needs
     // the original full-source prompt for the entire stream.
     return client.disablingPartialTextRecovery()
+  }
+
+  func redactingForProtectedEditIfNeeded(
+    _ request: AIPublishingChatRequest,
+    privacyService: AIOutboundPayloadPrivacyService
+  ) -> AIPublishingChatRequest {
+    guard request.contextMode == .site,
+      ProtectedChatEdit(request).isRequested,
+      request.outboundRedactionState == nil,
+      request.unredactedBaselineDraft == nil
+    else {
+      return request
+    }
+    return privacyService.makeRedactedChatRequest(
+      draft: request.draft,
+      profile: request.profile,
+      messages: request.messages,
+      contextMode: request.contextMode,
+      knowledgePolicy: request.knowledgePolicy,
+      knowledgeContext: request.knowledgeContext,
+      modelGrade: request.modelGrade,
+      reasoningLevel: request.reasoningLevel,
+      selectedModel: request.selectedModel,
+      preflightIssues: request.preflightIssues,
+      publishPackage: request.publishPackage,
+      remoteReviewDraft: request.remoteReviewDraft,
+      workflowContext: request.workflowContext,
+      focusedParagraph: request.focusedParagraph,
+      editorSelection: request.editorSelection,
+      explicitContextReferences: request.explicitContextReferences,
+      explicitContextPrompt: request.explicitContextPrompt,
+      relatedSuggestions: request.relatedSuggestions,
+      automationDraftVersions: request.automationDraftVersions
+    )
   }
 
   private struct ProtectedChatEdit {

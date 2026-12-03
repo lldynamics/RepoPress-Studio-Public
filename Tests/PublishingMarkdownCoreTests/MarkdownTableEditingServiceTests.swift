@@ -215,6 +215,21 @@ final class MarkdownTableEditingServiceTests: XCTestCase {
     )
   }
 
+  func testAligningNarrowColumnKeepsAtLeastThreeDashesAndPreservesTableContext() throws {
+    let markdown = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    var current = markdown
+    var selection = cursor(in: markdown, token: "1")
+    for alignment in [
+      MarkdownTableAlignment.left, .center, .right, .none,
+    ] {
+      let applied = try edit(current, range: selection, command: .alignColumn(alignment))
+      current = applying(applied, to: current)
+      selection = applied.selectedRange
+      let context = try XCTUnwrap(service.context(in: current, selectedRange: selection))
+      XCTAssertEqual(context.columnAlignment, alignment)
+    }
+  }
+
   func testMovesDataRowsAndColumnsWithinBounds() throws {
     let markdown = "| ColA | ColB |\n| :--- | ---: |\n| r1a | r1b |\n| r2a | r2b |"
     let r1Cursor = cursor(in: markdown, token: "r1a")

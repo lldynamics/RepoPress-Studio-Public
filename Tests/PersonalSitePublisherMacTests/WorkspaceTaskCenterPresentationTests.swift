@@ -1,5 +1,6 @@
 import PublishingWorkbenchCore
 import XCTest
+
 @testable import PersonalSitePublisherMac
 
 final class WorkspaceTaskCenterPresentationTests: XCTestCase {
@@ -13,6 +14,57 @@ final class WorkspaceTaskCenterPresentationTests: XCTestCase {
     let ordered = WorkspaceTaskCenterPresentation.ordered(tasks)
 
     XCTAssertEqual(ordered.map(\.id), ["image", "ai", "git"])
+  }
+
+  func testFilteredMatchesStatusFilterAndSearchText() {
+    let tasks = [
+      WorkbenchTaskItem(
+        id: "running-scan",
+        kind: .siteScan,
+        title: "扫描站点",
+        detail: "正在索引 Hugo 文章",
+        state: .running
+      ),
+      WorkbenchTaskItem(
+        id: "failed-push",
+        kind: .gitPush,
+        title: "推送远端仓库",
+        detail: "远端拒绝快进更新",
+        state: .failed,
+        failureReason: "non-fast-forward"
+      ),
+      WorkbenchTaskItem(
+        id: "done-image",
+        kind: .imageProcessing,
+        title: "压缩封面图片",
+        detail: "处理完成",
+        state: .completed
+      ),
+    ]
+
+    XCTAssertEqual(
+      WorkspaceTaskCenterPresentation.filtered(tasks, statusFilter: .active).map(\.id),
+      ["running-scan"]
+    )
+    XCTAssertEqual(
+      WorkspaceTaskCenterPresentation.filtered(tasks, statusFilter: .attention).map(\.id),
+      ["failed-push"]
+    )
+    XCTAssertEqual(
+      WorkspaceTaskCenterPresentation.filtered(tasks, statusFilter: .completed).map(\.id),
+      ["done-image"]
+    )
+    XCTAssertEqual(
+      WorkspaceTaskCenterPresentation.filtered(
+        tasks, statusFilter: .all, searchText: "non-fast-forward"
+      ).map(\.id),
+      ["failed-push"]
+    )
+    XCTAssertTrue(
+      WorkspaceTaskCenterPresentation.filtered(
+        tasks, statusFilter: .completed, searchText: "Hugo"
+      ).isEmpty
+    )
   }
 }
 

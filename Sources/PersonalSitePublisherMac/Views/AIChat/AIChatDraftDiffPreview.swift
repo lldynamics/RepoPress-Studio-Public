@@ -77,11 +77,35 @@ enum AIChatDraftDiffApplicationPolicy {
   }
 }
 
+enum AIChatDraftDiffFilter {
+  static func filteredLines(
+    _ lines: [DraftVersionLineDiff],
+    searchText: String,
+    changesOnly: Bool
+  ) -> [DraftVersionLineDiff] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty || changesOnly else { return lines }
+    return lines.filter { line in
+      if line.kind == .skipped { return false }
+      if changesOnly, line.kind != .added, line.kind != .removed {
+        return false
+      }
+      if !query.isEmpty, !line.text.localizedCaseInsensitiveContains(query) {
+        return false
+      }
+      return true
+    }
+  }
+}
+
 struct AIChatDraftDiffPreviewSheet: View {
   @Environment(\.dismiss) private var dismiss
   let preview: AIChatDraftDiffPreview
   let onApply: () -> Void
   @State private var wrapLines = true
+  @State private var diffSearchText = ""
+  @State private var changesOnly = false
+  @State private var didCopyUpdatedMarkdown = false
 
   init(
     preview: AIChatDraftDiffPreview,
@@ -108,35 +132,53 @@ struct AIChatDraftDiffPreviewSheet: View {
 
       VStack(alignment: .leading, spacing: 10) {
         if !metadataChanges.isEmpty {
-          Label("元数据变化", systemImage: "tag")
-            .font(.workbenchBody.weight(.semibold))
+          DisclosureGroup("元数据变化（\(metadataChanges.count) 项）") {
+            ScrollView {
+              VStack(spacing: 0) {
+                ForEach(metadataChanges) { change in
+                  VStack(alignment: .leading, spacing: 6) {
+                    Text(change.title)
+                      .font(.workbenchMetadata.weight(.semibold))
+                      .foregroundStyle(.workbenchSecondary)
+                    AIChangeComparisonView(before: change.before, after: change.after)
+                  }
+                  .padding(WorkbenchSpacing.control)
 
-          VStack(spacing: 0) {
-            ForEach(metadataChanges) { change in
-              VStack(alignment: .leading, spacing: 6) {
-                Text(change.title)
-                  .font(.workbenchMetadata.weight(.semibold))
-                  .foregroundStyle(.workbenchSecondary)
-                AIChangeComparisonView(before: change.before, after: change.after)
-              }
-              .padding(WorkbenchSpacing.control)
-
-              if change.id != metadataChanges.last?.id {
-                Divider()
+                  if change.id != metadataChanges.last?.id {
+                    Divider()
+                  }
+                }
               }
             }
+            .frame(maxHeight: 160)
+            .background(
+              WorkbenchBackgroundStyle.subtle,
+              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
           }
-          .background(
-            .quaternary.opacity(0.20),
-            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+          .font(.workbenchBody.weight(.semibold))
 
           Divider()
         }
 
-        HStack {
+        HStack(spacing: WorkbenchSpacing.control) {
           Label("行级差异", systemImage: "list.number")
             .font(.workbenchBody.weight(.semibold))
           Spacer()
+          Button {
+            changesOnly.toggle()
+          } label: {
+            Label(
+              changesOnly ? "显示上下文" : "仅看增删",
+              systemImage: changesOnly
+                ? "line.3.horizontal"
+                : "line.3.horizontal.decrease.circle"
+            )
+            .font(.workbenchMetadata)
+          }
+          .buttonStyle(.borderless)
+          .foregroundStyle(changesOnly ? WorkbenchTheme.primary : WorkbenchTheme.secondaryText)
+          .accessibilityIdentifier("ai-draft-diff-changes-only")
+
           Button {
             wrapLines.toggle()
           } label: {
@@ -155,12 +197,51 @@ struct AIChatDraftDiffPreviewSheet: View {
             .foregroundStyle(.workbenchSecondary)
         }
 
+        if !comparison.bodyLineDiffs.isEmpty {
+          HStack(spacing: WorkbenchSpacing.icon) {
+            Image(systemName: "magnifyingglass")
+              .foregroundStyle(.workbenchSecondary)
+            TextField(String(localized: "筛选差异行内容"), text: $diffSearchText)
+              .textFieldStyle(.plain)
+              .font(.workbenchMetadata)
+              .accessibilityLabel("筛选差异行内容")
+              .accessibilityIdentifier("ai-draft-diff-search")
+            if !diffSearchText.isEmpty {
+              Button {
+                diffSearchText = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .foregroundStyle(.workbenchSecondary)
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("清空差异筛选")
+              .accessibilityIdentifier("ai-draft-diff-search-clear")
+            }
+          }
+          .padding(.horizontal, WorkbenchSpacing.control)
+          .padding(.vertical, WorkbenchSpacing.tight)
+          .background(
+            WorkbenchBackgroundStyle.control,
+            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+          )
+        }
+
         if comparison.bodyLineDiffs.isEmpty {
-          ContentUnavailableView("正文没有变化", systemImage: "equal.circle")
+          EmptyStateView(
+            title: "正文没有变化",
+            systemImage: "equal.circle",
+            density: .compactPane
+          )
+        } else if filteredBodyDiffs.isEmpty {
+          EmptyStateView(
+            title: "无匹配差异行",
+            systemImage: "magnifyingglass",
+            density: .compactPane
+          )
         } else {
           ScrollView([.vertical, wrapLines ? [] : .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
-              ForEach(comparison.bodyLineDiffs) { line in
+              ForEach(filteredBodyDiffs) { line in
                 AIChatLineDiffRow(line: line, wrapLines: wrapLines)
               }
             }
@@ -185,6 +266,8 @@ struct AIChatDraftDiffPreviewSheet: View {
     }
     .frame(minWidth: 640, idealWidth: 1_020, minHeight: 620, idealHeight: 760)
     .workbenchGlassContainer(material: .regularMaterial)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
     .accessibilityLabel("AI 修改 Diff 预览")
     .accessibilityIdentifier("ai-draft-diff-sheet")
   }
@@ -194,6 +277,14 @@ struct AIChatDraftDiffPreviewSheet: View {
       previous: preview.originalDraft,
       current: preview.updatedDraft,
       contextLineCount: 4
+    )
+  }
+
+  private var filteredBodyDiffs: [DraftVersionLineDiff] {
+    AIChatDraftDiffFilter.filteredLines(
+      comparison.bodyLineDiffs,
+      searchText: diffSearchText,
+      changesOnly: changesOnly
     )
   }
 
@@ -269,7 +360,24 @@ struct AIChatDraftDiffPreviewSheet: View {
   }
 
   private var footerActions: some View {
-    HStack {
+    HStack(spacing: WorkbenchSpacing.control) {
+      if !preview.updatedDraft.bodyMarkdown.isEmpty {
+        Button {
+          ClipboardWriter.copy(
+            preview.updatedDraft.bodyMarkdown,
+            successMessage: String(localized: "已复制修改后正文。")
+          ) { _ in
+            didCopyUpdatedMarkdown = true
+          }
+        } label: {
+          Label(
+            didCopyUpdatedMarkdown ? "已复制正文" : "复制修改后正文",
+            systemImage: didCopyUpdatedMarkdown ? "checkmark" : "doc.on.doc"
+          )
+        }
+        .accessibilityIdentifier("ai-draft-diff-copy-updated")
+      }
+
       Button("取消") { dismiss() }
         .keyboardShortcut(.cancelAction)
 

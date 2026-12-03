@@ -7,6 +7,7 @@ struct DraftPopOutWindowView: View {
   let store: WorkbenchStore
   let draftID: UUID
   private let draftList: DraftListStore
+  @Environment(\.dismiss) private var dismiss
   @Environment(\.controlActiveState) private var controlActiveState
   @StateObject private var windowSession: WorkspaceWindowSession
   @StateObject private var sceneCommandRouter = WorkspaceSceneCommandRouter()
@@ -34,11 +35,19 @@ struct DraftPopOutWindowView: View {
         .id(draftID)
         .navigationTitle(store.privateContentDisplay(for: draft).title)
       } else {
-        ContentUnavailableView(
-          "草稿已不可用",
-          systemImage: "doc.questionmark",
-          description: Text("这篇草稿已从工作区移除。")
-        )
+        VStack(spacing: WorkbenchSpacing.control) {
+          EmptyStateView(
+            title: "草稿已不可用",
+            message: "这篇草稿已从工作区移除。",
+            systemImage: "doc.questionmark"
+          )
+          Button("关闭窗口") {
+            dismiss()
+          }
+          .buttonStyle(.bordered)
+          .accessibilityIdentifier("draft-pop-out-close-unavailable")
+        }
+        .padding(.bottom, WorkbenchSpacing.spacious)
         .navigationTitle("独立草稿")
       }
     }

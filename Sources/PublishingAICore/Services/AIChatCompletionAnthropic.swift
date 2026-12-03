@@ -261,6 +261,7 @@ func makeAnthropicMessagesRequest(
       throw AIChatCompletionClientError.invalidResponse
     }
   }
+  stripLeadingAssistantMessages(from: &messages)
 
   let shouldSendTools: Bool
   if case .some(.none) = request.toolChoice {
@@ -400,7 +401,7 @@ private func anthropicImageSource(from rawURL: String) throws -> AnthropicImageS
   )
 }
 
-private func anthropicToolInput(from rawArguments: String) throws -> AIStructuredOutputJSONValue {
+func anthropicToolInput(from rawArguments: String) throws -> AIStructuredOutputJSONValue {
   let trimmed = rawArguments.trimmingCharacters(in: .whitespacesAndNewlines)
   if trimmed.isEmpty {
     return .object([:])
@@ -581,90 +582,4 @@ func anthropicEventType(from data: Data) -> String? {
     return nil
   }
   return object["type"] as? String
-}
-
-struct AnthropicStreamState: Sendable {
-  struct PartialTool: Sendable {
-    var id: String = ""
-    var name: String = ""
-    var arguments: String = ""
-  }
-
-  var toolsByIndex: [Int: PartialTool] = [:]
-  var inputTokens: Int?
-  var outputTokens: Int?
-
-  mutating func apply(usage: AnthropicUsage?) {
-    if let inputTokens = usage?.inputTokens {
-      self.inputTokens = inputTokens
-    }
-    if let outputTokens = usage?.outputTokens {
-      self.outputTokens = outputTokens
-    }
-  }
-
-  mutating func startTool(index: Int, id: String?, name: String?) -> AIToolCallDelta? {
-    var tool = toolsByIndex[index] ?? PartialTool()
-    if let id {
-      tool.id = id
-    }
-    if let name {
-      tool.name = name
-    }
-    toolsByIndex[index] = tool
-    guard !tool.id.isEmpty || !tool.name.isEmpty else { return nil }
-    return AIToolCallDelta(
-      index: index,
-      id: tool.id.nilIfEmpty,
-      type: "function",
-      function: AIToolFunctionCallDelta(name: tool.name.nilIfEmpty)
-    )
-  }
-
-  mutating func appendToolInput(index: Int, partialJSON: String?) -> AIToolCallDelta? {
-    guard let partialJSON, !partialJSON.isEmpty else { return nil }
-    var tool = toolsByIndex[index] ?? PartialTool()
-    tool.arguments.append(partialJSON)
-    toolsByIndex[index] = tool
-    return AIToolCallDelta(
-      index: index,
-      function: AIToolFunctionCallDelta(arguments: partialJSON)
-    )
-  }
-
-  func validateToolInput(at index: Int) throws {
-    guard let tool = toolsByIndex[index] else { return }
-    _ = try anthropicToolInput(from: tool.arguments)
-  }
-
-  func validateToolInputs() throws {
-    for index in toolsByIndex.keys {
-      try validateToolInput(at: index)
-    }
-  }
-
-  var toolCalls: [AIToolCall] {
-    toolsByIndex.keys.sorted().compactMap { index in
-      guard let tool = toolsByIndex[index], !tool.id.isEmpty, !tool.name.isEmpty else {
-        return nil
-      }
-      return AIToolCall(
-        id: tool.id,
-        function: AIToolFunctionCall(
-          name: tool.name,
-          arguments: tool.arguments.nilIfEmpty ?? "{}"
-        )
-      )
-    }
-  }
-
-  var tokenUsage: AIChatTokenUsage? {
-    guard inputTokens != nil || outputTokens != nil else { return nil }
-    let total = inputTokens.flatMap { input in outputTokens.map { input + $0 } }
-    return AIChatTokenUsage(
-      promptTokens: inputTokens,
-      completionTokens: outputTokens,
-      totalTokens: total
-    )
-  }
 }

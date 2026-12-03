@@ -145,7 +145,8 @@ final class GitCommandRunnerTests: XCTestCase {
 
   func testCanPreserveLeadingWhitespaceAndNulDelimitedOutputForMachineParsing() throws {
     let scriptURL = try makeFakeGitExecutable()
-    defer { try? FileManager.default.removeItem(at: scriptURL.deletingLastPathComponent()) }
+    let tempDir = scriptURL.deletingLastPathComponent()
+    defer { do { try FileManager.default.removeItem(at: tempDir) } catch {} }
 
     let result = GitCommandRunner(executableURL: scriptURL).run(
       ["raw-status"],
@@ -155,6 +156,77 @@ final class GitCommandRunnerTests: XCTestCase {
 
     XCTAssertEqual(result.terminationStatus, 0)
     XCTAssertEqual(result.standardOutput, " M leading-space.md\0?? untracked.md\0")
+  }
+
+  func testSyncPreserveStandardOutputWhitespaceOption() throws {
+    let scriptURL = try makeFakeGitExecutable()
+    let tempDir = scriptURL.deletingLastPathComponent()
+    defer { do { try FileManager.default.removeItem(at: tempDir) } catch {} }
+    let runner = GitCommandRunner(executableURL: scriptURL)
+    let root = FileManager.default.temporaryDirectory
+
+    let syncPreserved = runner.run(
+      ["raw-status"],
+      rootURL: root,
+      preserveStandardOutputWhitespace: true
+    )
+    XCTAssertEqual(syncPreserved.standardOutput, " M leading-space.md\0?? untracked.md\0")
+  }
+
+  func testAsyncPreserveStandardOutputWhitespaceOption() async throws {
+    let scriptURL = try makeFakeGitExecutable()
+    let tempDir = scriptURL.deletingLastPathComponent()
+    defer { do { try FileManager.default.removeItem(at: tempDir) } catch {} }
+    let runner = GitCommandRunner(executableURL: scriptURL)
+    let root = FileManager.default.temporaryDirectory
+
+    let asyncPreserved = await runner.runAsync(
+      ["raw-status"],
+      rootURL: root,
+      preserveStandardOutputWhitespace: true
+    )
+    XCTAssertEqual(asyncPreserved.standardOutput, " M leading-space.md\0?? untracked.md\0")
+
+    let asyncTrimmed = await runner.runAsync(["raw-status"], rootURL: root)
+    XCTAssertEqual(asyncTrimmed.standardOutput, "M leading-space.md\0?? untracked.md\0")
+  }
+
+  func testBoundedOutputCollectorStripsIncompleteTrailingUTF8Sequence() {
+    let cjkCollector = BoundedOutputCollector(limit: 7)
+    cjkCollector.append(Data("中文测试".utf8), to: .standardOutput)
+    let cjkResult = cjkCollector.result()
+    XCTAssertTrue(cjkResult.didTruncate)
+    XCTAssertEqual(cjkResult.standardOutput, "中文")
+
+    let twoBytePartialCollector = BoundedOutputCollector(limit: 8)
+    twoBytePartialCollector.append(Data("中文测试".utf8), to: .standardOutput)
+    let partialResult = twoBytePartialCollector.result()
+    XCTAssertTrue(partialResult.didTruncate)
+    XCTAssertEqual(partialResult.standardOutput, "中文")
+
+    let emojiCollector = BoundedOutputCollector(limit: 6)
+    emojiCollector.append(Data("😀😀".utf8), to: .standardError)
+    let emojiResult = emojiCollector.result()
+    XCTAssertTrue(emojiResult.didTruncate)
+    XCTAssertEqual(emojiResult.standardError, "😀")
+
+    let untruncatedCollector = BoundedOutputCollector(limit: 32)
+    untruncatedCollector.append(Data([0xE4, 0xB8]), to: .standardOutput)
+    let untruncatedResult = untruncatedCollector.result()
+    XCTAssertFalse(untruncatedResult.didTruncate)
+    XCTAssertEqual(untruncatedResult.standardOutput, "")
+  }
+
+  func testTruncatedUTF8KeepsValidPrefixAndDoesNotRepairCorruptInteriorBytes() {
+    let cases: [(bytes: [UInt8], output: String)] = [
+      ([0x80], ""),
+      ([0x61, 0xC3], "a"),
+      ([0x61, 0xFF], "a"),
+      ([0xFF, 0x61], ""),
+    ]
+    for (bytes, output) in cases {
+      XCTAssertEqual(BoundedOutputCollector.decodeUTF8(Data(bytes), didTruncate: true), output)
+    }
   }
 
   func testAsyncSuccessfulCommandKeepsStandardErrorOutOfMachineReadableOutput() async throws {

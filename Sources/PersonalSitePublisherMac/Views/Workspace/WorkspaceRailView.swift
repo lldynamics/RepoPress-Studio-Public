@@ -1,3 +1,4 @@
+import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -11,19 +12,24 @@ struct WorkspacePrimaryNavigationRail: View {
   @WorkspaceModuleVisibilityStorage private var moduleVisibility
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.openSettings) private var openSettings
+  @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
   @ObservedObject private var activityStatus: WorkbenchActivityStatusFacade
   let selectedSection: WorkspaceSection
   let siteIssueCount: Int?
+  let rssStore: RSSReaderStore?
   let isTaskCenterPresented: Bool
   let onSelectSection: (WorkspaceSection) -> Void
   let openTaskCenter: () -> Void
   @State private var hoveredSection: WorkspaceSection?
   @State private var isTaskCenterHovered = false
+  @State private var isSettingsHovered = false
 
   init(
     store: WorkbenchStore,
     selectedSection: WorkspaceSection,
     siteIssueCount: Int?,
+    rssStore: RSSReaderStore? = nil,
     isTaskCenterPresented: Bool = false,
     onSelectSection: @escaping (WorkspaceSection) -> Void,
     openTaskCenter: @escaping () -> Void
@@ -31,6 +37,7 @@ struct WorkspacePrimaryNavigationRail: View {
     _activityStatus = ObservedObject(wrappedValue: store.activityStatus)
     self.selectedSection = selectedSection
     self.siteIssueCount = siteIssueCount
+    self.rssStore = rssStore
     self.isTaskCenterPresented = isTaskCenterPresented
     self.onSelectSection = onSelectSection
     self.openTaskCenter = openTaskCenter
@@ -49,6 +56,7 @@ struct WorkspacePrimaryNavigationRail: View {
       Spacer(minLength: WorkbenchSpacing.control)
 
       taskCenterButton
+      railSettingsButton
     }
     .padding(.horizontal, WorkbenchSpacing.tight)
     .padding(.vertical, WorkbenchSpacing.control)
@@ -73,12 +81,6 @@ struct WorkspacePrimaryNavigationRail: View {
         Image(systemName: section.systemImage)
           .font(.system(size: WorkbenchIconSize.toolbar, weight: .semibold))
           .frame(height: 18)
-          .overlay(alignment: .topTrailing) {
-            if section == .sync, let count = siteIssueCount, count > 0 {
-              issueBadge(count, color: WorkbenchTheme.warning)
-                .offset(x: 10, y: -6)
-            }
-          }
 
         Text(WorkspaceNavigationRouteDescriptor.accessibilityLabel(for: section))
           .font(.workbenchMetadata)
@@ -89,6 +91,17 @@ struct WorkspacePrimaryNavigationRail: View {
           ? workbenchAccentColor : (isHovered ? Color.primary : WorkbenchTheme.secondaryText)
       )
       .frame(maxWidth: .infinity, minHeight: 46)
+      .overlay(alignment: .topTrailing) {
+        if section == .sync, let count = siteIssueCount, count > 0 {
+          issueBadge(count, color: WorkbenchTheme.warning)
+            .padding(.top, 2)
+            .padding(.trailing, 2)
+        } else if section == .rss, let rssStore {
+          WorkspaceRailRSSUnreadBadge(rssStore: rssStore, colorScheme: colorScheme)
+            .padding(.top, 2)
+            .padding(.trailing, 2)
+        }
+      }
       .background {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
           .fill(
@@ -119,12 +132,21 @@ struct WorkspacePrimaryNavigationRail: View {
       .filter { !$0.isEmpty }.joined(separator: "\n")
     )
     .accessibilityLabel(WorkspaceNavigationRouteDescriptor.accessibilityLabel(for: section))
-    .accessibilityValue(isSelected ? "已选中" : "未选中")
+    .accessibilityValue(sectionAccessibilityValue(for: section, isSelected: isSelected))
     .accessibilityHint(
       WorkspaceNavigationRouteDescriptor.checksHint(for: section, issueCount: siteIssueCount)
     )
     .accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityIdentifier("workspace-sidebar-\(section.rawValue)")
+  }
+
+  private func sectionAccessibilityValue(for section: WorkspaceSection, isSelected: Bool) -> String
+  {
+    let selectionText = isSelected ? String(localized: "已选中") : String(localized: "未选中")
+    if section == .rss, let unread = rssStore?.unreadCount, unread > 0 {
+      return String(localized: "\(selectionText)，\(unread) 篇未读")
+    }
+    return selectionText
   }
 
   private var taskCenterButton: some View {
@@ -137,15 +159,6 @@ struct WorkspacePrimaryNavigationRail: View {
         )
         .font(.system(size: WorkbenchIconSize.toolbar, weight: .semibold))
         .frame(height: 18)
-        .overlay(alignment: .topTrailing) {
-          if activityStatus.failedTaskCount > 0 {
-            issueBadge(activityStatus.failedTaskCount, color: WorkbenchTheme.risk)
-              .offset(x: 10, y: -6)
-          } else if activityStatus.activeTaskCount > 0 {
-            issueBadge(activityStatus.activeTaskCount, color: WorkbenchTheme.progress)
-              .offset(x: 10, y: -6)
-          }
-        }
 
         Text("任务")
           .font(.workbenchMetadata)
@@ -157,6 +170,17 @@ struct WorkspacePrimaryNavigationRail: View {
           : (isTaskCenterHovered ? Color.primary : WorkbenchTheme.secondaryText)
       )
       .frame(maxWidth: .infinity, minHeight: 46)
+      .overlay(alignment: .topTrailing) {
+        if activityStatus.failedTaskCount > 0 {
+          issueBadge(activityStatus.failedTaskCount, color: WorkbenchTheme.risk)
+            .padding(.top, 2)
+            .padding(.trailing, 2)
+        } else if activityStatus.activeTaskCount > 0 {
+          issueBadge(activityStatus.activeTaskCount, color: WorkbenchTheme.progress)
+            .padding(.top, 2)
+            .padding(.trailing, 2)
+        }
+      }
       .background {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
           .fill(
@@ -176,6 +200,39 @@ struct WorkspacePrimaryNavigationRail: View {
     .accessibilityValue(taskCenterAccessibilityValue)
     .accessibilityAddTraits(isTaskCenterPresented ? .isSelected : [])
     .accessibilityIdentifier("workspace-task-center-toggle")
+  }
+
+  private var railSettingsButton: some View {
+    Button {
+      if let settingsWorkspaceCommandAction {
+        settingsWorkspaceCommandAction.open(nil)
+      } else {
+        openSettings()
+      }
+    } label: {
+      VStack(spacing: 3) {
+        Image(systemName: "gearshape")
+          .font(.system(size: WorkbenchIconSize.toolbar, weight: .semibold))
+          .frame(height: 18)
+        Text("设置")
+          .font(.workbenchMetadata)
+          .lineLimit(1)
+      }
+      .foregroundStyle(isSettingsHovered ? Color.primary : WorkbenchTheme.secondaryText)
+      .frame(maxWidth: .infinity, minHeight: 42)
+      .background {
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
+          .fill(isSettingsHovered ? WorkbenchBackgroundStyle.subtle : AnyShapeStyle(Color.clear))
+      }
+      .contentShape(
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control, style: .continuous)
+      )
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .onHover { isSettingsHovered = $0 }
+    .help(String(localized: "设置（⌘,）"))
+    .accessibilityLabel("设置")
+    .accessibilityIdentifier("workspace-rail-settings-button")
   }
 
   private func issueBadge(_ count: Int, color: Color) -> some View {
@@ -207,5 +264,24 @@ struct WorkspacePrimaryNavigationRail: View {
       return ""
     }
     return "（\(section.keyboardShortcutLabel)）"
+  }
+}
+
+private struct WorkspaceRailRSSUnreadBadge: View {
+  @ObservedObject var rssStore: RSSReaderStore
+  let colorScheme: ColorScheme
+
+  var body: some View {
+    let count = rssStore.unreadCount
+    if count > 0 {
+      Text(verbatim: count > 99 ? "99+" : "\(count)")
+        .font(.workbenchMetadata.weight(.bold).monospacedDigit())
+        .foregroundStyle(colorScheme == .dark ? .black : .white)
+        .padding(.horizontal, WorkbenchSpacing.tight)
+        .frame(minWidth: 14, minHeight: 14)
+        .background(WorkbenchTheme.info, in: Capsule())
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
   }
 }

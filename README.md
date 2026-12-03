@@ -3,7 +3,8 @@
 RepoPress Studio is a native macOS writing, knowledge, and repository workbench
 for authors who publish Git-driven static sites.
 
-This repository contains the macOS app. RepoPress also has a separately
+This repository contains the macOS app and the standalone Linux writing
+workbench. RepoPress also has a separately
 maintained iOS app for iPhone and iPad that is available on the App Store. Each
 app is designed for its platform and keeps its own UI, data model, entitlements,
 and release lifecycle.
@@ -12,6 +13,13 @@ and release lifecycle.
 
 - A native three-column SwiftUI workspace with an AppKit-backed Markdown editor,
   live preview, image insertion, local drafts, and revision history.
+- Paired phones, tablets and computers can use Writing, Library, RSS Reading,
+  Images and Site over HTTPS or trusted LAN HTTP. The Mac menu bar app hosts the workspace,
+  saves changes and runs Git.
+  [Write from another device](docs/quick-start.en.md#write-from-another-device)
+- The standalone Linux workbench opens, searches, creates, and saves Markdown
+  articles in one site directory while the Mac is off.
+  [Run the workbench on Linux](docs/quick-start.en.md#run-the-writing-workbench-on-linux)
 - Repository-aware publishing for Zola, Hugo, Astro, Jekyll, and Hexo, including
   GitHub and GitLab imports and two publish actions: one article with its
   images, or every change. Both review the exact file list first and push with

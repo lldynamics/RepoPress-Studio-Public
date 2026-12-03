@@ -212,7 +212,7 @@ actor DelayedAIChatTransport: AIChatTransport {
   }
 }
 
-func XCTAssertThrowsErrorAsync<T>(
+func assertThrowsErrorAsync<T>(
   _ expression: @autoclosure () async throws -> T,
   _ errorHandler: (Error) -> Void,
   file: StaticString = #filePath,

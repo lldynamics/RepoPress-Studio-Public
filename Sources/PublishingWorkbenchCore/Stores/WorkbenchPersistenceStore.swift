@@ -205,12 +205,15 @@ final class WorkbenchPersistenceStore: ObservableObject {
   func resetAfterUnrecoverableSnapshot() throws -> URL {
     let archiveURL = try persistence.archiveUnrecoverableSnapshotFiles()
     advanceRevision()
+    status = "已归档故障数据，正在保存空白工作台…"
+    return archiveURL
+  }
+
+  func completeResetAfterUnrecoverableSnapshotWrite() {
     isRecoveryWriteProtected = false
     hasInstalledRecoverySnapshotPendingRelaunch = false
     recoveryMessage = nil
     lastSaveError = nil
-    status = "已归档故障数据，正在保存空白工作台…"
-    return archiveURL
   }
 
   @discardableResult

@@ -11,6 +11,7 @@ extension PublishingStore {
     categories: [String] = [],
     asGeneralDraft: Bool = false,
     targetProfile: SiteProfile? = nil,
+    visibility: ArticleVisibility? = nil,
     selectCreatedDraft: Bool = true,
     store: WorkbenchStore
   ) -> ArticleDraft {
@@ -44,6 +45,7 @@ extension PublishingStore {
       profile: resolvedProfile
     )
     draft = presetResult.draft
+    if let visibility { draft.visibility = visibility }
     store.newArticleFrontMatterPresetWarnings[draft.id] = presetResult.issue.map {
       CoreL10n.format("新文章已创建，但未应用自定义 Front Matter 预设：%@", $0.message)
     }

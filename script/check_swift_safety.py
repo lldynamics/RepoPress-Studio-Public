@@ -22,9 +22,37 @@ SWIFT_ROOTS = (
     "ShareExtension",
     "ShortcutExtension",
     "Shared/RepoPressCoreContracts/swift/Sources",
+    "Shared/RepoPressCoreContracts/swift/Tests",
     "UITests",
     "script",
 )
+PRODUCTION_PREFIXES = (
+    "Sources/",
+    "ShareExtension/",
+    "ShortcutExtension/",
+    "Shared/RepoPressCoreContracts/swift/Sources/",
+)
+BARE_REGEX_PREDECESSOR_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "try",
+        "await",
+        "in",
+        "where",
+        "if",
+        "while",
+        "guard",
+        "case",
+        "else",
+        "yield",
+        "switch",
+    }
+)
+
+
+def is_production_swift(relative: str) -> bool:
+    return relative.startswith(PRODUCTION_PREFIXES)
 DECLARATION_RE = re.compile(
     r"\b(?:class|struct|actor|enum|extension)\s+"
     r"([A-Za-z_][A-Za-z0-9_.]*)[^{};]*?@unchecked\s+Sendable",
@@ -219,6 +247,67 @@ def mask_comments_and_strings(source: str) -> str:
                 index += 1
                 continue
 
+        raw_regex_match = re.match(r"(#+)/", source[index:])
+        if raw_regex_match:
+            hashes = len(raw_regex_match.group(1))
+            opening_length = hashes + 1
+            terminator = "/" + ("#" * hashes)
+            cursor = index + opening_length
+            is_multiline = re.match(r"[ \t]*\r?\n", source[cursor:]) is not None
+            found_end = -1
+            while cursor < len(source):
+                if not is_multiline and source[cursor] == "\n":
+                    break
+                if source[cursor] == "\\":
+                    cursor += 2
+                    continue
+                if source.startswith(terminator, cursor):
+                    found_end = cursor + len(terminator)
+                    break
+                cursor += 1
+            if found_end != -1:
+                for offset in range(index, found_end):
+                    if source[offset] != "\n":
+                        masked[offset] = " "
+                index = found_end
+                continue
+
+        if source[index] == "/":
+            prev_char = source[index - 1] if index > 0 else ""
+            next_char = source[index + 1] if index + 1 < len(source) else ""
+            if next_char and next_char not in " \t\r\n/*" and not (
+                prev_char and (prev_char.isalnum() or prev_char in "_)]}.?!\"'")
+            ):
+                j = index - 1
+                while j >= 0 and source[j] in " \t":
+                    j -= 1
+                can_start_regex = True
+                if j >= 0:
+                    ch = source[j]
+                    if ch in ")]}.\"'":
+                        can_start_regex = False
+                    elif ch.isalnum() or ch == "_":
+                        k = j
+                        while k >= 0 and (source[k].isalnum() or source[k] == "_"):
+                            k -= 1
+                        can_start_regex = source[k + 1 : j + 1] in BARE_REGEX_PREDECESSOR_KEYWORDS
+                if can_start_regex:
+                    cursor = index + 1
+                    found_end = -1
+                    while cursor < len(source) and source[cursor] != "\n":
+                        if source[cursor] == "\\":
+                            cursor += 2
+                            continue
+                        if source[cursor] == "/":
+                            found_end = cursor + 1
+                            break
+                        cursor += 1
+                    if found_end != -1:
+                        for offset in range(index, found_end):
+                            masked[offset] = " "
+                        index = found_end
+                        continue
+
         raw_match = re.match(r'(#+)(""")', source[index:]) or re.match(r'(#+)(")', source[index:])
         if raw_match:
             raw_hashes = len(raw_match.group(1))
@@ -285,7 +374,7 @@ def scan(root: Path) -> list[Finding]:
         masked_lines = masked.splitlines()
         # Keep the new conversion guard production-only. Synthetic test URLs
         # remain outside this narrow rule; existing safety rules still scan tests.
-        conversions = forced_conversion_offsets(source, masked) if relative.startswith("Sources/") else []
+        conversions = forced_conversion_offsets(source, masked) if is_production_swift(relative) else []
         for offset, kind in conversions:
             finding_line = line_number(source, offset)
             line_source = source_lines[finding_line - 1].strip()
@@ -455,7 +544,7 @@ def optional_rule_matches(rule: dict[str, str], finding: Finding) -> bool:
 
 
 def is_risky_optional_finding(finding: Finding) -> bool:
-    if not finding.file.startswith("Sources/") or "/DebugSupport/" in finding.file:
+    if not is_production_swift(finding.file) or "/DebugSupport/" in finding.file:
         return False
     source = (finding.statement or finding.source).lower()
     return any(marker.lower() in source for marker in RISKY_OPTIONAL_MARKERS)
@@ -542,7 +631,7 @@ def main() -> int:
     production_unchecked_count = sum(
         1
         for finding in findings
-        if finding.kind == "@unchecked Sendable" and finding.file.startswith("Sources/")
+        if finding.kind == "@unchecked Sendable" and is_production_swift(finding.file)
     )
     try_count = sum(1 for finding in findings if finding.kind == "try!")
     cast_count = sum(1 for finding in findings if finding.kind == "as!")

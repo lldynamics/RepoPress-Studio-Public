@@ -607,11 +607,24 @@ struct WorkbenchMCPServerTests {
     let writableNames = Set(writableTools.compactMap { $0["name"] as? String })
     #expect(writableNames.contains("repopress_drafts_create"))
     #expect(writableNames.contains("repopress_inbox_stage"))
+    #expect(writableNames.contains("repopress_translations_status"))
+    #expect(!writableNames.contains("repopress_translations_create"))
+    for name in ["repopress_translations_create", "translations.create"] {
+      let denied = try fixture.callMCP(
+        writableServer, method: "tools/call",
+        params: ["name": name, "arguments": ["sourceDraftID": fixture.sourceDraft.id.uuidString]]
+      )
+      #expect(denied["error"] is [String: Any])
+    }
 
     let resourcesResp = try fixture.callMCP(readOnlyServer, method: "resources/list")
     let resources = try #require(
       (resourcesResp["result"] as? [String: Any])?["resources"] as? [[String: Any]])
-    #expect(resources.count == 2)
+    #expect(resources.count == 3)
+    #expect(
+      resources.contains {
+        $0["uri"] as? String == "repopress://site/\(fixture.profile.id.uuidString)/rules"
+      })
 
     let readResp = try fixture.callMCP(
       readOnlyServer,
@@ -629,6 +642,23 @@ struct WorkbenchMCPServerTests {
     let fixture = try Fixture()
     defer { fixture.cleanup() }
     let server = WorkbenchMCPServer(dataRootURL: fixture.rootURL, allowsWrites: false)
+
+    let restrictedSearch = try fixture.callTool(
+      server, name: "repopress_knowledge_search",
+      arguments: ["query": "Quantum", "onlyRemoteAIAllowed": false]
+    )
+    let restrictedSearchResult = try #require(restrictedSearch["result"] as? [String: Any])
+    #expect(restrictedSearchResult["count"] as? Int == 0)
+    let restrictedDocument = try fixture.callTool(
+      server, name: "repopress_knowledge_get",
+      arguments: ["documentID": fixture.note.id.uuidString]
+    )
+    #expect(restrictedDocument["ok"] as? Bool == false)
+
+    let library = KnowledgeLibraryService(
+      rootURL: fixture.layout.knowledgeLibraryURL, allowsCloudTransfers: false
+    )
+    try library.setAllowsRemoteAIUse(true, documentID: fixture.note.id)
 
     let searchPayload = try fixture.callTool(
       server,

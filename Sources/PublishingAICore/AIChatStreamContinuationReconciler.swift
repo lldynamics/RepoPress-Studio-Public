@@ -77,17 +77,11 @@ public struct AIChatStreamContinuationReconciler: Sendable {
     return !hasPotentialOverlapPrefix(pendingPrefix)
   }
 
-  private mutating func resolvePending(force: Bool) -> String {
+  private mutating func resolvePending(force _: Bool) -> String {
     didResolve = true
-    if force {
-      let result = String(pendingPrefix)
-      pendingPrefix.removeAll(keepingCapacity: false)
-      return result
-    }
     let overlap = largestCompletedOverlap()
     // A short prefix that merely occurs before the existing suffix is not
-    // proof of duplication. If the stream ends before a complete suffix/prefix
-    // overlap is observed, keep the text; only a completed overlap is stripped.
+    // proof of duplication. Only a completed suffix/prefix overlap is stripped.
     let start = min(overlap, pendingPrefix.count)
     let result = String(pendingPrefix.dropFirst(start))
     pendingPrefix.removeAll(keepingCapacity: false)

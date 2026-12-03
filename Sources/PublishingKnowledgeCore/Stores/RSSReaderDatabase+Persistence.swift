@@ -145,14 +145,15 @@ extension RSSReaderDatabase {
     let statement = try prepareUnlocked(
       """
       INSERT INTO rss_article_highlights (
-        id, article_id, text, note, tags_json, color, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        id, article_id, text, note, tags_json, color, created_at, updated_at, source_offset, source_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         article_id = excluded.article_id,
         text = excluded.text,
         note = excluded.note,
         tags_json = excluded.tags_json,
         color = excluded.color,
+        source_offset = excluded.source_offset, source_version = excluded.source_version,
         updated_at = excluded.updated_at;
       """)
     defer { sqlite3_finalize(statement) }
@@ -164,6 +165,8 @@ extension RSSReaderDatabase {
     bind(highlight.color.rawValue, at: 6, to: statement)
     sqlite3_bind_double(statement, 7, highlight.createdAt.timeIntervalSince1970)
     sqlite3_bind_double(statement, 8, highlight.updatedAt.timeIntervalSince1970)
+    if let offset = highlight.sourceOffset { sqlite3_bind_int64(statement, 9, Int64(offset)) }
+    if let version = highlight.sourceVersion { bind(version, at: 10, to: statement) }
     guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseErrorUnlocked() }
     try reindexArticleFullTextUnlocked(articleID: highlight.articleID)
   }
@@ -260,6 +263,9 @@ extension RSSReaderDatabase {
       note: text(statement, 3) ?? "",
       tags: decodeStringArray(text(statement, 4)),
       color: RSSHighlightColor.normalized(rawValue: text(statement, 7)),
+      sourceOffset: sqlite3_column_type(statement, 8) == SQLITE_NULL
+        ? nil : Int(sqlite3_column_int64(statement, 8)),
+      sourceVersion: text(statement, 9),
       createdAt: date(statement, 5),
       updatedAt: date(statement, 6)
     )

@@ -1,5 +1,5 @@
 import Foundation
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 
 struct WorkspaceResponsiveLayoutSnapshot: Equatable, Sendable {
   enum Band: Equatable, Sendable {

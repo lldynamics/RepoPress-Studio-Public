@@ -19,6 +19,7 @@ struct InlineImageToolsView: View {
   @State private var generation: Task<Void, Never>?
   @State private var isGenerating = false
   @State private var ownsBatch = false
+  @State private var didCopyMarkdown = false
 
   init(
     target: MarkdownInlineImageTarget, draftID: UUID, store: WorkbenchStore,
@@ -36,10 +37,28 @@ struct InlineImageToolsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         Text(target.attachment?.originalFilename ?? target.source.reference)
           .font(.workbenchMetadata).lineLimit(1).truncationMode(.middle)
         Spacer()
+        Button {
+          let snippet = "![\(normalizedAlt)](\(target.source.reference))"
+          ClipboardWriter.copy(
+            snippet,
+            successMessage: String(localized: "已复制图片 Markdown 引用。")
+          ) { _ in
+            didCopyMarkdown = true
+          }
+        } label: {
+          Label(
+            didCopyMarkdown ? "已复制" : "复制引用",
+            systemImage: didCopyMarkdown ? "checkmark" : "doc.on.doc"
+          )
+          .font(.workbenchMetadata)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("inline-image-copy-markdown")
+
         Button {
           commandTarget.closeInlineImageTools()
         } label: {
@@ -88,6 +107,7 @@ struct InlineImageToolsView: View {
     }
     .padding(WorkbenchSpacing.card)
     .frame(width: 520)
+    .onExitCommand { commandTarget.closeInlineImageTools() }
     .onDisappear { generation?.cancel() }
     .onChange(of: images.isProcessingBatch) { _, running in
       if ownsBatch && !running {
@@ -146,9 +166,22 @@ struct InlineImageToolsView: View {
   private var altControls: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
       Divider()
-      TextField("Alt 文本", text: $altText, axis: .vertical)
-        .textFieldStyle(.roundedBorder).lineLimit(2...4)
-        .accessibilityLabel(Text("图片 Alt 文本"))
+      HStack(alignment: .top, spacing: WorkbenchSpacing.icon) {
+        TextField("Alt 文本", text: $altText, axis: .vertical)
+          .textFieldStyle(.roundedBorder).lineLimit(2...4)
+          .accessibilityLabel(Text("图片 Alt 文本"))
+        if !altText.isEmpty {
+          Button {
+            altText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("清空 Alt 文本")
+          .accessibilityIdentifier("inline-image-alt-clear")
+        }
+      }
       Button("采用描述") {
         applySource(
           width: target.source.widthPercent, alignment: target.source.alignment, updatesAlt: true)

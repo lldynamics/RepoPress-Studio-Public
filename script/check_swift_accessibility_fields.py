@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find SwiftUI TextField/TextEditor calls missing a direct accessibility label."""
+"""Find SwiftUI TextField/SecureField/TextEditor calls missing a direct accessibility label."""
 
 from __future__ import annotations
 
@@ -199,7 +199,7 @@ def missing_accessibility_labels(source: str) -> list[tuple[str, int]]:
     tokens = tokenize(source)
     missing: list[tuple[str, int]] = []
     for index, token in enumerate(tokens):
-        if token.value not in {"TextField", "TextEditor"}:
+        if token.value not in {"TextField", "SecureField", "TextEditor"}:
             continue
         if index + 1 >= len(tokens) or tokens[index + 1].value != "(":
             continue

@@ -184,6 +184,64 @@ final class KnowledgeWebDownloadClientTests: XCTestCase {
     }
   }
 
+  func testStreamingResponseDeliversFragmentedChunksBeforeCompletion() throws {
+    let events = OSAllocatedUnfairLock(initialState: [String]())
+    var parser = KnowledgeHTTP1IncrementalResponseParser(
+      maximumBodyByteCount: 4,
+      stream: .init(
+        head: { status, _ in events.withLock { $0.append(String(status)) } },
+        body: { data in events.withLock { $0.append(String(decoding: data, as: UTF8.self)) } })
+    )
+
+    let first = Data(
+      "HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nsa".utf8)
+    XCTAssertNil(try parser.append(first, connectionIsComplete: false))
+    XCTAssertEqual(events.withLock { $0 }, ["206", "sa"])
+    let result = try XCTUnwrap(
+      parser.append(Data("fe\r\n0\r\n\r\n".utf8), connectionIsComplete: true))
+    XCTAssertEqual(events.withLock { $0 }, ["206", "sa", "fe"])
+    XCTAssertTrue(result.data.isEmpty)
+  }
+
+  func testAudioStreamsPartialContentOverTheApprovedLoopbackConnection() async throws {
+    let queue = DispatchQueue(label: "KnowledgeWebDownloadClientTests.audio")
+    let listener = try makeLoopbackListener()
+    defer { listener.cancel() }
+    let readiness = listenerReadinessStream(for: listener)
+    listener.newConnectionHandler = { connection in
+      connection.start(queue: queue)
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 4_096) { _, _, _, _ in
+        let response =
+          "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\n"
+          + "Content-Range: bytes 0-3/4\r\nContent-Length: 4\r\n\r\ndata"
+        connection.send(
+          content: Data(response.utf8),
+          completion: .contentProcessed { _ in
+            connection.cancel()
+          })
+      }
+    }
+    listener.start(queue: queue)
+    for try await _ in readiness { break }
+    let port = try XCTUnwrap(listener.port?.rawValue)
+    let url = try XCTUnwrap(URL(string: "http://localhost:\(port)/episode.mp3"))
+    let loopback = try XCTUnwrap(KnowledgeResolvedAddress(presentation: "127.0.0.1"))
+    let body = OSAllocatedUnfairLock(initialState: Data())
+    var request = URLRequest(url: url, timeoutInterval: 3)
+    request.setValue("bytes=0-3", forHTTPHeaderField: "Range")
+
+    try await RSSNetworkHTTPClient.streamAudio(
+      request, allowsPrivateNetworkAccess: true,
+      resolver: { _ in [loopback] },
+      onResponse: { response in
+        XCTAssertEqual(response.statusCode, 206)
+        XCTAssertEqual(response.url, url)
+      },
+      onData: { bytes in body.withLock { $0.append(bytes) } }
+    )
+    XCTAssertEqual(body.withLock { $0 }, Data("data".utf8))
+  }
+
   func testUnexpectedContentEncodingIsRejected() async throws {
     let publicAddress = try XCTUnwrap(
       KnowledgeResolvedAddress(presentation: "93.184.216.34")

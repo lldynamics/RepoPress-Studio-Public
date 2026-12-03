@@ -137,6 +137,7 @@ struct DataManagementView: View {
   let navigationRequestID: UUID
   @ObservedObject private var backupScheduler: WorkspaceBackupScheduler
   @ObservedObject private var dataManagement: WorkbenchDataManagementFeatureFacade
+  @State private var initialBackupURL: URL?
   @State private var presentedTask: DataManagementTask?
   @State private var restoreExit = RestoreExitAfterSheetDismissal()
 
@@ -210,6 +211,12 @@ struct DataManagementView: View {
         }
 
         HStack {
+          if task == .backup, let backup = backupScheduler.latestBackup {
+            Button("预览并恢复…") {
+              initialBackupURL = backup.url
+              present(.backup)
+            }
+          }
           Spacer(minLength: 0)
           Button {
             present(task)
@@ -221,6 +228,7 @@ struct DataManagementView: View {
         }
       }
       .padding(.top, WorkbenchSpacing.tight)
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("data-management-\(task.rawValue)-tasks")
     } label: {
       Label(task.title, systemImage: task.systemImage)
@@ -245,24 +253,19 @@ struct DataManagementView: View {
         systemImage: pendingItemCount == 0 ? "checkmark.circle" : "exclamationmark.triangle"
       )
     case .storage:
+      let root = launchCoordinator.phase == .ready ? dataManagement.workspaceRestoreDirectory : nil
       overviewMetric(
         title: String(localized: "数据文件夹"),
-        value: launchCoordinator.dataRootPath == nil
-          ? String(localized: "待准备")
-          : String(localized: "可用"),
-        detail: launchCoordinator.dataRootPath == nil
-          ? String(localized: "请先在主窗口完成设置")
-          : String(localized: "位置已配置，可管理占用与备份"),
-        systemImage: launchCoordinator.dataRootPath == nil
-          ? "folder.badge.questionmark"
-          : "folder.badge.checkmark"
+        value: root?.lastPathComponent ?? String(localized: "待准备"),
+        detail: root?.path ?? String(localized: "请先在主窗口完成设置"),
+        systemImage: root == nil ? "folder.badge.questionmark" : "folder.badge.checkmark"
       )
     case .backup:
       overviewMetric(
         title: String(localized: "最近备份"),
         value: latestBackupValue,
         detail: latestBackupDetail,
-        systemImage: backupScheduler.settings.lastBackupAt == nil
+        systemImage: backupScheduler.latestBackup == nil
           ? "externaldrive"
           : "checkmark.shield"
       )
@@ -314,22 +317,18 @@ struct DataManagementView: View {
   }
 
   private var latestBackupValue: String {
-    guard let lastBackupAt = backupScheduler.settings.lastBackupAt else {
+    guard let lastBackupAt = backupScheduler.latestBackup?.createdAt else {
       return String(localized: "尚无")
     }
     return lastBackupAt.formatted(date: .abbreviated, time: .shortened)
   }
 
   private var latestBackupDetail: String {
-    if backupScheduler.invalidRecentBackupCount > 0 {
-      return String(
-        localized: "\(backupScheduler.invalidRecentBackupCount) 个自动备份校验失败"
-      )
-    }
-    guard backupScheduler.settings.lastBackupAt != nil else {
+    guard let record = backupScheduler.latestBackup else {
       return String(localized: "建议创建并校验第一个工作区备份")
     }
-    return String(localized: "最近成功备份已记录")
+    let kind = record.isAutomatic ? String(localized: "自动备份") : String(localized: "手动备份")
+    return [kind, record.url.path].joined(separator: "\n")
   }
 
   private func presentRequestedTask() {
@@ -352,6 +351,7 @@ struct DataManagementView: View {
   }
 
   private func dataTaskDidDismiss() {
+    initialBackupURL = nil
     // AppKit declines termination while a sheet is still attached to the Settings window.
     guard restoreExit.consumeDismissal(of: .dataTask) else { return }
     RestoreExitAfterSheetDismissal.terminateApplication()
@@ -368,7 +368,7 @@ struct DataManagementView: View {
           task: task,
           store: store,
           launchCoordinator: launchCoordinator,
-          backupScheduler: backupScheduler
+          backupScheduler: backupScheduler, initialBackupURL: initialBackupURL
         ) {
           dismissDataTaskAfterRestore(task)
         }
@@ -388,6 +388,7 @@ private struct DataManagementStorageTaskSheet: View {
   let store: WorkbenchStore
   @ObservedObject var launchCoordinator: WorkbenchLaunchCoordinator
   @ObservedObject var backupScheduler: WorkspaceBackupScheduler
+  let initialBackupURL: URL?
   let onRestorePreviewDismissed: @MainActor () -> Void
   @Environment(\.dismiss) private var dismiss
 
@@ -401,7 +402,7 @@ private struct DataManagementStorageTaskSheet: View {
         backupScheduler: backupScheduler,
         presentation: .standalone,
         scope: task == .storage ? .storageAndCleanup : .backupAndRestore,
-        onRestorePreviewDismissed: onRestorePreviewDismissed
+        initialBackupURL: initialBackupURL, onRestorePreviewDismissed: onRestorePreviewDismissed
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

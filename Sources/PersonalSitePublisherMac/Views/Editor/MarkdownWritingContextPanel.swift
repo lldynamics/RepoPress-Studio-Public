@@ -27,6 +27,7 @@ struct MarkdownWritingContextPanelContainer<Content: View>: View {
           Image(systemName: "xmark")
         }
         .buttonStyle(.borderless)
+        .keyboardShortcut(.cancelAction)
         .help(String(localized: "关闭"))
         .accessibilityLabel("关闭")
       }
@@ -48,6 +49,7 @@ struct MarkdownWritingContextPanelContainer<Content: View>: View {
         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55))
     }
     .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
+    .onExitCommand { onClose() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("markdown-writing-context-panel")
   }

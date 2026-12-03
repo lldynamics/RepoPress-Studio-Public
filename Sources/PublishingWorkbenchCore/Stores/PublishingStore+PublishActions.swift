@@ -52,34 +52,34 @@ extension PublishingStore {
     return true
   }
 
-  /// Returns a package that is guaranteed to belong to the article selected at
-  /// execution time. Shared preview state may still contain the previous
-  /// article while an asynchronous refresh is running, so publishing commands
-  /// must never trust it without this check.
-  func publishPackageForSelectedDraft(store: WorkbenchStore) -> PublishPackage? {
-    guard let selectedDraft = store.selectedDraft, !selectedDraft.isGeneralDraft else {
+  /// Returns the package for the exact article requested by the caller.
+  /// Native commands pass their selected draft, while browser sessions pass
+  /// their own document identity. The shared preview may still contain an
+  /// earlier article while an asynchronous refresh is running.
+  func publishPackage(for draftID: UUID?, store: WorkbenchStore) -> PublishPackage? {
+    guard let draftID, let draft = store.draft(for: draftID), !draft.isGeneralDraft else {
       return nil
     }
-    store.flushDraftBodyEditorBuffer(for: selectedDraft.id)
-    let currentDraft = store.draft(for: selectedDraft.id) ?? selectedDraft
+    store.flushDraftBodyEditorBuffer(for: draftID)
+    let currentDraft = store.draft(for: draftID) ?? draft
     let currentBaseline = makeDraftPublishPreviewInputBaseline(
       for: currentDraft,
       store: store
     )
-    let cachedSnapshot = draftPublishPreviewSnapshot(for: selectedDraft.id)
+    let cachedSnapshot = draftPublishPreviewSnapshot(for: draftID)
     let cacheIsCurrent =
       cachedSnapshot?.context == currentBaseline.context
-      && cachedSnapshot?.publishPackage.draftID == selectedDraft.id
-      && rememberedDraftPublishPreviewInputBaseline(for: selectedDraft.id)
+      && cachedSnapshot?.publishPackage.draftID == draftID
+      && rememberedDraftPublishPreviewInputBaseline(for: draftID)
         == currentBaseline
     if !cacheIsCurrent {
       refreshPublishPreview(for: currentDraft, store: store)
     }
-    guard let snapshot = draftPublishPreviewSnapshot(for: selectedDraft.id),
+    guard let snapshot = draftPublishPreviewSnapshot(for: draftID),
       snapshot.context == currentBaseline.context,
-      rememberedDraftPublishPreviewInputBaseline(for: selectedDraft.id)
+      rememberedDraftPublishPreviewInputBaseline(for: draftID)
         == currentBaseline,
-      snapshot.publishPackage.draftID == selectedDraft.id
+      snapshot.publishPackage.draftID == draftID
     else {
       return nil
     }

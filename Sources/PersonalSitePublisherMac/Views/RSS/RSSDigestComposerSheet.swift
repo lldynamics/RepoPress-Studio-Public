@@ -34,6 +34,7 @@ struct RSSDigestComposerSheet: View {
   @State private var saveAsGeneralDraft: Bool
   @State private var selectedProfileID: UUID?
   @State private var maximumArticleCount = 20
+  @State private var showsMatchedPreview = false
   @State private var isGenerating = false
   @State private var errorMessage: String?
 
@@ -89,6 +90,36 @@ struct RSSDigestComposerSheet: View {
             step: 5
           )
           .accessibilityIdentifier("rss-digest-max-count")
+
+          if matchingHeaders.isEmpty {
+            Text("当前汇总范围下没有匹配的文章，请切换汇总范围或先刷新订阅源。")
+              .font(.workbenchMetadata)
+              .foregroundStyle(WorkbenchTheme.warning)
+          } else {
+            let matchedCountText = matchingHeaders.count.formatted()
+            let feedsByID = Dictionary(uniqueKeysWithValues: rssStore.feeds.map { ($0.id, $0) })
+            DisclosureGroup(
+              "预览将收录的 \(matchedCountText) 篇文章",
+              isExpanded: $showsMatchedPreview
+            ) {
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+                ForEach(matchingHeaders) { header in
+                  HStack(spacing: WorkbenchSpacing.control) {
+                    Text(header.title.nilIfEmpty ?? String(localized: "未命名文章"))
+                      .font(.workbenchMetadata.weight(.medium))
+                      .lineLimit(1)
+                    Spacer()
+                    Text(feedsByID[header.feedID]?.displayTitle ?? "RSS")
+                      .font(.workbenchMetadata)
+                      .foregroundStyle(.workbenchSecondary)
+                      .lineLimit(1)
+                  }
+                }
+              }
+              .padding(.top, WorkbenchSpacing.tight)
+            }
+            .accessibilityIdentifier("rss-digest-matched-preview")
+          }
         }
 
         Section("草稿设置") {
@@ -146,6 +177,7 @@ struct RSSDigestComposerSheet: View {
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 520, minHeight: 490)
+    .onExitCommand { dismiss() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-digest-composer-sheet")
   }

@@ -331,11 +331,12 @@ struct ContentHealthSelectedIssueInspector: View {
               maintenanceCard(item)
             }
           } else {
-            Label("问题详情", systemImage: "sidebar.right")
-              .font(.workbenchSectionTitle)
-            Text("选择一个问题以查看详情。")
-              .font(.workbenchSupporting)
-              .foregroundStyle(.workbenchSecondary)
+            EmptyStateView(
+              title: "问题详情",
+              message: "选择一个问题以查看详情与处理动作。",
+              systemImage: "sidebar.right",
+              density: .compactPane
+            )
           }
         }
         .padding(WorkbenchSpacing.content)

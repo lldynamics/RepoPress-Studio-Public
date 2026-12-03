@@ -53,7 +53,7 @@ package enum KnowledgeBibliographyAndRTFExtraction {
     guard let text = String(data: data, encoding: .utf8) else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
     }
-    let entries = parseRISEntries(text)
+    let entries = try parseRISEntries(text)
     guard !entries.isEmpty else {
       throw KnowledgeLibraryError.emptyContent(sourceName)
     }
@@ -246,7 +246,7 @@ package enum KnowledgeBibliographyAndRTFExtraction {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  private static func parseRISEntries(_ text: String) -> [BibliographyEntry] {
+  private static func parseRISEntries(_ text: String) throws -> [BibliographyEntry] {
     var entries: [BibliographyEntry] = []
     var currentTitle = ""
     var currentAuthors: [String] = []
@@ -254,7 +254,7 @@ package enum KnowledgeBibliographyAndRTFExtraction {
     var currentVenue: String?
     var currentDOI: String?
     var currentURL: String?
-    var currentAbstract: String?
+    var currentAbstractLines: [String] = []
     var currentKeywords: [String] = []
     var currentType = "article"
     var hasFields = false
@@ -271,7 +271,7 @@ package enum KnowledgeBibliographyAndRTFExtraction {
           venue: currentVenue,
           doi: currentDOI,
           url: currentURL,
-          abstractText: currentAbstract,
+          abstractText: currentAbstractLines.isEmpty ? nil : currentAbstractLines.joined(separator: "\n"),
           keywords: currentKeywords
         )
       )
@@ -281,13 +281,14 @@ package enum KnowledgeBibliographyAndRTFExtraction {
       currentVenue = nil
       currentDOI = nil
       currentURL = nil
-      currentAbstract = nil
+      currentAbstractLines.removeAll(keepingCapacity: true)
       currentKeywords = []
       currentType = "article"
       hasFields = false
     }
 
     for line in text.components(separatedBy: .newlines) {
+      try Task.checkCancellation()
       let trimmed = line.trimmingCharacters(in: .whitespaces)
       guard trimmed.count >= 6 else { continue }
       let tag = String(trimmed.prefix(2))
@@ -317,7 +318,7 @@ package enum KnowledgeBibliographyAndRTFExtraction {
       case "UR":
         currentURL = value
       case "AB", "N2":
-        currentAbstract = currentAbstract.map { $0 + "\n" + value } ?? value
+        currentAbstractLines.append(value)
       case "KW":
         if !value.isEmpty { currentKeywords.append(value) }
       default:

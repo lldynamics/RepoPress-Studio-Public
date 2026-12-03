@@ -1,7 +1,7 @@
 import Combine
 import Foundation
+import PublishingDomainContracts
 import PublishingKnowledgeCore
-import PublishingWorkbenchCore
 
 struct WorkspaceSidebarCommandAction {
   let isPresented: Bool

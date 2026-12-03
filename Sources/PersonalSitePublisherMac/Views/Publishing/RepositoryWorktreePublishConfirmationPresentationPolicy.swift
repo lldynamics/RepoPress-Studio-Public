@@ -1,6 +1,10 @@
 import PublishingWorkbenchCore
 
 enum RepositoryWorktreePublishConfirmationPresentationPolicy {
+  static func blockingIssues(from issues: [PreflightIssue]) -> [PreflightIssue] {
+    issues.filter { PublishCheckClassification.classify($0) == .blocking || $0.severity == .error }
+  }
+
   static func warningIssues(from issues: [PreflightIssue]) -> [PreflightIssue] {
     issues.filter { PublishCheckClassification.classify($0) == .warning }
   }

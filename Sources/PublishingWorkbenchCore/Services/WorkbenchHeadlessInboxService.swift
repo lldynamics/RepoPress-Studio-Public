@@ -149,7 +149,7 @@ extension WorkbenchStore {
       let resolvedTitle =
         item.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         ?? CoreL10n.text("未命名草稿")
-      var created = createDraftWithContent(
+      let created = createDraftWithContent(
         title: resolvedTitle,
         summary: "",
         bodyMarkdown: item.bodyMarkdown,
@@ -157,12 +157,9 @@ extension WorkbenchStore {
         categories: [],
         asGeneralDraft: isGeneral,
         targetProfile: targetProfile,
+        visibility: item.isPrivate ? .private : nil,
         selectCreatedDraft: true
       )
-      if item.isPrivate && !created.isGeneralDraft {
-        created.visibility = .private
-        updateDraft(created)
-      }
       guard flushPendingChanges() else {
         throw WorkspaceExchangeError.unavailable
       }

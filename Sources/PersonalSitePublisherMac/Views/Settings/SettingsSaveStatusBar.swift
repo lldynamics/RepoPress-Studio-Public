@@ -146,16 +146,13 @@ struct SettingsSaveStatusBarOverlay: View {
 
   var body: some View {
     if isPresented {
-      VStack(spacing: 0) {
-        Divider()
-        SettingsSaveStatusBar(
-          hasUnsavedChanges: hasUnsavedChanges,
-          lastSaveError: lastSaveError,
-          isRecoveryWriteProtected: isRecoveryWriteProtected,
-          recoveryMessage: recoveryMessage,
-          retry: retry
-        )
-      }
+      SettingsSaveStatusBar(
+        hasUnsavedChanges: hasUnsavedChanges,
+        lastSaveError: lastSaveError,
+        isRecoveryWriteProtected: isRecoveryWriteProtected,
+        recoveryMessage: recoveryMessage,
+        retry: retry
+      )
     }
   }
 }

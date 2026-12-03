@@ -247,6 +247,10 @@ private final class MarkdownExportHTMLLoader: NSObject, WKNavigationDelegate {
     finish(with: .failure(error))
   }
 
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    finish(with: .failure(WKError(.webContentProcessTerminated)))
+  }
+
   private func finish(with result: Result<Void, Error>) {
     guard let continuation else { return }
     self.continuation = nil

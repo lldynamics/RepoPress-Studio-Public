@@ -3,68 +3,77 @@ import SwiftUI
 
 extension WritingDraftColumn {
   var bulkSelectionBar: some View {
-    HStack(spacing: 8) {
-      Label {
-        Text(String(localized: "已选择 \(selectedDraftIDs.count) 篇"))
-      } icon: {
-        Image(systemName: "checkmark.circle.fill")
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Label {
+          Text(String(localized: "已选择 \(selectedDraftIDs.count) 篇"))
+        } icon: {
+          Image(systemName: "checkmark.circle.fill")
+        }
+        .font(.workbenchMetadata.weight(.semibold))
+        .foregroundStyle(.workbenchSecondary)
+        .lineLimit(1)
+
+        Spacer(minLength: WorkbenchSpacing.tight)
+
+        Button(String(localized: "全选筛选结果")) {
+          selectedDraftIDs = Set(draftListCache.filteredDraftIDs)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .font(.workbenchMetadata)
+        .help(String(localized: "选择当前筛选结果中的全部文章；⌘A 保留给文本编辑器"))
+        .accessibilityLabel(String(localized: "全选筛选结果"))
+        .accessibilityHint(String(localized: "选择当前筛选结果中的全部文章，不会影响文本编辑器的 ⌘A"))
+
+        Button(String(localized: "取消选择")) {
+          if let selectedDraftID {
+            selectedDraftIDs = [selectedDraftID]
+          } else {
+            selectedDraftIDs = []
+          }
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .font(.workbenchMetadata)
       }
-      .font(.workbenchMetadata.weight(.semibold))
-      .foregroundStyle(.workbenchSecondary)
 
-      Spacer(minLength: 0)
-
-      Menu {
-        bulkDraftOwnershipActions
-      } label: {
-        Label(String(localized: "管理归属"), systemImage: "arrow.triangle.branch")
-      }
-      .controlSize(.small)
-      .help(String(localized: "批量移入当前站点或转为仅本地草稿"))
-
-      if store.draftListContentScope == .general {
+      WorkbenchFlowLayout(spacing: WorkbenchSpacing.icon, lineSpacing: WorkbenchSpacing.tight) {
         Menu {
-          generalDraftFolderMenu(for: Array(selectedDraftIDs))
+          bulkDraftOwnershipActions
         } label: {
-          Label("移动到文件夹", systemImage: "folder")
+          Label(String(localized: "管理归属"), systemImage: "arrow.triangle.branch")
         }
         .controlSize(.small)
-      }
+        .fixedSize()
+        .help(String(localized: "批量移入当前站点或转为仅本地草稿"))
 
-      Button {
-        isMetadataBatchMaintenancePresented = true
-      } label: {
-        Label(String(localized: "维护标签与分类"), systemImage: "tag")
-      }
-      .controlSize(.small)
-      .help(String(localized: "逐篇预览后批量添加、移除、重命名或合并标签和分类"))
-
-      Button {
-        isAIBatchMaintenancePresented = true
-      } label: {
-        Label("AI 批量维护", systemImage: "sparkles.rectangle.stack")
-      }
-      .controlSize(.small)
-      .accessibilityIdentifier("writing-ai-batch-maintenance")
-
-      Button(String(localized: "全选筛选结果")) {
-        selectedDraftIDs = Set(draftListCache.filteredDraftIDs)
-      }
-      .buttonStyle(.borderless)
-      .controlSize(.small)
-      .help(String(localized: "选择当前筛选结果中的全部文章；⌘A 保留给文本编辑器"))
-      .accessibilityLabel(String(localized: "全选筛选结果"))
-      .accessibilityHint(String(localized: "选择当前筛选结果中的全部文章，不会影响文本编辑器的 ⌘A"))
-
-      Button(String(localized: "取消选择")) {
-        if let selectedDraftID {
-          selectedDraftIDs = [selectedDraftID]
-        } else {
-          selectedDraftIDs = []
+        if store.draftListContentScope == .general {
+          Menu {
+            generalDraftFolderMenu(for: Array(selectedDraftIDs))
+          } label: {
+            Label("移动到文件夹", systemImage: "folder")
+          }
+          .controlSize(.small)
+          .fixedSize()
         }
+
+        Button {
+          isMetadataBatchMaintenancePresented = true
+        } label: {
+          Label(String(localized: "维护标签与分类"), systemImage: "tag")
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .help(String(localized: "逐篇预览后批量添加、移除、重命名或合并标签和分类"))
+
+        Button {
+          isAIBatchMaintenancePresented = true
+        } label: {
+          Label("AI 批量维护", systemImage: "sparkles.rectangle.stack")
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .accessibilityIdentifier("writing-ai-batch-maintenance")
       }
-      .buttonStyle(.borderless)
-      .controlSize(.small)
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, WorkbenchSpacing.icon)

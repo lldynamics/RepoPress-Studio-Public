@@ -37,7 +37,7 @@ struct WorkspaceContextListHeader<Subtitle: View, Actions: View>: View {
         actions()
       }
       .controlSize(.small)
-      .frame(height: 28, alignment: .center)
+      .frame(minHeight: 28, alignment: .center)
     }
     .frame(minHeight: 38)
   }

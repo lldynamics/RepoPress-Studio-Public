@@ -74,7 +74,7 @@ extension MacMarkdownTextView.Coordinator {
     defer {
       syntaxHighlightSignposter.endInterval("DeliverEditorStatistics", signpostState)
     }
-    onStatisticsChanged(statistics)
+    onStatisticsChanged?(statistics)
   }
 
   // Preserve the observable coordinator surface used by AppKit regression

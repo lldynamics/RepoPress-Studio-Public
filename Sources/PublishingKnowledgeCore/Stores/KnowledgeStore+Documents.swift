@@ -11,15 +11,20 @@ extension KnowledgeStore {
   }
 
   @discardableResult
-  public func createNote(_ note: KnowledgeNote) async -> KnowledgeNote? {
+  public func createNote(
+    _ note: KnowledgeNote, selectSavedNote: Bool = true,
+    beforeWrite: @escaping @MainActor () throws -> Void = {}
+  ) async -> KnowledgeNote? {
     let busyOperationID = beginBusyOperation()
     defer { finishBusyOperation(busyOperationID) }
     do {
       let saved = try await performQueuedKnowledgeMutation { [service] in
-        try await service.createNoteAsync(note)
+        try beforeWrite()
+        return try await service.createNoteAsync(note)
       }
       await waitAfterAcceptedMutationBeforeProjection()
-      await reloadAfterAcceptedMutation(selecting: saved.id)
+      await reloadAfterAcceptedMutation(
+        selecting: selectSavedNote ? saved.id : nil, selectFirstWhenEmpty: selectSavedNote)
       Task { await refreshNoteCloudSync() }
       statusMessage = "已新建本地笔记。"
       lastError = nil
@@ -32,46 +37,35 @@ extension KnowledgeStore {
   }
 
   @discardableResult
-  public func updateNote(_ note: KnowledgeNote, expectedContentRevision: String? = nil) async -> KnowledgeNote? {
-    let busyOperationID = beginBusyOperation()
-    defer { finishBusyOperation(busyOperationID) }
-    do {
-      let saved = try await performQueuedKnowledgeMutation { [service] in
-        if let expectedContentRevision {
-          return try await service.updateNoteAsync(note, expectedContentRevision: expectedContentRevision)
-        }
-        return try await service.updateNoteAsync(note)
-      }
-      await waitAfterAcceptedMutationBeforeProjection()
-      await reloadAfterAcceptedMutation(selecting: saved.id)
-      Task { await refreshNoteCloudSync() }
-      statusMessage = saved.isArchived ? "笔记已归档。" : "笔记已保存。"
-      lastError = nil
-      return saved
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "笔记保存失败：\(error.localizedDescription)"
-      return nil
-    }
+  public func updateNote(_ note: KnowledgeNote, expectedContentRevision: String? = nil) async
+    -> KnowledgeNote?
+  {
+    let result = await saveNoteEditorDraft(note, expectedContentRevision: expectedContentRevision)
+    guard case .saved(let saved) = result else { return nil }
+    return saved
   }
 
   /// Saves an editor draft and preserves a stale revision as a typed result so
   /// the caller can make a durable conflict copy only for that condition.
   public func saveNoteEditorDraft(
     _ note: KnowledgeNote,
-    expectedContentRevision: String?
+    expectedContentRevision: String?, selectSavedNote: Bool = true,
+    beforeWrite: @escaping @MainActor () throws -> Void = {}
   ) async -> KnowledgeNoteEditorSaveResult {
     let busyOperationID = beginBusyOperation()
     defer { finishBusyOperation(busyOperationID) }
     do {
       let saved = try await performQueuedKnowledgeMutation { [service] in
+        try beforeWrite()
         if let expectedContentRevision {
-          return try await service.updateNoteAsync(note, expectedContentRevision: expectedContentRevision)
+          return try await service.updateNoteAsync(
+            note, expectedContentRevision: expectedContentRevision)
         }
         return try await service.updateNoteAsync(note)
       }
       await waitAfterAcceptedMutationBeforeProjection()
-      await reloadAfterAcceptedMutation(selecting: saved.id)
+      await reloadAfterAcceptedMutation(
+        selecting: selectSavedNote ? saved.id : nil, selectFirstWhenEmpty: selectSavedNote)
       Task { await refreshNoteCloudSync() }
       statusMessage = saved.isArchived ? "笔记已归档。" : "笔记已保存。"
       lastError = nil
@@ -362,39 +356,6 @@ extension KnowledgeStore {
     }
   }
 
-  public func makeWebImportPreview(url: URL) async throws -> KnowledgeImportPreview {
-    statusMessage = "正在读取网页…"
-    do {
-      let preview = try await service.makeWebImportPreview(url: url)
-      statusMessage = "网页预览已生成。"
-      return preview
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "网页读取失败：\(error.localizedDescription)"
-      throw error
-    }
-  }
-
-  public func makeRSSImportPreview(article: RSSArticle) async throws -> KnowledgeImportPreview {
-    statusMessage = CoreL10n.text("正在读取本机 RSS 缓存…")
-    do {
-      let preview = try await service.makeRSSImportPreview(article: article)
-      statusMessage = CoreL10n.text("RSS 缓存预览已生成。")
-      return preview
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = CoreL10n.format("RSS 缓存读取失败：%@", error.localizedDescription)
-      throw error
-    }
-  }
-
-  public func commit(
-    _ preview: KnowledgeImportPreview,
-    destination: KnowledgeImportDestination = .preserveExisting
-  ) async throws -> KnowledgeImportResult {
-    try await commit(preview, destination: destination, sharedIdentity: nil)
-  }
-
   public func setAllowsLocalSemanticIndex(_ allowsLocalSemanticIndex: Bool, documentID: UUID) async
   {
     await enqueueKnowledgeIO { [weak self] in
@@ -562,277 +523,13 @@ extension KnowledgeStore {
     await setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
   }
 
-  @discardableResult
-  public func moveToRecycleBin(_ documentIDs: Set<UUID>) async -> Bool {
-    guard !documentIDs.isEmpty else { return false }
-    var succeeded = false
-    await enqueueKnowledgeIO { [weak self] in
-      guard let self else { return }
-      succeeded = await self.moveToRecycleBinAsync(documentIDs)
-    }
-    return succeeded
-  }
-
-  private func moveToRecycleBinAsync(_ documentIDs: Set<UUID>) async -> Bool {
-    do {
-      let now = Date()
-      let movingDocuments = documents.filter { documentIDs.contains($0.id) }
-      let service = self.service
-      try await noteCloudSyncAdapter.performLocalDeletion(ids: documentIDs) {
-        try await service.moveToRecycleBinAsync(documentIDs: documentIDs)
-      }
-      documents.removeAll { documentIDs.contains($0.id) }
-      searchResults.removeAll { documentIDs.contains($0.document.id) }
-      recycledDocuments.insert(
-        contentsOf: movingDocuments.map { document in
-          var archived = document
-          archived.isArchived = true
-          archived.updatedAt = now
-          return KnowledgeRecycledDocument(document: archived, deletedAt: now)
-        }, at: 0)
-      ensureVisibleSelection()
-      statusMessage = "已将 \(documentIDs.count) 条资料移到回收站，可随时恢复。"
-      lastError = nil
-      Task { await refreshNoteCloudSync() }
-      return true
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "移到回收站失败：\(error.localizedDescription)"
-      return false
-    }
-  }
-
-  @discardableResult
-  public func restoreFromRecycleBin(_ documentIDs: Set<UUID>) async -> Bool {
-    guard !documentIDs.isEmpty else { return false }
-    var succeeded = false
-    await enqueueKnowledgeIO { [weak self] in
-      guard let self else { return }
-      succeeded = await self.restoreFromRecycleBinAsync(documentIDs)
-    }
-    return succeeded
-  }
-
-  private func restoreFromRecycleBinAsync(_ documentIDs: Set<UUID>) async -> Bool {
-    do {
-      let now = Date()
-      let restoring = recycledDocuments.filter { documentIDs.contains($0.id) }
-      try await service.restoreFromRecycleBinAsync(documentIDs: documentIDs)
-      recycledDocuments.removeAll { documentIDs.contains($0.id) }
-      documents.append(
-        contentsOf: restoring.map { recycled in
-          var document = recycled.document
-          document.isArchived = false
-          document.updatedAt = now
-          return document
-        })
-      statusMessage = "已从回收站恢复 \(documentIDs.count) 条资料。"
-      Task { await refreshNoteCloudSync() }
-      lastError = nil
-      if let firstID = documentIDs.first { selectDocument(firstID) }
-      return true
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "恢复资料失败：\(error.localizedDescription)"
-      return false
-    }
-  }
-
-  @discardableResult
-  public func deleteDocument(_ documentID: UUID) async -> Bool {
-    var succeeded = false
-    await enqueueKnowledgeIO { [weak self] in
-      guard let self else { return }
-      succeeded = await self.deleteDocumentAsync(documentID)
-    }
-    return succeeded
-  }
-
-  private func deleteDocumentAsync(_ documentID: UUID) async -> Bool {
-    do {
-      let service = self.service
-      let report = try await noteCloudSyncAdapter.performLocalDeletion(ids: [documentID]) {
-        try await service.deleteDocumentAsync(id: documentID)
-      }
-      documents.removeAll { $0.id == documentID }
-      recycledDocuments.removeAll { $0.id == documentID }
-      searchResults.removeAll { $0.document.id == documentID }
-      pinnedDocumentIDs.remove(documentID)
-      ensureVisibleSelection()
-      if report.failedStoredFileCount == 0 {
-        statusMessage = "资料已永久删除，本地副本和检索索引已清理。"
-      } else {
-        statusMessage = "资料和检索索引已删除；有 \(report.failedStoredFileCount) 个本地副本因文件权限未能清理。"
-      }
-      lastError = nil
-      Task { await refreshNoteCloudSync() }
-      return true
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "删除失败：\(error.localizedDescription)"
-      return false
-    }
-  }
-
-  /// Permanently deletes every item currently in the recycle bin on a utility
-  /// task, then reconciles in-memory presentation state on the main actor.
-  public func emptyRecycleBin() async -> KnowledgeRecycleBinCleanupSummary {
-    let documentIDs = recycledDocuments.map(\.id)
-    guard !documentIDs.isEmpty, !isBusy else {
-      return KnowledgeRecycleBinCleanupSummary(
-        requestedDocumentCount: documentIDs.count,
-        removedDocumentCount: 0,
-        failedDocumentCount: 0,
-        removedStoredFileCount: 0,
-        failedStoredFileCount: 0
-      )
-    }
-    let busyOperationID = beginBusyOperation()
-    defer { finishBusyOperation(busyOperationID) }
-    do {
-      return try await performQueuedKnowledgeMutation { [weak self] in
-        guard let self else {
-          return KnowledgeRecycleBinCleanupSummary(
-            requestedDocumentCount: documentIDs.count,
-            removedDocumentCount: 0,
-            failedDocumentCount: documentIDs.count,
-            removedStoredFileCount: 0,
-            failedStoredFileCount: 0
-          )
-        }
-        return await self.emptyRecycleBinMutation(documentIDs: documentIDs)
-      }
-    } catch {
-      return KnowledgeRecycleBinCleanupSummary(
-        requestedDocumentCount: documentIDs.count,
-        removedDocumentCount: 0,
-        failedDocumentCount: documentIDs.count,
-        removedStoredFileCount: 0,
-        failedStoredFileCount: 0
-      )
-    }
-  }
-
-  private func emptyRecycleBinMutation(
-    documentIDs: [UUID]
-  ) async -> KnowledgeRecycleBinCleanupSummary {
-    let result: KnowledgeRecycleBinDeletionResult
-    do {
-      let service = self.service
-      result = try await noteCloudSyncAdapter.performLocalDeletion(ids: Set(documentIDs)) {
-        try await service.deleteDocumentsAsync(ids: documentIDs)
-      }
-    } catch is CancellationError {
-      return KnowledgeRecycleBinCleanupSummary(
-        requestedDocumentCount: documentIDs.count,
-        removedDocumentCount: 0,
-        failedDocumentCount: 0,
-        removedStoredFileCount: 0,
-        failedStoredFileCount: 0
-      )
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "清空回收站失败：\(error.localizedDescription)"
-      return KnowledgeRecycleBinCleanupSummary(
-        requestedDocumentCount: documentIDs.count,
-        removedDocumentCount: 0,
-        failedDocumentCount: documentIDs.count,
-        removedStoredFileCount: 0,
-        failedStoredFileCount: 0
-      )
-    }
-
-    let removedIDSet = Set(result.removedIDs)
-    documents.removeAll { removedIDSet.contains($0.id) }
-    recycledDocuments.removeAll { removedIDSet.contains($0.id) }
-    searchResults.removeAll { removedIDSet.contains($0.document.id) }
-    pinnedDocumentIDs.subtract(removedIDSet)
-    ensureVisibleSelection()
-
-    let summary = KnowledgeRecycleBinCleanupSummary(
-      requestedDocumentCount: documentIDs.count,
-      removedDocumentCount: removedIDSet.count,
-      failedDocumentCount: result.failedDocumentCount,
-      removedStoredFileCount: result.removedStoredFileCount,
-      failedStoredFileCount: result.failedStoredFileCount
-    )
-    if result.wasCancelled {
-      statusMessage = CoreL10n.format(
-        "回收站清理已取消：已永久删除 %d 条资料，剩余项目保持不变。",
-        summary.removedDocumentCount
-      )
-      lastError = nil
-    } else if summary.failedDocumentCount == 0, summary.failedStoredFileCount == 0 {
-      statusMessage = CoreL10n.format(
-        "资料库回收站已清空：永久删除 %d 条资料。",
-        summary.removedDocumentCount
-      )
-      lastError = nil
-    } else {
-      statusMessage = CoreL10n.format(
-        "资料库回收站已清理：删除 %d 条，%d 条未能删除，%d 个本地文件未能移除。",
-        summary.removedDocumentCount,
-        summary.failedDocumentCount,
-        summary.failedStoredFileCount
-      )
-      lastError = statusMessage
-    }
-    return summary
-  }
-
-  @discardableResult
-  public func saveAnnotation(_ annotation: KnowledgeAnnotation) async -> Bool {
-    var succeeded = false
-    await enqueueKnowledgeIO { [weak self] in
-      guard let self else { return }
-      succeeded = await self.saveAnnotationAsync(annotation)
-    }
-    return succeeded
-  }
-
-  private func saveAnnotationAsync(_ annotation: KnowledgeAnnotation) async -> Bool {
-    do {
-      let saved = try await service.saveAnnotationAsync(annotation)
-      // Saving a note for a background document must not replace the
-      // inspector projection for the document the user is reading now.
-      if selectedDocumentID == saved.documentID {
-        annotations.removeAll { $0.id == saved.id }
-        annotations.insert(saved, at: 0)
-      }
-      statusMessage = "资料标注已保存。"
-      lastError = nil
-      return true
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "标注保存失败：\(error.localizedDescription)"
-      return false
-    }
-  }
-
-  public func deleteAnnotation(_ annotationID: UUID) async {
-    await enqueueKnowledgeIO { [weak self] in
-      await self?.deleteAnnotationAsync(annotationID)
-    }
-  }
-
-  private func deleteAnnotationAsync(_ annotationID: UUID) async {
-    do {
-      try await service.deleteAnnotationAsync(id: annotationID)
-      annotations.removeAll { $0.id == annotationID }
-      statusMessage = "资料标注已删除。"
-      lastError = nil
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "标注删除失败：\(error.localizedDescription)"
-    }
-  }
-
   public func makeSourceRefreshPreview(
-    documentID: UUID
+    documentID: UUID, replacement: KnowledgeImportPreview? = nil
   ) async throws -> KnowledgeSourceRefreshPreview {
     statusMessage = "正在检查资料来源更新…"
     do {
-      let preview = try await service.makeSourceRefreshPreview(documentID: documentID)
+      let preview = try await service.makeSourceRefreshPreview(
+        documentID: documentID, replacement: replacement)
       statusMessage =
         preview.difference.hasChanges
         ? "已发现来源内容变化，可预览后更新。"
@@ -877,20 +574,27 @@ extension KnowledgeStore {
   }
 
   @discardableResult
-  public func restoreRevision(_ revisionID: UUID, documentID: UUID) async -> Bool {
+  public func restoreRevision(
+    _ revisionID: UUID, documentID: UUID, expectedCurrent: UUID? = nil,
+    beforeWrite: (@MainActor () throws -> Void)? = nil
+  ) async -> Bool {
     var succeeded = false
     await enqueueKnowledgeIO { [weak self] in
       guard let self else { return }
-      succeeded = await self.restoreRevisionAsync(revisionID, documentID: documentID)
+      do { try beforeWrite?() } catch { return }
+      succeeded = await self.restoreRevisionAsync(
+        revisionID, documentID: documentID, expectedCurrent: expectedCurrent)
     }
     return succeeded
   }
 
-  private func restoreRevisionAsync(_ revisionID: UUID, documentID: UUID) async -> Bool {
+  private func restoreRevisionAsync(_ revisionID: UUID, documentID: UUID, expectedCurrent: UUID?)
+    async -> Bool
+  {
     do {
       let restored = try await service.restoreRevisionAsync(
         documentID: documentID,
-        revisionID: revisionID
+        revisionID: revisionID, expectedCurrent: expectedCurrent
       )
       if let index = documents.firstIndex(where: { $0.id == documentID }) {
         documents[index] = restored

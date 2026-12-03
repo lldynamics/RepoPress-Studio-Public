@@ -161,7 +161,9 @@ private final class HTMLToMarkdownRenderer {
     let name = elementName(element)
     if Self.skippedElementNames.contains(name) { return "" }
 
-    let content = renderInline(children(of: element))
+    // Block nodes render their own children. Only compute inline content
+    // in the branches that actually use it.
+    var content: String { renderInline(children(of: element)) }
     switch name {
     case "br":
       return "\n"

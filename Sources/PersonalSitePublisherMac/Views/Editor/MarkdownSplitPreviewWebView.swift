@@ -32,6 +32,8 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   private var pendingScrollUpdate: MarkdownScrollSyncUpdate?
   private var renderGeneration: UInt64 = 0
   private var attachmentCache = MarkdownSplitPreviewAttachmentResolver.Cache()
+  private var pageCopyNonce: String?
+  private var consecutiveProcessTerminationCount = 0
 
   struct RenderInputs: Equatable, Sendable {
     let draftID: UUID
@@ -51,6 +53,8 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
     self.webView = webView
     isShellLoaded = false
     loadedLibraries.removeAll()
+    pageCopyNonce = nil
+    consecutiveProcessTerminationCount = 0
     webView.navigationDelegate = self
     let theme = latestInputs?.theme ?? MarkdownSplitPreviewTheme()
     webView.loadHTMLString(
@@ -64,6 +68,8 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
     self.webView = nil
     isShellLoaded = false
     loadedLibraries.removeAll()
+    pageCopyNonce = nil
+    consecutiveProcessTerminationCount = 0
     attachmentCache = .init()
   }
 
@@ -85,6 +91,7 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
     let isImmediateSwitch = latestInputs?.draftID != draftID || latestInputs == nil
     guard latestInputs != next || !isShellLoaded else { return }
     latestInputs = next
+    consecutiveProcessTerminationCount = 0
     renderGeneration &+= 1
     let generation = renderGeneration
     renderTask?.cancel()
@@ -120,7 +127,15 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
     guard webView === self.webView else { return }
     isShellLoaded = true
-    webView.evaluateJavaScript(Self.bridgeBootstrapScript, completionHandler: nil)
+    consecutiveProcessTerminationCount = 0
+    let nonce = UUID().uuidString
+    pageCopyNonce = nonce
+    webView.callAsyncJavaScript(
+      Self.bridgeBootstrapScript,
+      arguments: ["copyNonce": nonce],
+      in: nil,
+      in: .page
+    ) { _ in }
     if let latestInputs {
       let generation = renderGeneration
       renderTask?.cancel()
@@ -129,6 +144,20 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
         await self.performRender(latestInputs, generation: generation)
       }
     }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    guard webView === self.webView else { return }
+    renderTask?.cancel()
+    renderTask = nil
+    isShellLoaded = false
+    loadedLibraries.removeAll()
+    pageCopyNonce = nil
+    guard consecutiveProcessTerminationCount < 3 else { return }
+    consecutiveProcessTerminationCount += 1
+    let theme = latestInputs?.theme ?? MarkdownSplitPreviewTheme()
+    webView.loadHTMLString(
+      MarkdownSplitPreviewDocumentService.shellHTML(theme: theme), baseURL: nil)
   }
 
   func webView(
@@ -157,10 +186,14 @@ final class MarkdownSplitPreviewController: NSObject, ObservableObject, WKNaviga
         onJumpToSourceLine?(line)
       }
     case Self.copyCodeMessageHandlerName:
-      if let code = payload["code"] as? String {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code, forType: .string)
-      }
+      guard let expectedNonce = pageCopyNonce,
+        !expectedNonce.isEmpty,
+        let receivedNonce = payload["nonce"] as? String,
+        receivedNonce == expectedNonce,
+        let code = payload["code"] as? String
+      else { return }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(code, forType: .string)
     default:
       break
     }
@@ -393,59 +426,61 @@ struct MarkdownSplitPreviewAttachmentResolver {
 
 extension MarkdownSplitPreviewController {
   fileprivate static let bridgeBootstrapScript = """
-    (() => {
-      if (window.__repopressSplitBridgeInstalled) return;
-      window.__repopressSplitBridgeInstalled = true;
-      window.__repopressSuppressUntil = 0;
-      let rafPending = false;
-      const topSourceLine = () => {
-        const nodes = document.querySelectorAll('#preview-root [data-source-line]');
-        let chosen = 0;
-        const threshold = 28;
-        for (const node of nodes) {
-          const rect = node.getBoundingClientRect();
-          const line = parseInt(node.getAttribute('data-source-line') || '0', 10);
-          if (!Number.isFinite(line) || line <= 0) continue;
-          if (rect.top <= threshold) chosen = line;
-          else if (chosen === 0) { chosen = line; break; }
-          else break;
-        }
-        return chosen;
-      };
-      window.addEventListener('scroll', () => {
-        if ( performance.now() < window.__repopressSuppressUntil || rafPending ) return;
-        rafPending = true;
-        requestAnimationFrame(() => {
-          rafPending = false;
-          if (performance.now() < window.__repopressSuppressUntil) return;
-          const doc = document.documentElement;
-          const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
-          const progress = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
-          const sourceLine = topSourceLine();
-          window.webkit?.messageHandlers?.repopressSplitPreviewScroll?.postMessage({ progress, sourceLine });
-        });
-      }, { passive: true });
-      document.addEventListener('click', (event) => {
-        const btn = event.target?.closest?.('.preview-code-copy');
-        if (!btn) return;
-        const card = btn.closest('.preview-code-card');
-        const codeEl = card?.querySelector('pre code');
-        const code = codeEl?.textContent ?? '';
-        window.webkit?.messageHandlers?.repopressSplitPreviewCopy?.postMessage({ code });
-        const copiedLabel = btn.getAttribute('data-copied-label') || 'Copied';
-        const copyLabel = btn.getAttribute('data-copy-label') || 'Copy';
-        btn.textContent = copiedLabel;
-        setTimeout(() => { if (btn.isConnected) btn.textContent = copyLabel; }, 1400);
+    if (window.__repopressSplitBridgeInstalled) return;
+    window.__repopressSplitBridgeInstalled = true;
+    const __repopressCopyNonce = typeof copyNonce === 'string' ? copyNonce : '';
+    window.__repopressSuppressUntil = 0;
+    let rafPending = false;
+    const topSourceLine = () => {
+      const nodes = document.querySelectorAll('#preview-root [data-source-line]');
+      let chosen = 0;
+      const threshold = 28;
+      for (const node of nodes) {
+        const rect = node.getBoundingClientRect();
+        const line = parseInt(node.getAttribute('data-source-line') || '0', 10);
+        if (!Number.isFinite(line) || line <= 0) continue;
+        if (rect.top <= threshold) chosen = line;
+        else if (chosen === 0) { chosen = line; break; }
+        else break;
+      }
+      return chosen;
+    };
+    window.addEventListener('scroll', () => {
+      if ( performance.now() < window.__repopressSuppressUntil || rafPending ) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        if (performance.now() < window.__repopressSuppressUntil) return;
+        const doc = document.documentElement;
+        const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+        const progress = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
+        const sourceLine = topSourceLine();
+        window.webkit?.messageHandlers?.repopressSplitPreviewScroll?.postMessage({ progress, sourceLine });
       });
-      document.addEventListener('dblclick', (event) => {
-        const block = event.target?.closest?.('[data-source-line]');
-        if (!block) return;
-        const line = parseInt(block.getAttribute('data-source-line') || '0', 10);
-        if (Number.isFinite(line) && line > 0) {
-          window.webkit?.messageHandlers?.repopressSplitPreviewJump?.postMessage({ sourceLine: line });
-        }
+    }, { passive: true });
+    document.addEventListener('click', (event) => {
+      const btn = event.target?.closest?.('.preview-code-copy');
+      if (!btn) return;
+      const card = btn.closest('.preview-code-card');
+      const codeEl = card?.querySelector('pre code');
+      const code = codeEl?.textContent ?? '';
+      window.webkit?.messageHandlers?.repopressSplitPreviewCopy?.postMessage({
+        code,
+        nonce: __repopressCopyNonce
       });
-    })();
+      const copiedLabel = btn.getAttribute('data-copied-label') || 'Copied';
+      const copyLabel = btn.getAttribute('data-copy-label') || 'Copy';
+      btn.textContent = copiedLabel;
+      setTimeout(() => { if (btn.isConnected) btn.textContent = copyLabel; }, 1400);
+    });
+    document.addEventListener('dblclick', (event) => {
+      const block = event.target?.closest?.('[data-source-line]');
+      if (!block) return;
+      const line = parseInt(block.getAttribute('data-source-line') || '0', 10);
+      if (Number.isFinite(line) && line > 0) {
+        window.webkit?.messageHandlers?.repopressSplitPreviewJump?.postMessage({ sourceLine: line });
+      }
+    });
     """
 
   fileprivate static let applyScrollScript = """

@@ -81,22 +81,27 @@ public enum AIChatCodeBlockPresentationService {
           appendText(
             from: textStart,
             to: activeOpening.start,
-            source: source,
+            markdown: markdown,
             nextTextID: &nextTextID,
             segments: &segments
           )
 
-          let rawContent = source.substring(
-            with: NSRange(
-              location: codeContentStart,
-              length: max(0, lineStart - codeContentStart)
-            ))
-          let codeContent = trimTrailingLineBreak(from: rawContent)
-          let fencedMarkdown = source.substring(
-            with: NSRange(
-              location: activeOpening.start,
-              length: max(0, contentsEnd - activeOpening.start)
-            ))
+          let codeContent =
+            substring(
+              of: markdown,
+              nsRange: NSRange(
+                location: codeContentStart,
+                length: max(0, lineStart - codeContentStart)
+              )
+            ).map(trimTrailingLineBreak(from:)) ?? ""
+          let fencedMarkdown =
+            substring(
+              of: markdown,
+              nsRange: NSRange(
+                location: activeOpening.start,
+                length: max(0, contentsEnd - activeOpening.start)
+              )
+            ) ?? ""
           segments.append(
             .code(
               AIChatCodeBlock(
@@ -109,7 +114,11 @@ public enum AIChatCodeBlockPresentationService {
           opening = nil
           textStart = lineEnd
         }
-      } else if let newOpening = openingFence(source: source, lineRange: contentRange) {
+      } else if let newOpening = openingFence(
+        markdown: markdown,
+        source: source,
+        lineRange: contentRange
+      ) {
         opening = newOpening
         codeContentStart = lineEnd
       }
@@ -123,7 +132,7 @@ public enum AIChatCodeBlockPresentationService {
     appendText(
       from: textStart,
       to: source.length,
-      source: source,
+      markdown: markdown,
       nextTextID: &nextTextID,
       segments: &segments
     )
@@ -137,21 +146,39 @@ public enum AIChatCodeBlockPresentationService {
     let language: String?
   }
 
+  private static func substring(
+    of markdown: String,
+    nsRange: NSRange
+  ) -> String? {
+    guard nsRange.location >= 0,
+      nsRange.length >= 0,
+      let range = Range(nsRange, in: markdown)
+    else {
+      return nil
+    }
+    return String(markdown[range])
+  }
+
   private static func appendText(
     from start: Int,
     to end: Int,
-    source: NSString,
+    markdown: String,
     nextTextID: inout Int,
     segments: inout [AIChatContentSegment]
   ) {
-    guard end > start else { return }
-    let text = source.substring(with: NSRange(location: start, length: end - start))
-    guard !text.isEmpty else { return }
+    guard end > start,
+      let text = substring(
+        of: markdown,
+        nsRange: NSRange(location: start, length: end - start)
+      ),
+      !text.isEmpty
+    else { return }
     segments.append(.text(id: "ai-chat-text-" + String(nextTextID), content: text))
     nextTextID += 1
   }
 
   private static func openingFence(
+    markdown: String,
     source: NSString,
     lineRange: NSRange
   ) -> OpeningFence? {
@@ -173,7 +200,14 @@ public enum AIChatCodeBlockPresentationService {
     let length = cursor - markerStart
     guard length >= 3 else { return nil }
 
-    let info = source.substring(with: NSRange(location: cursor, length: end - cursor))
+    guard
+      let info = substring(
+        of: markdown,
+        nsRange: NSRange(location: cursor, length: max(0, end - cursor))
+      )
+    else {
+      return nil
+    }
     if marker == 96, info.contains("`") {
       return nil
     }
@@ -257,40 +291,31 @@ public enum AIChatMarkdownInsertionService {
     let fragment = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !fragment.isEmpty else { return nil }
 
-    let body = bodyMarkdown as NSString
-    let selection = selection ?? NSRange(location: body.length, length: 0)
+    let selection = selection ?? NSRange(location: bodyMarkdown.utf16.count, length: 0)
     guard selection.location >= 0,
       selection.length >= 0,
-      NSMaxRange(selection) <= body.length
+      let selectionRange = Range(selection, in: bodyMarkdown)
     else {
       return nil
     }
 
-    let replacementRange: NSRange
+    let replacementRange: Range<String.Index>
     switch mode {
     case .applyToCurrentEditor:
-      replacementRange = selection
+      replacementRange = selectionRange
     case .insertAtCursor:
-      replacementRange = NSRange(location: selection.location, length: 0)
+      replacementRange = selectionRange.lowerBound..<selectionRange.lowerBound
     }
 
-    let before = body.substring(
-      with: NSRange(
-        location: 0,
-        length: replacementRange.location
-      ))
-    let afterStart = NSMaxRange(replacementRange)
-    let after = body.substring(
-      with: NSRange(
-        location: afterStart,
-        length: body.length - afterStart
-      ))
+    let before = bodyMarkdown[..<replacementRange.lowerBound]
+    let after = bodyMarkdown[replacementRange.upperBound...]
     let leadingSeparator = before.isEmpty || before.hasSuffix("\n") ? "" : "\n\n"
     let trailingSeparator = after.isEmpty || after.hasPrefix("\n") ? "" : "\n\n"
     let replacement = leadingSeparator + fragment + trailingSeparator
-    let updatedBody = body.replacingCharacters(in: replacementRange, with: replacement)
-    let insertedLocation = replacementRange.location + (leadingSeparator as NSString).length
-    let insertedLength = (fragment as NSString).length
+    let updatedBody = bodyMarkdown.replacingCharacters(in: replacementRange, with: replacement)
+    let replacementUTF16Location = NSRange(replacementRange, in: bodyMarkdown).location
+    let insertedLocation = replacementUTF16Location + leadingSeparator.utf16.count
+    let insertedLength = fragment.utf16.count
 
     return AIChatMarkdownInsertionResult(
       updatedBodyMarkdown: updatedBody,

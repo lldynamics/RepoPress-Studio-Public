@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 /// Visible workspaces shared by the full and compact navigators.

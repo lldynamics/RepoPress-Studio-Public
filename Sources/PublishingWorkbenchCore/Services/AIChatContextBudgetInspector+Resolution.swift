@@ -221,14 +221,10 @@ extension WorkbenchAIStore {
         let draftID = reference.resourceID.flatMap(UUID.init(uuidString:)),
         let draft = (parameters.draft?.id == draftID ? parameters.draft : nil)
           ?? store.visibleDrafts.first(where: { $0.id == draftID }),
-        let range = reference.sourceRange?.nsRange
+        let range = reference.sourceRange?.nsRange,
+        let stringRange = Range(range, in: draft.bodyMarkdown)
       else { return nil }
-      let body = draft.bodyMarkdown as NSString
-      guard range.location >= 0, range.length >= 0,
-        range.location <= body.length,
-        range.length <= body.length - range.location
-      else { return nil }
-      let rawText = body.substring(with: range)
+      let rawText = String(draft.bodyMarkdown[stringRange])
       return ResolvedExplicitItem(
         title: displayTitle,
         rawCharacterCount: rawText.count,

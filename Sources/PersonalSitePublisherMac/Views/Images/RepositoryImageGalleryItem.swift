@@ -6,11 +6,13 @@ struct RepositoryImageGalleryTile: View {
   let asset: RepositoryImageAsset
   let isSelected: Bool
   let thumbnailSize: Double
+  var showsSelectionBadge = false
+  @State private var isHovering = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .fill(.quaternary.opacity(0.35))
+        .fill(WorkbenchBackgroundStyle.subtle)
         .frame(height: thumbnailSize * 0.68)
         .overlay {
           WorkbenchThumbnailView(
@@ -19,7 +21,19 @@ struct RepositoryImageGalleryTile: View {
         .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
         .overlay {
           RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-            .strokeBorder(isSelected ? accentColor : Color.clear, lineWidth: 2)
+            .strokeBorder(
+              isSelected ? accentColor : WorkbenchBorderStyle.hairline,
+              lineWidth: isSelected ? 2 : 1
+            )
+        }
+        .overlay(alignment: .topTrailing) {
+          if showsSelectionBadge && isSelected {
+            Image(systemName: "checkmark.circle.fill")
+              .font(.workbenchBody)
+              .symbolRenderingMode(.palette)
+              .foregroundStyle(Color.white, accentColor)
+              .padding(WorkbenchSpacing.tight)
+          }
         }
         .accessibilityHidden(true)
       Text(asset.filename)
@@ -36,10 +50,15 @@ struct RepositoryImageGalleryTile: View {
     }
     .padding(WorkbenchSpacing.tight)
     .background(
-      isSelected ? accentColor.opacity(0.1) : Color.clear,
+      isSelected
+        ? accentColor.opacity(0.1)
+        : (isHovering ? Color.primary.opacity(0.04) : Color.clear),
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
     )
     .contentShape(Rectangle())
+    .onHover { hovering in
+      isHovering = hovering
+    }
     .help(asset.repositoryPath)
   }
 }

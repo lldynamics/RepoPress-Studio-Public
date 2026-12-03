@@ -2,204 +2,6 @@ import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
-enum FirstRunSetupPath: String, CaseIterable, Identifiable {
-  case connectExistingRepository
-  case cloneRemoteRepository
-  case localDrafts
-
-  var id: String { rawValue }
-
-  var title: String {
-    switch self {
-    case .connectExistingRepository:
-      return String(localized: "连接已有仓库")
-    case .cloneRemoteRepository:
-      return String(localized: "从 GitHub/GitLab 克隆")
-    case .localDrafts:
-      return String(localized: "暂不配置站点")
-    }
-  }
-
-  var detail: String {
-    switch self {
-    case .connectExistingRepository:
-      return String(localized: "选择已有的本地站点仓库，应用会按你选择的绝对路径读取配置并导入文章。")
-    case .cloneRemoteRepository:
-      return String(localized: "输入 HTTPS 仓库地址，选择保存位置，克隆完成后再确认站点规则。")
-    case .localDrafts:
-      return String(localized: "先写本地 Markdown 草稿，不要求仓库、站点类型或发布配置。")
-    }
-  }
-
-  var systemImage: String {
-    switch self {
-    case .connectExistingRepository:
-      return "externaldrive.badge.checkmark"
-    case .cloneRemoteRepository:
-      return "square.and.arrow.down"
-    case .localDrafts:
-      return "square.and.pencil"
-    }
-  }
-
-  var accessibilityTitle: String { title }
-
-  var destination: FirstRunSetupDestination {
-    switch self {
-    case .connectExistingRepository, .cloneRemoteRepository:
-      return .repositoryWizard
-    case .localDrafts:
-      return .localDrafts
-    }
-  }
-}
-
-enum FirstRunSetupDestination: Equatable {
-  case repositoryWizard
-  case localDrafts
-}
-
-struct FirstRunSetupCompletion {
-  let path: FirstRunSetupPath
-  let stagedProfile: SiteProfile?
-}
-
-enum FirstRunSetupCommitResult: Equatable {
-  case completed
-  case failed(message: String, requiresSamePathRetry: Bool = false)
-}
-
-enum FirstRunRepositoryHandoffPresentation {
-  static func profileForPreparation(
-    original: SiteProfile, current: SiteProfile, isRetry: Bool
-  ) -> SiteProfile? {
-    guard original.id == current.id, isRetry || original == current else { return nil }
-    return current
-  }
-
-  static func state(
-    result: LocalContentImportOperationResult,
-    drafts: [ArticleDraft],
-    profileID: UUID
-  ) -> FirstRunRepositoryHandoffState {
-    switch result.outcome {
-    case .succeeded, .partial:
-      let availableDrafts = drafts.filter {
-        !$0.isGeneralDraft && $0.belongs(toSiteProfileID: profileID)
-      }.sorted {
-        if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-        return $0.id.uuidString < $1.id.uuidString
-      }
-      return .ready(
-        insertedCount: result.summary.insertedCount,
-        availableCount: availableDrafts.count,
-        latestDraftID: availableDrafts.first?.id,
-        hasWarnings: result.outcome == .partial
-      )
-    case .cancelled:
-      return .cancelled
-    case .failed, .recorded, .observed:
-      return .failed
-    }
-  }
-}
-
-@MainActor
-enum FirstRunSetupPersistenceCommit {
-  static func apply(
-    _ completion: FirstRunSetupCompletion,
-    to store: WorkbenchStore
-  ) -> FirstRunSetupCommitResult {
-    switch completion.path.destination {
-    case .repositoryWizard:
-      guard let stagedProfile = completion.stagedProfile else {
-        return .failed(
-          message: String(localized: "首次设置数据不完整，请返回重新选择仓库。")
-        )
-      }
-      guard store.commitActiveProfileSynchronously(stagedProfile) else {
-        return .failed(message: persistenceFailureMessage(from: store))
-      }
-      return .completed
-    case .localDrafts:
-      store.prepareLocalDraftWorkspace()
-    }
-
-    let didFlush = store.saveCurrentStateSynchronously()
-    guard
-      didFlush,
-      !store.isPersistenceRecoveryWriteProtected,
-      !store.hasUnsavedChanges
-    else {
-      return .failed(
-        message: persistenceFailureMessage(from: store),
-        requiresSamePathRetry: true
-      )
-    }
-    return .completed
-  }
-
-  private static func persistenceFailureMessage(from store: WorkbenchStore) -> String {
-    let detail = store.lastSaveError?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    if let detail, !detail.isEmpty {
-      return String(
-        format: String(
-          localized: "首次设置未能保存：%@。设置尚未标记为完成，请检查数据文件夹后重试。"
-        ),
-        detail
-      )
-    }
-    return String(localized: "首次设置未能保存。设置尚未标记为完成，请检查数据文件夹后重试。")
-  }
-}
-
-struct FirstRunSetupProfileStaging {
-  private(set) var profile: SiteProfile
-
-  init(profile: SiteProfile) {
-    self.profile = profile
-  }
-
-  mutating func selectSiteKind(_ siteKind: SiteKind) {
-    // Keep the same defaulting semantics as the Settings change preview, but
-    // apply them to this value-only draft until the final confirmation.
-    profile.applyPublishingDefaults(for: siteKind)
-  }
-
-  mutating func selectRepositoryProvider(_ provider: RepositoryProvider) {
-    profile.repositoryProvider = provider
-    profile.repositoryBaseURL = provider.defaultBaseURL
-  }
-
-  mutating func selectPublishStrategy(_ strategy: RepositoryPublishStrategy) {
-    profile.repositoryPublishStrategy = strategy
-  }
-
-  mutating func selectRepositoryRoot(_ url: URL) {
-    _ = profile.rememberLocalRepositoryRoot(url)
-  }
-
-  mutating func applyAutoConfigurationProposal(
-    _ proposal: RepositoryAutoConfigurationProposal,
-    repositoryURL: URL
-  ) {
-    profile = proposal.applying(to: profile, repositoryURL: repositoryURL)
-  }
-
-  mutating func selectFrontMatterStyle(_ style: FrontMatterStyle) {
-    profile.frontMatterStyle = style
-  }
-
-  mutating func setContentRoot(_ contentRoot: String) {
-    profile.contentRoot = contentRoot.trimmedForPublishing
-  }
-
-  mutating func setMarkdownPathPattern(_ markdownPathPattern: String) {
-    profile.markdownPathPattern = markdownPathPattern.trimmedForPublishing
-  }
-
-}
 private struct FirstRunSetupPathCard: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let path: FirstRunSetupPath
@@ -275,8 +77,22 @@ struct FirstRunSetupView: View {
   @State private var isCommitConfirmationPresented = false
   @State private var showsAdvancedPublishingRules = false
   @State private var showsContentRules = false
+  @State private var isShowingRehearsal = false
+  @State private var readinessMessages: [String] = []
+  @State private var didCopyExamplePath = false
 
   var body: some View {
+    Group {
+      if isShowingRehearsal {
+        FirstRunPublishingRehearsalView { isShowingRehearsal = false }
+      } else {
+        setup
+      }
+    }
+    .frame(width: 720, height: 600)
+  }
+
+  private var setup: some View {
     VStack(spacing: 0) {
       header
 
@@ -310,7 +126,6 @@ struct FirstRunSetupView: View {
 
       footer
     }
-    .frame(width: 720, height: 600)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("首次设置")
     .confirmationDialog(
@@ -423,13 +238,13 @@ struct FirstRunSetupView: View {
         }
       }
 
-      if let selectedPath {
-        setupSummary(
-          systemImage: selectedPath.systemImage,
-          title: selectedPath.title,
-          detail: selectedPath.detail
-        )
+      Button {
+        isShowingRehearsal = true
+      } label: {
+        Label("练习首次发布", systemImage: "play.rectangle")
       }
+      .disabled(requiresSamePathRetry)
+      .accessibilityIdentifier("first-run-open-publishing-rehearsal")
     }
   }
 
@@ -458,18 +273,31 @@ struct FirstRunSetupView: View {
       if selectedPath == .cloneRemoteRepository {
         cloneRepositoryControls
       } else {
-        Button {
-          chooseRepository()
-        } label: {
-          Label(
-            hasRepository
-              ? String(localized: "更换本地仓库")
-              : String(localized: "选择本地仓库"),
-            systemImage: "folder.badge.plus"
-          )
+        HStack(spacing: WorkbenchSpacing.control) {
+          Button {
+            chooseRepository()
+          } label: {
+            Label(
+              hasRepository
+                ? String(localized: "更换本地仓库")
+                : String(localized: "选择本地仓库"),
+              systemImage: "folder.badge.plus"
+            )
+          }
+          .workbenchProminentActionStyle()
+          .disabled(isPreparingRepository)
+
+          if hasRepository {
+            Button {
+              NSWorkspace.shared.activateFileViewerSelecting([
+                URL(fileURLWithPath: setupProfile.localRepositoryRootPath)
+              ])
+            } label: {
+              Label("在访达中显示", systemImage: "folder")
+            }
+            .accessibilityIdentifier("first-run-reveal-repository")
+          }
         }
-        .workbenchProminentActionStyle()
-        .disabled(isPreparingRepository)
       }
 
       if isPreparingRepository || isCloningRepository {
@@ -487,11 +315,58 @@ struct FirstRunSetupView: View {
 
   private var cloneRepositoryControls: some View {
     VStack(alignment: .leading, spacing: 12) {
-      TextField("GitHub/GitLab HTTPS 仓库地址", text: $remoteRepositoryURL)
-        .textFieldStyle(.roundedBorder)
-        .autocorrectionDisabled()
-        .accessibilityLabel("GitHub/GitLab HTTPS 仓库地址")
-        .accessibilityIdentifier("first-run-clone-url")
+      HStack(spacing: WorkbenchSpacing.control) {
+        TextField("GitHub/GitLab HTTPS 仓库地址", text: $remoteRepositoryURL)
+          .textFieldStyle(.roundedBorder)
+          .autocorrectionDisabled()
+          .accessibilityLabel("GitHub/GitLab HTTPS 仓库地址")
+          .accessibilityIdentifier("first-run-clone-url")
+
+        if remoteRepositoryURL.isEmpty {
+          Button {
+            if let pasted = NSPasteboard.general.string(forType: .string)?
+              .trimmingCharacters(in: .whitespacesAndNewlines),
+              !pasted.isEmpty
+            {
+              remoteRepositoryURL = pasted
+            }
+          } label: {
+            Label("粘贴地址", systemImage: "doc.on.clipboard")
+          }
+          .disabled(isCloningRepository || isPreparingRepository)
+          .accessibilityIdentifier("first-run-paste-clone-url")
+        } else {
+          Button {
+            remoteRepositoryURL = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .help("清空仓库地址")
+          .accessibilityLabel("清空仓库地址")
+          .disabled(isCloningRepository || isPreparingRepository)
+          .accessibilityIdentifier("first-run-clear-clone-url")
+        }
+      }
+
+      if let hint = FirstRunCloneURLDiagnostics.validationHint(for: remoteRepositoryURL) {
+        HStack(spacing: WorkbenchSpacing.control) {
+          Label(hint, systemImage: "exclamationmark.triangle")
+            .font(.workbenchMetadata)
+            .foregroundStyle(WorkbenchTheme.warning)
+          if let converted = FirstRunCloneURLDiagnostics.convertedHTTPSURL(
+            fromSSHText: remoteRepositoryURL
+          ) {
+            Spacer(minLength: 0)
+            Button("转为 HTTPS 地址") {
+              remoteRepositoryURL = converted
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("first-run-convert-ssh-to-https")
+          }
+        }
+      }
 
       HStack {
         Button("选择保存位置…") {
@@ -505,6 +380,16 @@ struct FirstRunSetupView: View {
             .lineLimit(1)
             .truncationMode(.middle)
         }
+      }
+
+      if let source = FirstRunRepositoryCloneSource(text: remoteRepositoryURL),
+        let cloneParentURL
+      {
+        Text("目标文件夹：\(cloneParentURL.appendingPathComponent(source.folderName).path)")
+          .font(.workbenchMetadata.monospaced())
+          .foregroundStyle(.workbenchSecondary)
+          .textSelection(.enabled)
+          .accessibilityIdentifier("first-run-clone-destination-preview")
       }
 
       Button("克隆仓库") {
@@ -583,10 +468,27 @@ struct FirstRunSetupView: View {
 
             if let path = FirstRunRulePreviewPresentation.markdownPath(profile: setupProfile) {
               VStack(alignment: .leading, spacing: 4) {
-                Text("示例文件：\(path)")
-                  .font(.workbenchMetadata.monospaced())
-                  .textSelection(.enabled)
-                  .accessibilityIdentifier("first-run-article-path-example")
+                HStack(spacing: WorkbenchSpacing.control) {
+                  Text("示例文件：\(path)")
+                    .font(.workbenchMetadata.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("first-run-article-path-example")
+                  Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(path, forType: .string)
+                    didCopyExamplePath = true
+                  } label: {
+                    if didCopyExamplePath {
+                      Label("已复制", systemImage: "checkmark")
+                        .foregroundStyle(WorkbenchTheme.success)
+                    } else {
+                      Label("复制路径", systemImage: "doc.on.doc")
+                    }
+                  }
+                  .buttonStyle(.borderless)
+                  .font(.workbenchMetadata)
+                  .accessibilityIdentifier("first-run-copy-example-path")
+                }
                 Text("以今天的日期和 my-first-post 为示例，仅预览路径，不创建文件。")
                   .font(.workbenchMetadata)
                   .foregroundStyle(.workbenchSecondary)
@@ -628,6 +530,24 @@ struct FirstRunSetupView: View {
           movesAccessibilityFocusForUrgentStatus: false
         )
       }
+
+      if !readinessMessages.isEmpty {
+        GroupBox("首次发布准备") {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(readinessMessages, id: \.self) { message in
+              Text(verbatim: message).textSelection(.enabled)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+    }
+    .task(id: setupProfile.siteKind) {
+      readinessMessages = []
+      let messages = await FirstRunPublishingReadiness.messages(
+        profile: setupProfile, isGitRepository: autoConfigurationProposal?.isGitRepository == true)
+      guard !Task.isCancelled else { return }
+      readinessMessages = messages
     }
   }
 
@@ -742,6 +662,7 @@ struct FirstRunSetupView: View {
         Text(detail)
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
+          .workbenchTruncatedIdentity(detail, lineLimit: 3)
           .textSelection(.enabled)
       }
     }

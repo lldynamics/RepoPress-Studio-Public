@@ -100,7 +100,7 @@ enum MarkdownTableRenderer {
     let alignments = paddedAlignments(table.alignments, count: columnCount)
     let widths = (0..<columnCount).map { columnIndex in
       max(
-        3,
+        minimumColumnWidth(for: alignments[columnIndex]),
         normalizedRows.enumerated()
           .filter { $0.offset != table.separatorRowIndex }
           .map { displayWidth(of: $0.element[columnIndex]) }
@@ -148,11 +148,19 @@ enum MarkdownTableRenderer {
     return RenderedMarkdownTable(markdown: markdown, cellRanges: cellRanges)
   }
 
+  static func minimumColumnWidth(for alignment: MarkdownTableAlignment) -> Int {
+    switch alignment {
+    case .none: return 3
+    case .left, .right: return 4
+    case .center: return 5
+    }
+  }
+
   static func separatorToken(
     alignment: MarkdownTableAlignment,
     width: Int
   ) -> String {
-    let normalizedWidth = max(3, width)
+    let normalizedWidth = max(minimumColumnWidth(for: alignment), width)
     switch alignment {
     case .none:
       return String(repeating: "-", count: normalizedWidth)

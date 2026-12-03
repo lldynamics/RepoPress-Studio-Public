@@ -151,9 +151,12 @@ struct DeploymentSourceTextView: NSViewRepresentable {
   }
 
   func updateNSView(_ scroll: NSScrollView, context: Context) {
-    guard let text = scroll.documentView as? NSTextView,
-      context.coordinator.documentID != document.id
-    else { return }
+    guard let text = scroll.documentView as? NSTextView else { return }
+    let scaledPointSize = (13 * WorkbenchTextScale.current).rounded()
+    if text.font?.pointSize != scaledPointSize {
+      text.font = .monospacedSystemFont(ofSize: scaledPointSize, weight: .regular)
+    }
+    guard context.coordinator.documentID != document.id else { return }
     context.coordinator.documentID = document.id
     text.string = document.text
     text.setSelectedRange(document.selectionRange)

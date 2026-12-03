@@ -129,5 +129,15 @@ TextField(\"Name\", text: $name)
         self.assertEqual(self.missing(source), [])
 
 
+    def test_requires_accessibility_label_on_secure_field(self) -> None:
+        source = (
+            'SecureField("Unlabeled", text: $token)\n'
+            '  .textFieldStyle(.roundedBorder)\n'
+            'SecureField("Labeled", text: $token)\n'
+            '  .accessibilityLabel("Token")\n'
+        )
+        self.assertEqual(self.missing(source), [("SecureField", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

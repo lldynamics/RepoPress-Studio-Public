@@ -12,6 +12,7 @@ extension KnowledgeLibraryService {
     id: UUID,
     replacement: KnowledgeNote?,
     remoteRevision: String,
+    normalizedRevision: String?,
     baselineRevision: String?,
     hasPendingLocalChange: Bool
   ) throws -> KnowledgeCloudNoteMutationResult {
@@ -25,7 +26,7 @@ extension KnowledgeLibraryService {
     let portable = local.map(KnowledgeNoteCloudSyncAdapter.portableNote)
     let localRevision = try portable.map(KnowledgeNoteCloudSyncAdapter.revision)
     let preserveLocal =
-      local != nil && localRevision != remoteRevision
+      local != nil && localRevision != normalizedRevision
       && (hasPendingLocalChange || baselineRevision == nil || localRevision != baselineRevision)
     var writes: [KnowledgeNote] = []
     if preserveLocal, var copy = portable, let localRevision {
@@ -50,7 +51,7 @@ extension KnowledgeLibraryService {
         writes.append(KnowledgeNoteCloudSyncAdapter.knowledgeNote(copy))
       }
     }
-    if let replacement, localRevision != remoteRevision { writes.append(replacement) }
+    if let replacement, localRevision != normalizedRevision { writes.append(replacement) }
     // Copy and live replacement share one database commit. For tombstones the
     // copy commits first; a failed deletion is safely retryable with the same ID.
     _ = try writeNotesAlreadyLocked(writes, mode: .exactImport)

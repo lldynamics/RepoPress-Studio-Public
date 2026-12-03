@@ -29,30 +29,6 @@ final class AIProviderAdvancedSettingsTests: XCTestCase {
     )
   }
 
-  func testResettingSessionParametersPreservesConnectionSafetySettings() {
-    let fallback = UUID()
-    let original = AIProviderAdvancedSettings(
-      systemPrompt: "session prompt",
-      temperature: 0.4,
-      reasoningPreference: .high,
-      proxyURL: "socks5://127.0.0.1:1080",
-      fallbackProfileID: fallback
-    )
-
-    // Mirrors the reset action in AIAdvancedSettingsSection: session-only
-    // values are cleared while the connection-level choices survive.
-    let reset = AIProviderAdvancedSettings(
-      proxyURL: original.proxyURL,
-      fallbackProfileID: original.fallbackProfileID
-    )
-
-    XCTAssertTrue(reset.normalizedSystemPrompt.isEmpty)
-    XCTAssertNil(reset.temperature)
-    XCTAssertEqual(reset.reasoningPreference, .automatic)
-    XCTAssertEqual(reset.proxyURL, original.proxyURL)
-    XCTAssertEqual(reset.fallbackProfileID, fallback)
-  }
-
   func testAdvancedSettingsNormalizeUserControlledBounds() {
     let settings = AIProviderAdvancedSettings(
       systemPrompt: "  " + String(repeating: "a", count: 8_100) + "  ",

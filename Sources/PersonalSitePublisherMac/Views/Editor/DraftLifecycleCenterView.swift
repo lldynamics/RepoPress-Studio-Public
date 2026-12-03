@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -22,6 +23,9 @@ struct DraftLifecycleCenterView: View {
   @State private var remoteCleanupReviewClosurePending: DraftRepositoryCleanupRequest?
   @State private var versionPendingComparison: DraftVersionSnapshot?
   @State private var versionPendingRestore: DraftVersionSnapshot?
+  @State private var copiedVersionID: UUID?
+  @State private var recycleSearchText = ""
+  @State private var isEmptyRecycleBinConfirmationPresented = false
 
   init(
     store: WorkbenchStore,
@@ -153,6 +157,23 @@ struct DraftLifecycleCenterView: View {
       } message: { _ in
         Text("恢复前会自动保存当前内容；仓库路径、远端版本和内部发布状态会保留。")
       }
+      .confirmationDialog(
+        "清空回收站？",
+        isPresented: $isEmptyRecycleBinConfirmationPresented,
+        titleVisibility: .visible
+      ) {
+        Button("全部永久删除", role: .destructive) {
+          let ids = store.recycledDrafts.map(\.id)
+          for id in ids {
+            _ = store.permanentlyDeleteRecycledDraft(id)
+          }
+          recycleSearchText = ""
+        }
+        Button("取消", role: .cancel) {}
+      } message: {
+        let countText = store.recycledDrafts.count.formatted()
+        Text("将永久删除回收站中的全部 \(countText) 篇文章及其版本历史。仓库待清理记录仍会保留。")
+      }
       .sheet(item: $versionPendingComparison) { version in
         DraftVersionComparisonView(store: store, sourceVersion: version)
       }
@@ -231,13 +252,16 @@ struct DraftLifecycleCenterView: View {
         }
 
         if selectedDraftVersions.isEmpty {
-          ContentUnavailableView(
-            "暂无版本历史",
+          EmptyStateView(
+            title: "暂无版本历史",
+            message: "编辑、手动保存、恢复或删除前会自动创建版本。",
             systemImage: "clock.arrow.circlepath",
-            description: Text("编辑、手动保存、恢复或删除前会自动创建版本。")
+            density: .inline
           )
         } else {
           ForEach(selectedDraftVersions) { version in
+            let bodyText = version.draft.bodyMarkdown.trimmedForPublishing
+            let charCountText = bodyText.count.formatted()
             HStack(alignment: .top, spacing: 12) {
               Image(systemName: version.reason == .manual ? "camera.fill" : "clock.fill")
                 .foregroundStyle(.workbenchSecondary)
@@ -245,15 +269,40 @@ struct DraftLifecycleCenterView: View {
               VStack(alignment: .leading, spacing: 4) {
                 Text(version.reason.localizedDisplayNameKey)
                   .font(.workbenchMetadata.weight(.semibold))
-                Text(version.capturedAt.formatted(date: .abbreviated, time: .shortened))
-                  .font(.workbenchMetadata)
-                  .foregroundStyle(.workbenchSecondary)
-                Text(version.draft.bodyMarkdown.trimmedForPublishing.nilIfEmpty ?? "空白正文")
+                Text(
+                  "\(version.capturedAt.formatted(date: .abbreviated, time: .shortened)) · 约 \(charCountText) 字"
+                )
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                Text(bodyText.nilIfEmpty ?? "空白正文")
                   .font(.workbenchMetadata)
                   .foregroundStyle(.workbenchSecondary)
                   .lineLimit(2)
               }
               Spacer()
+              Button {
+                ClipboardWriter.copy(
+                  version.draft.bodyMarkdown,
+                  successMessage: String(localized: "已复制历史版本正文。")
+                ) {
+                  EditorAccessibilityAnnouncementCenter.announce($0)
+                }
+                copiedVersionID = version.id
+                Task { @MainActor in
+                  do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+                  if copiedVersionID == version.id { copiedVersionID = nil }
+                }
+              } label: {
+                if copiedVersionID == version.id {
+                  Label("已复制", systemImage: "checkmark")
+                    .foregroundStyle(WorkbenchTheme.success)
+                } else {
+                  Label("复制正文", systemImage: "doc.on.doc")
+                }
+              }
+              .help("复制这个历史版本的 Markdown 正文")
+              .disabled(bodyText.isEmpty)
+              .accessibilityIdentifier("draft-version-copy-\(version.id.uuidString)")
               Button {
                 versionPendingComparison = version
               } label: {
@@ -267,10 +316,31 @@ struct DraftLifecycleCenterView: View {
           }
         }
       } else {
-        ContentUnavailableView("未选择文章", systemImage: "doc")
+        EmptyStateView(title: "未选择文章", systemImage: "doc", density: .inline)
       }
     } header: {
       Label("当前文章版本", systemImage: "clock.arrow.circlepath")
+    }
+  }
+
+  private var filteredRecycledDrafts: [RecycledDraft] {
+    let sorted = store.recycledDrafts.sorted { $0.deletedAt > $1.deletedAt }
+    let query = recycleSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return sorted }
+    return sorted.filter { recycled in
+      let candidates = [
+        recycled.draft.title,
+        recycled.draft.slug,
+        recycled.draft.repositoryPath ?? "",
+      ]
+      return candidates.contains {
+        $0.range(
+          of: query,
+          options: [.caseInsensitive, .diacriticInsensitive],
+          range: nil,
+          locale: .autoupdatingCurrent
+        ) != nil
+      }
     }
   }
 
@@ -280,42 +350,74 @@ struct DraftLifecycleCenterView: View {
         Text("回收站为空")
           .foregroundStyle(.workbenchSecondary)
       } else {
-        ForEach(store.recycledDrafts.sorted { $0.deletedAt > $1.deletedAt }) { recycled in
-          VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(recycled.draft.title.nilIfEmpty ?? "未命名文章")
-                  .font(.workbenchHeadline)
-                Text("删除于 \(recycled.deletedAt.formatted(date: .abbreviated, time: .shortened))")
-                  .font(.workbenchMetadata)
+        if store.recycledDrafts.count > 1 {
+          HStack(spacing: WorkbenchSpacing.control) {
+            TextField("筛选回收站文章", text: $recycleSearchText)
+              .textFieldStyle(.roundedBorder)
+              .accessibilityLabel("筛选回收站文章")
+              .accessibilityIdentifier("draft-recycle-search")
+            if !recycleSearchText.isEmpty {
+              Button {
+                recycleSearchText = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
                   .foregroundStyle(.workbenchSecondary)
               }
-              Spacer()
-              Button {
-                _ = store.restoreRecycledDraft(recycled.id)
-              } label: {
-                Label("恢复", systemImage: "arrow.uturn.backward")
-                  .foregroundStyle(WorkbenchTheme.success)
-              }
-              .help(Text("恢复文章并取消尚未执行的仓库清理请求"))
-
-              Button(role: .destructive) {
-                draftPendingPermanentDeletion = recycled
-              } label: {
-                Label("永久删除", systemImage: "trash")
-                  .foregroundStyle(WorkbenchTheme.risk)
-              }
-              .tint(WorkbenchTheme.risk)
-              .help(Text("永久删除回收站副本和版本历史"))
+              .buttonStyle(.borderless)
+              .accessibilityLabel("清空回收站筛选")
             }
-
-            if let repositoryPath = recycled.draft.repositoryPath?.nilIfEmpty {
-              Label(repositoryPath, systemImage: "externaldrive.badge.exclamationmark")
-                .font(.workbenchMetadata.monospaced())
-                .foregroundStyle(WorkbenchTheme.warning)
+            Spacer(minLength: 0)
+            Button(role: .destructive) {
+              isEmptyRecycleBinConfirmationPresented = true
+            } label: {
+              Label("清空回收站…", systemImage: "trash.slash")
+                .foregroundStyle(WorkbenchTheme.risk)
             }
+            .tint(WorkbenchTheme.risk)
+            .accessibilityIdentifier("draft-recycle-empty-all")
           }
-          .padding(.vertical, WorkbenchSpacing.tight)
+        }
+        if filteredRecycledDrafts.isEmpty {
+          Text("没有匹配的回收站文章")
+            .foregroundStyle(.workbenchSecondary)
+        } else {
+          ForEach(filteredRecycledDrafts) { recycled in
+            VStack(alignment: .leading, spacing: 8) {
+              HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(recycled.draft.title.nilIfEmpty ?? "未命名文章")
+                    .font(.workbenchHeadline)
+                  Text("删除于 \(recycled.deletedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.workbenchMetadata)
+                    .foregroundStyle(.workbenchSecondary)
+                }
+                Spacer()
+                Button {
+                  _ = store.restoreRecycledDraft(recycled.id)
+                } label: {
+                  Label("恢复", systemImage: "arrow.uturn.backward")
+                    .foregroundStyle(WorkbenchTheme.success)
+                }
+                .help(Text("恢复文章并取消尚未执行的仓库清理请求"))
+
+                Button(role: .destructive) {
+                  draftPendingPermanentDeletion = recycled
+                } label: {
+                  Label("永久删除", systemImage: "trash")
+                    .foregroundStyle(WorkbenchTheme.risk)
+                }
+                .tint(WorkbenchTheme.risk)
+                .help(Text("永久删除回收站副本和版本历史"))
+              }
+
+              if let repositoryPath = recycled.draft.repositoryPath?.nilIfEmpty {
+                Label(repositoryPath, systemImage: "externaldrive.badge.exclamationmark")
+                  .font(.workbenchMetadata.monospaced())
+                  .foregroundStyle(WorkbenchTheme.warning)
+              }
+            }
+            .padding(.vertical, WorkbenchSpacing.tight)
+          }
         }
       }
     } header: {

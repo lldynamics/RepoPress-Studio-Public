@@ -72,6 +72,46 @@ class VerifyCloudSignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CloudDocuments"):
             self.verify()
 
+    def test_repository_signing_identity_consistency_passes(self) -> None:
+        cloud.verify_repository_signing_identity(cloud.ROOT)
+
+    def test_repository_signing_identity_rejects_drifted_team_and_inline_pbxproj(self) -> None:
+        fixture = self.root / "repo"
+        for rel in (
+            "Packaging/SigningIdentity.xcconfig",
+            "Packaging/LocalDevelopment.entitlements",
+            "Packaging/DirectDistribution.entitlements",
+            "Packaging/CloudDevelopment.entitlements",
+            "Packaging/CloudDirectDistribution.entitlements",
+            "ShareExtension/Development.entitlements",
+            "ShareExtension/Distribution.entitlements",
+            "ShortcutExtension/Development.entitlements",
+            "ShortcutExtension/Distribution.entitlements",
+            "ShareExtension/RepoPressShareExtension.xcodeproj/project.pbxproj",
+            "ShortcutExtension/RepoPressShortcutExtension.xcodeproj/project.pbxproj",
+            "Sources/PersonalSitePublisherMac/App/ExternalKnowledgeImportCoordinator.swift",
+            "ShareExtension/ShareViewController.swift",
+            "ShortcutExtension/AppIntents.swift",
+        ):
+            target = fixture / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((cloud.ROOT / rel).read_bytes())
+        cloud.verify_repository_signing_identity(fixture)
+
+        pbx = fixture / "ShareExtension/RepoPressShareExtension.xcodeproj/project.pbxproj"
+        original_pbx = pbx.read_text(encoding="utf-8")
+        pbx.write_text(original_pbx + "\nDEVELOPMENT_TEAM = 3H8UVVUCP3;\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "hardcodes DEVELOPMENT_TEAM"):
+            cloud.verify_repository_signing_identity(fixture)
+        pbx.write_text(original_pbx, encoding="utf-8")
+
+        ent = fixture / "Packaging/CloudDirectDistribution.entitlements"
+        ent_data = plistlib.loads(ent.read_bytes())
+        ent_data["com.apple.developer.team-identifier"] = "ZZZZZZZZZZ"
+        ent.write_bytes(plistlib.dumps(ent_data))
+        with self.assertRaisesRegex(ValueError, "team-identifier mismatches"):
+            cloud.verify_repository_signing_identity(fixture)
+
 
 if __name__ == "__main__":
     unittest.main()

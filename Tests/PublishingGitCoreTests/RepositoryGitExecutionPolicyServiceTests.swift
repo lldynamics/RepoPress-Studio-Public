@@ -157,7 +157,10 @@ final class RepositoryGitExecutionPolicyServiceTests: XCTestCase {
       """
       #!/bin/sh
       printf '%s\\n' "$@"
-      printf '%s|%s|%s|%s|%s|%s\\n' "$GIT_CONFIG_VALUE_1" "$GIT_CONFIG_VALUE_2" "$GIT_CONFIG_VALUE_9" "$GIT_CONFIG_VALUE_10" "$GIT_CONFIG_VALUE_11" "$GIT_CONFIG_VALUE_12"
+      printf '%s|%s|%s|%s|%s|%s|%s\\n' \\
+        "$GIT_CONFIG_VALUE_1" "$GIT_CONFIG_VALUE_2" "$GIT_CONFIG_VALUE_11" \\
+        "$GIT_CONFIG_VALUE_12" "$GIT_CONFIG_VALUE_13" "$GIT_CONFIG_VALUE_14" \\
+        "$GIT_CONFIG_VALUE_15"
       """, at: stub)
     let runner = GitCommandRunner(executableURL: stub)
     let service = RepositoryGitExecutionPolicyService(gitCommandRunner: runner)
@@ -168,9 +171,9 @@ final class RepositoryGitExecutionPolicyServiceTests: XCTestCase {
     XCTAssertTrue(signed.standardOutput.contains("commit-tree\n-S\ntree"))
     XCTAssertTrue(
       signed.standardOutput.contains(
-        "/dev/null|false|ssh|/tmp/controlled key.pub|/usr/bin/ssh-keygen|true"))
+        "/dev/null|false|true|ssh|/tmp/controlled key.pub|/usr/bin/ssh-keygen|true"))
     let read = runner.run(["status"], rootURL: root)
-    XCTAssertTrue(read.standardOutput.contains("/dev/null|false||||"))
+    XCTAssertTrue(read.standardOutput.contains("/dev/null|false|true||||"))
   }
 
   func testSystemSSHSignerProducesSignedCommitObject() throws {

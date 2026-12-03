@@ -4,7 +4,7 @@ import SwiftUI
 /// Scene restoration is kept beside the scene instead of in shared defaults.
 /// Observing list choices here also keeps typing out of the root store.
 struct WritingListWindowStorageModifier: ViewModifier {
-  @ObservedObject var state: WritingListWindowPresentationState
+  let state: WritingListWindowPresentationState
   let windowSession: WorkspaceWindowSession
   @SceneStorage("workspace.writingList.searchText") private var searchText = ""
   @SceneStorage("workspace.writingList.filter") private var filter = "all"
@@ -16,7 +16,7 @@ struct WritingListWindowStorageModifier: ViewModifier {
 
   init(windowSession: WorkspaceWindowSession) {
     self.windowSession = windowSession
-    _state = ObservedObject(wrappedValue: windowSession.writingListState)
+    state = windowSession.writingListState
   }
 
   func body(content: Content) -> some View {

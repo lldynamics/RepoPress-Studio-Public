@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f6">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#252725">
+  <title>工作台 · RepoPress Studio</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/workbench.css">
+  <script defer src="/workbench-locale.js"></script>
+  <script defer src="/katex.min.js"></script>
+  <script defer src="/workbench-areas.js"></script>
+  <script defer src="/workbench-library.js"></script>
+  <script defer src="/workbench-media.js"></script>
+  <script defer src="/workbench-site.js"></script>
+  <script defer src="/workbench-writing.js"></script>
+  <script defer src="/workbench-core.js"></script>
+  <script defer src="/workbench-ui.js"></script>
+  <script defer src="/workbench-transport.js"></script>
+  <script defer src="/workbench-recovery.js"></script>
+  <script defer src="/workbench-publish.js"></script>
+  <script defer src="/workbench-search.js"></script>
+  <script defer src="/workbench.js"></script>
+  <script defer src="/workbench-ai.js"></script>
+</head>
+<body>
+  <header id="workbench-toolbar" class="window-toolbar" hidden>
+    <div class="site-context">
+      <svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <div class="site-text"><strong id="site-name">当前站点</strong><span id="connection" role="status">正在连接</span></div>
+    </div>
+    <button id="global-search" class="toolbar-search" type="button" title="搜索" aria-label="搜索"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索</span></button>
+    <div class="toolbar-actions">
+      <select id="workbench-language" aria-label="界面语言"><option value="">跟随浏览器</option><option value="zh-Hans">简体中文</option><option value="en">English</option></select>
+      <button id="preview" aria-pressed="false" aria-controls="preview-panel" class="tool" type="button" aria-label="正文预览" title="正文预览"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>预览</span></button>
+      <button id="details-toggle" class="tool" type="button" aria-label="文章详情" title="文章详情" aria-controls="inspector" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg><span>详情</span></button>
+      <button id="taskCenterBtn" class="icon-button task-center-btn" type="button" aria-label="任务中心" title="任务中心" aria-expanded="false" aria-controls="taskCenterPanel"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span id="taskCenterBadge" class="task-center-badge hidden">0</span></button>
+      <button id="prepare" class="primary" type="button" aria-label="准备发布这篇文章"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-4 4 4-4 4 4M6 11H4v9h16v-9h-2"/></svg><span>发布</span></button>
+      <button id="compact-open" type="button" aria-label="更多工具" aria-haspopup="dialog" aria-controls="compact-tools">•••</button>
+      <button id="device-profile" type="button" aria-label="设备资料" title="设备资料" aria-haspopup="dialog" aria-controls="device-dialog" hidden></button>
+      <button id="remember-device" type="button" hidden>记住此设备</button>
+      <button id="close-session" class="icon-button" type="button" aria-label="断开此设备" title="断开此设备" hidden><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H5v16h5m5-12 4 4-4 4m-6-4h10"/></svg></button>
+    </div>
+  </header>
+  <aside id="taskCenterPanel" class="task-center-panel hidden" aria-label="任务中心">
+    <div class="section-heading"><h3>任务中心</h3><button id="taskCenterClear" class="text-button" type="button">清空</button></div>
+    <ul id="taskCenterList" class="task-center-list"></ul>
+  </aside>
+  <dialog id="compact-tools" aria-labelledby="compact-title">
+    <div class="section-heading"><h2 id="compact-title">更多工具</h2><button id="compact-close" type="button">关闭</button></div>
+    <section><h3>本文</h3><div id="compact-items">
+      <div id="compact-article"></div>
+      <button type="button" id="article-history">本文版本历史</button>
+      <details id="compact-recovery"><summary>离线修改</summary>
+        <button type="button" id="find-copies">对比离线修改</button>
+        <p class="muted">恢复整个工作区，请在 Mac 打开「设置 → 数据与备份 → 备份与恢复」。</p>
+      </details>
+    </div></section>
+    <section id="compact-device-section"><h3>设备</h3><div id="compact-device"></div></section>
+  </dialog>
+  <dialog id="device-dialog" aria-labelledby="device-dialog-title">
+    <h2 id="device-dialog-title">设备资料</h2>
+    <p><span id="device-id-label">设备编号</span> <code id="device-short-id"></code></p>
+    <form id="device-name-form">
+      <label id="device-name-label" for="device-name">设备名称</label>
+      <input id="device-name" type="text" maxlength="40" autocomplete="off">
+      <p id="device-name-error" class="muted" role="status" hidden></p>
+      <div class="button-row">
+        <button id="close-device-dialog" type="button">取消</button>
+        <button id="save-device-name" class="primary" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <main>
+    <noscript><section class="pair-panel"><h1>连接 Mac 工作台</h1><p>请在浏览器中启用 JavaScript，然后重新载入页面进行配对。</p></section></noscript>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <details id="recovery-panel" class="review-panel" hidden>
+      <summary>查看本标签页中尚未提交的文字</summary>
+      <label for="recovery-body" id="recovery-title">恢复副本</label>
+      <textarea id="recovery-body" readonly rows="6"></textarea>
+    </details>
+    <details id="area-recovery" class="review-panel" hidden>
+      <summary>复制中断前的编辑内容</summary><textarea readonly aria-label="未保存的编辑内容" rows="6"></textarea>
+      <button type="button">关闭副本</button>
+    </details>
+    <section id="pair-panel" class="pair-panel" hidden aria-labelledby="pair-title">
+      <div class="pair-app">RepoPress Studio</div>
+      <h1 id="pair-title">连接 Mac 工作台</h1>
+      <p>从 Mac 菜单栏打开设备配对链接，或在这里输入配对码。</p>
+      <form id="pair-form">
+        <label for="pair-code">配对码</label>
+        <div class="button-row"><input id="pair-code" maxlength="256" required autocapitalize="off" autocomplete="off" spellcheck="false"><button class="primary" type="submit">连接</button></div>
+      </form>
+    </section>
+    <div id="workspace" class="workspace" hidden>
+      <nav class="rail" aria-label="工作区导航">
+        <button id="writing-nav" data-area="writing" type="button" aria-label="写作，显示文章列表" aria-current="page" title="写作"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M15.5 4.5l4 4M10 14l-1 4 4-1 8-8a2.8 2.8 0 0 0-4-4Z"/></svg><span>写作</span></button>
+        <button id="library-nav" data-area="library" type="button" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h5v15H3zM9 4h5v16H9zM15 6l4-1 3 14-4 1z"/></svg><span>资料库</span></button>
+        <button id="reading-nav" data-area="reading" type="button" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="19" r="1" fill="currentColor"/><path d="M4 11a9 9 0 0 1 9 9M4 5a15 15 0 0 1 15 15"/></svg><span>阅读</span></button>
+        <button id="images-nav" data-area="images" type="button" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="7" cy="9" r="1.5"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg><span>图片</span></button>
+        <button id="site-nav" data-area="site" type="button" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>站点</span></button>
+      </nav>
+      <div id="area-panel" hidden></div>
+      <aside class="library" aria-labelledby="articles-title">
+        <div class="column-heading">
+          <h2 id="articles-title">文章</h2><span id="article-count">0 篇</span>
+          <div class="column-actions">
+            <button id="refresh" class="icon-button" type="button" aria-label="刷新文章列表" title="刷新文章列表"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/></svg></button>
+            <button id="new" class="icon-button" type="button" aria-label="新建站点文章" title="新建站点文章"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+        </div>
+        <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
+        <div class="list-filters">
+          <select id="article-filter" aria-label="文章类型">
+            <option value="all">全部文章</option><option value="siteDraft">网站草稿</option><option value="article">正式文章</option>
+          </select>
+          <div class="list-options">
+            <label class="include-local-option"><input type="checkbox" id="includeLocalToggle"> 显示本地草稿</label>
+            <select id="listGroupBy" aria-label="列表分组">
+              <option value="none">不分组</option>
+              <option value="folder">按目录</option>
+              <option value="date">按日期</option>
+            </select>
+          </div>
+          <label class="search-field" for="search"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span class="sr">搜索文章</span><input id="search" type="search" placeholder="搜索文章"></label>
+        </div>
+        <div class="article-list-menus" hidden>
+          <details id="compact-article-filters"><summary>筛选</summary></details>
+          <details id="compact-list-tools"><summary>列表工具</summary></details>
+        </div>
+        <button type="button" id="show-calendar">写作日历</button>
+        <ul id="drafts"></ul><p id="empty-list" class="muted" role="status" hidden>还没有文章。</p>
+        <button id="search-retry" class="text-button" type="button" hidden>重试</button>
+      </aside>
+      <div id="librarySplitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文章列表宽度"></div>
+      <section class="desk" aria-label="写作">
+        <button id="exit-focus" type="button">退出专注</button>
+        <button id="back-to-list" class="text-button back-to-list" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg><span>文章列表</span></button>
+        <nav id="pinned-tabs" aria-label="固定文章" hidden></nav>
+        <div id="empty-editor" class="empty-editor"><p>选择一篇文章，或新建草稿开始写作。</p><button id="empty-new" type="button">新建站点文章</button></div>
+        <article id="editor" hidden aria-labelledby="article-title">
+          <header class="document-heading"><h1 id="article-title"></h1>
+            <div class="document-meta"><span id="article-kind"></span><span id="publication-stage" hidden></span>
+              <button id="transfer-draft" type="button" hidden>加入当前站点</button>
+              <button id="focus-writing" type="button" aria-pressed="false">专注模式</button><button id="split-preview" class="tool" type="button" aria-pressed="false">并排预览</button><button id="pin-article" type="button">固定标签页</button><button id="show-outline" type="button" aria-haspopup="dialog">文章大纲</button><button id="article-info" type="button" aria-controls="inspector">文章信息</button></div>
+          </header>
+          <div id="format-toolbar" class="format-toolbar" role="group" aria-label="Markdown 格式">
+            <button class="icon-button" data-format="undo" type="button" aria-label="撤销" title="撤销" disabled><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5-5 5 5 5M3 10h10a6 6 0 0 1 0 12"/></svg></button>
+            <button class="icon-button" data-format="redo" type="button" aria-label="重做" title="重做" disabled><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m16 5 5 5-5 5m5-5H11a6 6 0 0 0 0 12"/></svg></button>
+            <select class="format-choice" aria-label="标题层级">
+              <option value="" selected disabled>标题</option>
+              <option value="h1">一级标题 · H1</option><option value="h2">二级标题 · H2</option>
+              <option value="h3">三级标题 · H3</option><option value="h4">四级标题 · H4</option>
+              <option value="h5">五级标题 · H5</option><option value="h6">六级标题 · H6</option>
+            </select>
+            <button class="icon-button" data-format="bold" type="button" aria-label="粗体" title="粗体"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="2.4" d="M7 5h5.5a3.5 3.5 0 0 1 0 7H7Zm0 7h6a3.5 3.5 0 0 1 0 7H7Z"/></svg></button>
+            <button class="icon-button" data-format="italic" type="button" aria-label="斜体" title="斜体"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h7M6 19h7M15 5 9 19"/></svg></button>
+            <select class="format-choice" aria-label="列表格式">
+              <option value="" selected disabled>列表</option>
+              <option value="bullet">无序列表</option><option value="numbered">有序列表</option>
+              <option value="task">任务列表</option>
+            </select>
+            <button class="icon-button" data-format="quote" type="button" aria-label="引用" title="引用"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6c-3 2-5 5-5 9v3h5v-6H6m13-6c-3 2-5 5-5 9v3h5v-6h-4"/></svg></button>
+            <button class="icon-button" data-format="code" type="button" aria-label="插入代码" title="插入代码"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg></button>
+            <button class="icon-button" data-fmt="strike" type="button" aria-label="删除线" title="删除线"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4H9a3 3 0 0 0-2.8 4M14 12a4 4 0 0 1 0 8H6M4 12h16"/></svg></button>
+            <button class="icon-button" data-fmt="codeblock" type="button" aria-label="代码块" title="代码块"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m9 9-3 3 3 3m6-6 3 3-3 3"/></svg></button>
+            <button class="icon-button" data-fmt="table" type="button" aria-label="表格" title="表格"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16M15 4v16"/></svg></button>
+            <button class="icon-button" data-fmt="callout" type="button" aria-label="提示块" title="提示块"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg></button>
+            <button class="icon-button" data-fmt="task" type="button" aria-label="任务列表" title="任务列表"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 7 2 2 4-4M13 7h7M4 17l2 2 4-4M13 17h7"/></svg></button>
+            <button class="icon-button" data-format="link" type="button" aria-label="插入链接" title="插入链接"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m10 14 4-4m-5 5-2 2a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 1 2-2a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0"/></svg></button>
+            <button id="upload" class="icon-button" type="button" aria-label="插入图片" title="插入图片"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
+            <button class="icon-button" data-action="outline" type="button" aria-label="大纲" title="大纲" aria-controls="outlinePanel" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+            <button id="format-more" type="button" aria-controls="format-toolbar" aria-expanded="false">更多格式</button>
+            <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,image/png,image/jpeg,image/webp,image/heic,image/heif" hidden>
+          </div>
+          <section id="conflict" class="review-panel" hidden aria-labelledby="conflict-title">
+            <h2 id="conflict-title">Mac 上的版本已更改</h2>
+            <p>编辑框保留了你的文字。展开对照后，可继续合并或采用 Mac 的版本。</p>
+            <details><summary>查看 Mac 当前版本</summary><pre id="remote-body"></pre></details>
+            <div class="button-row"><button id="merge" type="button">使用我的编辑结果</button><button id="use-remote" type="button">采用 Mac 版本</button></div>
+          </section>
+          <section id="publish-panel" class="review-panel" hidden aria-labelledby="publish-title">
+            <h2 id="publish-title">确认单篇发布</h2><p id="publish-summary"></p>
+            <ul id="publish-files"></ul>
+            <div id="publishDiffList" class="diff-list" hidden></div>
+            <ul id="publishCommitsList" class="commits-list" hidden></ul>
+            <div id="warning-panel" hidden><h3>发布提醒</h3><ul id="publish-warnings"></ul>
+              <label class="site-draft-option"><input id="acknowledge" type="checkbox"> 已核对上述提醒</label>
+            </div>
+            <div class="button-row"><button id="confirm-publish" class="primary" type="button">确认提交并推送</button><button id="cancel-publish" type="button">取消</button></div>
+          </section>
+          <section id="publish-receipt" class="review-panel" hidden aria-labelledby="publish-receipt-title">
+            <h2 id="publish-receipt-title">本次发布结果</h2>
+            <p id="publish-receipt-status" role="status"></p>
+            <div class="button-row">
+              <button id="publish-receipt-refresh" type="button">重新读取发布结果</button>
+              <button id="publish-receipt-history" type="button" hidden>查看这次发布记录</button>
+            </div>
+          </section>
+          <div id="body-matches" class="match-navigation" hidden>
+            <span id="match-position" role="status"></span>
+            <button type="button" id="match-previous">上一处</button>
+            <button type="button" id="match-next">下一处</button>
+            <button type="button" id="match-close">关闭</button>
+          </div>
+          <div class="editor-pages">
+            <label class="sr" for="body">Markdown 正文</label>
+            <div id="tableToolbar" class="table-toolbar hidden" role="toolbar" aria-label="表格工具栏">
+              <button type="button" data-table-cmd="insertRowAbove">上方插行</button>
+              <button type="button" data-table-cmd="insertRowBelow">下方插行</button>
+              <button type="button" data-table-cmd="deleteRow">删除行</button>
+              <button type="button" data-table-cmd="insertColumnBefore">左侧插列</button>
+              <button type="button" data-table-cmd="insertColumnAfter">右侧插列</button>
+              <button type="button" data-table-cmd="deleteColumn">删除列</button>
+              <button type="button" data-table-cmd="alignLeft">左对齐</button>
+              <button type="button" data-table-cmd="alignCenter">居中对齐</button>
+              <button type="button" data-table-cmd="alignRight">右对齐</button>
+              <button type="button" data-table-cmd="format">对齐表格</button>
+            </div>
+            <div class="source-editor"><pre id="source-colors" aria-hidden="true"></pre>
+            <textarea id="body" spellcheck="true" placeholder="写下正文…" aria-describedby="save-state" aria-controls="completionPopover" aria-expanded="false"></textarea></div>
+            <div id="editorSplitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整编辑与预览分栏"></div>
+            <div id="completionPopover" class="completion-popover hidden" role="listbox" aria-label="输入补全"></div>
+            <aside id="outlinePanel" class="outline-panel hidden" aria-label="文章大纲">
+              <div class="section-heading">
+                <h3>文章大纲</h3>
+                <button id="outlineClose" class="icon-button" type="button" aria-label="关闭大纲" title="关闭大纲"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+              </div>
+              <ol id="outlineList"></ol>
+            </aside>
+            <section id="preview-panel" class="review-panel" hidden aria-labelledby="preview-title">
+              <div class="section-heading"><h2 id="preview-title">正文预览</h2><button id="close-preview" class="text-button" type="button">关闭预览</button></div>
+              <p id="preview-status" role="status" hidden></p>
+              <div id="preview-content" class="prose"></div>
+            </section>
+          </div>
+          <footer class="editor-status">
+            <span id="save-state" role="status" aria-live="polite"></span><span id="project-save-state" role="status" hidden>项目文件待写入</span>
+            <button id="review-copy" type="button" hidden>对比离线修改</button><button id="save" type="button">保存</button>
+            <span id="word-count"></span><span id="cursor-position"></span>
+          </footer>
+        </article>
+      </section>
+      <div id="inspectorSplitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整详情面板宽度"></div>
+      <aside id="inspector" class="inspector" aria-labelledby="inspector-title" hidden>
+        <div class="column-heading"><h2 id="inspector-title">文章详情</h2><button id="details-close" class="icon-button" type="button" aria-label="关闭文章详情" title="关闭文章详情"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <div id="inspectorTabs" class="inspector-tabs" role="tablist" aria-label="详情面板标签页">
+          <button id="inspectorTabInfo" type="button" class="inspector-tab active" role="tab" aria-selected="true" aria-controls="inspectorPanelInfo" tabindex="0" data-inspector-tab="info">文章信息</button>
+          <button id="inspectorTabAI" type="button" class="inspector-tab" role="tab" aria-selected="false" aria-controls="inspectorPanelAI" tabindex="-1" data-inspector-tab="ai">AI 助手</button>
+          <button id="inspectorTabPreflight" type="button" class="inspector-tab" role="tab" aria-selected="false" aria-controls="inspectorPanelPreflight" tabindex="-1" data-inspector-tab="preflight">发布预检</button>
+        </div>
+        <div id="inspectorPanelInfo" class="inspector-panel" role="tabpanel" aria-labelledby="inspectorTabInfo">
+          <div class="detail-actions">
+            <details open><summary>编辑文章信息</summary><div class="area-form">
+              <label>标题<input id="edit-title" maxlength="500"></label>
+              <label>摘要<textarea id="edit-summary" rows="3"></textarea></label>
+              <label>网址别名<input id="edit-slug" maxlength="240"></label>
+              <fieldset class="taxonomy-editor" data-taxonomy="categories"><legend>分类</legend>
+              <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="categories-suggestions" aria-label="添加分类" placeholder="添加分类"><button type="button">添加</button></div>
+              <datalist id="categories-suggestions"></datalist><textarea id="edit-categories" hidden></textarea></fieldset>
+              <fieldset class="taxonomy-editor" data-taxonomy="tags"><legend>标签</legend>
+              <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="tags-suggestions" aria-label="添加标签" placeholder="添加标签"><button type="button">添加</button></div>
+              <datalist id="tags-suggestions"></datalist><textarea id="edit-tags" hidden></textarea></fieldset>
+              <label>发布日期<input id="metaDate" type="hidden"><input id="date-local" type="datetime-local" step="1" aria-describedby="date-zone"></label><small id="date-zone"></small>
+              <label>作者<input id="metaAuthors" type="text" placeholder="多位作者用逗号分隔"></label>
+              <label>封面附件<select id="metaCover"><option value="">无封面</option></select></label>
+            </div></details>
+            <details><summary>编辑器显示</summary><div class="area-form">
+              <label>正文字号<select id="editor-size"><option>14</option><option selected>16</option><option>18</option><option>20</option></select></label>
+              <label>正文行距<select id="editor-leading"><option>1.5</option><option selected>1.75</option><option>2</option></select></label>
+            </div></details>
+          <label class="save-preference"><input type="checkbox" id="autosave-mac" checked> 自动保存到 Mac</label>
+          <button id="trash-draft" type="button">移到回收站</button>
+          <button id="second-window" type="button">在新窗口编辑</button>
+          <button id="export-md" type="button">导出完整文章</button>
+          <button id="export-body" type="button">仅导出正文</button>
+          <section class="detail-group" aria-label="文章信息">
+            <dl>
+              <dt>标题</dt><dd id="detail-title"></dd>
+              <dt>字数</dt><dd id="detail-length"></dd>
+              <dt>更新时间</dt><dd id="detail-date"></dd>
+              <dt>标签</dt><dd id="detail-tags"></dd>
+              <dt>摘要</dt><dd id="detail-summary"></dd>
+            </dl>
+          </section>
+            <details><summary>查找与替换</summary><div class="area-form">
+              <label>查找<input id="find-text"></label><label>替换为<input id="replace-text"></label>
+              <button type="button" id="replace-all">替换本文中的全部匹配</button>
+              <details><summary>跨文章替换</summary><div id="replace-targets"></div>
+                <button id="replace-batch" type="button">预览所选文章的替换</button></details></div></details>
+            <details id="version-panel"><summary>本文版本历史</summary>
+              <button type="button" id="load-versions">查看 Mac 已保存版本</button>
+              <button type="button" id="create-version">保存版本快照</button>
+              <select id="version-list" aria-label="选择版本" hidden></select>
+              <button type="button" id="restore-version" hidden>用所选版本替换本文</button>
+              <pre id="version-diff"></pre></details>
+            <label class="site-draft-option" id="site-draft-option"><input id="site-draft" type="checkbox"> 网站草稿（暂不上线）</label>
+            <button id="site-preview" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>站点实景</span></button>
+          </div>
+          <section class="detail-group" aria-label="多语言译文建稿">
+            <h3>多语言译文建稿</h3>
+            <div class="area-form">
+              <label>目标语言<select id="translationLang">
+                <option value="en">English</option>
+                <option value="zh-Hans">简体中文</option>
+                <option value="zh-Hant">繁體中文</option>
+                <option value="ja">日本語</option>
+              </select></label>
+              <button id="create-translation" type="button">创建译文草稿</button>
+            </div>
+          </section>
+          <section class="detail-group" aria-label="文章附图与画廊">
+            <h3 id="gallery-heading">文章附图与画廊</h3>
+            <div id="galleryList" class="gallery-list" tabindex="-1" aria-labelledby="gallery-heading"></div>
+          </section>
+          <section class="detail-group" aria-label="SEO 与社交卡片">
+            <h3 id="seo-heading">SEO 与社交预览</h3>
+            <div id="seoCards" class="seo-cards" tabindex="-1" aria-labelledby="seo-heading"></div>
+          </section>
+        </div>
+        <div id="inspectorPanelAI" class="inspector-panel hidden" role="tabpanel" aria-labelledby="inspectorTabAI">
+          <div id="aiStatus" class="ai-status" role="status">正在读取 AI 状态…</div>
+          <div id="aiBudgetBar" class="ai-budget-bar muted"></div>
+          <div class="ai-template-controls">
+            <button id="aiTemplateToggle" type="button" aria-controls="aiTemplatePanel" aria-expanded="false">提示词模板库</button>
+          </div>
+          <div id="aiTemplatePanel" class="ai-template-panel hidden"></div>
+          <div id="aiActions" class="ai-actions">
+            <button type="button" data-ai-action="summarize">生成摘要</button>
+            <button type="button" data-ai-action="proofread">润色校对</button>
+            <button type="button" data-ai-action="tags">推荐标签</button>
+            <button type="button" data-ai-action="title">优化标题</button>
+            <button type="button" data-ai-action="seo">SEO 建议</button>
+            <button type="button" data-ai-action="outline">生成大纲</button>
+            <button type="button" data-ai-action="continue">续写下文</button>
+            <button type="button" data-ai-action="translate_zh">译为中文</button>
+            <button type="button" data-ai-action="translate_en">译为英文</button>
+          </div>
+          <section id="aiProposal" class="ai-proposal hidden" aria-label="AI 修改建议"></section>
+          <div class="area-actions"><label>对话<select id="ai-conversation"></select></label><button type="button" id="ai-new">新对话</button><button type="button" id="ai-load-history">载入 Mac 对话</button>
+          <label>模型<select id="ai-grade"><option value="fast">快速</option><option value="standard" selected>标准</option><option value="highQuality">高质量</option></select></label></div>
+          <label><input id="ai-context" type="checkbox" checked> 附上当前文章上下文</label>
+          <div id="aiChatLog" class="ai-chat-log" aria-live="polite"></div>
+          <form id="aiChatForm" class="ai-chat-form">
+            <label class="sr" for="aiChatInput">向 AI 提问</label>
+            <textarea id="aiChatInput" rows="2" placeholder="输入问题或写作指令…"></textarea>
+            <div class="button-row">
+              <button id="aiChatSend" type="submit" class="primary">发送</button>
+              <button id="aiChatStop" type="button" hidden>停止</button>
+            </div>
+          </form>
+        </div>
+        <div id="inspectorPanelPreflight" class="inspector-panel hidden" role="tabpanel" aria-labelledby="inspectorTabPreflight">
+          <div id="publishStatusBanner" class="preflight-banner" role="status"></div>
+          <div class="preflight-controls">
+            <button id="preflightRefresh" type="button">刷新检查</button>
+            <span id="preflightSummary" class="muted"></span>
+          </div>
+          <ul id="preflightIssues" class="preflight-list"></ul>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <dialog id="calendar-dialog" aria-labelledby="calendar-title">
+    <div class="section-heading"><h2 id="calendar-title">写作日历</h2><form method="dialog"><button>关闭</button></form></div>
+    <label>月份<input id="calendar-month" type="month"></label>
+    <div id="calendar-grid" aria-label="选择日期"></div><section id="calendar-day" aria-live="polite"></section>
+  </dialog>
+  <dialog id="outline-dialog" aria-labelledby="outline-title">
+    <div class="section-heading"><h2 id="outline-title">文章大纲</h2><button id="close-outline" type="button">关闭</button></div>
+    <p id="outline-status" role="status"></p>
+    <ol id="outline-list"></ol>
+  </dialog>
+  <dialog id="new-dialog" aria-labelledby="new-dialog-title"><form id="new-form">
+    <h2 id="new-dialog-title">新建站点文章</h2>
+    <label for="new-title">文章标题</label><input id="new-title" maxlength="240" required><label>文章模板<select id="new-template"></select></label>
+    <div class="button-row"><button class="primary" type="submit">创建</button><button id="cancel-new" type="button">取消</button></div>
+  </form></dialog>
+<dialog id="copy-dialog" aria-labelledby="copy-title">
+    <div class="section-heading"><h2 id="copy-title">对比离线修改</h2></div>
+    <p id="copy-article"></p>
+    <label>浏览器副本<select id="copy-list"></select></label>
+    <div class="copy-columns">
+      <section><h3>Mac 已保存版本</h3><pre id="copy-mac"></pre></section>
+      <section><h3>所选浏览器副本</h3><pre id="copy-local"></pre></section>
+    </div>
+    <p>载入后可继续编辑，确认保存才会写入 Mac。</p>
+    <div class="button-row"><button id="load-copy" class="primary" type="button">载入副本到编辑器</button>
+      <button id="keep-mac" type="button">保留 Mac 版本</button><button id="cancel-copy" type="button">取消</button></div>
+  </dialog>
+<dialog id="global-dialog" aria-labelledby="global-title"><div class="section-heading"><h2 id="global-title">统一搜索</h2><button type="button" id="global-close">关闭</button></div>
+    <label>搜索范围<select id="search-scope"><option value="writing">当前站点文章</option><option value="workspace">整个工作区</option></select></label>
+    <label><span class="sr">搜索</span><input type="search" id="global-query" maxlength="250" placeholder="搜索文章、资料和订阅"></label>
+    <button id="search-sites" type="button">搜索其他站点</button>
+    <button id="save-query" type="button">保存查询</button><div id="saved-queries"></div>
+    <div id="global-results" aria-live="polite"></div></dialog>
+</body>
+</html>

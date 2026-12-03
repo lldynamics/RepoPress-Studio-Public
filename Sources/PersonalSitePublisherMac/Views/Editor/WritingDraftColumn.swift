@@ -14,12 +14,13 @@ struct WritingDraftColumn: View {
   let selectedDraftID: UUID?
   let onSelectDraft: (UUID?) -> Void
   let onFocusDraft: (UUID, WorkspaceSection) -> Void
-  @ObservedObject var writingListState: WritingListWindowPresentationState
+  let writingListState: WritingListWindowPresentationState
   let draftListState: DraftListStore
   @Environment(\.openSettings) var openSettings
   @Environment(\.openWindow) var openWindow
   @Environment(\.workspaceWindowSession) var workspaceWindowSession
   @Environment(\.settingsWorkspaceCommandAction) var settingsWorkspaceCommandAction
+  @Environment(\.showPublishChecks) var showPublishChecks
   @State var displayModeRawValue = WritingDraftListDisplayMode.flat.rawValue
   @State var searchText = ""
   @State var filter: DraftListFilter = .all
@@ -77,7 +78,7 @@ struct WritingDraftColumn: View {
     self.selectedDraftID = selectedDraftID
     self.onSelectDraft = onSelectDraft
     self.onFocusDraft = onFocusDraft
-    _writingListState = ObservedObject(wrappedValue: writingListState)
+    self.writingListState = writingListState
     _displayModeRawValue = State(initialValue: writingListState.displayMode.rawValue)
     _searchText = State(initialValue: writingListState.searchText)
     _filter = State(initialValue: writingListState.filter)

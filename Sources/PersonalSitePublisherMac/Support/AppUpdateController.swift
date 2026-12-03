@@ -94,11 +94,14 @@ final class AppUpdateController: ObservableObject {
     )
     self.channelDelegate = channelDelegate
     updaterController = SPUStandardUpdaterController(
-      startingUpdater: startsUpdater ?? configuration.isReady,
+      startingUpdater: false,
       updaterDelegate: channelDelegate,
       userDriverDelegate: nil
     )
     _ = updaterController.updater.clearFeedURLFromUserDefaults()
+    if startsUpdater ?? configuration.isReady {
+      updaterController.startUpdater()
+    }
 
     if configuration.isReady {
       updaterController.updater.publisher(for: \.canCheckForUpdates)

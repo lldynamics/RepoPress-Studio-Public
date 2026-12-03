@@ -345,6 +345,67 @@ final class WorkbenchMarkdownEditorSaveCompletionTests: XCTestCase {
     await fixture.store.waitForPendingSave()
   }
 
+  func testSaveDraftAwaitsInFlightSiteDraftWriteBeforeFlushingNewestBody() async throws {
+    let fixture = try await makeProjectFixture(prefix: "editor-save-inflight")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: fixture.baseURL)
+      } catch {}
+    }
+    let initial = try await fixture.addDraft(slug: "inflight-save", body: "初始正文")
+    let repositoryPath = try XCTUnwrap(initial.repositoryPath)
+    let documentURL = fixture.documentURL(for: initial)
+    let profile = fixture.store.profile(for: initial)
+
+    var draftB = initial
+    draftB.bodyMarkdown = "写入中的 B 版本"
+    _ = try fixture.store.siteDraftFileStore.write(draft: draftB, profile: profile)
+
+    let newestBody = "等待并发写入完成后保存的最新正文"
+    let staged = try XCTUnwrap(
+      fixture.store.stageDraftBody(
+        newestBody,
+        for: initial.id,
+        baseRevision: fixture.store.draftBodyEditorBuffer(for: initial.id).revision
+      )
+    )
+    XCTAssertTrue(staged.wasAccepted)
+
+    fixture.store.siteDraftFileSaveStates[initial.id] = .pending(repositoryPath: repositoryPath)
+    fixture.store.siteDraftFileWritesInProgress.insert(initial.id)
+    defer { fixture.store.siteDraftFileWritesInProgress.remove(initial.id) }
+
+    let saveTask = Task { @MainActor in
+      await fixture.store.saveDraft(draftID: initial.id)
+    }
+    for _ in 0..<5 {
+      await Task.yield()
+    }
+    XCTAssertTrue(fixture.store.siteDraftFileWritesInProgress.contains(initial.id))
+    XCTAssertFalse(
+      try String(contentsOf: documentURL, encoding: .utf8).contains(newestBody)
+    )
+
+    if let index = fixture.store.publishingStore.drafts.firstIndex(where: { $0.id == initial.id }) {
+      var updated = fixture.store.publishingStore.drafts[index]
+      updated.recordProjectFile(
+        profile: profile,
+        repositoryPath: repositoryPath,
+        renderedContentDigest: draftB.renderedRepositoryContentDigest(profile: profile)
+      )
+      fixture.store.publishingStore.drafts[index] = updated
+    }
+    fixture.store.siteDraftFileWritesInProgress.remove(initial.id)
+
+    let didSave = await saveTask.value
+    XCTAssertTrue(didSave)
+    XCTAssertTrue(
+      try String(contentsOf: documentURL, encoding: .utf8).contains(newestBody)
+    )
+    XCTAssertFalse(fixture.store.draftBodyEditorBuffer(for: initial.id).isDirty)
+    await fixture.store.waitForPendingSave()
+  }
+
   @MainActor
   private struct ProjectFixture {
     let baseURL: URL

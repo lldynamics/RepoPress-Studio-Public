@@ -301,7 +301,8 @@ public enum MarkdownLiveBlockPlanService {
         }
         continue
       }
-      guard text.hasPrefix("<"), let tag = blockTags.first(where: { lower.hasPrefix("<\($0)") })
+      guard text.hasPrefix("<"),
+        let tag = blockTags.first(where: { hasOpeningTagPrefix(lower, tag: $0) })
       else { continue }
       if lower.contains("</\(tag)>") || lower.hasSuffix("/>") {
         result.append(line.full)
@@ -313,6 +314,15 @@ public enum MarkdownLiveBlockPlanService {
       result.append(NSRange(location: active.start, length: source.length - active.start))
     }
     return result
+  }
+
+  private static func hasOpeningTagPrefix(_ lowerLine: String, tag: String) -> Bool {
+    let prefix = "<\(tag)"
+    guard lowerLine.hasPrefix(prefix) else { return false }
+    let afterIndex = lowerLine.index(lowerLine.startIndex, offsetBy: prefix.count)
+    guard afterIndex < lowerLine.endIndex else { return true }
+    let next = lowerLine[afterIndex]
+    return next == ">" || next == "/" || next == " " || next == "\t"
   }
 
   private static func isSupportedShortcode(

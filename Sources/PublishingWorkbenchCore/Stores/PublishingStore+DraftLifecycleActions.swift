@@ -15,6 +15,7 @@ extension PublishingStore {
 
   @discardableResult
   public func createManualVersion(for draftID: UUID, store: WorkbenchStore) -> Bool {
+    store.flushDraftBodyEditorBuffer(for: draftID)
     guard let draft = drafts.first(where: { $0.id == draftID }) else { return false }
     let previousCount = draftVersions.count
     draftVersions = draftLifecycleService.recordingVersion(
@@ -43,6 +44,7 @@ extension PublishingStore {
     store: WorkbenchStore,
     persisting: Bool = true
   ) -> Int {
+    store.flushDraftBodyEditorBuffers()
     let candidates = drafts.filter { draftIDs.contains($0.id) }
     var recordedCount = 0
     for draft in candidates {
@@ -60,63 +62,6 @@ extension PublishingStore {
       store.save()
     }
     return recordedCount
-  }
-
-  @discardableResult
-  public func restoreDraftVersion(_ versionID: UUID, store: WorkbenchStore) -> Bool {
-    guard let version = draftVersions.first(where: { $0.id == versionID }),
-      let currentIndex = drafts.firstIndex(where: { $0.id == version.draftID })
-    else {
-      return false
-    }
-
-    let currentDraft = drafts[currentIndex]
-    guard
-      DraftVersionComparisonService.canRestoreExchangeMetadata(
-        from: version.draft, into: currentDraft)
-    else {
-      store.setPublishActionMessage(
-        CoreL10n.text("旧版本未记录跨设备文章头和自定义字段，无法安全恢复。请先保留当前副本并审阅原文。"),
-        status: .warning)
-      return false
-    }
-    draftVersions = draftLifecycleService.recordingVersion(
-      of: currentDraft,
-      reason: .beforeRestore,
-      in: draftVersions
-    )
-    var restored = DraftVersionComparisonService().restoringContent(
-      from: version.draft,
-      into: currentDraft
-    )
-    if restored.isGeneralDraft,
-      !profiles.contains(where: { $0.id == restored.siteProfileID })
-    {
-      restored.assignToGeneralDraft(editingProfileID: activeProfileID)
-    }
-    restored.markUpdated(replacing: currentDraft)
-    restored.recordLocalBodySave(replacing: currentDraft)
-    drafts[currentIndex] = restored
-    selectedDraftID = restored.id
-    if restored.isGeneralDraft {
-      draftListContentScope = .general
-    } else {
-      activeProfileID = restored.siteProfileID
-      draftListContentScope = .currentSite
-    }
-    store.synchronizeDraftBodyEditorBuffer(with: restored)
-    store.runPreflight()
-    store.scheduleImageWorkbenchReportRefresh(for: restored)
-    store.refreshPublishPreviewInBackground(for: restored)
-    store.setPublishActionMessage(
-      CoreL10n.format(
-        "已恢复到 %@ 的版本。",
-        version.capturedAt.formatted(date: .abbreviated, time: .shortened)
-      ),
-      status: .success
-    )
-    store.save()
-    return true
   }
 
   @discardableResult

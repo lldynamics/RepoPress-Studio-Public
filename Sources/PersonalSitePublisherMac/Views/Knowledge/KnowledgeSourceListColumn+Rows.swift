@@ -82,9 +82,11 @@ extension KnowledgeSourceListColumn {
           .accessibilityLabel("禁止发送给远程 AI")
       }
 
-      if isHovered || selectedDocumentIDs.contains(document.id) {
-        documentActionsMenu(document)
-      }
+      let showsMenu = isHovered || selectedDocumentIDs.contains(document.id)
+      documentActionsMenu(document)
+        .opacity(showsMenu ? 1 : 0)
+        .allowsHitTesting(showsMenu)
+        .accessibilityHidden(!showsMenu)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(

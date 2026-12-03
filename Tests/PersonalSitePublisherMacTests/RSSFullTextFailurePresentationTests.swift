@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import PublishingKnowledgeCore
 import SwiftUI
@@ -64,12 +63,6 @@ struct RSSFullTextFailurePresentationTests {
       let renderer = ImageRenderer(content: banner)
       renderer.scale = 1
       let image = try #require(renderer.cgImage)
-      if let output = ProcessInfo.processInfo.environment["REPOPRESS_UI_SNAPSHOT_DIRECTORY"] {
-        let data = try #require(
-          NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-        try data.write(
-          to: URL(fileURLWithPath: output).appendingPathComponent("rss-failure-\(Int(width)).png"))
-      }
       #expect(image.width == Int(width))
       #expect(image.height > 60)
       #expect(image.height < 300)

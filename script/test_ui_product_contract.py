@@ -215,8 +215,8 @@ class UIProductContractTests(unittest.TestCase):
     def test_article_publish_repair_keeps_article_issues_out_of_site_navigation(self):
         core_policy = (
             ROOT
-            / "Sources/PublishingWorkbenchCore/Models"
-            / "ArticlePublishRepairRoutePolicy.swift"
+            / "Sources/PublishingDomainContracts"
+            / "PublishReadinessContracts.swift"
         ).read_text()
         content_view = (
             ROOT
@@ -258,7 +258,7 @@ class UIProductContractTests(unittest.TestCase):
 
     def test_workspace_navigation_keeps_five_direct_primary_routes(self):
         core_models = (
-            ROOT / "Sources/PublishingWorkbenchCore/Models/WorkspaceModels.swift"
+            ROOT / "Sources/PublishingDomainContracts/WorkspaceRouteContracts.swift"
         ).read_text()
         descriptor = (
             ROOT

@@ -25,6 +25,32 @@ final class RSSExternalSyncServiceTests: XCTestCase {
         from: "https://user:pass@miniflux.example.com", allowsLoopbackHTTP: false))
   }
 
+  func testSyncUsesValidatedAddressesForEachSameOriginRead() async throws {
+    let address = try XCTUnwrap(KnowledgeResolvedAddress(presentation: "1.1.1.1"))
+    let request = URLRequest(url: try XCTUnwrap(URL(string: "https://reader.example/feeds")))
+    let transport = PinnedRSSExternalSyncTransport(
+      resolver: { host in
+        XCTAssertEqual(host, "reader.example")
+        return [address]
+      },
+      exchange: { actual, addresses, limit in
+        XCTAssertEqual(addresses, [address])
+        XCTAssertEqual(limit, RSSExternalSyncService.maximumResponseByteCount)
+        if actual.url?.path == "/feeds" {
+          return KnowledgePinnedHTTPResponse(
+            data: Data(), statusCode: 302, headerFields: ["location": "/api/feeds"])
+        }
+        XCTAssertEqual(actual.url?.path, "/api/feeds")
+        return KnowledgePinnedHTTPResponse(
+          data: Data("[]".utf8), statusCode: 200, headerFields: [:])
+      }
+    )
+
+    let (data, response) = try await transport.data(for: request)
+    XCTAssertEqual(data, Data("[]".utf8))
+    XCTAssertEqual(response.url?.path, "/api/feeds")
+  }
+
   func testMinifluxPullAndPushRequests() async throws {
     let recorder = MockTransport { request in
       let path = request.url?.path ?? ""

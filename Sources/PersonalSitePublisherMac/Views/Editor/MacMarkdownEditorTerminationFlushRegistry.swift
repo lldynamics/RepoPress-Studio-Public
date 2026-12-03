@@ -58,7 +58,7 @@ enum MacMarkdownEditorTerminationFlushRegistry {
 
     for coordinator in activeCoordinators {
       coordinator.flushPendingBindingWrites(notifyingDocumentCommit: true)
-      coordinator.onTerminationSessionFlush()
+      coordinator.onTerminationSessionFlush?()
     }
     // An ordinary binding flush may already have drained the native editor.
     // Session persistence has its own debounce and must be drained even when

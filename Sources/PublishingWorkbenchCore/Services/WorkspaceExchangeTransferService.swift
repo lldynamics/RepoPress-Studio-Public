@@ -110,24 +110,18 @@ enum WorkspaceExchangeTransferService {
     }
     let portableDrafts = try drafts.map { draft -> WorkspaceExchangeDraft in
       try Task.checkCancellation()
+      let draftProfile = profiles.first { $0.id == draft.siteProfileID }
       let attachmentValues = try draft.attachments.map {
         attachment -> WorkspaceExchangeAttachment in
         try Task.checkCancellation()
-        guard let sourcePath = attachment.sourceFilePath, !sourcePath.isEmpty else {
-          throw WorkspaceExchangeError.attachmentDataUnavailable(attachment.originalFilename)
-        }
-        let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
-        let standardizedRoot = attachmentRootURL.standardizedFileURL
-        let rootPrefix =
-          standardizedRoot.path.hasSuffix("/") ? standardizedRoot.path : standardizedRoot.path + "/"
-        guard sourceURL.path.hasPrefix(rootPrefix) else {
-          throw WorkspaceExchangeError.attachmentDataUnavailable(attachment.originalFilename)
-        }
-        let relativePath = String(sourceURL.path.dropFirst(rootPrefix.count))
-        guard !relativePath.isEmpty,
-          let values = try? sourceURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-          values.isRegularFile == true,
-          let fileSize = values.fileSize, fileSize >= 0,
+        guard
+          let location = resolvedAttachmentReadLocation(
+            for: attachment,
+            attachmentRootURL: attachmentRootURL,
+            profile: draftProfile
+          ),
+          let fileSize = regularFileSize(at: location.fileURL),
+          fileSize >= 0,
           fileSize <= WorkspaceExchangeCodec.maximumAttachmentByteCount
         else { throw WorkspaceExchangeError.attachmentDataUnavailable(attachment.originalFilename) }
         let maximumReadBytes: Int
@@ -142,8 +136,8 @@ enum WorkspaceExchangeTransferService {
         let bytes: Data
         do {
           bytes = try SafeFileReader.data(
-            relativePath: relativePath,
-            under: standardizedRoot,
+            relativePath: location.relativePath,
+            under: location.rootURL,
             maximumByteCount: maximumReadBytes
           )
         } catch is CancellationError { throw CancellationError() } catch {
@@ -165,11 +159,13 @@ enum WorkspaceExchangeTransferService {
         let mimeType =
           UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let normalizedPublishPath = String(
+          attachment.relativePublishPath.drop(while: { $0 == "/" }))
         return WorkspaceExchangeAttachment(
           id: attachment.id,
           originalFilename: attachment.originalFilename,
           mimeType: mimeType,
-          relativePublishPath: attachment.relativePublishPath,
+          relativePublishPath: normalizedPublishPath,
           role: draft.coverAttachmentID == attachment.id ? "cover" : "inline",
           altText: attachment.altText.isEmpty ? nil : attachment.altText,
           caption: attachment.caption.isEmpty ? nil : attachment.caption,
@@ -284,28 +280,6 @@ enum WorkspaceExchangeTransferService {
     do {
       for sourceDraft in package.payload.drafts {
         try Task.checkCancellation()
-        var attachmentIDMap: [UUID: UUID] = [:]
-        var importedAttachments: [DraftAttachment] = []
-        for sourceAttachment in sourceDraft.attachments {
-          let newID = UUID()
-          attachmentIDMap[sourceAttachment.id] = newID
-          let stagingFile = stagingURL.appendingPathComponent(
-            "\(newID.uuidString.lowercased()).payload")
-          try sourceAttachment.bytes.write(to: stagingFile, options: .atomic)
-          let managedURL = try attachmentStore.storeFile(at: stagingFile, attachmentID: newID)
-          promotedAttachmentURLs.append(managedURL)
-          importedAttachments.append(
-            DraftAttachment(
-              id: newID,
-              originalFilename: sourceAttachment.originalFilename,
-              relativePublishPath: sourceAttachment.relativePublishPath,
-              repositoryPath: "",
-              altText: sourceAttachment.altText ?? "",
-              caption: sourceAttachment.caption ?? "",
-              byteSize: Int64(sourceAttachment.bytes.count),
-              sourceFilePath: managedURL.path
-            ))
-        }
         let scope: ArticleDraftScope
         let siteProfileID: UUID
         if sourceDraft.scope == "site" {
@@ -318,7 +292,6 @@ enum WorkspaceExchangeTransferService {
           scope = .general
           siteProfileID = activeProfileID
         }
-        let coverID = sourceDraft.coverAttachmentID.flatMap { attachmentIDMap[$0] }
         let targetProfile =
           existingProfiles.first { $0.id == siteProfileID }
           ?? newProfilesBySourceID.values.first { $0.id == siteProfileID }
@@ -326,9 +299,54 @@ enum WorkspaceExchangeTransferService {
           throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("缺少完整的目标配置"))
         }
         let profile = targetProfile ?? SiteProfile(id: siteProfileID, name: "", siteKind: .zola)
+        let importedDraftID = UUID()
+        let draftForPath = ArticleDraft(
+          id: importedDraftID,
+          siteProfileID: profile.id,
+          scope: scope,
+          title: sourceDraft.title,
+          date: sourceDraft.date,
+          slug: slugOverrides[sourceDraft.id] ?? sourceDraft.slug,
+          bodyMarkdown: sourceDraft.bodyMarkdown
+        )
+
+        var attachmentIDMap: [UUID: UUID] = [:]
+        var importedAttachments: [DraftAttachment] = []
+        for sourceAttachment in sourceDraft.attachments {
+          let newID = UUID()
+          attachmentIDMap[sourceAttachment.id] = newID
+          let stagingFile = stagingURL.appendingPathComponent(
+            stagedAttachmentFilename(for: sourceAttachment, attachmentID: newID))
+          try sourceAttachment.bytes.write(to: stagingFile, options: .atomic)
+          let managedURL = try attachmentStore.storeFile(at: stagingFile, attachmentID: newID)
+          promotedAttachmentURLs.append(managedURL)
+          let storedByteSize =
+            regularFileSize(at: managedURL).map(Int64.init)
+            ?? Int64(sourceAttachment.bytes.count)
+          let repositoryFilename =
+            URL(fileURLWithPath: sourceAttachment.relativePublishPath).lastPathComponent.nilIfEmpty
+            ?? URL(fileURLWithPath: sourceAttachment.originalFilename).lastPathComponent.nilIfEmpty
+            ?? managedURL.lastPathComponent
+          let repositoryPath =
+            scope == .general
+            ? ""
+            : profile.imageRepositoryPath(filename: repositoryFilename, draft: draftForPath)
+          importedAttachments.append(
+            DraftAttachment(
+              id: newID,
+              originalFilename: sourceAttachment.originalFilename,
+              relativePublishPath: sourceAttachment.relativePublishPath,
+              repositoryPath: repositoryPath,
+              altText: sourceAttachment.altText ?? "",
+              caption: sourceAttachment.caption ?? "",
+              byteSize: storedByteSize,
+              sourceFilePath: managedURL.path
+            ))
+        }
+        let coverID = sourceDraft.coverAttachmentID.flatMap { attachmentIDMap[$0] }
         importedDrafts.append(
           try WorkspaceExchangeFrontMatterAdapter.draft(
-            from: sourceDraft, profile: profile, scope: scope, id: UUID(),
+            from: sourceDraft, profile: profile, scope: scope, id: importedDraftID,
             attachments: importedAttachments, coverID: coverID,
             slugOverride: slugOverrides[sourceDraft.id]))
       }
@@ -345,5 +363,111 @@ enum WorkspaceExchangeTransferService {
       try? FileManager.default.removeItem(at: stagingURL)
       throw error
     }
+  }
+
+  private static func stagedAttachmentFilename(
+    for sourceAttachment: WorkspaceExchangeAttachment,
+    attachmentID: UUID
+  ) -> String {
+    let rawExt = URL(fileURLWithPath: sourceAttachment.originalFilename).pathExtension
+    let fallbackExt = UTType(mimeType: sourceAttachment.mimeType)?.preferredFilenameExtension ?? ""
+    let candidate = (rawExt.isEmpty ? fallbackExt : rawExt).filter {
+      $0.isASCII && ($0.isLetter || $0.isNumber)
+    }
+    let stem = attachmentID.uuidString.lowercased()
+    return candidate.isEmpty ? "\(stem).payload" : "\(stem).\(candidate.lowercased())"
+  }
+
+  private static func resolvedAttachmentReadLocation(
+    for attachment: DraftAttachment,
+    attachmentRootURL: URL,
+    profile: SiteProfile?
+  ) -> (rootURL: URL, relativePath: String, fileURL: URL)? {
+    let standardizedAttachmentRoot =
+      attachmentRootURL.standardizedFileURL.resolvingSymlinksInPath()
+    let optimizedImagesRoot =
+      standardizedAttachmentRoot
+      .deletingLastPathComponent()
+      .appendingPathComponent("OptimizedImages", isDirectory: true)
+    let repoRoot = profile?.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath()
+
+    if let sourcePath = attachment.sourceFilePath, !sourcePath.isEmpty {
+      let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
+      let resolvedSourceURL = sourceURL.resolvingSymlinksInPath()
+      if let rel = relativePath(of: resolvedSourceURL, under: standardizedAttachmentRoot) {
+        return (standardizedAttachmentRoot, rel, sourceURL)
+      }
+      if let rel = relativePath(of: resolvedSourceURL, under: optimizedImagesRoot) {
+        return (optimizedImagesRoot, rel, sourceURL)
+      }
+      if let repoRoot,
+        let rel = relativePath(of: resolvedSourceURL, under: repoRoot),
+        isBoundedRepositoryAttachmentPath(rel, declaredPath: attachment.repositoryPath)
+      {
+        return (repoRoot, rel, sourceURL)
+      }
+    }
+
+    let normalizedRepoPath = attachment.repositoryPath.normalizedRelativePath()
+    if let repoRoot,
+      !normalizedRepoPath.isEmpty,
+      isBoundedRepositoryAttachmentPath(normalizedRepoPath, declaredPath: normalizedRepoPath)
+    {
+      let candidate = repoRoot.appendingPathComponent(normalizedRepoPath).standardizedFileURL
+      if let rel = relativePath(of: candidate.resolvingSymlinksInPath(), under: repoRoot) {
+        return (repoRoot, rel, candidate)
+      }
+    }
+
+    let safeFilename = URL(fileURLWithPath: attachment.originalFilename).lastPathComponent
+    if !safeFilename.isEmpty, safeFilename != ".", safeFilename != ".." {
+      let byID =
+        optimizedImagesRoot
+        .appendingPathComponent(attachment.id.uuidString.lowercased(), isDirectory: true)
+        .appendingPathComponent(safeFilename, isDirectory: false)
+      if let rel = relativePath(of: byID.resolvingSymlinksInPath(), under: optimizedImagesRoot),
+        FileManager.default.fileExists(atPath: byID.path)
+      {
+        return (optimizedImagesRoot, rel, byID)
+      }
+      let direct = optimizedImagesRoot.appendingPathComponent(safeFilename, isDirectory: false)
+      if let rel = relativePath(of: direct.resolvingSymlinksInPath(), under: optimizedImagesRoot),
+        FileManager.default.fileExists(atPath: direct.path)
+      {
+        return (optimizedImagesRoot, rel, direct)
+      }
+    }
+    return nil
+  }
+
+  private static func regularFileSize(at url: URL) -> Int? {
+    do {
+      let values = try url.resourceValues(forKeys: [
+        .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+      ])
+      guard values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+      return values.fileSize
+    } catch {
+      return nil
+    }
+  }
+
+  private static func relativePath(of fileURL: URL, under rootURL: URL) -> String? {
+    let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+    guard fileURL.path.hasPrefix(rootPrefix) else { return nil }
+    let rel = String(fileURL.path.dropFirst(rootPrefix.count))
+    return rel.isEmpty ? nil : rel
+  }
+
+  private static func isBoundedRepositoryAttachmentPath(
+    _ candidateRelativePath: String,
+    declaredPath: String
+  ) -> Bool {
+    let components = candidateRelativePath.split(separator: "/", omittingEmptySubsequences: false)
+    guard !components.isEmpty,
+      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+    else { return false }
+    let normalizedDeclared = declaredPath.normalizedRelativePath()
+    return normalizedDeclared.isEmpty || normalizedDeclared == candidateRelativePath
   }
 }

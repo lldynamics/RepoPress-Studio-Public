@@ -15,7 +15,7 @@ final class AIChatStreamRecoveryTests: XCTestCase {
         model: "model", messages: [AIChatMessage(role: "user", content: "Hello")]
       ), config: localConfig, purpose: .interactiveChat, mode: .nonStreaming
     ).bindingAuthorizationDeadline(clock.now().addingTimeInterval(60))
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await client.completePrepared(prepared, config: localConfig, apiKey: nil)
     ) { error in
       XCTAssertEqual(error as? AIChatCompletionClientError, .preparedRequestAuthorizationExpired)

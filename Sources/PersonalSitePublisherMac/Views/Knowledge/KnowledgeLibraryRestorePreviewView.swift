@@ -2,8 +2,14 @@ import PublishingKnowledgeCore
 import SwiftUI
 
 struct KnowledgeLibraryRestorePreviewView: View {
-  @ObservedObject var knowledge: KnowledgeStore
   let preview: KnowledgeLibraryBackupPreview
+  let target: URL
+  let currentCount: Int?
+  let currentCountUnreadable: Bool
+  let prepare: @MainActor () async throws -> Void
+  @State private var restoreError: String?
+  @State private var confirmReplacement = false
+  @State private var isConfirmingRestore = false
   let onRestorePrepared: @MainActor () -> Void
 
   @Environment(\.dismiss) private var dismiss
@@ -29,7 +35,8 @@ struct KnowledgeLibraryRestorePreviewView: View {
         metadataRow(
           "创建时间", value: preview.createdAt.formatted(date: .abbreviated, time: .shortened))
         metadataRow("应用版本", value: preview.applicationVersion)
-        metadataRow("资料", value: "\(preview.documentCount) 条")
+        metadataRow("恢复到数据文件夹", value: target.path)
+        metadataRow("资料", value: comparison)
         metadataRow("文件夹", value: "\(preview.folderCount) 个")
         metadataRow("章节片段", value: "\(preview.chunkCount) 个")
         metadataRow(
@@ -60,7 +67,12 @@ struct KnowledgeLibraryRestorePreviewView: View {
         WorkbenchTheme.warning.opacity(0.1),
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel))
 
-      if let lastError = knowledge.lastError {
+      if currentCountUnreadable {
+        Toggle("确认替换数量无法读取的现有资料库", isOn: $confirmReplacement)
+      } else if requiresReplacementAcknowledgement {
+        Toggle("确认用空备份替换现有资料库", isOn: $confirmReplacement)
+      }
+      if let lastError = restoreError {
         Text(lastError)
           .font(.workbenchBody)
           .foregroundStyle(WorkbenchTheme.risk)
@@ -69,20 +81,35 @@ struct KnowledgeLibraryRestorePreviewView: View {
 
       HStack {
         Spacer()
-        Button("取消") { dismiss() }
+        Button("关闭预览") { dismiss() }
           .keyboardShortcut(.cancelAction)
           .disabled(isRestoring)
-        Button("准备恢复并退出", role: .destructive) {
-          stageRestore()
+        Button("继续确认恢复…") {
+          isConfirmingRestore = true
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(isRestoring)
+        .disabled(isRestoring || (requiresReplacementAcknowledgement && !confirmReplacement))
       }
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(width: 520)
     .accessibilityIdentifier("knowledge-restore-preview")
     .interactiveDismissDisabled(isRestoring)
+    .confirmationDialog("确认替换所选类别？", isPresented: $isConfirmingRestore) {
+      Button("退出，下次打开时恢复", role: .destructive) { stageRestore() }
+      Button("取消", role: .cancel) {}
+    }
+  }
+
+  private var requiresReplacementAcknowledgement: Bool {
+    currentCountUnreadable || ((currentCount ?? 0) > 0 && preview.documentCount == 0)
+  }
+
+  private var comparison: String {
+    if let currentCount, !currentCountUnreadable {
+      return RestoreContentCounts.comparison(current: currentCount, restored: preview.documentCount)
+    }
+    return preview.documentCount.formatted()
   }
 
   private func metadataRow(_ label: LocalizedStringKey, value: String) -> some View {
@@ -98,7 +125,8 @@ struct KnowledgeLibraryRestorePreviewView: View {
     guard !isRestoring else { return }
     isRestoring = true
     Task {
-      guard await knowledge.stageRestore(from: preview.backupURL) else {
+      do { try await prepare() } catch {
+        restoreError = error.localizedDescription
         isRestoring = false
         return
       }

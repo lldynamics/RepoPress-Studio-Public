@@ -167,6 +167,11 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
+if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9.-]+$ ]]; then
+  echo "unsupported bundle identifier: $BUNDLE_ID (must match ^[A-Za-z0-9.-]+$)" >&2
+  exit 2
+fi
+
 if [[ "$REUSE_RELEASE_ARTIFACT" == "1" ]]; then
   [[ "$MODE" == "--launch-baseline" || "$MODE" == "launch-baseline" ]] \
     && [[ "$BUILD_CONFIGURATION" == "release" && "$DIRECT_DISTRIBUTION_BUILD" == "0" ]] \
@@ -240,7 +245,7 @@ if [[ "$DIRECT_DISTRIBUTION_BUILD" == "1" ]]; then
   escaped_update_public_key="$(xml_escape "$UPDATE_PUBLIC_ED_KEY")"
   escaped_update_channel="$(xml_escape "$UPDATE_CHANNEL")"
   SPARKLE_UPDATE_INFO_PLIST="$(cat <<PLIST
-  <key>SUEnableInstallerLauncherService</key>
+  <key>SUVerifyUpdateBeforeExtraction</key>
   <true/>
   <key>SUFeedURL</key>
   <string>$escaped_update_feed_url</string>
@@ -624,6 +629,13 @@ if [[ -d "$packaged_app_resource_bundle/Contents" ]]; then
   packaged_app_resource_root="$packaged_app_resource_bundle/Contents/Resources"
   app_resource_info="$packaged_app_resource_bundle/Contents/Info.plist"
 fi
+# The paired server loads these files from the signed app, never the checkout.
+for asset in "$LOCALIZATION_SOURCE"/workbench*.js "$LOCALIZATION_SOURCE"/workbench.html "$LOCALIZATION_SOURCE"/workbench.css "$LOCALIZATION_SOURCE"/workbench-en.json; do
+  cmp -s "$asset" "$packaged_app_resource_root/${asset##*/}" || {
+    echo "Missing or stale browser asset: ${asset##*/}" >&2
+    exit 1
+  }
+done
 for required_block_preview_asset in \
   mermaid.min.js \
   katex.min.js \
@@ -677,6 +689,11 @@ for tree_sitter_resource_bundle in "${tree_sitter_resource_bundles[@]}"; do
   cp -R "$tree_sitter_resource_source" "$APP_RESOURCES/"
 done
 
+escaped_bundle_id="$(xml_escape "$BUNDLE_ID")"
+escaped_app_display_name="$(xml_escape "$APP_DISPLAY_NAME")"
+escaped_app_category="$(xml_escape "$APP_CATEGORY")"
+escaped_human_readable_copyright="$(xml_escape "$HUMAN_READABLE_COPYRIGHT")"
+
 cat >"$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -685,11 +702,15 @@ cat >"$INFO_PLIST" <<PLIST
   <key>CFBundleExecutable</key>
   <string>$APP_NAME</string>
   <key>CFBundleIdentifier</key>
-  <string>$BUNDLE_ID</string>
+  <string>$escaped_bundle_id</string>
   <key>CFBundleName</key>
-  <string>$APP_DISPLAY_NAME</string>
+  <string>$escaped_app_display_name</string>
   <key>CFBundleDisplayName</key>
-  <string>$APP_DISPLAY_NAME</string>
+  <string>$escaped_app_display_name</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Transcribe the podcast audio you select on this Mac and add timestamps.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Allow your paired devices to edit the current site's articles over the local network.</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleIconFile</key>
@@ -716,9 +737,9 @@ $SPARKLE_UPDATE_INFO_PLIST
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>LSApplicationCategoryType</key>
-  <string>$APP_CATEGORY</string>
+  <string>$escaped_app_category</string>
   <key>NSHumanReadableCopyright</key>
-  <string>$HUMAN_READABLE_COPYRIGHT</string>
+  <string>$escaped_human_readable_copyright</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
   <key>CFBundleURLTypes</key>
@@ -889,13 +910,25 @@ if [[ -n "$CLOUD_PROVISIONING_PROFILE" ]]; then
     echo "CloudKit Release packaging requires --direct and a matching production profile" >&2
     exit 1
   fi
-  python3 - "$CLOUD_PROVISIONING_PROFILE" "$BUNDLE_ID" "$BUILD_CONFIGURATION" <<'PY'
+  python3 - "$CLOUD_PROVISIONING_PROFILE" "$BUNDLE_ID" "$BUILD_CONFIGURATION" "$ROOT_DIR/Packaging/SigningIdentity.xcconfig" <<'PY'
+from pathlib import Path
 import plistlib
 import subprocess
 import sys
 
-profile_path, bundle_id, configuration = sys.argv[1:]
-if bundle_id != "com.jinfang.PersonalSitePublisherMac":
+profile_path, bundle_id, configuration, signing_config_path = sys.argv[1:]
+identity = {}
+for raw_line in Path(signing_config_path).read_text(encoding="utf-8").splitlines():
+    line = raw_line.split("//", 1)[0].strip()
+    if line and "=" in line:
+        key, value = (part.strip() for part in line.split("=", 1))
+        identity[key] = value
+expected_team = identity.get("DEVELOPMENT_TEAM", "")
+expected_bundle = identity.get("REPOPRESS_BUNDLE_IDENTIFIER", "")
+container = identity.get("REPOPRESS_ICLOUD_CONTAINER_IDENTIFIER", "")
+if not expected_team or not expected_bundle or not container:
+    raise SystemExit(f"Signing identity config is incomplete: {signing_config_path}")
+if bundle_id != expected_bundle:
     raise SystemExit("CloudKit packaging requires the registered Mac bundle identifier")
 try:
     decoded = subprocess.check_output(
@@ -906,12 +939,11 @@ except Exception as error:
     raise SystemExit(f"CloudKit provisioning profile could not be decoded: {error}")
 entitlements = profile.get("Entitlements", {})
 application_id = entitlements.get("com.apple.application-identifier") or entitlements.get("application-identifier", "")
-container = "iCloud.com.chengjinfang.repopress"
 expected_environment = "Development" if configuration == "debug" else "Production"
 expected_push = "development" if configuration == "debug" else "production"
-if application_id != "3H8UVVUCP3." + bundle_id:
+if application_id != f"{expected_team}.{bundle_id}":
     raise SystemExit("CloudKit provisioning profile does not match the Mac bundle identifier")
-if entitlements.get("com.apple.developer.team-identifier") != "3H8UVVUCP3":
+if entitlements.get("com.apple.developer.team-identifier") != expected_team:
     raise SystemExit("CloudKit provisioning profile does not match the shared Apple Developer team")
 if container not in entitlements.get("com.apple.developer.icloud-container-identifiers", []):
     raise SystemExit("CloudKit provisioning profile does not authorize the shared container")
@@ -1147,12 +1179,16 @@ verify_single_running_product() {
 }
 
 open_bundle() {
-  if env HOME="$RUNTIME_HOME" /usr/bin/open -n "$APP_BUNDLE" >/tmp/personal-site-publisher-open.log 2>&1; then
+  local open_log=""
+  open_log="$(mktemp "${TMPDIR:-/tmp}/repopress-open.XXXXXX")"
+  if env HOME="$RUNTIME_HOME" /usr/bin/open -n "$APP_BUNDLE" >"$open_log" 2>&1; then
+    rm -f "$open_log"
     return 0
   fi
 
   echo "open dist app failed; refusing to launch the SwiftUI GUI as a raw executable." >&2
-  cat /tmp/personal-site-publisher-open.log >&2
+  cat "$open_log" >&2
+  rm -f "$open_log"
   return 1
 }
 

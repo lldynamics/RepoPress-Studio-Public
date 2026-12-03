@@ -53,4 +53,50 @@ extension KnowledgeNoteCloudSyncAdapter {
       }
     )
   }
+
+  /// Used only when the package encoder rejects a note above its hard limit.
+  /// Hash fields and attachment bytes incrementally so one oversized note does
+  /// not prevent other notes from entering the sync queue.
+  static func fallbackRevision(for note: RPNote) -> String {
+    struct Metadata: Encodable {
+      let id: UUID
+      let title: String
+      let tags: [String]
+      let createdAt: Date
+      let isArchived: Bool
+      let sourceURL: URL?
+      let markdown: String
+      let attachments: [AttachmentMetadata]
+    }
+    struct AttachmentMetadata: Encodable {
+      let id: UUID
+      let fileName: String
+      let mimeType: String
+      let byteCount: Int
+    }
+    let metadata = Metadata(
+      id: note.id,
+      title: note.title,
+      tags: note.tags,
+      createdAt: note.createdAt,
+      isArchived: note.isArchived,
+      sourceURL: note.sourceURL,
+      markdown: note.markdown,
+      attachments: note.attachments.map {
+        AttachmentMetadata(
+          id: $0.id, fileName: $0.fileName, mimeType: $0.mimeType, byteCount: $0.data.count)
+      }
+    )
+    var hasher = SHA256()
+    do {
+      hasher.update(data: try JSONEncoder().encode(metadata))
+    } catch {
+      // An unencodable field must still leave this note independently identifiable.
+      hasher.update(data: Data(note.id.uuidString.utf8))
+    }
+    for attachment in note.attachments {
+      hasher.update(data: attachment.data)
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+  }
 }

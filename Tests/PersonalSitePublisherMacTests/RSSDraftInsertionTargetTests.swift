@@ -298,10 +298,6 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
       host.cacheDisplay(in: host.bounds, to: bitmap)
       let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
       XCTAssertGreaterThan(png.count, 10_000)
-      if let output = ProcessInfo.processInfo.environment["INSPECTOR_SNAPSHOT_DIRECTORY"] {
-        try png.write(
-          to: URL(fileURLWithPath: output).appendingPathComponent("inspector-\(Int(width)).png"))
-      }
       window.close()
     }
   }
@@ -600,26 +596,12 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
 
   @MainActor
   func testRSSInspectorRelatedContentAndMenuBarPeekUI() async throws {
-    let originalLibraryKey = UserDefaults.standard.object(
-      forKey: WorkspaceModuleVisibility.libraryEnabledKey
-    )
-    defer {
-      if let originalLibraryKey {
-        UserDefaults.standard.set(
-          originalLibraryKey,
-          forKey: WorkspaceModuleVisibility.libraryEnabledKey
-        )
-      } else {
-        UserDefaults.standard.removeObject(forKey: WorkspaceModuleVisibility.libraryEnabledKey)
-      }
-    }
-    UserDefaults.standard.set(true, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
-
     let isolated = try makeIsolatedWorkbenchFixture()
     addTeardownBlock { @MainActor in
       _ = isolated.store.flushPendingChanges()
       isolated.tearDown()
     }
+    isolated.defaults.set(true, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
 
     let relatedDraft = try makeDraft(named: "Swift 并发实战指南", body: "并发设计笔记", in: isolated.store)
     let createdNote = await isolated.store.knowledge.createNote(
@@ -689,6 +671,7 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
         onOpenDocument: { openedDocIDs.append($0) }
       )
     }
+    .defaultAppStorage(isolated.defaults)
     let relatedFixture = EditorAccessibilityFixture(relatedView, width: 380, height: 560)
     defer { relatedFixture.tearDown() }
 
@@ -722,7 +705,8 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
         rssStore: nil,
         openWorkbench: { unavailableOpenCount += 1 },
         enqueueShortcut: { _ in }
-      ),
+      )
+      .defaultAppStorage(isolated.defaults),
       width: 340,
       height: 220
     )
@@ -742,7 +726,8 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
         rssStore: loadedRSS,
         openWorkbench: { menuOpenCount += 1 },
         enqueueShortcut: { menuShortcuts.append($0) }
-      ),
+      )
+      .defaultAppStorage(isolated.defaults),
       width: 380,
       height: 440
     )
@@ -1280,52 +1265,12 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
 
   @MainActor
   func testRSSReaderSplitViewListEnhancementsShortcutsAndErrors() async throws {
-    let originalDefaultsKeys = [
-      WorkspaceModuleVisibility.libraryEnabledKey,
-      RSSReaderUserPreferences.automaticFullTextExtractionEnabledKey,
-      RSSReaderUserPreferences.automaticTranslationEnabledKey,
-      RSSReaderUserPreferences.remoteImagesEnabledKey,
-      RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey,
-      RSSReaderUserPreferences.translationBackendKey,
-      "rssReaderTranslationTargetCode",
-    ]
-    let savedDefaults: [String: Any?] = Dictionary(
-      uniqueKeysWithValues: originalDefaultsKeys.map {
-        ($0, UserDefaults.standard.object(forKey: $0))
-      }
-    )
-    defer {
-      for (key, value) in savedDefaults {
-        if let value {
-          UserDefaults.standard.set(value, forKey: key)
-        } else {
-          UserDefaults.standard.removeObject(forKey: key)
-        }
-      }
-    }
-    UserDefaults.standard.set(true, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
-    UserDefaults.standard.set(
-      false,
-      forKey: RSSReaderUserPreferences.automaticFullTextExtractionEnabledKey
-    )
-    UserDefaults.standard.set(
-      false, forKey: RSSReaderUserPreferences.automaticTranslationEnabledKey)
-    UserDefaults.standard.set(false, forKey: RSSReaderUserPreferences.remoteImagesEnabledKey)
-    UserDefaults.standard.set(
-      false,
-      forKey: RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey
-    )
-    UserDefaults.standard.set(
-      RSSArticleTranslationBackend.ai.rawValue,
-      forKey: RSSReaderUserPreferences.translationBackendKey
-    )
-
     // Loopback server 1: returns too-short HTML so full-text quality validation fails.
     let shortHTML =
       "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
       + "<html><body><p>短</p></body></html>"
     let shortBody = Data(shortHTML.utf8)
-    let shortServer = try await Self.startStaticLoopbackHTTPServer(responseData: shortBody)
+    let shortServer = try await startStaticLoopbackHTTPServer(responseData: shortBody)
     defer { shortServer.listener.cancel() }
 
     let transport = StaticRSSAIStreamingTransport()
@@ -1334,6 +1279,22 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
       _ = aiFixture.store.flushPendingChanges()
       aiFixture.tearDown()
     }
+    aiFixture.defaults.set(true, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
+    aiFixture.defaults.set(
+      false,
+      forKey: RSSReaderUserPreferences.automaticFullTextExtractionEnabledKey
+    )
+    aiFixture.defaults.set(
+      false, forKey: RSSReaderUserPreferences.automaticTranslationEnabledKey)
+    aiFixture.defaults.set(false, forKey: RSSReaderUserPreferences.remoteImagesEnabledKey)
+    aiFixture.defaults.set(
+      false,
+      forKey: RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey
+    )
+    aiFixture.defaults.set(
+      RSSArticleTranslationBackend.ai.rawValue,
+      forKey: RSSReaderUserPreferences.translationBackendKey
+    )
 
     let now = Date()
     let feedA = UUID()
@@ -1460,7 +1421,8 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
         presentation: presentation
       )
       .environmentObject(sceneRouter)
-      .environment(\.settingsWorkspaceCommandAction, settingsAction),
+      .environment(\.settingsWorkspaceCommandAction, settingsAction)
+      .defaultAppStorage(aiFixture.defaults),
       width: 1200,
       height: 760
     )
@@ -1536,7 +1498,20 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
     }
     try readerHost.press(identifier: "rss-reader-find-close")
 
+    func closeLightboxAndWaitForFeedback() async throws {
+      try await readerHost.wait(timeout: .seconds(15)) {
+        readerHost.element(
+          identifier: "rss-lightbox-save-to-knowledge", includePopovers: true
+        )?.isAccessibilityEnabled() == true
+      }
+      try readerHost.press(identifier: "rss-lightbox-close", includePopovers: true)
+      try await readerHost.wait {
+        readerHost.element(identifier: "rss-workflow-feedback") != nil
+      }
+    }
+
     // Trigger live lightbox -> save cached PNG to knowledge library -> close lightbox.
+    let originalDocumentIDs = Set(aiFixture.store.knowledge.documents.map(\.id))
     _ = try await webView.evaluateJavaScript(
       """
       window.webkit.messageHandlers.rssImageTap.postMessage({
@@ -1552,12 +1527,17 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
       readerHost.element(identifier: "rss-lightbox-save-to-knowledge", includePopovers: true) != nil
     }
     try readerHost.press(identifier: "rss-lightbox-save-to-knowledge", includePopovers: true)
-    try await readerHost.wait(timeout: .seconds(5)) {
-      readerHost.element(identifier: "rss-workflow-feedback") != nil
+    try await readerHost.wait(timeout: .seconds(15)) {
+      aiFixture.store.knowledge.documents.contains {
+        $0.kind == .image && !originalDocumentIDs.contains($0.id)
+      }
     }
-    try readerHost.press(identifier: "rss-lightbox-close", includePopovers: true)
-    if let dismissFeedback = readerHost.element(identifier: "rss-feedback-dismiss") {
-      _ = dismissFeedback.accessibilityPerformPress()
+    try await closeLightboxAndWaitForFeedback()
+    let importedDocumentIDs = Set(aiFixture.store.knowledge.documents.map(\.id))
+    XCTAssertEqual(importedDocumentIDs.subtracting(originalDocumentIDs).count, 1)
+    try readerHost.press(identifier: "rss-feedback-dismiss")
+    try await readerHost.wait {
+      readerHost.element(identifier: "rss-workflow-feedback") == nil
     }
 
     // Trigger live lightbox with corrupt image to hit saveCachedImageToKnowledge catch branch.
@@ -1576,10 +1556,8 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
       readerHost.element(identifier: "rss-lightbox-save-to-knowledge", includePopovers: true) != nil
     }
     try readerHost.press(identifier: "rss-lightbox-save-to-knowledge", includePopovers: true)
-    try await readerHost.wait(timeout: .seconds(3)) {
-      readerHost.element(identifier: "rss-workflow-feedback") != nil
-    }
-    try readerHost.press(identifier: "rss-lightbox-close", includePopovers: true)
+    try await closeLightboxAndWaitForFeedback()
+    XCTAssertEqual(Set(aiFixture.store.knowledge.documents.map(\.id)), importedDocumentIDs)
 
     // 2. Scope display titles + redirect accept/dismiss + load-more + wide filter syntax help.
     presentation.selectedScope = .smartView(smartView.id)
@@ -1643,7 +1621,8 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
         workflowIsBusy: false,
         readingProgressByArticle: [:],
         onBatchSaveToKnowledge: { _ in }
-      ),
+      )
+      .defaultAppStorage(aiFixture.defaults),
       width: 820,
       height: 520
     )
@@ -1725,38 +1704,17 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
     )
 
     // Toggle UserDefaults AppStorage observers in RSSReaderView while view is mounted
-    let observedDefaultsKeys = [
-      RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey,
-      "rssReaderTranslationTargetCode",
-      RSSReaderUserPreferences.automaticTranslationEnabledKey,
-      RSSReaderUserPreferences.automaticFullTextExtractionEnabledKey,
-      RSSReaderUserPreferences.remoteImagesEnabledKey,
-    ]
-    let savedDefaultsValues = Dictionary(
-      uniqueKeysWithValues: observedDefaultsKeys.map { key in
-        (key, UserDefaults.standard.object(forKey: key))
-      }
-    )
-    defer {
-      for key in observedDefaultsKeys {
-        if let original = savedDefaultsValues[key] ?? nil {
-          UserDefaults.standard.set(original, forKey: key)
-        } else {
-          UserDefaults.standard.removeObject(forKey: key)
-        }
-      }
-    }
-    UserDefaults.standard.set(
+    aiFixture.defaults.set(
       true,
       forKey: RSSReaderUserPreferences.offlineCacheFullTextOnRefreshEnabledKey
     )
-    UserDefaults.standard.set("en", forKey: "rssReaderTranslationTargetCode")
-    UserDefaults.standard.set(true, forKey: RSSReaderUserPreferences.automaticTranslationEnabledKey)
-    UserDefaults.standard.set(
+    aiFixture.defaults.set("en", forKey: "rssReaderTranslationTargetCode")
+    aiFixture.defaults.set(true, forKey: RSSReaderUserPreferences.automaticTranslationEnabledKey)
+    aiFixture.defaults.set(
       true,
       forKey: RSSReaderUserPreferences.automaticFullTextExtractionEnabledKey
     )
-    UserDefaults.standard.set(true, forKey: RSSReaderUserPreferences.remoteImagesEnabledKey)
+    aiFixture.defaults.set(true, forKey: RSSReaderUserPreferences.remoteImagesEnabledKey)
     try await Task.sleep(for: .milliseconds(80))
 
     // Empty annotation popover + close
@@ -1889,45 +1847,6 @@ final class RSSDraftInsertionTargetTests: XCTestCase {
     )
   }
 
-  private static func startStaticLoopbackHTTPServer(
-    responseData: Data
-  ) async throws -> (listener: NWListener, port: UInt16) {
-    let parameters = NWParameters.tcp
-    let listener = try NWListener(using: parameters, on: .any)
-    let queue = DispatchQueue(label: "RSSDraftInsertionTargetTests.LoopbackHTTP")
-    let readyStream = AsyncThrowingStream<Void, Error> { continuation in
-      listener.stateUpdateHandler = { state in
-        switch state {
-        case .ready:
-          continuation.yield(())
-          continuation.finish()
-        case .failed(let error):
-          continuation.finish(throwing: error)
-        case .cancelled:
-          continuation.finish()
-        default:
-          break
-        }
-      }
-    }
-    listener.newConnectionHandler = { connection in
-      connection.start(queue: queue)
-      connection.receive(minimumIncompleteLength: 1, maximumLength: 8_192) { _, _, _, _ in
-        connection.send(
-          content: responseData,
-          completion: .contentProcessed { _ in
-            connection.cancel()
-          }
-        )
-      }
-    }
-    listener.start(queue: queue)
-    for try await _ in readyStream {
-      break
-    }
-    let port = try XCTUnwrap(listener.port?.rawValue)
-    return (listener, port)
-  }
 }
 
 private actor StaticRSSAIStreamingTransport: AIChatStreamingTransport {

@@ -89,19 +89,25 @@ extension MacMarkdownTextView.Coordinator {
     bodyUTF16Offset: Int,
     allowsLiveBodyChanges: Bool,
     attachments: [DraftAttachment],
+    documentID: UUID? = nil,
     in textView: NSTextView
   ) {
-    let bodyChanged = self.bodyMarkdown != bodyMarkdown
-    if bodyChanged {
-      sourceLineIndex = MarkdownSourceLineIndex(bodyMarkdown)
+    let draftChanged = currentDocumentID != documentID
+    currentDocumentID = documentID
+    let shouldPreservePendingBodyContext = pendingTextBindingValue != nil && !draftChanged
+    let bodyChanged = !shouldPreservePendingBodyContext && self.bodyMarkdown != bodyMarkdown
+    let bodyOffsetChanged =
+      !shouldPreservePendingBodyContext && self.bodyUTF16Offset != bodyUTF16Offset
+    if !shouldPreservePendingBodyContext {
+      if bodyChanged {
+        self.bodyMarkdown = bodyMarkdown
+      }
+      self.bodyUTF16Offset = bodyUTF16Offset
     }
     let attachmentsChanged = self.attachments != attachments
-    let bodyOffsetChanged = self.bodyUTF16Offset != bodyUTF16Offset
-    self.bodyMarkdown = bodyMarkdown
-    self.bodyUTF16Offset = bodyUTF16Offset
     let hasDelimitedFrontMatter = documentEnvelope.bodyUTF16Offset(in: representedText) != nil
     requiresFrontMatterEnvelope =
-      requiresFrontMatterEnvelope || bodyUTF16Offset > 0 || hasDelimitedFrontMatter
+      requiresFrontMatterEnvelope || self.bodyUTF16Offset > 0 || hasDelimitedFrontMatter
     hasValidDocumentBodyMapping =
       !requiresFrontMatterEnvelope || hasDelimitedFrontMatter
     updateStatisticsDocumentContext(
@@ -132,7 +138,7 @@ extension MacMarkdownTextView.Coordinator {
       range: bodyRange(from: documentRange),
       isFrontMatterSelection: false
     )
-    onDroppedFiles(urls)
+    onDroppedFiles?(urls)
   }
 
   func handleDroppedMarkdown(
@@ -143,7 +149,7 @@ extension MacMarkdownTextView.Coordinator {
     guard documentRange.location >= bodyUTF16Offset else { return }
     let range = bodyRange(from: documentRange)
     enqueueSelectionBindingWrite(range: range, isFrontMatterSelection: false)
-    onDroppedMarkdown(markdown, range, citation)
+    onDroppedMarkdown?(markdown, range, citation)
   }
 
   func documentRange(from bodyRange: NSRange) -> NSRange {
@@ -333,7 +339,7 @@ extension MacMarkdownTextView.Coordinator {
         snippets: ssgSnippets
       )
     {
-      onSSGSnippetShortcut(shortcutCandidate)
+      onSSGSnippetShortcut?(shortcutCandidate)
     }
     updateGhostText(ghostText, in: textView)
     // Statistics use syntaxHighlightEdit captured before pendingTextEdit was
@@ -353,7 +359,7 @@ extension MacMarkdownTextView.Coordinator {
       !isAwaitingDocumentValidation,
       previousBodyMarkdown != bodyMarkdown
     {
-      onLiveBodyChange(previousBodyMarkdown, bodyMarkdown)
+      onLiveBodyChange?(previousBodyMarkdown, bodyMarkdown)
     }
     if isComposing {
       suspendSyntaxHighlightingForMarkedText(in: textView)

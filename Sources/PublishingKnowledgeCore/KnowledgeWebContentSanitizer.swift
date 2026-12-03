@@ -26,20 +26,23 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   }
 
   package func sanitize(html: String) -> KnowledgeWebSanitizedContent {
-    let title = metadataValue(
-      in: html,
-      names: ["og:title", "twitter:title"]
-    ) ?? firstCapture(in: html, pattern: "<title\\b[^>]*>([\\s\\S]*?)</title>")
-      .map { normalizedInline(stripTags($0)) }
+    let title =
+      metadataValue(
+        in: html,
+        names: ["og:title", "twitter:title"]
+      )
+      ?? extractFirstElementInnerHTML(named: "title", in: html)
+      .map { decodeHTMLEntities(normalizedInline(linearStripTags($0))) }
       .flatMap(\.nilIfEmpty)
     let authors = metadataValues(
       in: html,
       names: ["author", "article:author", "byl"]
     )
-    let summary = metadataValue(
-      in: html,
-      names: ["description", "og:description", "twitter:description"]
-    ) ?? ""
+    let summary =
+      metadataValue(
+        in: html,
+        names: ["description", "og:description", "twitter:description"]
+      ) ?? ""
     let language = firstCapture(
       in: html,
       pattern: "<html\\b[^>]*\\blang\\s*=\\s*[\\\"']([^\\\"']+)[\\\"']"
@@ -48,45 +51,22 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     let rootSelection = selectReadingRoot(in: html)
     var body = rootSelection.html
     var removedNoiseBlockCount = 0
-    body = removePattern("<!--[\\s\\S]*?-->", from: body, count: &removedNoiseBlockCount)
+    body = removingHTMLComments(from: body, count: &removedNoiseBlockCount)
 
-    let ignoredTags = [
+    let ignoredTags: Set<String> = [
       "script", "style", "noscript", "template", "svg", "canvas", "iframe",
       "object", "embed", "form", "nav", "footer", "aside", "dialog",
     ]
-    for tag in ignoredTags {
-      body = removePattern(
-        "<\\s*\(tag)\\b[^>]*>[\\s\\S]*?<\\s*/\\s*\(tag)\\s*>",
-        from: body,
-        count: &removedNoiseBlockCount
-      )
-    }
-
-    let noiseTokens = "nav|menu|sidebar|footer|advert(?:isement)?|ads?|promo|cookie|consent|share|social|related|recommend(?:ed|ation)?|comment|popup|modal|newsletter|subscribe|paywall|breadcrumb|toolbar|(?:engagement|interaction|reaction)[-_ ]?(?:bar|count|metrics|stats|summary)|action[-_ ]?bar|(?:view|reply|like|repost|retweet)[-_ ]?count|(?:post|tweet)[-_ ]?(?:actions?|stats?)"
-    let attributedNoisePattern = "<(div|section|ul|ol|p|button)\\b[^>]*(?:id|class|role|aria-label)\\s*=\\s*[\\\"'][^\\\"']*(?:\(noiseTokens))[^\\\"']*[\\\"'][^>]*>[\\s\\S]*?</\\1\\s*>"
-    for _ in 0..<4 {
-      let before = body
-      body = removePattern(attributedNoisePattern, from: body, count: &removedNoiseBlockCount)
-      if body == before { break }
-    }
-    body = removePattern(
-      "<(div|section|ul|ol|p)\\b[^>]*(?:hidden(?:\\s|=|>)|aria-hidden\\s*=\\s*[\\\"']?true)[^>]*>[\\s\\S]*?</\\1\\s*>",
-      from: body,
-      count: &removedNoiseBlockCount
-    )
-    body = removePattern(
-      "<(div|section|button|a)\\b[^>]*data-testid\\s*=\\s*[\\\"'][^\\\"']*(?:reply|retweet|like|bookmark|view[-_ ]?count|social[-_ ]?context)[^\\\"']*[\\\"'][^>]*>[\\s\\S]*?</\\1\\s*>",
-      from: body,
-      count: &removedNoiseBlockCount
-    )
+    body = removingTagBlocks(ignoredTags, from: body, count: &removedNoiseBlockCount)
+    body = removingAttributedNoiseBlocks(from: body, count: &removedNoiseBlockCount)
 
     let markdown = htmlToReadingMarkdown(body)
     let cleanedText = normalizeExtractedText(markdown)
     return KnowledgeWebSanitizedContent(
-      title: title.map(decodeHTMLEntities),
+      title: title,
       authors: authors,
       language: language,
-      summary: decodeHTMLEntities(summary).trimmedForPublishing,
+      summary: summary.trimmedForPublishing,
       sections: sections(from: cleanedText),
       removedNoiseBlockCount: removedNoiseBlockCount,
       selectedMainContent: rootSelection.selectedMainContent
@@ -107,35 +87,26 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     var html = decodedHTMLSource(from: data)
     guard !html.isEmpty else { return nil }
     var ignoredRemovalCount = 0
-    html = removePattern("<!--[\\s\\S]*?-->", from: html, count: &ignoredRemovalCount)
-    for tag in ["script", "style", "noscript", "template", "svg", "canvas"] {
-      html = removePattern(
-        "<\\s*\(tag)\\b[^>]*>[\\s\\S]*?<\\s*/\\s*\(tag)\\s*>",
-        from: html,
-        count: &ignoredRemovalCount
-      )
-    }
+    html = removingHTMLComments(from: html, count: &ignoredRemovalCount)
+    html = removingTagBlocks(
+      ["script", "style", "noscript", "template", "svg", "canvas"],
+      from: html,
+      count: &ignoredRemovalCount
+    )
     return normalizeOriginalReadingText(htmlToReadingMarkdown(html)).nilIfEmpty
   }
 
   private func selectReadingRoot(in html: String) -> (html: String, selectedMainContent: Bool) {
-    var candidates: [String] = []
-    candidates += captures(
-      in: html,
-      pattern: "<(article|main)\\b[^>]*>[\\s\\S]*?</\\1\\s*>",
-      captureIndex: 0
-    )
-    candidates += captures(
-      in: html,
-      pattern: "<(div|section)\\b[^>]*role\\s*=\\s*[\\\"']main[\\\"'][^>]*>[\\s\\S]*?</\\1\\s*>",
-      captureIndex: 0
-    )
+    let candidates = extractElementBlocks(in: html) { name, attrs in
+      if name == "article" || name == "main" { return true }
+      return (name == "div" || name == "section") && attrs["role"]?.lowercased() == "main"
+    }
 
     if let best = candidates.max(by: { visibleCharacterCount($0) < visibleCharacterCount($1) }),
        visibleCharacterCount(best) >= 40 {
       return (best, true)
     }
-    if let body = firstCapture(in: html, pattern: "<body\\b[^>]*>([\\s\\S]*?)</body>") {
+    if let body = extractFirstElementInnerHTML(named: "body", in: html) {
       return (body, false)
     }
     return (html, false)
@@ -224,7 +195,7 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   }
 
   private func metadataValues(in html: String, names: [String]) -> [String] {
-    captures(in: html, pattern: "<meta\\b[^>]*>", captureIndex: 0).compactMap { tag in
+    extractMetaTags(in: html).compactMap { tag in
       let attributes = parsedAttributes(tag)
       guard let name = (attributes["name"] ?? attributes["property"])?.lowercased(),
             names.contains(name),
@@ -233,91 +204,102 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     }
   }
 
-  private func parsedAttributes(_ tag: String) -> [String: String] {
-    let pattern = "([A-Za-z_:][-A-Za-z0-9_:.]*)\\s*=\\s*(?:\\\"([^\\\"]*)\\\"|'([^']*)'|([^\\s>]+))"
-    guard let expression = try? NSRegularExpression(pattern: pattern) else { return [:] }
-    let range = NSRange(tag.startIndex..<tag.endIndex, in: tag)
-    var output: [String: String] = [:]
-    for match in expression.matches(in: tag, range: range) {
-      guard let nameRange = Range(match.range(at: 1), in: tag) else { continue }
-      let name = String(tag[nameRange]).lowercased()
-      for captureIndex in 2...4 {
-        guard let valueRange = Range(match.range(at: captureIndex), in: tag) else { continue }
-        output[name] = String(tag[valueRange])
-        break
-      }
-    }
-    return output
-  }
-
   private func htmlToReadingMarkdown(_ source: String) -> String {
+    let tokenNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    var tokens: [String] = []
+    func storeToken(_ value: String) -> String {
+      let placeholder = "RPTOK_\(tokenNonce)_\(tokens.count)_END"
+      tokens.append(value)
+      return placeholder
+    }
+
     var text = source
-    text = transformMatches("<pre\\b([^>]*)>([\\s\\S]*?)</pre>", in: text) { captures in
-      let preAttrs = captures[0]
-      let inner = captures[1]
-      let code = decodeHTMLEntities(stripTags(inner))
+    text = transformElementBlocks(in: text, matchingNames: ["pre"]) { _, openTag, inner in
+      let code = decodeHTMLEntities(linearStripTags(inner))
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      let lang = firstCapture(
-        in: "\(preAttrs) \(inner)",
-        pattern: "(?:class|data-language|lang)\\s*=\\s*[\\\"'][^\\\"']*(?:lang(?:uage)?-|highlight-)(\\w+)[^\\\"']*[\\\"']"
-      )?.lowercased() ?? ""
-      return code.isEmpty ? "" : "\n\n```\(lang)\n\(code)\n```\n\n"
+      let lang =
+        firstCapture(
+          in: "\(openTag) \(inner)",
+          pattern:
+            "(?:class|data-language|lang)\\s*=\\s*[\\\"'][^\\\"']*(?:lang(?:uage)?-|highlight-)(\\w+)[^\\\"']*[\\\"']"
+        )?.lowercased() ?? ""
+      return code.isEmpty ? "" : storeToken("\n\n```\(lang)\n\(code)\n```\n\n")
     }
-    text = transformMatches("<code\\b[^>]*>([\\s\\S]*?)</code>", in: text) { captures in
-      let inlineCode = decodeHTMLEntities(stripTags(captures[0])).trimmingCharacters(in: .whitespacesAndNewlines)
+    text = transformElementBlocks(in: text, matchingNames: ["code"]) { _, _, inner in
+      let inlineCode = decodeHTMLEntities(linearStripTags(inner))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       guard !inlineCode.isEmpty else { return "" }
-      return inlineCode.contains("`") ? "``\(inlineCode)``" : "`\(inlineCode)`"
+      return storeToken(inlineCode.contains("`") ? "``\(inlineCode)``" : "`\(inlineCode)`")
     }
-    text = transformMatches("<(?:strong|b)\\b[^>]*>([\\s\\S]*?)</(?:strong|b)>", in: text) { captures in
-      let bold = decodeHTMLEntities(normalizedInline(stripTags(captures[0])))
-      return bold.isEmpty ? "" : "**\(bold)**"
+    text = transformElementBlocks(in: text, matchingNames: ["strong", "b"]) { _, _, inner in
+      let bold = decodeHTMLEntities(normalizedInline(linearStripTags(inner)))
+      return bold.isEmpty ? "" : storeToken("**\(bold)**")
     }
-    text = transformMatches("<(?:del|s|strike)\\b[^>]*>([\\s\\S]*?)</(?:del|s|strike)>", in: text) { captures in
-      let struck = decodeHTMLEntities(normalizedInline(stripTags(captures[0])))
-      return struck.isEmpty ? "" : "~~\(struck)~~"
+    text = transformElementBlocks(in: text, matchingNames: ["del", "s", "strike"]) { _, _, inner in
+      let struck = decodeHTMLEntities(normalizedInline(linearStripTags(inner)))
+      return struck.isEmpty ? "" : storeToken("~~\(struck)~~")
     }
-    text = transformMatches("<h([1-6])\\b[^>]*>([\\s\\S]*?)</h\\1\\s*>", in: text) { captures in
-      let level = Int(captures[0]) ?? 2
-      let heading = normalizedInline(stripTags(captures[1]))
-      return heading.isEmpty ? "" : "\n\n\(String(repeating: "#", count: level)) \(decodeHTMLEntities(heading))\n\n"
+    let headingTags: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
+    text = transformElementBlocks(in: text, matchingNames: headingTags) { name, _, inner in
+      let level = Int(String(name.dropFirst())) ?? 2
+      let heading = decodeHTMLEntities(normalizedInline(linearStripTags(inner)))
+      guard !heading.isEmpty else { return "" }
+      return storeToken("\n\n\(String(repeating: "#", count: level)) \(heading)\n\n")
     }
-    text = transformMatches("<a\\b([^>]*)>([\\s\\S]*?)</a>", in: text) { captures in
-      let label = decodeHTMLEntities(normalizedInline(stripTags(captures[1])))
-      guard let destination = parsedAttributes(captures[0])["href"],
-            isSafeLinkDestination(destination),
-            !label.isEmpty else { return label }
-      return "[\(label)](\(destination))"
+    text = transformElementBlocks(in: text, matchingNames: ["a"]) { _, openTag, inner in
+      let label = decodeHTMLEntities(normalizedInline(linearStripTags(inner)))
+      guard !label.isEmpty else { return "" }
+      guard let rawHref = parsedAttributes(openTag)["href"],
+        let destination = sanitizedLinkDestination(rawHref)
+      else {
+        return storeToken(label)
+      }
+      return storeToken("[\(label)](\(destination))")
     }
-    text = transformMatches("<img\\b([^>]*)>", in: text) { captures in
-      let attributes = parsedAttributes(captures[0])
+    text = transformVoidTags(in: text, named: "img") { rawTag in
+      let attributes = parsedAttributes(rawTag)
       let alt = decodeHTMLEntities(normalizedInline(attributes["alt"] ?? ""))
-      guard let destination = (attributes["src"] ?? attributes["data-src"])?.nilIfEmpty,
-            isSafeLinkDestination(destination) else { return "" }
-      return "\n\n![\(alt)](\(destination))\n\n"
+      guard let rawSource = (attributes["src"] ?? attributes["data-src"])?.nilIfEmpty,
+        let destination = sanitizedLinkDestination(rawSource)
+      else { return "" }
+      return storeToken("\n\n![\(alt)](\(destination))\n\n")
     }
-    text = transformMatches("<blockquote\\b[^>]*>([\\s\\S]*?)</blockquote>", in: text) { captures in
-      let quote = normalizeExtractedText(stripTags(captures[0]))
+    text = transformElementBlocks(in: text, matchingNames: ["blockquote"]) { _, _, inner in
+      let quote = decodeHTMLEntities(normalizeExtractedText(linearStripTags(inner)))
       guard !quote.isEmpty else { return "" }
-      return "\n\n" + quote.split(separator: "\n", omittingEmptySubsequences: false)
+      let quoted = quote.split(separator: "\n", omittingEmptySubsequences: false)
         .map { "> \($0)" }
-        .joined(separator: "\n") + "\n\n"
+        .joined(separator: "\n")
+      return storeToken("\n\n\(quoted)\n\n")
     }
-    text = transformMatches("<li\\b[^>]*>([\\s\\S]*?)</li>", in: text) { captures in
-      let item = decodeHTMLEntities(normalizedInline(stripTags(captures[0])))
-      return item.isEmpty ? "" : "\n- \(item)"
+    text = transformElementBlocks(in: text, matchingNames: ["li"]) { _, _, inner in
+      let item = decodeHTMLEntities(normalizedInline(linearStripTags(inner)))
+      return item.isEmpty ? "" : storeToken("\n- \(item)")
     }
-    text = text.replacingOccurrences(
-      of: "<br\\s*/?>|<hr\\b[^>]*>",
-      with: "\n",
-      options: [.regularExpression, .caseInsensitive]
-    )
-    text = text.replacingOccurrences(
-      of: "</(?:p|div|section|article|main|header|figure|figcaption|ul|ol|dl|table|tr)>|<(?:p|div|section|article|main|header|figure|figcaption|ul|ol|dl|table|tr)\\b[^>]*>",
-      with: "\n\n",
-      options: [.regularExpression, .caseInsensitive]
-    )
-    text = stripTags(text)
-    return decodeHTMLEntities(text)
+    text = replacingLineAndBlockBoundaries(in: text)
+    text = decodeHTMLEntities(linearStripTags(text))
+    guard !tokens.isEmpty else { return text }
+    let tokenPrefix = "RPTOK_\(tokenNonce)_"
+    func restoreTokens(in value: String, before limit: Int) -> String {
+      var output = ""
+      var cursor = value.startIndex
+      while let prefix = value.range(of: tokenPrefix, options: .literal, range: cursor..<value.endIndex) {
+        output += value[cursor..<prefix.lowerBound]
+        let digits = value[prefix.upperBound...].prefix(while: { $0.isASCII && $0.isNumber })
+        if let index = Int(digits), index >= 0, index < limit,
+          value[digits.endIndex...].hasPrefix("_END")
+        {
+          output += restoreTokens(in: tokens[index], before: index)
+          cursor = value.index(digits.endIndex, offsetBy: 4)
+        } else {
+          output += value[prefix]
+          cursor = prefix.upperBound
+        }
+      }
+      output += value[cursor...]
+      return output
+    }
+    return restoreTokens(in: text, before: tokens.count)
   }
 
   private func normalizeExtractedText(_ value: String) -> String {
@@ -561,50 +543,6 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     return sections
   }
 
-  private func transformMatches(
-    _ pattern: String,
-    in source: String,
-    transform: ([String]) -> String
-  ) -> String {
-    guard let expression = try? NSRegularExpression(
-      pattern: pattern,
-      options: [.caseInsensitive]
-    ) else { return source }
-    let range = NSRange(source.startIndex..<source.endIndex, in: source)
-    let matches = expression.matches(in: source, range: range)
-    var output = source
-    for match in matches.reversed() {
-      guard let fullRange = Range(match.range(at: 0), in: output) else { continue }
-      var captures: [String] = []
-      if match.numberOfRanges > 1 {
-        for index in 1..<match.numberOfRanges {
-          if let captureRange = Range(match.range(at: index), in: source) {
-            captures.append(String(source[captureRange]))
-          } else {
-            captures.append("")
-          }
-        }
-      }
-      output.replaceSubrange(fullRange, with: transform(captures))
-    }
-    return output
-  }
-
-  private func removePattern(
-    _ pattern: String,
-    from source: String,
-    count: inout Int
-  ) -> String {
-    guard let expression = try? NSRegularExpression(
-      pattern: pattern,
-      options: [.caseInsensitive]
-    ) else { return source }
-    let range = NSRange(source.startIndex..<source.endIndex, in: source)
-    let matches = expression.matches(in: source, range: range)
-    count += matches.count
-    return expression.stringByReplacingMatches(in: source, range: range, withTemplate: " ")
-  }
-
   private func firstCapture(in source: String, pattern: String) -> String? {
     captures(in: source, pattern: pattern, captureIndex: 1).first
   }
@@ -623,55 +561,12 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   }
 
   private func visibleCharacterCount(_ html: String) -> Int {
-    normalizedInline(decodeHTMLEntities(stripTags(html))).count
-  }
-
-  private func stripTags(_ value: String) -> String {
-    value.replacingOccurrences(
-      of: "<[^>]+>",
-      with: " ",
-      options: [.regularExpression, .caseInsensitive]
-    )
+    normalizedInline(decodeHTMLEntities(linearStripTags(html))).count
   }
 
   private func normalizedInline(_ value: String) -> String {
     value
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
       .trimmedForPublishing
-  }
-
-  private func isSafeLinkDestination(_ value: String) -> Bool {
-    let trimmed = value.trimmedForPublishing
-    guard !trimmed.isEmpty else { return false }
-    let lowered = trimmed.lowercased()
-    return !["javascript:", "data:", "vbscript:", "file:"].contains { lowered.hasPrefix($0) }
-  }
-
-  private func decodeHTMLEntities(_ value: String) -> String {
-    var decoded = value
-    let named: [String: String] = [
-      "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-      "&quot;": "\"", "&apos;": "'", "&#39;": "'", "&ndash;": "–",
-      "&mdash;": "—", "&hellip;": "…", "&middot;": "·", "&laquo;": "“",
-      "&raquo;": "”", "&copy;": "©", "&reg;": "®",
-    ]
-    for (entity, replacement) in named {
-      decoded = decoded.replacingOccurrences(
-        of: entity,
-        with: replacement,
-        options: .caseInsensitive
-      )
-    }
-    decoded = transformMatches("&#x([0-9a-f]+);", in: decoded) { captures in
-      guard let value = UInt32(captures[0], radix: 16),
-            let scalar = UnicodeScalar(value) else { return "" }
-      return String(scalar)
-    }
-    decoded = transformMatches("&#([0-9]+);", in: decoded) { captures in
-      guard let value = UInt32(captures[0]),
-            let scalar = UnicodeScalar(value) else { return "" }
-      return String(scalar)
-    }
-    return decoded
   }
 }

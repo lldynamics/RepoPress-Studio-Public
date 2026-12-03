@@ -35,6 +35,18 @@ public enum WorkbenchLayoutMode {
   public static let minimumRSSReaderSplitWidth: CGFloat = 760
   public static let minimumInspectorWorkspaceWidth: CGFloat = expandedWorkspaceWidth
 
+  public static func primaryNavigationRailWidth(scale: CGFloat) -> CGFloat {
+    max(primaryNavigationRailWidth, (primaryNavigationRailWidth * scale).rounded())
+  }
+
+  public static func compactInspectorMaximumWidth(scale: CGFloat) -> CGFloat {
+    max(
+      inspectorMinimumWidth,
+      minimumWindowWidth - primaryNavigationRailWidth(scale: scale) - workspaceSplitDividerBudget
+        - compactEditorMinimumWidth
+    )
+  }
+
   public static func isCompact(width: CGFloat) -> Bool {
     width < expandedWorkspaceWidth
   }
@@ -68,13 +80,14 @@ public enum WorkbenchLayoutMode {
     inspectorPresented: Bool,
     minimumWidth: CGFloat = 240,
     maximumWidth: CGFloat = 380,
-    inspectorMinimumWidth: CGFloat = 320
+    inspectorMinimumWidth: CGFloat = 320,
+    railWidth: CGFloat = primaryNavigationRailWidth
   ) -> CGFloat {
     // With the Inspector open, the center and Inspector minimums already bound
     // the sidebar; the proportional cap only applies to the two-column layout.
     let workspaceContentWidth = max(
       0,
-      workspaceWidth - primaryNavigationRailWidth - workspaceSplitDividerBudget
+      workspaceWidth - railWidth - workspaceSplitDividerBudget
     )
     let availableMaximum =
       inspectorPresented

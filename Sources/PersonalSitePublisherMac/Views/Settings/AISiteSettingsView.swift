@@ -14,6 +14,8 @@ struct AISiteSettingsView: View {
   let generateWritingStylePreview: (Set<UUID>) async -> AIWritingStyleProfilePreview?
   let applyWritingStylePreview: (AIWritingStyleProfilePreview) -> Bool
   let discardWritingStylePreview: () -> Void
+  var siteProfiles: [(id: UUID, name: String)] = []
+  var selectSite: ((UUID) -> Void)? = nil
 
   var body: some View {
     Group {
@@ -29,7 +31,12 @@ struct AISiteSettingsView: View {
         subsectionAnchor: .aiSiteConnection
       )
 
-      AIWritingStyleScopeNotice(siteName: activeProfile.name)
+      AIWritingStyleScopeNotice(
+        activeSiteID: activeProfile.id,
+        siteName: activeProfile.name,
+        siteProfiles: siteProfiles,
+        selectSite: selectSite
+      )
       AIWritingStyleSection(
         siteProfileID: activeProfile.id,
         presetBinding: aiWritingStylePresetBinding,
@@ -120,17 +127,45 @@ struct AISiteSettingsView: View {
 }
 
 private struct AIWritingStyleScopeNotice: View {
+  let activeSiteID: UUID
   let siteName: String
+  let siteProfiles: [(id: UUID, name: String)]
+  let selectSite: ((UUID) -> Void)?
 
   var body: some View {
     Section {
-      Label(
-        "写作偏好只应用于当前站点“\(siteName)”。修改语气、受众和 SEO 指引不会改动共享的连接档案。",
-        systemImage: "text.quote"
-      )
-      .font(.workbenchMetadata)
-      .foregroundStyle(.workbenchSecondary)
-      .accessibilityIdentifier("settings-ai-writing-style-current-site-scope")
+      HStack(alignment: .center, spacing: WorkbenchSpacing.control) {
+        Label(
+          "写作偏好只应用于当前站点“\(siteName)”。修改语气、受众和 SEO 指引不会改动共享的连接档案。",
+          systemImage: "text.quote"
+        )
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("settings-ai-writing-style-current-site-scope")
+
+        if let selectSite, siteProfiles.count > 1 {
+          Menu {
+            ForEach(siteProfiles, id: \.id) { site in
+              Button {
+                selectSite(site.id)
+              } label: {
+                if site.id == activeSiteID {
+                  Label(site.name, systemImage: "checkmark")
+                } else {
+                  Text(verbatim: site.name)
+                }
+              }
+            }
+          } label: {
+            Label("切换站点", systemImage: "arrow.left.arrow.right")
+              .font(.workbenchMetadata)
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .accessibilityIdentifier("settings-ai-writing-style-site-switcher")
+        }
+      }
       .settingsSubsectionAnchor(.aiWritingStyle)
     }
   }

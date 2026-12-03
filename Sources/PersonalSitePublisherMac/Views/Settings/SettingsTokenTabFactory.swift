@@ -43,10 +43,14 @@ struct SettingsTokenTabFactory {
       refreshDeploymentTokenAvailability: {
         context.store.refreshDeploymentTokenAvailability()
       },
+      openSitePathRules: {
+        context.selectSettingsDestination(.rules(.paths))
+      },
       repositoryPermissionContent: { isPresented in
         RepositoryPermissionSettingsView(
           state: RepositoryPermissionSettingsState(
-            repositoryProviderDisplayName: context.store.activeProfile.repositoryProvider.localizedDisplayName,
+            repositoryProviderDisplayName: context.store.activeProfile.repositoryProvider
+              .localizedDisplayName,
             repoOwner: context.store.activeProfile.repoOwner,
             repoName: context.store.activeProfile.repoName,
             branch: context.store.activeProfile.branch,

@@ -40,6 +40,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
   private var remoteValidationTask: Task<Void, Never>?
   private var lastPersistedElapsedSeconds: TimeInterval = -100
   private let addressResolver: RSSAudioEnclosureURLPolicy.AddressResolver?
+  private var activeAllowsPrivateNetworkAccess = false
+  private var resourceLoader: RSSAudioEnclosureRedirectResourceLoader?
   let progressDefaults: UserDefaults
 
   init(
@@ -150,6 +152,7 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     stop()
     activeAllowedLocalDirectoryURL = allowedLocalDirectoryURL
     activeEnforcesManagedLocalDirectory = enforcesManagedLocalDirectory
+    activeAllowsPrivateNetworkAccess = allowsPrivateNetworkAccess
     guard
       let validatedURL = RSSAudioEnclosureURLPolicy.syntacticallyValidatedPlaybackURL(
         url,
@@ -363,6 +366,7 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     stop()
     activeAllowedLocalDirectoryURL = allowedLocalDirectoryURL
     activeEnforcesManagedLocalDirectory = enforcesManagedLocalDirectory
+    activeAllowsPrivateNetworkAccess = allowsPrivateNetworkAccess
     activeEnclosure =
       enclosure ?? RSSArticleEnclosure(url: url, durationSeconds: knownDuration, kind: .audio)
     episodeContext = RSSPodcastEpisodeContext(
@@ -436,6 +440,7 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     episodeContext = RSSPodcastEpisodeContext()
     activeAllowedLocalDirectoryURL = nil
     activeEnforcesManagedLocalDirectory = false
+    activeAllowsPrivateNetworkAccess = false
     lastPersistedElapsedSeconds = -100
     elapsedSeconds = 0
     durationSeconds = 0
@@ -487,7 +492,21 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
     }
     lastPersistedElapsedSeconds = elapsedSeconds
 
-    let item = AVPlayerItem(url: validatedURL)
+    let item: AVPlayerItem
+    if !validatedURL.isFileURL,
+      let proxiedURL = RSSAudioEnclosureRedirectResourceLoader.proxiedAssetURL(for: validatedURL)
+    {
+      let loader = RSSAudioEnclosureRedirectResourceLoader(
+        allowsPrivateNetworkAccess: activeAllowsPrivateNetworkAccess,
+        resolver: addressResolver
+      )
+      resourceLoader = loader
+      let asset = AVURLAsset(url: proxiedURL)
+      asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+      item = AVPlayerItem(asset: asset)
+    } else {
+      item = AVPlayerItem(url: validatedURL)
+    }
     let avPlayer = AVPlayer(playerItem: item)
     avPlayer.defaultRate = playbackRate.floatRate
     if elapsedSeconds > 0 {
@@ -542,6 +561,8 @@ final class RSSAudioEnclosurePlaybackController: ObservableObject {
   private func cleanupObserver() {
     remoteValidationTask?.cancel()
     remoteValidationTask = nil
+    resourceLoader?.invalidate()
+    resourceLoader = nil
     observerCleanup?()
     observerCleanup = nil
   }

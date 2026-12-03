@@ -135,7 +135,12 @@ struct MarkdownShortcutHelpPanel: View {
         Divider()
 
         if filteredShortcutGroups.isEmpty {
-          ContentUnavailableView.search(text: searchText)
+          EmptyStateView(
+            title: "没有匹配的快捷键",
+            message: "请尝试其他命令名称或按键关键词。",
+            systemImage: "magnifyingglass",
+            density: .compactPane
+          )
         } else {
           Form {
             ForEach(filteredShortcutGroups.indices, id: \.self) { groupIndex in

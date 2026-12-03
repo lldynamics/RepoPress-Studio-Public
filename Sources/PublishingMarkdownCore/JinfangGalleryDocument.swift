@@ -130,7 +130,10 @@ public struct JinfangGalleryDocument: Sendable {
       }
       if let match = match(fenceRegex, in: line) {
         let marker = (line as NSString).substring(with: match.range(at: 1))
-        if let character = marker.first { fence = (character, marker.count) }
+        let info = (line as NSString).substring(from: NSMaxRange(match.range))
+        if let character = marker.first, character != "`" || !info.contains("`") {
+          fence = (character, marker.count)
+        }
         continue
       }
       if comment || trimmed.contains("<!--") {

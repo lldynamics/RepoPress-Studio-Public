@@ -10,6 +10,14 @@ struct KnowledgeRecycleBinDeletionResult: Sendable {
 }
 
 extension KnowledgeLibraryService {
+  public static func restoreComparisonDocumentCount(rootURL: URL) throws -> Int {
+    let url = rootURL.appendingPathComponent(KnowledgeLibraryBackupService.databaseFileName)
+    let database = try KnowledgeDatabase(readOnlyBackupURL: url)
+    return try database.withLock {
+      try database.scalarIntUnlocked("SELECT COUNT(*) FROM knowledge_documents;")
+    }
+  }
+
   public func exportDocuments(
     documentIDs: Set<UUID>,
     to destinationDirectory: URL
@@ -80,24 +88,70 @@ extension KnowledgeLibraryService {
     KnowledgeLibraryBackupService.pendingRestoreURL(for: rootURL)
   }
 
-  public func stageRestore(from backupURL: URL) async throws -> KnowledgeLibraryBackupPreview {
+  public func stageRestore(
+    from backupURL: URL, expectedPreview: KnowledgeLibraryBackupPreview? = nil,
+    to stagingURL: URL? = nil
+  ) async throws -> KnowledgeLibraryBackupPreview {
     let service = self
     return try await performKnowledgeLibraryIO {
       try KnowledgeLibraryBackupService(rootURL: service.rootURL, fileManager: service.fileManager)
-        .stageRestore(from: backupURL)
+        .stageRestore(from: backupURL, expectedPreview: expectedPreview, to: stagingURL)
+    }
+  }
+
+  public func recycledDocuments() throws -> [KnowledgeRecycledDocument] {
+    try database().recycledDocuments()
+  }
+
+  public func recycledDocumentsAsync() async throws -> [KnowledgeRecycledDocument] {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.recycledDocuments()
+    }
+  }
+
+  public func moveToRecycleBin(documentIDs: Set<UUID>) throws {
+    try database().moveToRecycleBin(documentIDs: documentIDs)
+  }
+
+  public func moveToRecycleBinAsync(documentIDs: Set<UUID>) async throws {
+    _ = try await moveToRecycleBinAndGetDeletedAt(documentIDs: documentIDs)
+  }
+
+  func moveToRecycleBinAndGetDeletedAt(documentIDs: Set<UUID>) async throws -> Date {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.database().moveToRecycleBin(documentIDs: documentIDs)
+    }
+  }
+
+  public func restoreFromRecycleBin(documentIDs: Set<UUID>, deletedAt: [UUID: Date] = [:]) throws {
+    try database().restoreFromRecycleBin(documentIDs: documentIDs, deletedAt: deletedAt)
+  }
+
+  public func restoreFromRecycleBinAsync(documentIDs: Set<UUID>, deletedAt: [UUID: Date] = [:])
+    async throws
+  {
+    let service = self
+    try await performKnowledgeLibraryIO {
+      try service.restoreFromRecycleBin(documentIDs: documentIDs, deletedAt: deletedAt)
     }
   }
 
   @discardableResult
-  public func deleteDocument(id: UUID) throws -> KnowledgeDocumentDeletionReport {
+  public func deleteDocument(id: UUID, ifRecycledAt date: Date? = nil) throws
+    -> KnowledgeDocumentDeletionReport
+  {
     storageMutationLock.lock()
     defer { storageMutationLock.unlock() }
-    return try deleteDocumentAlreadyLocked(id: id)
+    return try deleteDocumentAlreadyLocked(id: id, ifRecycledAt: date)
   }
 
   /// The caller holds storageMutationLock; keep conflict copies and deletion indivisible.
-  func deleteDocumentAlreadyLocked(id: UUID) throws -> KnowledgeDocumentDeletionReport {
-    let outcome = try database().deleteDocument(id: id)
+  func deleteDocumentAlreadyLocked(id: UUID, ifRecycledAt date: Date? = nil) throws
+    -> KnowledgeDocumentDeletionReport
+  {
+    let outcome = try database().deleteDocument(id: id, ifRecycledAt: date)
     var removedStoredFileCount = 0
     var failedStoredFileCount = 0
 
@@ -128,15 +182,17 @@ extension KnowledgeLibraryService {
     )
   }
 
-  public func deleteDocumentAsync(id: UUID) async throws -> KnowledgeDocumentDeletionReport {
+  public func deleteDocumentAsync(id: UUID, ifRecycledAt date: Date? = nil) async throws
+    -> KnowledgeDocumentDeletionReport
+  {
     let service = self
     return try await performKnowledgeLibraryIO {
-      try service.deleteDocument(id: id)
+      try service.deleteDocument(id: id, ifRecycledAt: date)
     }
   }
 
-  func deleteDocumentsAsync(
-    ids: [UUID]
+  func deleteRecycledDocumentsAsync(
+    expectedDeletedAt: [UUID: Date]
   ) async throws -> KnowledgeRecycleBinDeletionResult {
     let service = self
     return try await performKnowledgeLibraryIO {
@@ -144,7 +200,7 @@ extension KnowledgeLibraryService {
       var failedDocumentCount = 0
       var removedStoredFileCount = 0
       var failedStoredFileCount = 0
-      for id in ids {
+      for (id, deletedAt) in expectedDeletedAt {
         if Task.isCancelled {
           return KnowledgeRecycleBinDeletionResult(
             removedIDs: removedIDs,
@@ -155,7 +211,7 @@ extension KnowledgeLibraryService {
           )
         }
         do {
-          let report = try service.deleteDocument(id: id)
+          let report = try service.deleteDocument(id: id, ifRecycledAt: deletedAt)
           removedIDs.append(id)
           removedStoredFileCount += report.removedStoredFileCount
           failedStoredFileCount += report.failedStoredFileCount
@@ -277,10 +333,21 @@ extension KnowledgeLibraryService {
           "---",
           "",
         ].joined(separator: "\n")
-        let fileURL = destinationDirectory.appendingPathComponent(
-          "\(safeExportFilename(document.title))-\(document.id.uuidString.prefix(8)).md"
-        )
-        try (frontMatter + body).write(to: fileURL, atomically: true, encoding: .utf8)
+        let baseName = "\(safeExportFilename(document.title))-\(document.id.uuidString)"
+        let output = Data((frontMatter + body).utf8)
+        var saved = false
+        for attempt in 1...1_000 {
+          let name = attempt == 1 ? baseName : "\(baseName)-\(attempt)"
+          let url = destinationDirectory.appendingPathComponent(name + ".md")
+          do {
+            try output.write(to: url, options: .withoutOverwriting)
+            saved = true
+            break
+          } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            continue
+          }
+        }
+        guard saved else { throw CocoaError(.fileWriteFileExists) }
       }
       return KnowledgeBatchExportReport(
         exportedDocumentCount: selectedDocuments.count,

@@ -121,6 +121,38 @@ enum WorkbenchLaunchPreparation: Sendable {
 /// existing folder picked in Settings, and resolving a user's folder choice.
 extension WorkbenchLaunchCoordinator {
 
+  /// A setup preview owns no workspace. Publish a new sibling only after its
+  /// selected restore package is staged, then remember it for the next launch.
+  func prepareNewWorkspaceRestore(
+    _ preview: StorageRestorePreview, categories: Set<WorkspaceBackupCategory>
+  ) async throws {
+    guard phase == .needsDataRoot, let pathStore else { throw CocoaError(.userCancelled) }
+    let version = Self.currentApplicationVersion
+    let target = preview.target
+    let manifest = try await Task.detached(priority: .utility) {
+      let fm = FileManager.default
+      let staging = target.deletingLastPathComponent()
+        .appendingPathComponent(".RepoPress-Restore-\(UUID().uuidString)", isDirectory: true)
+      let layout = WorkbenchDataRootLayout(rootURL: staging)
+      defer { StorageRestoreCommit.discardStagedPackage(at: staging) }
+      let manifest = try WorkbenchDataRootManifestStore().initializeNewRoot(
+        at: staging, appVersion: version)
+      switch preview.content {
+      case .workspace(let workspace):
+        _ = try WorkspaceBackupService().stageSelectiveRestore(
+          from: workspace.backupPreview.backupURL, categories: categories,
+          to: WorkspaceBackupService.pendingRestoreURL(for: layout.workbenchFileURL),
+          currentApplicationVersion: version, expectedManifest: workspace.manifest)
+      case .library(let library):
+        _ = try await KnowledgeLibraryService(rootURL: layout.knowledgeLibraryURL)
+          .stageRestore(from: library.backupURL, expectedPreview: library)
+      }
+      try fm.moveItem(at: staging, to: target)
+      return manifest
+    }.value
+    try pathStore.rememberRoot(target, dataID: manifest.dataID)
+  }
+
   nonisolated static func availableDataRootURL(
     in parentURL: URL,
     reuseEmptyExistingRoot: Bool
@@ -177,25 +209,34 @@ extension WorkbenchLaunchCoordinator {
     WorkbenchLaunchCoordinator(firstLaunchDataRootParentURL: recommendedDataRootParentURL)
   }
 
-  /// A fresh install opens the data folder at the recommended location, or
-  /// creates it there, instead of asking first. Legacy data still asks so the
-  /// user can choose migration; other locations remain available in Settings.
+  /// Reopen a healthy existing default. With no workspace, offer recovery before creation.
   func prepareFirstLaunchDataRoot() async {
-    guard let parentURL = firstLaunchDataRootParentURL, !legacyDataAvailability() else {
+    guard pathStore != nil, let parentURL = firstLaunchDataRootParentURL, !legacyDataAvailability()
+    else {
       showDataRootSetup(
-        message: String(localized: "请恢复以前的数据文件夹，或新建一个工作区。")
+        message: String(localized: "打开以前的工作区、从备份恢复，或新建工作区。")
       )
       return
     }
     let defaultRootURL = parentURL.appendingPathComponent("RepoPress Data", isDirectory: true)
-    let probe = await Task.detached(priority: .utility) {
-      WorkbenchDataRootInspector().probe(at: defaultRootURL)
+    let (probe, selection) = await Task.detached(priority: .utility) {
+      (
+        WorkbenchDataRootInspector().probe(at: defaultRootURL),
+        Self.resolveDataRootSelection(parentURL)
+      )
     }.value
     guard !Task.isCancelled else { return }
-    if case .existing = probe {
+    if case .multipleRoots = selection {
+      showDataRootSetup(message: String(localized: "所选位置包含多个数据文件夹，请打开其中一个并直接选择它。"))
+      return
+    }
+    switch probe {
+    case .existing, .incompatible(.declaredComponentMissing):
       await restoreExistingDataRoot(at: defaultRootURL)
-    } else {
-      await createRecommendedDataRoot(in: parentURL)
+    case .incompatible(let reason):
+      showDataRootSetup(message: friendlyMessage(for: reason), severity: .error)
+    case .new:
+      showDataRootSetup(message: String(localized: "打开以前的工作区、从备份恢复，或新建工作区。"))
     }
   }
 
@@ -214,20 +255,14 @@ extension WorkbenchLaunchCoordinator {
       dataRootMessage = String(localized: "资料库、RSS 刷新或备份仍在运行，请完成后再更改存储位置。")
       return nil
     }
-    let selection = await Task.detached(priority: .utility) {
-      Self.resolveDataRootSelection(selectedURL)
-    }.value
-    guard case .root(let rootURL) = selection else {
-      dataRootMessage = String(localized: "所选位置不是 RepoPress 数据文件夹，请直接选择数据文件夹。")
+    guard let rootURL = await resolveSwitchDestination(at: selectedURL) else { return nil }
+    let probe: WorkbenchDataRootProbeResult
+    do {
+      probe = try await Self.probeSelectedDataRoot(at: rootURL)
+    } catch {
+      dataRootMessage = friendlyMessage(for: error)
       return nil
     }
-    guard rootURL.path != dataRootPath else {
-      dataRootMessage = String(localized: "已在使用这个数据文件夹。")
-      return nil
-    }
-    let probe = await Task.detached(priority: .utility) {
-      WorkbenchDataRootInspector().probe(at: rootURL)
-    }.value
     guard case .existing(let manifest) = probe else {
       if case .incompatible(let reason) = probe {
         dataRootMessage = friendlyMessage(for: reason)
@@ -241,6 +276,7 @@ extension WorkbenchLaunchCoordinator {
       return nil
     }
     do {
+      try retainExternalAccessLease(for: WorkbenchDataRootLayout(rootURL: rootURL).workbenchFileURL)
       try pathStore.rememberRoot(rootURL, dataID: manifest.dataID)
       dataRootMessage = nil
       return rootURL
@@ -250,10 +286,66 @@ extension WorkbenchLaunchCoordinator {
     }
   }
 
+  func resolveSwitchDestination(at selectedURL: URL) async -> URL? {
+    let selection = await Task.detached(priority: .utility) {
+      Self.resolveDataRootSelection(selectedURL)
+    }.value
+    let rootURL: URL
+    switch selection {
+    case .root(let url):
+      rootURL = url
+    case .multipleRoots:
+      dataRootMessage = String(localized: "所选位置包含多个数据文件夹，请打开其中一个并直接选择它。")
+      return nil
+    case .notFound(.incompatible(let reason)):
+      dataRootMessage = friendlyMessage(for: reason)
+      return nil
+    case .notFound:
+      dataRootMessage = String(localized: "所选位置不是 RepoPress 数据文件夹，请直接选择数据文件夹。")
+      return nil
+    }
+    guard rootURL.path != dataRootPath else {
+      dataRootMessage = String(localized: "已在使用这个数据文件夹。")
+      return nil
+    }
+    return rootURL
+  }
+
   enum DataRootSelectionResolution: Sendable {
     case root(URL)
     case multipleRoots
     case notFound(WorkbenchDataRootProbeResult)
+  }
+
+  nonisolated static func probeSelectedDataRoot(at root: URL) async throws
+    -> WorkbenchDataRootProbeResult
+  {
+    _ = try await recoverInterruptedDataRoot(at: WorkbenchDataRootLayout(rootURL: root))
+    return await Task.detached(priority: .utility) { WorkbenchDataRootInspector().probe(at: root) }
+      .value
+  }
+
+  nonisolated static func recoverInterruptedDataRoot(at layout: WorkbenchDataRootLayout)
+    async throws -> Bool
+  {
+    try await Task.detached(priority: .utility) {
+      guard
+        try WorkspaceBackupService.hasUnfinishedRestoreTransaction(
+          persistenceFileURL: layout.workbenchFileURL)
+      else { return false }
+      let lease = try WorkbenchDataAccessLease(rootURL: layout.rootURL, access: .externalWrite)
+      let outcome = withExtendedLifetime(lease) {
+        WorkspaceBackupService.recoverInterruptedRestoreIfNeeded(
+          persistenceFileURL: layout.workbenchFileURL, knowledgeRootURL: layout.knowledgeLibraryURL,
+          rssDatabaseURL: layout.rssReaderDatabaseURL,
+          attachmentRootURL: layout.managedAttachmentsURL)
+      }
+      switch outcome {
+      case .none: return false
+      case .rolledBack: return true
+      case .failed(let detail): throw WorkspaceBackupError.restoreFailed(detail)
+      }
+    }.value
   }
 
   nonisolated static func resolveDataRootSelection(
@@ -262,8 +354,17 @@ extension WorkbenchLaunchCoordinator {
     let standardizedURL = selectedURL.standardizedFileURL
     let inspector = WorkbenchDataRootInspector()
     let selectedProbe = inspector.probe(at: standardizedURL)
-    if case .existing = selectedProbe {
-      return .root(standardizedURL)
+    let layout = WorkbenchDataRootLayout(rootURL: standardizedURL)
+    guard case .incompatible(.missingManifestForNonEmptyRoot) = selectedProbe else {
+      return directRootSelection(layout, probe: selectedProbe)
+    }
+    // A missing marker on a workspace must not redirect the user into a nested workspace.
+    let payloads = [
+      layout.workbenchFileURL, layout.workbenchRecordStoreURL, layout.knowledgeDatabaseURL,
+      layout.rssReaderDatabaseURL,
+    ]
+    if payloads.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+      return .notFound(selectedProbe)
     }
 
     let childURLs: [URL]
@@ -289,22 +390,42 @@ extension WorkbenchLaunchCoordinator {
         }
         return values.isDirectory == true && values.isSymbolicLink != true
       }
-      .filter { url in
-        if case .existing = inspector.probe(at: url) {
-          return true
-        }
-        return false
+      .filter {
+        FileManager.default.fileExists(
+          atPath: WorkbenchDataRootLayout(rootURL: $0).manifestURL.path)
       }
-      .map(\.standardizedFileURL)
-      .sorted { $0.path < $1.path }
 
     switch existingRoots.count {
     case 1:
-      return .root(existingRoots[0])
+      let child = WorkbenchDataRootLayout(rootURL: existingRoots[0])
+      return directRootSelection(child, probe: inspector.probe(at: child.rootURL))
     case 2...:
       return .multipleRoots
     default:
       return .notFound(selectedProbe)
+    }
+  }
+
+  private nonisolated static func directRootSelection(
+    _ layout: WorkbenchDataRootLayout, probe: WorkbenchDataRootProbeResult
+  ) -> DataRootSelectionResolution {
+    switch probe {
+    case .existing:
+      return .root(layout.rootURL)
+    case .incompatible(.declaredComponentMissing):
+      // A restore transaction may have moved a live component into recovery.
+      do {
+        if try WorkspaceBackupService.hasUnfinishedRestoreTransaction(
+          persistenceFileURL: layout.workbenchFileURL)
+        {
+          return .root(layout.rootURL)
+        }
+      } catch {
+        return .notFound(probe)
+      }
+      return .notFound(probe)
+    default:
+      return .notFound(probe)
     }
   }
 }

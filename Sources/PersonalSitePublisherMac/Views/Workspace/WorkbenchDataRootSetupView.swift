@@ -3,6 +3,10 @@ import SwiftUI
 struct WorkbenchDataRootSetupView: View {
   @ObservedObject var coordinator: WorkbenchLaunchCoordinator
 
+  @State private var preview: StorageRestorePreview?
+  @State private var isInspecting = false
+  @State private var exitAfterDismissal = false
+
   var body: some View {
     VStack(spacing: 22) {
       Image(systemName: "externaldrive.fill.badge.plus")
@@ -40,35 +44,42 @@ struct WorkbenchDataRootSetupView: View {
         Button {
           Task { await coordinator.useRecommendedDataRoot() }
         } label: {
-          Label("使用推荐位置并开始", systemImage: "play.fill")
+          Label("在推荐位置新建工作区", systemImage: "folder.badge.plus")
             .frame(maxWidth: .infinity)
         }
         .workbenchProminentActionStyle()
         .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("workbench-data-root-use-recommended")
 
-        Text("存储在此 Mac 的“应用程序支持”文件夹中，之后可在“备份与恢复”中迁移到其他位置。")
+        Button("在其他位置新建工作区…") {
+          Task { await coordinator.createNewDataRoot() }
+        }
+        Text("推荐位置位于此 Mac 的“应用程序支持”文件夹。之后可在“存储与清理”中迁移。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
           .multilineTextAlignment(.center)
 
+        Divider()
+
         Button {
           Task { await coordinator.restoreExistingDataRoot() }
         } label: {
-          Label("恢复已有数据文件夹…", systemImage: "arrow.clockwise.circle")
+          Label("打开已有工作区…", systemImage: "folder")
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
 
         Button {
-          Task { await coordinator.createNewDataRoot() }
+          Task { await chooseBackup() }
         } label: {
-          Label("新建数据文件夹…", systemImage: "folder.badge.plus")
+          Label("从备份文件恢复…", systemImage: "arrow.counterclockwise")
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+        if isInspecting { ProgressView("正在处理并校验备份…") }
 
         if coordinator.canMigrateLegacyData {
           Button {
@@ -82,6 +93,7 @@ struct WorkbenchDataRootSetupView: View {
         }
       }
       .frame(width: 360)
+      .disabled(isInspecting)
 
       Text("工作区数据和备份不包含 API Key。AI Key 按设置独立保存在受限本地配置、系统钥匙串或本次会话。")
         .font(.workbenchMetadata)
@@ -92,6 +104,41 @@ struct WorkbenchDataRootSetupView: View {
     // Keep the setup container queryable without inheriting its identifier onto each control.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("workbench-data-root-setup")
+    .sheet(
+      item: $preview,
+      onDismiss: {
+        if exitAfterDismissal { RestoreExitAfterSheetDismissal.terminateApplication() }
+      }
+    ) { selected in
+      StorageRestorePresentation(
+        preview: selected,
+        prepare: { categories in
+          try await coordinator.prepareNewWorkspaceRestore(selected, categories: categories)
+        },
+        onRestorePrepared: {
+          exitAfterDismissal = true
+          preview = nil
+        })
+    }
+  }
+
+  private func chooseBackup() async {
+    guard !isInspecting else { return }
+    isInspecting = true
+    defer { isInspecting = false }
+    guard
+      let file = await WorkspaceBackupSelectionPanel.chooseBackupForRestore(
+        includesLibraryBackups: true),
+      let parent = await WorkbenchDataRootSelectionPanel.chooseDestinationParent(
+        forMigration: false)
+    else { return }
+    let target = WorkbenchLaunchCoordinator.availableDataRootURL(
+      in: parent, reuseEmptyExistingRoot: false)
+    do {
+      preview = try await StorageRestorePreview.inspect(file, target: target)
+    } catch {
+      coordinator.showDataRootSetup(message: error.localizedDescription, severity: .error)
+    }
   }
 }
 

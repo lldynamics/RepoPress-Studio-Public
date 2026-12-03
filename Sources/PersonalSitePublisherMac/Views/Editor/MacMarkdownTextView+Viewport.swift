@@ -42,7 +42,7 @@ struct MarkdownSourceLineIndex {
 
 @MainActor
 final class MarkdownContextualAnchorPublication {
-  var onChange: (MarkdownContextualPopoverAnchor?) -> Void
+  var onChange: ((MarkdownContextualPopoverAnchor?) -> Void)?
   private var publicationTask: Task<Void, Never>?
   private var pendingAnchor: MarkdownContextualPopoverAnchor?
   private var lastPublishedAnchor: MarkdownContextualPopoverAnchor?
@@ -81,7 +81,7 @@ final class MarkdownContextualAnchorPublication {
       }
       self.hasPublishedAnchor = true
       self.lastPublishedAnchor = latest
-      self.onChange(latest)
+      self.onChange?(latest)
     }
   }
 
@@ -90,7 +90,7 @@ final class MarkdownContextualAnchorPublication {
     publicationTask?.cancel()
     publicationTask = nil
     pendingAnchor = nil
-    onChange = { _ in }
+    onChange = nil
   }
 }
 
@@ -290,7 +290,7 @@ extension MacMarkdownTextView.Coordinator {
   }
 
   var onContextualAnchorChanged: (MarkdownContextualPopoverAnchor?) -> Void {
-    get { contextualAnchorPublication.onChange }
+    get { contextualAnchorPublication.onChange ?? { _ in } }
     set { contextualAnchorPublication.onChange = newValue }
   }
 

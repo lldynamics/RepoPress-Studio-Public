@@ -19,10 +19,10 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   @Published private(set) var canMigrateLegacyData = false
   @Published private(set) var dataRootPath: String?
   @Published private(set) var isSafeMode = false
-
+  let restoreExitRequest = StorageRestoreExitRequest()
   let pathStore: WorkbenchDataRootPathStore?
-  /// Where a fresh install keeps its data without a setup screen. `nil` keeps
-  /// the explicit choice screen, which tests rely on to avoid real user folders.
+  /// Location checked for a previously created default workspace. With no existing
+  /// root, setup offers restore and creation before persisting a new selection.
   var firstLaunchDataRootParentURL: URL?
   var legacyDataAvailability: @MainActor () -> Bool = {
     WorkbenchLaunchCoordinator.legacyDataIsAvailable
@@ -139,7 +139,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       switch probeResult {
       case .new:
         showDataRootSetup(
-          message: String(localized: "所选文件夹是空的。如果要使用它，请选择“新建数据文件夹”。")
+          message: String(localized: "所选文件夹是空的。如果要使用它，请选择“新建工作区”。")
         )
       case .incompatible(let reason):
         showDataRootSetup(message: friendlyMessage(for: reason))
@@ -149,36 +149,19 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
       return
     }
 
-    let selectedPaths = WorkbenchRuntimePaths(
-      layout: WorkbenchDataRootLayout(rootURL: rootURL)
-    )
-    let interruptedRestoreRecovery = await Task.detached(priority: .utility) {
-      WorkspaceBackupService.recoverInterruptedRestoreIfNeeded(
-        persistenceFileURL: selectedPaths.persistence.fileURL,
-        knowledgeRootURL: selectedPaths.knowledgeLibraryService.rootURL,
-        rssDatabaseURL: selectedPaths.rssReaderFileURL,
-        attachmentRootURL: selectedPaths.managedAttachmentFileStore.rootDirectoryURL
-      )
-    }.value
-    guard !Task.isCancelled else { return }
-    if case .failed(let detail) = interruptedRestoreRecovery {
-      showDataRootSetup(
-        message: String(
-          format: String(localized: "数据文件夹无法校验：%@"),
-          detail
-        )
-      )
+    let result: WorkbenchDataRootProbeResult
+    do {
+      result = try await Self.probeSelectedDataRoot(at: rootURL)
+    } catch {
+      showDataRootSetup(message: friendlyMessage(for: error), severity: .error)
       return
     }
-
-    let result = await Task.detached(priority: .utility) {
-      WorkbenchDataRootInspector().probe(at: rootURL)
-    }.value
+    guard !Task.isCancelled else { return }
     guard case .existing(let manifest) = result else {
       switch result {
       case .new:
         showDataRootSetup(
-          message: String(localized: "所选文件夹是空的。如果要使用它，请选择“新建数据文件夹”。")
+          message: String(localized: "所选文件夹是空的。如果要使用它，请选择“新建工作区”。")
         )
       case .incompatible(let reason):
         showDataRootSetup(message: friendlyMessage(for: reason))
@@ -189,6 +172,7 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     }
 
     do {
+      try retainExternalAccessLease(for: WorkbenchDataRootLayout(rootURL: rootURL).workbenchFileURL)
       try pathStore.rememberRoot(
         rootURL,
         dataID: manifest.dataID
@@ -227,57 +211,28 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
   /// Application Support parent so tests do not touch a user's real data.
   func createRecommendedDataRoot(in parentURL: URL) async {
     guard let pathStore else { return }
-
-    phase = .preparing(String(localized: "正在准备推荐的数据文件夹…"))
-    dataRootMessage = nil
-
-    do {
-      try await Task.detached(priority: .utility) {
-        try FileManager.default.createDirectory(
-          at: parentURL,
-          withIntermediateDirectories: true
-        )
-      }.value
-      guard !Task.isCancelled else { return }
-      await createNewDataRoot(
-        in: parentURL,
-        reuseEmptyExistingRoot: false,
-        pathStore: pathStore
-      )
-    } catch {
-      showDataRootSetup(
-        message: String(
-          format: String(localized: "无法新建数据文件夹：%@"),
-          friendlyMessage(for: error)
-        )
-      )
-    }
+    let root = Self.availableDataRootURL(in: parentURL, reuseEmptyExistingRoot: false)
+    await createNewDataRoot(
+      at: root, pathStore: pathStore, progressMessage: String(localized: "正在准备推荐的数据文件夹…"))
   }
 
   /// Testable half of the folder-selection flow. `parentURL` is the directory
   /// the user selected; the generated child is persisted as the active root.
   func createNewDataRoot(in parentURL: URL) async {
     guard let pathStore else { return }
-    await createNewDataRoot(
-      in: parentURL,
-      reuseEmptyExistingRoot: true,
-      pathStore: pathStore
-    )
+    let root = Self.availableDataRootURL(in: parentURL, reuseEmptyExistingRoot: true)
+    await createNewDataRoot(at: root, pathStore: pathStore)
   }
 
-  private func createNewDataRoot(
-    in parentURL: URL,
-    reuseEmptyExistingRoot: Bool,
-    pathStore: WorkbenchDataRootPathStore
+  func createNewDataRoot(
+    at rootURL: URL,
+    pathStore: WorkbenchDataRootPathStore,
+    progressMessage: String = String(localized: "正在新建 RepoPress Studio 数据文件夹…")
   ) async {
 
-    phase = .preparing(String(localized: "正在新建 RepoPress Studio 数据文件夹…"))
+    phase = .preparing(progressMessage)
     dataRootMessage = nil
 
-    let rootURL = Self.availableDataRootURL(
-      in: parentURL,
-      reuseEmptyExistingRoot: reuseEmptyExistingRoot
-    )
     let appVersion = Self.currentApplicationVersion
     do {
       let manifest = try await Task.detached(priority: .utility) {
@@ -443,41 +398,14 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
     // state the ordinary data-root probe still looks healthy, so recovery must
     // run before accepting either a compatible or incompatible probe result.
     let runtimePaths = WorkbenchRuntimePaths(layout: session.layout)
-    let needsRestoreRecovery = try WorkspaceBackupService.hasUnfinishedRestoreTransaction(
-      persistenceFileURL: runtimePaths.persistence.fileURL)
-    if case .existing = session.probeResult {
-      try retainExternalAccessLease(for: runtimePaths.persistence.fileURL)
-    } else if needsRestoreRecovery {
-      try retainExternalAccessLease(for: runtimePaths.persistence.fileURL)
-    }
-    let interruptedRestoreRecovery = await Task.detached(priority: .utility) {
-      WorkspaceBackupService.recoverInterruptedRestoreIfNeeded(
-        persistenceFileURL: runtimePaths.persistence.fileURL,
-        knowledgeRootURL: runtimePaths.knowledgeLibraryService.rootURL,
-        rssDatabaseURL: runtimePaths.rssReaderFileURL,
-        attachmentRootURL: runtimePaths.managedAttachmentFileStore.rootDirectoryURL
-      )
-    }.value
+    let rolledBack = try await Self.recoverInterruptedDataRoot(at: session.layout)
     guard !Task.isCancelled else {
       didStart = false
       return
     }
-    switch interruptedRestoreRecovery {
-    case .none:
-      break
-    case .rolledBack:
-      // Re-open the path so identity and structure are checked against the
-      // fully rolled-back tree.
+    if rolledBack {
+      // Recheck identity and component layout after recovering the original files.
       try await openStoredRootAndPrepare(using: pathStore)
-      return
-    case .failed(let detail):
-      dataRootSession = nil
-      showDataRootSetup(
-        message: String(
-          format: String(localized: "数据文件夹无法校验：%@"),
-          detail
-        )
-      )
       return
     }
 
@@ -658,13 +586,16 @@ final class WorkbenchLaunchCoordinator: ObservableObject {
         return String(localized: "旧数据未能通过完整性校验，原文件保持不变。")
       }
     }
-    if error is WorkbenchDataRootInitializationError {
+    if let error = error as? WorkbenchDataRootInitializationError {
+      if error == .destinationInsideWorkspaceOrBackup {
+        return String(localized: "请选择工作区和备份包以外的保存位置。要打开已有工作区，请选择“打开已有工作区”。")
+      }
       return String(localized: "新数据文件夹未能完成初始化，未安装不完整的数据。")
     }
     return error.localizedDescription
   }
 
-  private static var currentApplicationVersion: String {
+  static var currentApplicationVersion: String {
     Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "development"
   }

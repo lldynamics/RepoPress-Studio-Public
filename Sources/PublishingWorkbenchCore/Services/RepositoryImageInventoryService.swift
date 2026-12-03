@@ -85,6 +85,34 @@ public struct RepositoryImageInventoryService: Sendable {
     return location
   }
 
+  static func repositoryAttachment(
+    location: RepositoryImageAssetLocation, profile: SiteProfile, draft: ArticleDraft
+  ) -> DraftAttachment {
+    let filename = URL(fileURLWithPath: location.repositoryPath).lastPathComponent
+    let sourceURL = URL(fileURLWithPath: location.absoluteFilePath)
+    let assetRoot = profile.assetRoot.normalizedRelativePath()
+    let publicPath: String
+    if location.repositoryPath.hasPrefix(assetRoot + "/") {
+      publicPath = "/" + String(location.repositoryPath.dropFirst(assetRoot.count + 1))
+    } else {
+      publicPath = profile.publicImagePath(filename: filename, draft: draft)
+    }
+    let altText = URL(fileURLWithPath: filename)
+      .deletingPathExtension()
+      .lastPathComponent
+      .replacingOccurrences(of: "-", with: " ")
+      .replacingOccurrences(of: "_", with: " ")
+      .trimmedForPublishing
+    return DraftAttachment(
+      originalFilename: filename,
+      relativePublishPath: publicPath,
+      repositoryPath: location.repositoryPath,
+      altText: altText,
+      byteSize: location.byteSize,
+      sourceFilePath: sourceURL.path
+    )
+  }
+
   private func inventory(
     drafts: [ArticleDraft],
     profile: SiteProfile,

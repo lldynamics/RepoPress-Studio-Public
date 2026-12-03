@@ -90,6 +90,49 @@ final class RepositoryRebaseSyncServiceTests: XCTestCase {
     )
   }
 
+  func testRebaseRetainsVerifiedStashWhenRestoreOutputIsTruncated() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try commit("local commit\n", path: "local.md", message: "local", at: fixture.local)
+    try commit("remote commit\n", path: "remote.md", message: "remote", at: fixture.peer)
+    _ = try git(["push", "origin", "main"], at: fixture.peer)
+    try write("Keep this draft\n", to: fixture.local, path: "draft.md")
+
+    let wrapper = fixture.base.appendingPathComponent("truncate-stash-output.sh")
+    let fixtureOutput = String(repeating: "x", count: 4_097)
+    let script = """
+      #!/bin/sh
+      if [ "$3" = "stash" ] && [ "$4" = "apply" ]; then
+        printf '%s\\n' '\(fixtureOutput)'
+        exit 1
+      fi
+      exec /usr/bin/git "$@"
+      """
+    try Data(script.utf8).write(to: wrapper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    let runner = GitCommandRunner(executableURL: wrapper, maximumOutputBytes: 4_096)
+    let recorder = RecoveryPhaseRecorder()
+    let service = RepositoryRebaseSyncService(gitCommandRunner: runner) { recorder.record($0) }
+    let confirmation = try confirmation(from: service.prepare(profile: fixture.profile))
+
+    let result = Result { try service.apply(profile: fixture.profile, confirmation: confirmation) }
+    guard case .failure(let error) = result,
+      case .partial(let recovery, let message) = error as? RepositoryRebaseSyncError
+    else {
+      return XCTFail("Expected incomplete restore, got \(result)")
+    }
+    XCTAssertEqual(recovery?.phase, .incomplete)
+    XCTAssertTrue(message.contains("Git 输出超过安全上限"))
+    XCTAssertEqual(
+      recorder.phases,
+      [.stashedBeforeRebase, .rebaseCompleted, .stashRestoreInProgress, .incomplete])
+    let stashSHA = try XCTUnwrap(recovery?.stashCommitSHA)
+    XCTAssertEqual(try git(["rev-parse", "refs/stash"], at: fixture.local), stashSHA)
+    XCTAssertEqual(
+      try git(["show", "\(stashSHA)^3:draft.md"], at: fixture.local), "Keep this draft")
+    XCTAssertEqual(try content(fixture.local, path: "remote.md"), "remote commit\n")
+  }
+
   func testRecoveryRecorderFailureStopsBeforeRebaseAndKeepsVerifiedStash() throws {
     struct ExpectedFailure: Error {}
 
@@ -376,6 +419,7 @@ final class RepositoryRebaseSyncServiceTests: XCTestCase {
       remote: remote,
       profile: RepositorySyncTestProfile(
         localRepositoryRootURL: local,
+        repositoryBaseURL: remote.absoluteString,
         repoOwner: "owner",
         repoName: "site",
         branch: "main"

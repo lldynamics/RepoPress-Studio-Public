@@ -46,6 +46,18 @@ struct LocalKaTeXPreviewServiceTests {
     #expect(!restored.contains(token))
   }
 
+  @Test func standaloneDisplayFormulaRestoresWithRendererWhitespace() throws {
+    let prepared = LocalKaTeXPreviewService.prepare(markdown: "$$x^2$$")
+    let replacement = try #require(prepared.replacements.first)
+    #expect(replacement.isBlock)
+
+    let restored = LocalKaTeXPreviewService.restore(
+      renderedHTML: "<div>\n  \(replacement.token) \t\n</div>",
+      replacements: prepared.replacements
+    )
+    #expect(restored == "<div>\n  \(replacement.html) \t\n</div>")
+  }
+
   @Test func renderEscapesUnsupportedFormulaText() {
     let rendered = LocalKaTeXPreviewService.render("a < b & c")
 

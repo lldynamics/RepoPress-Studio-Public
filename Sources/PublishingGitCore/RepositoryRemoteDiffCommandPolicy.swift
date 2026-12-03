@@ -17,11 +17,6 @@ public struct RepositoryRemoteDiffCommandPlan: Hashable, Sendable {
   public let fullRef: String
   public let changedFilesArguments: [String]
 
-  init(fullRef: String, changedFilesArguments: [String]) {
-    self.fullRef = fullRef
-    self.changedFilesArguments = changedFilesArguments
-  }
-
   /// Plans a line diff using the exact source and destination paths.
   public func fileDiffArguments(for file: RepositoryChangedFile) -> [String]? {
     fileDiffArguments(for: file.changedPath)

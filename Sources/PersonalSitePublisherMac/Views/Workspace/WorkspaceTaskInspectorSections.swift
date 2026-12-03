@@ -139,14 +139,34 @@ struct WorkspaceTaskSEOSection: View {
             .foregroundStyle(.workbenchSecondary)
             .workbenchTruncatedIdentity(snapshot.canonicalURLText, lineLimit: 2)
 
-          Picker("社交预览", selection: $selectedSocialSubtab) {
-            Text("卡片预览").tag(SocialPreviewSubtab.cards)
-            Text("平台就绪度").tag(SocialPreviewSubtab.readiness)
-            Text("分享文案").tag(SocialPreviewSubtab.shareCopy)
+          if WorkbenchTextScale.current > 1.15 {
+            WorkbenchScaledMenuPicker(
+              title: String(localized: "社交预览"),
+              selection: Binding(
+                get: { selectedSocialSubtab.rawValue },
+                set: {
+                  if let tab = SocialPreviewSubtab(rawValue: $0) { selectedSocialSubtab = tab }
+                }
+              ),
+              options: [
+                .init(value: SocialPreviewSubtab.cards.rawValue, title: String(localized: "卡片预览")),
+                .init(
+                  value: SocialPreviewSubtab.readiness.rawValue, title: String(localized: "平台就绪度")),
+                .init(
+                  value: SocialPreviewSubtab.shareCopy.rawValue, title: String(localized: "分享文案")),
+              ],
+              accessibilityIdentifier: "workspace-inspector-social-subtab"
+            )
+          } else {
+            Picker("社交预览", selection: $selectedSocialSubtab) {
+              Text("卡片预览").tag(SocialPreviewSubtab.cards)
+              Text("平台就绪度").tag(SocialPreviewSubtab.readiness)
+              Text("分享文案").tag(SocialPreviewSubtab.shareCopy)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("社交预览")
           }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .accessibilityLabel("社交预览")
 
           switch selectedSocialSubtab {
           case .cards:
@@ -192,21 +212,10 @@ struct WorkspaceTaskSEOSection: View {
       }
 
       relatedArticleSuggestionSection
-      InspectorDisclosureSection(
-        "文章头信息",
-        detail: "Front Matter",
+      InspectorFrontMatterPreviewSection(
+        frontMatterPreview: report.frontMatterPreview,
         isExpanded: $showsFrontMatter
-      ) {
-        Text(report.frontMatterPreview)
-          .font(.workbenchMetadata.monospaced())
-          .textSelection(.enabled)
-          .lineLimit(16)
-          .padding(WorkbenchSpacing.control)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(
-            WorkbenchBackgroundStyle.card,
-            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-      }
+      )
 
       if let message = presentation.actionMessage {
         actionMessage(message)
@@ -417,11 +426,7 @@ struct WorkspaceTaskSEOSection: View {
     }
     .padding(WorkbenchSpacing.card)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.background, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .strokeBorder(.quaternary)
-    }
+    .workbenchSubtleBorderedCard()
     .accessibilityElement(children: .combine)
     .accessibilityLabel("搜索结果预览")
     .accessibilityValue(socialPreviewAccessibilityValue(card))
@@ -447,30 +452,19 @@ struct WorkspaceTaskSEOSection: View {
       .padding(WorkbenchSpacing.card)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .strokeBorder(.quaternary)
-    }
+    .workbenchSubtleBorderedCard()
     .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
     .accessibilityElement(children: .combine)
     .accessibilityLabel("Open Graph 链接卡片预览")
-    .accessibilityValue(
-      socialPreviewAccessibilityValue(card, imageDescription: imageDescription)
-    )
+    .accessibilityValue(socialPreviewAccessibilityValue(card, imageDescription: imageDescription))
   }
 
   private func xCardPreview(_ card: SEOSocialPreviewCard) -> some View {
     let imageDescription = socialPreviewImageAccessibilityText(card)
     return VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Text("𝕏")
-          .font(.workbenchTitle3.weight(.bold))
-        Text(card.siteName)
-          .font(.workbenchMetadata.weight(.semibold))
+        Text("𝕏").font(.workbenchTitle3.weight(.bold))
+        Text(card.siteName).font(.workbenchMetadata.weight(.semibold))
         Spacer(minLength: 0)
       }
       .padding(.horizontal, WorkbenchSpacing.card)
@@ -495,20 +489,11 @@ struct WorkspaceTaskSEOSection: View {
       .padding(WorkbenchSpacing.card)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .strokeBorder(.quaternary)
-    }
+    .workbenchSubtleBorderedCard()
     .clipShape(RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
     .accessibilityElement(children: .combine)
     .accessibilityLabel("X 链接卡片预览")
-    .accessibilityValue(
-      socialPreviewAccessibilityValue(card, imageDescription: imageDescription)
-    )
+    .accessibilityValue(socialPreviewAccessibilityValue(card, imageDescription: imageDescription))
   }
 
   private func socialPreviewAccessibilityValue(
@@ -539,15 +524,13 @@ struct WorkspaceTaskSEOSection: View {
         .accessibilityHidden(true)
     } else {
       VStack(spacing: 6) {
-        Image(systemName: "photo")
-          .font(.workbenchTitle3)
-        Text(placeholder)
-          .font(.workbenchMetadata)
+        Image(systemName: "photo").font(.workbenchTitle3)
+        Text(placeholder).font(.workbenchMetadata)
       }
       .foregroundStyle(.workbenchSecondary)
       .frame(maxWidth: .infinity)
       .frame(height: 132)
-      .background(.quaternary)
+      .background(WorkbenchBackgroundStyle.control)
       .accessibilityHidden(true)
     }
   }

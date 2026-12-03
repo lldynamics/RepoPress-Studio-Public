@@ -248,12 +248,12 @@ final class MarkdownEmbeddedHTMLServiceTests: XCTestCase {
     let markdown = #"🙂正文 <img src="javascript:alert(1)" onerror="run()">"#
     let source = markdown as NSString
     let prepared = MarkdownEmbeddedHTMLService.prepare(markdown: markdown)
-    let URLIssue = try XCTUnwrap(prepared.issues.first { $0.id.hasPrefix("html-url-") })
+    let urlIssue = try XCTUnwrap(prepared.issues.first { $0.id.hasPrefix("html-url-") })
     let attributeIssue = try XCTUnwrap(
       prepared.issues.first { $0.id.hasPrefix("html-attribute-") }
     )
 
-    XCTAssertEqual(URLIssue.range, source.range(of: #"src="javascript:alert(1)""#))
+    XCTAssertEqual(urlIssue.range, source.range(of: #"src="javascript:alert(1)""#))
     XCTAssertEqual(attributeIssue.range, source.range(of: #"onerror="run()""#))
   }
 
@@ -346,5 +346,89 @@ final class MarkdownEmbeddedHTMLServiceTests: XCTestCase {
       prepared.issues.contains {
         $0.title == CoreL10n.text("HTML 链接已拦截")
       })
+  }
+
+  func testBlockPlaceholderPaddingBareTokenFallbackAndReservedAttributes() throws {
+    let markdown = """
+      前一段
+      <details><summary>标题</summary>正文</details>
+      后一段
+      """
+    let prepared = MarkdownEmbeddedHTMLService.prepare(markdown: markdown)
+    let replacement = try XCTUnwrap(prepared.replacements.first)
+
+    XCTAssertTrue(prepared.markdown.contains("\n\n\(replacement.token)\n\n"))
+    let rendered = MarkdownHTMLRenderingService.renderBody(prepared.markdown)
+    let restored = MarkdownEmbeddedHTMLService.restore(
+      renderedHTML: rendered,
+      replacements: prepared.replacements
+    )
+    XCTAssertTrue(restored.contains("<p>前一段</p>"))
+    XCTAssertTrue(restored.contains("<details><summary>标题</summary>正文</details>"))
+    XCTAssertTrue(restored.contains("<p>后一段</p>"))
+    XCTAssertFalse(restored.contains("<p><details>"))
+
+    XCTAssertEqual(
+      MarkdownEmbeddedHTMLService.restore(
+        renderedHTML: "  \(replacement.token) \t\n",
+        replacements: prepared.replacements
+      ),
+      "  \(replacement.html) \t\n"
+    )
+    XCTAssertEqual(
+      MarkdownEmbeddedHTMLService.restore(
+        renderedHTML: "<div>\(replacement.token)</div>",
+        replacements: prepared.replacements
+      ),
+      "<div>\(replacement.html)</div>"
+    )
+    XCTAssertEqual(
+      MarkdownEmbeddedHTMLService.restore(
+        renderedHTML: "prefix\(replacement.token)suffix",
+        replacements: prepared.replacements
+      ),
+      "prefix\(replacement.token)suffix"
+    )
+
+    let reservedHTML = """
+      <div id="repopress-root" class="preview-box card repopress-card">
+      <p id="PREVIEW-p" class="preview-only">内容</p>
+      </div>
+      """
+    let sanitized = MarkdownEmbeddedHTMLService.prepare(markdown: reservedHTML)
+    let sanitizedReplacement = try XCTUnwrap(sanitized.replacements.first)
+    XCTAssertFalse(sanitizedReplacement.html.contains("repopress-"))
+    XCTAssertFalse(sanitizedReplacement.html.lowercased().contains("preview-"))
+    XCTAssertTrue(sanitizedReplacement.html.contains(#"class="card""#))
+    XCTAssertFalse(sanitizedReplacement.html.contains(#"class="""#))
+    XCTAssertGreaterThanOrEqual(
+      sanitized.issues.filter { $0.id.hasPrefix("html-attribute-") }.count,
+      4
+    )
+  }
+
+  func testTheadAndTrackTagBoundariesAreEnforced() throws {
+    let tableMarkdown = "<table><thead><tr><th>列</th></tr></thead></table>"
+    let tablePrepared = MarkdownEmbeddedHTMLService.prepare(markdown: tableMarkdown)
+    let tableReplacement = try XCTUnwrap(tablePrepared.replacements.first)
+    XCTAssertTrue(tableReplacement.isBlock)
+    XCTAssertEqual(tableReplacement.html, tableMarkdown)
+    XCTAssertTrue(tablePrepared.issues.isEmpty)
+
+    let safeTrack =
+      #"<video controls><track default kind="captions" "#
+      + #"src="/captions/sub.vtt" srclang="zh" /></video>"#
+    let safePrepared = MarkdownEmbeddedHTMLService.prepare(markdown: safeTrack)
+    let safeReplacement = try XCTUnwrap(safePrepared.replacements.first)
+    XCTAssertTrue(safeReplacement.html.contains("<track default"))
+    XCTAssertTrue(safeReplacement.html.contains(#"src="/captions/sub.vtt""#))
+    XCTAssertTrue(safePrepared.issues.isEmpty)
+
+    let unsafeTrack =
+      #"<video><track kind="captions" src="javascript:alert(1)" /></video>"#
+    let unsafePrepared = MarkdownEmbeddedHTMLService.prepare(markdown: unsafeTrack)
+    let unsafeReplacement = try XCTUnwrap(unsafePrepared.replacements.first)
+    XCTAssertFalse(unsafeReplacement.html.contains("src="))
+    XCTAssertTrue(unsafePrepared.issues.contains { $0.id.hasPrefix("html-url-") })
   }
 }

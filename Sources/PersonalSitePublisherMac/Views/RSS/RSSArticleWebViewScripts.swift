@@ -421,13 +421,29 @@ enum RSSArticleWebViewScripts {
     WKUserScript(
       source: """
         (() => {
-          document.addEventListener('click', event => {
-            const target = event.target?.closest?.('img.rss-cached-image');
+          const openImage = target => {
             if (!target) return;
             const src = target.dataset.rssImageSrc || target.getAttribute('src') || '';
             if (!src) return;
             const alt = target.getAttribute('alt') || '';
             window.webkit?.messageHandlers?.rssImageTap?.postMessage({ src, alt });
+          };
+          document.querySelectorAll('img.rss-cached-image').forEach(img => {
+            if (!img.closest('a, button')) {
+              if (!img.hasAttribute('tabindex')) img.setAttribute('tabindex', '0');
+              if (!img.hasAttribute('role')) img.setAttribute('role', 'button');
+            }
+          });
+          document.addEventListener('click', event => {
+            const target = event.target?.closest?.('img.rss-cached-image');
+            openImage(target);
+          });
+          document.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const target = event.target?.closest?.('img.rss-cached-image');
+            if (!target || target.closest('a, button')) return;
+            event.preventDefault();
+            openImage(target);
           });
         })();
         """,

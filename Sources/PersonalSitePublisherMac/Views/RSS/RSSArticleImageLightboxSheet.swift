@@ -29,6 +29,8 @@ struct RSSArticleImageLightboxSheet: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
+        .disabled(scale <= 0.5)
+        .help(String(localized: "缩小图片"))
         .accessibilityLabel("缩小图片")
         .accessibilityIdentifier("rss-lightbox-zoom-out")
 
@@ -36,6 +38,8 @@ struct RSSArticleImageLightboxSheet: View {
           scale = 1.0
         }
         .buttonStyle(.bordered)
+        .disabled(abs(scale - 1.0) < 0.001)
+        .help(String(localized: "恢复实际大小（100%）"))
         .accessibilityIdentifier("rss-lightbox-zoom-reset")
 
         Button("放大", systemImage: "plus.magnifyingglass") {
@@ -43,6 +47,8 @@ struct RSSArticleImageLightboxSheet: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
+        .disabled(scale >= 4.0)
+        .help(String(localized: "放大图片"))
         .accessibilityLabel("放大图片")
         .accessibilityIdentifier("rss-lightbox-zoom-in")
 
@@ -68,23 +74,37 @@ struct RSSArticleImageLightboxSheet: View {
 
       Divider()
 
-      ScrollView([.horizontal, .vertical]) {
-        Group {
-          if let loadedImage {
-            Image(nsImage: loadedImage)
-              .resizable()
-              .aspectRatio(contentMode: .fit)
-              .scaleEffect(scale)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-          } else {
-            ContentUnavailableView(
-              "无法载入本地缓存图片",
-              systemImage: "photo",
-              description: Text("请确认这篇文章的离线图片缓存仍然存在。")
-            )
+      GeometryReader { proxy in
+        let viewportWidth = max(240, proxy.size.width - WorkbenchSpacing.card * 2)
+        let viewportHeight = max(180, proxy.size.height - WorkbenchSpacing.card * 2)
+        ScrollView([.horizontal, .vertical]) {
+          Group {
+            if let loadedImage {
+              let fitted = fittedImageSize(
+                for: loadedImage.size,
+                in: CGSize(width: viewportWidth, height: viewportHeight)
+              )
+              Image(nsImage: loadedImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: fitted.width * scale, height: fitted.height * scale)
+                .frame(
+                  minWidth: viewportWidth,
+                  minHeight: viewportHeight,
+                  alignment: .center
+                )
+            } else {
+              EmptyStateView(
+                title: "无法载入本地缓存图片",
+                message: "请确认这篇文章的离线图片缓存仍然存在。",
+                systemImage: "photo",
+                density: .compactPane
+              )
+              .frame(minWidth: viewportWidth, minHeight: viewportHeight)
+            }
           }
+          .padding(WorkbenchSpacing.card)
         }
-        .padding(WorkbenchSpacing.card)
       }
       .frame(minWidth: 640, minHeight: 460)
       .background(
@@ -93,6 +113,8 @@ struct RSSArticleImageLightboxSheet: View {
       )
     }
     .padding(WorkbenchSpacing.card)
+    .workbenchSheetSize(.wide)
+    .onExitCommand { dismiss() }
     .onAppear {
       if let url = URL(string: image.src), url.isFileURL {
         loadedImage = NSImage(contentsOf: url)
@@ -100,5 +122,16 @@ struct RSSArticleImageLightboxSheet: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-reader-image-lightbox")
+  }
+
+  private func fittedImageSize(for naturalSize: CGSize, in viewport: CGSize) -> CGSize {
+    guard naturalSize.width > 0, naturalSize.height > 0 else {
+      return viewport
+    }
+    let ratio = min(viewport.width / naturalSize.width, viewport.height / naturalSize.height, 1.0)
+    return CGSize(
+      width: max(1, (naturalSize.width * ratio).rounded()),
+      height: max(1, (naturalSize.height * ratio).rounded())
+    )
   }
 }

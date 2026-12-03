@@ -62,8 +62,16 @@ struct WorkspaceBackupArticleSelectionView: View {
         .font(.workbenchBody)
 
         if selectionPreview.articles.isEmpty {
-          ContentUnavailableView("备份中没有可恢复的文章", systemImage: "doc.text.magnifyingglass")
+          EmptyStateView(
+            title: "备份中没有可恢复的文章",
+            systemImage: "doc.text.magnifyingglass",
+            density: .compactPane
+          )
         } else {
+          TextField("搜索文章", text: $searchText)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("搜索文章")
+            .disabled(isRestoring || successMessage != nil)
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
               ForEach(filteredArticles) { article in
@@ -99,10 +107,6 @@ struct WorkspaceBackupArticleSelectionView: View {
             }
           }
           .frame(maxHeight: 300)
-          TextField("搜索文章", text: $searchText)
-            .textFieldStyle(.roundedBorder)
-            .accessibilityLabel("搜索文章")
-            .disabled(isRestoring || successMessage != nil)
         }
       } else if isLoading {
         ProgressView("正在读取备份文章…")
@@ -215,9 +219,7 @@ struct WorkspaceBackupArticleSelectionView: View {
     restoreTask = Task {
       do {
         let count = try await dataManagement.restoreWorkspaceBackupArticles(
-          preview: selectionPreview,
-          selectedDraftIDs: selectedIDs
-        )
+          preview: selectionPreview, selectedDraftIDs: selectedIDs)
         guard !Task.isCancelled else { return }
         successMessage = String(format: String(localized: "已恢复 %@ 篇文章为新建仅本地草稿。"), count.formatted())
       } catch {
@@ -254,8 +256,7 @@ struct WorkspaceExchangeRestorePreviewSheet: View {
   @State private var errorMessage: String?
 
   private enum ProfileChoice: Hashable {
-    case choose
-    case importAsNew
+    case choose, importAsNew
     case existing(UUID)
   }
 

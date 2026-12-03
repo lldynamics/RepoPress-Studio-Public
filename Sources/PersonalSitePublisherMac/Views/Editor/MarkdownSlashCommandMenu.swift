@@ -66,6 +66,9 @@ struct MarkdownSlashCommandMenu: View {
                 .buttonStyle(
                   WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
                 )
+                .onHover { hovering in
+                  if hovering { selectedIndex = index }
+                }
                 .accessibilityLabel(item.title)
                 .accessibilityValue(item.subtitle)
                 .accessibilityIdentifier("markdown-slash-command-\(item.id)")
@@ -83,14 +86,18 @@ struct MarkdownSlashCommandMenu: View {
         }
       }
     }
-    .frame(minWidth: 220, idealWidth: 250, maxWidth: 280)
+    .frame(
+      minWidth: 220,
+      idealWidth: min(320, (250 * WorkbenchTextScale.current).rounded()),
+      maxWidth: min(360, (280 * WorkbenchTextScale.current).rounded())
+    )
     .background(
-      .thinMaterial,
+      WorkbenchBackgroundStyle.card,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
     )
     .overlay(
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
-        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+        .strokeBorder(WorkbenchBorderStyle.stroke, lineWidth: 1)
     )
     .shadow(color: Color.black.opacity(0.15), radius: 8, x: 0, y: 4)
     .accessibilityElement(children: .contain)
@@ -111,8 +118,6 @@ struct MarkdownSlashCommandMenu: View {
   ) -> some View {
     let iconColor =
       isSelected ? AnyShapeStyle(workbenchAccentColor) : AnyShapeStyle(WorkbenchTheme.secondaryText)
-    let titleColor =
-      isSelected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.workbenchSecondary)
     HStack(spacing: 10) {
       Image(systemName: item.systemImage)
         .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
@@ -122,7 +127,7 @@ struct MarkdownSlashCommandMenu: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(item.title)
           .font(.workbenchBody.weight(isSelected ? .semibold : .regular))
-          .foregroundStyle(titleColor)
+          .foregroundStyle(Color.primary)
 
         Text(item.subtitle)
           .font(.workbenchMetadata)
@@ -135,7 +140,9 @@ struct MarkdownSlashCommandMenu: View {
     .padding(.vertical, WorkbenchSpacing.tight)
     .background(
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
+        .fill(
+          isSelected ? workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground) : Color.clear
+        )
     )
   }
 }

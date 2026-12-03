@@ -172,11 +172,13 @@ extension PublishingStore {
         importService: importService
       )
     }
-    let hydrated = await withTaskCancellationHandler(operation: {
-      await work.value
-    }, onCancel: {
-      work.cancel()
-    })
+    let hydrated = await withTaskCancellationHandler(
+      operation: {
+        await work.value
+      },
+      onCancel: {
+        work.cancel()
+      })
     guard !Task.isCancelled else { return nil }
     return hydrated
   }
@@ -232,6 +234,17 @@ extension PublishingStore {
     )
     plan.replacedDrafts.forEach(recordAutomaticVersionIfNeeded)
     drafts = plan.drafts
+    let updatedDraftsByID = Dictionary(
+      plan.drafts.map { ($0.id, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
+    for replaced in plan.replacedDrafts {
+      if draftBodyEditorBuffers[replaced.id] != nil,
+        let updated = updatedDraftsByID[replaced.id]
+      {
+        store.synchronizeRecoveredDraftBodyEditorBuffer(with: updated)
+      }
+    }
 
     if plan.summary.insertedCount + plan.summary.updatedCount > 0,
       automaticallyRefreshPreflightOnEdit

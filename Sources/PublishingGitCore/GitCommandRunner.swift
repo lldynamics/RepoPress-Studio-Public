@@ -6,89 +6,6 @@ import os
   import Darwin
 #endif
 
-public struct GitCommandResult: Sendable, Hashable {
-  public var terminationStatus: Int32
-  /// Standard output preserved separately for callers that parse Git's
-  /// machine-readable output. Use `output` for diagnostics and logs because
-  /// this field intentionally retains the raw command output.
-  public var standardOutput: String
-  /// Standard error preserved separately for diagnostics after sensitive
-  /// values have been redacted.
-  public var standardError: String
-  /// Combined, reader-facing diagnostic output retained for source
-  /// compatibility with existing callers.
-  public var output: String
-  public var didTimeOut: Bool
-  public var wasOutputTruncated: Bool
-
-  /// Source-compatible initializer for callers that previously supplied one
-  /// combined output string. The value is treated as standard output.
-  public init(
-    terminationStatus: Int32,
-    output: String,
-    didTimeOut: Bool = false,
-    wasOutputTruncated: Bool = false
-  ) {
-    self.terminationStatus = terminationStatus
-    self.standardOutput = output
-    self.standardError = ""
-    self.output = GitCommandLogRedactor.redactedDiagnosticText(output)
-    self.didTimeOut = didTimeOut
-    self.wasOutputTruncated = wasOutputTruncated
-  }
-
-  public init(
-    terminationStatus: Int32,
-    standardOutput: String,
-    standardError: String,
-    didTimeOut: Bool = false,
-    wasOutputTruncated: Bool = false
-  ) {
-    self.terminationStatus = terminationStatus
-    self.standardOutput = standardOutput
-    self.standardError = GitCommandLogRedactor.redactedDiagnosticText(standardError)
-    self.output = GitCommandLogRedactor.redactedDiagnosticText(
-      Self.combinedDiagnosticOutput(
-        standardOutput: standardOutput,
-        standardError: self.standardError
-      )
-    )
-    self.didTimeOut = didTimeOut
-    self.wasOutputTruncated = wasOutputTruncated
-  }
-
-  init(
-    terminationStatus: Int32,
-    standardOutput: String,
-    standardError: String,
-    diagnosticOutput: String,
-    didTimeOut: Bool,
-    wasOutputTruncated: Bool
-  ) {
-    self.terminationStatus = terminationStatus
-    self.standardOutput = standardOutput
-    self.standardError = GitCommandLogRedactor.redactedDiagnosticText(standardError)
-    self.output = GitCommandLogRedactor.redactedDiagnosticText(diagnosticOutput)
-    self.didTimeOut = didTimeOut
-    self.wasOutputTruncated = wasOutputTruncated
-  }
-
-  private static func combinedDiagnosticOutput(
-    standardOutput: String,
-    standardError: String
-  ) -> String {
-    [standardOutput, standardError]
-      .map(\.trimmedForPublishing)
-      .filter { !$0.isEmpty }
-      .joined(separator: "\n")
-  }
-}
-
-public enum GitCommandInputDelimiter: String, Sendable {
-  case newline = "\n"
-  case nul = "\0"
-}
-
 public struct GitCommandRunner: Sendable {
   public var executableURL: URL
   public var timeout: TimeInterval
@@ -140,7 +57,29 @@ public struct GitCommandRunner: Sendable {
     _ arguments: [String],
     rootURL: URL,
     inputLines: [String]? = nil,
-    inputDelimiter: GitCommandInputDelimiter = .newline
+    inputDelimiter: GitCommandInputDelimiter = .newline,
+    preserveStandardOutputWhitespace: Bool = false
+  ) async -> GitCommandResult {
+    await runAsync(
+      arguments, rootURL: rootURL, inputLines: inputLines, inputDelimiter: inputDelimiter,
+      preserveStandardOutputWhitespace: preserveStandardOutputWhitespace,
+      disposableRepository: false)
+  }
+
+  /// Runs commands in an app-created temporary repository without loading the
+  /// user's Git configuration, attributes, environment or transport helpers.
+  package func runInDisposableRepository(_ arguments: [String], rootURL: URL) async
+    -> GitCommandResult
+  {
+    await runAsync(
+      arguments, rootURL: rootURL, inputLines: nil, inputDelimiter: .newline,
+      preserveStandardOutputWhitespace: true, disposableRepository: true)
+  }
+
+  private func runAsync(
+    _ arguments: [String], rootURL: URL, inputLines: [String]?,
+    inputDelimiter: GitCommandInputDelimiter, preserveStandardOutputWhitespace: Bool,
+    disposableRepository: Bool
   ) async -> GitCommandResult {
     GitPipeSignalPolicy.install()
     if let reason = Self.repositoryConfigurationBlockReason(rootURL: rootURL, arguments: arguments)
@@ -153,7 +92,9 @@ public struct GitCommandRunner: Sendable {
       maximumOutputBytes: maximumOutputBytes,
       arguments: arguments,
       rootURL: rootURL,
+      disposableRepository: disposableRepository,
       beforeProcessRun: testingBeforeProcessRun,
+      preserveStandardOutputWhitespace: preserveStandardOutputWhitespace,
       inputData: standardInputData(
         lines: inputLines,
         delimiter: inputDelimiter
@@ -241,6 +182,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
   private let maximumOutputBytes: Int
   private let arguments: [String]
   private let rootURL: URL
+  private let disposableRepository: Bool
   private let inputData: Data?
   private let lifecycleQueue = DispatchQueue(
     label: "com.jinfang.publishing-git-core.command-operation"
@@ -251,6 +193,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
   )
   private let drainGroup = DispatchGroup()
   private let beforeProcessRun: (@Sendable () -> Void)?
+  private let preserveStandardOutputWhitespace: Bool
   private let outputCollector: BoundedOutputCollector
   private var processID: pid_t?
   private var exitSource: DispatchSourceProcess?
@@ -270,7 +213,9 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     maximumOutputBytes: Int,
     arguments: [String],
     rootURL: URL,
+    disposableRepository: Bool,
     beforeProcessRun: (@Sendable () -> Void)?,
+    preserveStandardOutputWhitespace: Bool,
     inputData: Data?
   ) {
     self.executableURL = executableURL
@@ -278,7 +223,9 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     self.maximumOutputBytes = maximumOutputBytes
     self.arguments = arguments
     self.rootURL = rootURL.standardizedFileURL.resolvingSymlinksInPath()
+    self.disposableRepository = disposableRepository
     self.beforeProcessRun = beforeProcessRun
+    self.preserveStandardOutputWhitespace = preserveStandardOutputWhitespace
     self.inputData = inputData
     inputWriteCompleted = inputData == nil
     outputCollector = BoundedOutputCollector(limit: maximumOutputBytes)
@@ -325,7 +272,8 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
         executableURL: executableURL,
         rootURL: rootURL,
         arguments: arguments,
-        environment: GitCommandRunner.isolatedGitEnvironment(rootURL: rootURL),
+        environment: GitCommandRunner.isolatedGitEnvironment(
+          rootURL: rootURL, disposableRepository: disposableRepository),
         inputData: inputData,
         collector: outputCollector,
         drainQueue: drainQueue,
@@ -426,7 +374,7 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
         timeout: timeout,
         maximumOutputBytes: maximumOutputBytes,
         terminationStatus: terminationStatus,
-        preserveStandardOutputWhitespace: false,
+        preserveStandardOutputWhitespace: preserveStandardOutputWhitespace,
         didTimeOut: didTimeOut,
         wasCancelled: wasCancelled,
         launchError: launchError,
@@ -441,7 +389,7 @@ enum GitOutputStream: Sendable {
   case standardError
 }
 
-private enum GitCommandLogRedactor {
+enum GitCommandLogRedactor {
   private static let urlPattern = #"(?i)\b(?:https?|ssh|git\+https?|git)://[^\s"'<>]+"#
   private static let scpRemotePattern =
     #"(?i)(?<![\w./])(?:[^@\s/:]+(?::[^@\s/:]+)?@)?(?:github\.com|gitlab\.com|bitbucket\.org|[a-z0-9.-]+\.[a-z]{2,}):[^\s"'<>]+"#
@@ -615,48 +563,5 @@ private enum GitCommandLogRedactor {
       return ""
     }
     return (raw as NSString).substring(with: relativeRange)
-  }
-}
-
-final class BoundedOutputCollector: Sendable {
-  private struct State: Sendable {
-    var standardOutput = Data()
-    var standardError = Data()
-    var didTruncate = false
-  }
-
-  private let state = OSAllocatedUnfairLock(initialState: State())
-  private let limit: Int
-
-  init(limit: Int) {
-    self.limit = limit
-  }
-
-  func append(_ data: Data, to stream: GitOutputStream) {
-    state.withLock { state in
-      let retainedByteCount = state.standardOutput.count + state.standardError.count
-      let remaining = max(0, limit - retainedByteCount)
-      if remaining > 0 {
-        switch stream {
-        case .standardOutput:
-          state.standardOutput.append(data.prefix(remaining))
-        case .standardError:
-          state.standardError.append(data.prefix(remaining))
-        }
-      }
-      if data.count > remaining {
-        state.didTruncate = true
-      }
-    }
-  }
-
-  func result() -> (standardOutput: String, standardError: String, didTruncate: Bool) {
-    state.withLock { state in
-      (
-        String(data: state.standardOutput, encoding: .utf8) ?? "",
-        String(data: state.standardError, encoding: .utf8) ?? "",
-        state.didTruncate
-      )
-    }
   }
 }

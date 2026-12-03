@@ -70,59 +70,79 @@ struct AIChatContextBudgetBar: View {
   }
 
   var body: some View {
-    HStack(spacing: WorkbenchSpacing.icon) {
-      usageGauge
-
-      Text("上下文 ~\(estimate.formattedUsageText)")
-        .font(.workbenchMetadata.monospacedDigit())
-        .foregroundStyle(.workbenchSecondary)
-        .lineLimit(1)
-        .accessibilityIdentifier("ai-assistant-context-budget-usage")
-
-      if let truncationLabel {
-        HStack(spacing: WorkbenchSpacing.tight) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .font(.workbenchMetadata)
-          Text(truncationLabel)
-            .font(.workbenchMetadata.weight(.medium))
-            .lineLimit(1)
-        }
-        .foregroundStyle(WorkbenchTheme.warning)
-        .padding(.horizontal, WorkbenchSpacing.icon)
-        .padding(.vertical, 2)
-        .background(
-          WorkbenchTheme.warning.opacity(0.12),
-          in: Capsule()
-        )
-        .help(String(localized: "部分长上下文可能按预算节选或截断，点击右侧查看估算预览"))
-        .accessibilityIdentifier("ai-assistant-context-budget-truncated-badge")
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.icon) {
+        usageGauge
+        usageText
+        truncationBadgeView
+        Spacer(minLength: WorkbenchSpacing.tight)
+        previewTriggerButton(iconOnly: false)
       }
-
-      Spacer(minLength: WorkbenchSpacing.tight)
-
-      Button {
-        isPreviewPresented.toggle()
-      } label: {
-        Label("查看估算片段", systemImage: "doc.text.magnifyingglass")
-          .font(.workbenchMetadata)
-      }
-      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
-      .foregroundStyle(
-        estimate.isTruncated ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText
-      )
-      .help(String(localized: "查看上下文估算预览；最终发送内容以发送前确认为准"))
-      .accessibilityIdentifier("ai-assistant-context-preview-trigger")
-      .popover(isPresented: $isPreviewPresented, arrowEdge: .top) {
-        AIChatContextInjectionPreviewPopover(
-          initialEstimate: estimate,
-          loadPreview: loadPreview
-        )
+      HStack(spacing: WorkbenchSpacing.tight) {
+        usageGauge
+        usageText
+        truncationBadgeView
+        Spacer(minLength: WorkbenchSpacing.tight)
+        previewTriggerButton(iconOnly: true)
       }
     }
     .padding(.horizontal, WorkbenchSpacing.tight)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(String(localized: "AI 上下文体积与裁剪状态"))
     .accessibilityIdentifier("ai-assistant-context-budget-bar")
+    .popover(isPresented: $isPreviewPresented, arrowEdge: .top) {
+      AIChatContextInjectionPreviewPopover(
+        initialEstimate: estimate,
+        loadPreview: loadPreview
+      )
+    }
+  }
+
+  private var usageText: some View {
+    Text("上下文 ~\(estimate.formattedUsageText)")
+      .font(.workbenchMetadata.monospacedDigit())
+      .foregroundStyle(.workbenchSecondary)
+      .lineLimit(1)
+      .accessibilityIdentifier("ai-assistant-context-budget-usage")
+  }
+
+  @ViewBuilder
+  private var truncationBadgeView: some View {
+    if let truncationLabel {
+      HStack(spacing: WorkbenchSpacing.tight) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.workbenchMetadata)
+        Text(truncationLabel)
+          .font(.workbenchMetadata.weight(.medium))
+          .lineLimit(1)
+      }
+      .foregroundStyle(WorkbenchTheme.warning)
+      .padding(.horizontal, WorkbenchSpacing.icon)
+      .padding(.vertical, 2)
+      .background(
+        WorkbenchTheme.warning.opacity(0.12),
+        in: Capsule()
+      )
+      .help(String(localized: "部分长上下文可能按预算节选或截断，点击右侧查看估算预览"))
+      .accessibilityIdentifier("ai-assistant-context-budget-truncated-badge")
+    }
+  }
+
+  private func previewTriggerButton(iconOnly: Bool) -> some View {
+    Button {
+      isPreviewPresented.toggle()
+    } label: {
+      Label("查看估算片段", systemImage: "doc.text.magnifyingglass")
+        .workbenchAdaptiveLabelStyle(iconOnly: iconOnly)
+        .font(.workbenchMetadata)
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+    .foregroundStyle(
+      estimate.isTruncated ? WorkbenchTheme.warning : WorkbenchTheme.secondaryText
+    )
+    .help(String(localized: "查看上下文估算预览；最终发送内容以发送前确认为准"))
+    .accessibilityLabel(String(localized: "查看估算片段"))
+    .accessibilityIdentifier("ai-assistant-context-preview-trigger")
   }
 
   private var usageGauge: some View {
@@ -247,10 +267,11 @@ struct AIChatContextInjectionPreviewPopover: View {
         .padding(WorkbenchSpacing.card)
       }
     } else {
-      ContentUnavailableView(
-        "暂无额外上下文片段",
+      EmptyStateView(
+        title: "暂无额外上下文片段",
+        message: "暂无可预览的额外片段；可通过 @ 添加引用。最终发送内容以发送前确认为准。",
         systemImage: "sparkles",
-        description: Text("暂无可预览的额外片段；可通过 @ 添加引用。最终发送内容以发送前确认为准。")
+        density: .compactPane
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

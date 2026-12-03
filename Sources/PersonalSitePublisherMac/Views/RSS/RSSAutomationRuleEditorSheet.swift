@@ -1,3 +1,4 @@
+import Foundation
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -16,6 +17,21 @@ struct RSSAutomationRuleEditorSheet: View {
   @State private var feedbackMessage: String?
   @State private var feedbackIsError = false
   @State private var isApplyingRules = false
+  @State private var ruleSearchText = ""
+
+  private var filteredRules: [RSSAutomationRule] {
+    let query = ruleSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return store.automationRules }
+    return store.automationRules.filter { rule in
+      rule.name.localizedCaseInsensitiveContains(query)
+        || rule.pattern.localizedCaseInsensitiveContains(query)
+        || (rule.actionTag?.localizedCaseInsensitiveContains(query) == true)
+    }
+  }
+
+  private var regexErrorMessage: String? {
+    Self.regexValidationMessage(pattern: pattern, mode: matchMode)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
@@ -57,6 +73,7 @@ struct RSSAutomationRuleEditorSheet: View {
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(minWidth: 740, minHeight: 500)
+    .onExitCommand { dismiss() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-automation-rule-editor-sheet")
   }
@@ -74,13 +91,46 @@ struct RSSAutomationRuleEditorSheet: View {
         .accessibilityIdentifier("rss-automation-new")
       }
 
+      if !store.automationRules.isEmpty {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(.workbenchSecondary)
+          TextField(String(localized: "筛选规则名称或匹配词"), text: $ruleSearchText)
+            .textFieldStyle(.plain)
+            .font(.workbenchMetadata)
+            .accessibilityLabel("筛选自动化规则")
+            .accessibilityIdentifier("rss-automation-search")
+          if !ruleSearchText.isEmpty {
+            Button {
+              ruleSearchText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空规则筛选")
+            .accessibilityIdentifier("rss-automation-search-clear")
+          }
+        }
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.tight)
+        .background(
+          WorkbenchBackgroundStyle.control,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        )
+      }
+
       List {
         if store.automationRules.isEmpty {
           Text("还没有自动化规则。可在右侧新建规则以自动过滤或整理新文章。")
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
+        } else if filteredRules.isEmpty {
+          Text("未找到匹配的自动化规则。")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
         } else {
-          ForEach(store.automationRules) { rule in
+          ForEach(filteredRules) { rule in
             HStack(spacing: WorkbenchSpacing.control) {
               Toggle(
                 isOn: Binding(
@@ -163,6 +213,13 @@ struct RSSAutomationRuleEditorSheet: View {
           .accessibilityLabel("规则匹配内容")
           .accessibilityIdentifier("rss-automation-pattern")
 
+        if let regexErrorMessage {
+          Label(regexErrorMessage, systemImage: "exclamationmark.triangle")
+            .font(.workbenchMetadata)
+            .foregroundStyle(WorkbenchTheme.risk)
+            .accessibilityIdentifier("rss-automation-regex-error")
+        }
+
         Picker("触发动作", selection: $actionKind) {
           ForEach(RSSAutomationRule.ActionKind.allCases, id: \.self) { action in
             Text(Self.actionTitle(action)).tag(action)
@@ -200,6 +257,7 @@ struct RSSAutomationRuleEditorSheet: View {
           .workbenchProminentActionStyle()
           .disabled(
             pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              || regexErrorMessage != nil
               || (actionKind == .addTag
                 && actionTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           )
@@ -311,5 +369,20 @@ struct RSSAutomationRuleEditorSheet: View {
       return "\(condition) → \(actionTitle(rule.actionKind))（\(tag)）"
     }
     return "\(condition) → \(actionTitle(rule.actionKind))"
+  }
+
+  static func regexValidationMessage(
+    pattern: String,
+    mode: RSSAutomationRule.MatchMode
+  ) -> String? {
+    guard mode == .regex else { return nil }
+    let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    do {
+      _ = try NSRegularExpression(pattern: trimmed)
+      return nil
+    } catch {
+      return String(localized: "正则表达式语法无效，请检查括号或转义字符。")
+    }
   }
 }

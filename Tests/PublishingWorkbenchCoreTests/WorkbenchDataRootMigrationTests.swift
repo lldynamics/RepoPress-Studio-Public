@@ -5,6 +5,29 @@ import Testing
 
 struct WorkbenchDataRootMigrationTests {
   @Test
+  func copyingIntoAnotherWorkspaceOrBackupPackagePreservesBoth() throws {
+    let parent = try makeTemporaryDirectory(prefix: "data-root-copy-destination")
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let source = parent.appendingPathComponent("source")
+    let other = parent.appendingPathComponent("other")
+    let archive = parent.appendingPathComponent("saved.psworkspacebackup")
+    let store = WorkbenchDataRootManifestStore()
+    let original = try store.initializeNewRoot(at: source, appVersion: "test")
+    let existing = try store.initializeNewRoot(at: other, appVersion: "test")
+    try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
+    for ancestor in [other, archive] {
+      let child = ancestor.appendingPathComponent("subdir/RepoPress Data")
+      #expect(throws: WorkbenchDataRootInitializationError.destinationInsideWorkspaceOrBackup) {
+        try WorkbenchDataRootMigrator().copyExistingRoot(
+          from: source, to: child, appVersion: "test")
+      }
+      #expect(!FileManager.default.fileExists(atPath: child.deletingLastPathComponent().path))
+    }
+    #expect(WorkbenchDataRootInspector().probe(at: source) == .existing(original))
+    #expect(WorkbenchDataRootInspector().probe(at: other) == .existing(existing))
+  }
+
+  @Test
   func relocatingManagedRootPreservesIdentityCopiesRSSMediaAndKeepsSource() throws {
     let parentURL = try makeTemporaryDirectory(prefix: "data-root-relocation")
     defer { try? FileManager.default.removeItem(at: parentURL) }
@@ -228,6 +251,66 @@ struct WorkbenchDataRootMigrationTests {
       )
     }
     #expect(!FileManager.default.fileExists(atPath: destinationRootURL.path))
+  }
+
+  @Test
+  func migrationInventoryIncludesWorktreePushRecoveryAndArticleMoves() throws {
+    let parentURL = try makeTemporaryDirectory(prefix: "data-root-recovery-moves-inventory")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: parentURL)
+      } catch {}
+    }
+    let sourceRootURL = parentURL.appendingPathComponent("legacy", isDirectory: true)
+    let destinationRootURL = parentURL.appendingPathComponent("destination", isDirectory: true)
+    try FileManager.default.createDirectory(at: sourceRootURL, withIntermediateDirectories: false)
+    let sourceLayout = WorkbenchDataRootLayout(rootURL: sourceRootURL)
+    try createBasicWorkbenchPersistence(at: sourceLayout.workbenchFileURL)
+
+    let pushRecoveryDir = RepositoryWorktreePushRecoveryStore(
+      workbenchFileURL: sourceLayout.workbenchFileURL
+    ).directoryURL
+    try FileManager.default.createDirectory(at: pushRecoveryDir, withIntermediateDirectories: true)
+    let pushRecoveryFile = pushRecoveryDir.appendingPathComponent("pending-push.json")
+    try Data("push-recovery".utf8).write(to: pushRecoveryFile)
+
+    let articleMovesDir = sourceLayout.workbenchFileURL.appendingPathExtension("article-moves")
+    try FileManager.default.createDirectory(at: articleMovesDir, withIntermediateDirectories: true)
+    let articleMovesFile = articleMovesDir.appendingPathComponent("move-journal.json")
+    try Data("article-moves".utf8).write(to: articleMovesFile)
+
+    let migrator = WorkbenchDataRootMigrator()
+    let entries = try migrator.inventory(
+      layout: sourceLayout,
+      components: [.workbench],
+      fileManager: .default
+    )
+    let paths = Set(entries.map(\.relativePath))
+    #expect(paths.contains("workbench.worktree-push-recovery"))
+    #expect(paths.contains("workbench.worktree-push-recovery/pending-push.json"))
+    #expect(paths.contains("workbench.json.article-moves"))
+    #expect(paths.contains("workbench.json.article-moves/move-journal.json"))
+
+    let result = try migrator.copyLegacyRoot(
+      from: sourceRootURL,
+      to: destinationRootURL,
+      appVersion: "test"
+    )
+    #expect(
+      WorkbenchDataRootInspector().probe(at: destinationRootURL) == .existing(result.manifest)
+    )
+    let destinationLayout = WorkbenchDataRootLayout(rootURL: destinationRootURL)
+    let destPushRecoveryFile = RepositoryWorktreePushRecoveryStore(
+      workbenchFileURL: destinationLayout.workbenchFileURL
+    ).directoryURL.appendingPathComponent("pending-push.json")
+    #expect(try Data(contentsOf: destPushRecoveryFile) == Data("push-recovery".utf8))
+    #expect(
+      try Data(
+        contentsOf: destinationLayout.workbenchFileURL
+          .appendingPathExtension("article-moves")
+          .appendingPathComponent("move-journal.json")
+      ) == Data("article-moves".utf8)
+    )
   }
 
 }

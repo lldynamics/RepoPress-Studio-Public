@@ -83,5 +83,7 @@ struct MacLiveEditingSetupView: View {
     }
     .padding(WorkbenchSpacing.page)
     .frame(width: 480)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
   }
 }

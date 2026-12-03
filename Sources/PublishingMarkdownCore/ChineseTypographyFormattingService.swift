@@ -87,7 +87,8 @@ public struct ChineseTypographyFormattingService: Sendable {
     // 2. Protect fenced code blocks (``` or ~~~, including unclosed trailing fences).
     processed = replaceRegexMatches(
       in: processed,
-      pattern: #"(?m)^([ \t]{0,3})(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t]{0,3}\2+[ \t]*$|\z))?"#,
+      pattern:
+        #"(?m)^([ \t]{0,3})(?:(`{3,})[^`\r\n]*|(~{3,})[^\r\n]*)(?:\r?\n[\s\S]*?(?:\r?\n[ \t]{0,3}(?:\2|\3)+[ \t]*\r?$|\z)|(?=\r?$))"#,
       transform: makePlaceholder
     )
 

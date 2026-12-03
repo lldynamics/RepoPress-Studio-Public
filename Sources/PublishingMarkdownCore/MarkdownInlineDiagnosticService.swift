@@ -150,9 +150,14 @@ public enum MarkdownInlineDiagnosticService {
     source: NSString,
     codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
-    guard let referenceRegex = try? NSRegularExpression(pattern: #"\[\^([^\]]+)\]"#),
-      let definitionRegex = try? NSRegularExpression(pattern: #"(?m)^\[\^([^\]]+)\]:"#)
-    else { return [] }
+    let referenceRegex: NSRegularExpression
+    let definitionRegex: NSRegularExpression
+    do {
+      referenceRegex = try NSRegularExpression(pattern: #"\[\^([^\]\r\n]+)\]"#)
+      definitionRegex = try NSRegularExpression(pattern: #"(?m)^\[\^([^\]\r\n]+)\]:"#)
+    } catch {
+      return []
+    }
     let fullRange = NSRange(location: 0, length: source.length)
     let definitions = Set(
       definitionRegex.matches(in: markdown, range: fullRange).compactMap { match -> String? in
@@ -300,7 +305,7 @@ public enum MarkdownInlineDiagnosticService {
         } else {
           expectedByIndent[indent] = number + 1
         }
-      } else if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+      } else if !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         expectedByIndent.removeAll()
       }
       location += lineSource.length + (lineIndex + 1 < lines.count ? 1 : 0)

@@ -117,6 +117,7 @@ extension RSSReaderDatabase {
       ("rss_feeds", "next_page_url"),
       ("rss_articles", "enclosures_json"),
       ("rss_article_highlights", "color"),
+      ("rss_article_highlights", "source_offset"), ("rss_article_highlights", "source_version"),
       ("rss_article_ai_summaries", "bullets_json"),
       ("rss_smart_views", "query"),
       ("rss_automation_rules", "action_kind"),

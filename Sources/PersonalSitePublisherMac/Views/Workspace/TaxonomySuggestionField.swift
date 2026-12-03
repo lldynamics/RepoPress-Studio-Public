@@ -64,7 +64,7 @@ struct TaxonomySuggestionField: View {
       } label: {
         Image(systemName: "xmark")
           .font(.workbenchMetadata.weight(.semibold))
-          .padding(2)
+          .frame(minWidth: 24, minHeight: 24)
           .contentShape(Rectangle())
       }
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))

@@ -102,6 +102,53 @@ struct WorkbenchDataRootTests {
   }
 
   @Test
+  func probeTreatsLastKnownGoodOrRecordStoreDatabaseAsPresentWorkbenchComponent() throws {
+    let parentURL = try makeTemporaryDirectory(prefix: "data-root-workbench-fallback")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: parentURL)
+      } catch {}
+    }
+
+    let backupRootURL = parentURL.appendingPathComponent("backup-only", isDirectory: true)
+    let backupManifest = try makeExistingRoot(at: backupRootURL, dataID: UUID())
+    let backupLayout = WorkbenchDataRootLayout(rootURL: backupRootURL)
+    try FileManager.default.moveItem(
+      at: backupLayout.workbenchFileURL,
+      to: backupLayout.workbenchLastKnownGoodURL
+    )
+    #expect(WorkbenchDataRootInspector().probe(at: backupRootURL) == .existing(backupManifest))
+
+    let storeRootURL = parentURL.appendingPathComponent("record-store-direct", isDirectory: true)
+    let storeManifest = try makeExistingRoot(at: storeRootURL, dataID: UUID())
+    let storeLayout = WorkbenchDataRootLayout(rootURL: storeRootURL)
+    try FileManager.default.removeItem(at: storeLayout.workbenchFileURL)
+    try FileManager.default.createDirectory(
+      at: storeLayout.workbenchRecordStoreURL,
+      withIntermediateDirectories: true
+    )
+    #expect(
+      WorkbenchDataRootInspector().probe(at: storeRootURL)
+        == .incompatible(.declaredComponentMissing(.workbench))
+    )
+    let directSQLite = storeLayout.workbenchRecordStoreURL.appendingPathComponent("records.sqlite")
+    try Data("sqlite".utf8).write(to: directSQLite)
+    #expect(WorkbenchDataRootInspector().probe(at: storeRootURL) == .existing(storeManifest))
+
+    let nestedRootURL = parentURL.appendingPathComponent("record-store-nested", isDirectory: true)
+    let nestedManifest = try makeExistingRoot(at: nestedRootURL, dataID: UUID())
+    let nestedLayout = WorkbenchDataRootLayout(rootURL: nestedRootURL)
+    try FileManager.default.removeItem(at: nestedLayout.workbenchFileURL)
+    let shardURL = nestedLayout.workbenchRecordStoreURL.appendingPathComponent(
+      "ShardA",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: shardURL, withIntermediateDirectories: true)
+    try Data("sqlite".utf8).write(to: shardURL.appendingPathComponent("records.sqlite"))
+    #expect(WorkbenchDataRootInspector().probe(at: nestedRootURL) == .existing(nestedManifest))
+  }
+
+  @Test
   func pathStorePersistsNormalizedAbsolutePathAcrossStoreRecreation() throws {
     let parentURL = try makeTemporaryDirectory(prefix: "data-root-path-store")
     defer { try? FileManager.default.removeItem(at: parentURL) }

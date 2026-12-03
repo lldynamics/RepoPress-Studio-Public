@@ -38,7 +38,8 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
               }
             }
           }
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+          .layoutPriority(1)
           .help("返回该播客所在的 RSS 文章")
           .accessibilityLabel("返回播客节目：\(episodeTitleText)")
           .accessibilityIdentifier("workspace-mini-podcast-return")
@@ -49,9 +50,11 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
             playback.skipBackward15()
           } label: {
             Label("快退 15 秒", systemImage: "gobackward.15")
+              .frame(width: 24, height: 24)
+              .contentShape(Rectangle())
           }
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           .help("快退 15 秒")
           .accessibilityLabel("迷你播放器快退 15 秒")
           .accessibilityIdentifier("workspace-mini-podcast-skip-back-15")
@@ -82,6 +85,7 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
           .labelStyle(.iconOnly)
           .buttonStyle(.bordered)
           .disabled(playback.isLoading)
+          .help(playback.isPlaying ? "暂停播客" : "继续播放播客")
           .accessibilityLabel(
             playback.isLoading
               ? "正在加载播客"
@@ -93,9 +97,11 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
             playback.skipForward15()
           } label: {
             Label("快进 15 秒", systemImage: "goforward.15")
+              .frame(width: 24, height: 24)
+              .contentShape(Rectangle())
           }
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           .help("快进 15 秒")
           .accessibilityLabel("迷你播放器快进 15 秒")
           .accessibilityIdentifier("workspace-mini-podcast-skip-forward-15")
@@ -112,9 +118,12 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
             ),
             in: 0...1
           )
-          .frame(minWidth: 110, idealWidth: 150, maxWidth: 200)
+          .frame(minWidth: 96, idealWidth: 150, maxWidth: 200)
           .disabled(playback.durationSeconds <= 0)
           .accessibilityLabel("迷你播放器进度")
+          .accessibilityValue(
+            "\(RSSAudioEnclosurePlaybackController.formatTime(playback.elapsedSeconds)) / \(RSSAudioEnclosurePlaybackController.formatTime(displayedDurationSeconds))"
+          )
           .accessibilityIdentifier("workspace-mini-podcast-slider")
 
           Text(
@@ -123,6 +132,7 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
           .monospacedDigit()
+          .fixedSize()
 
           Menu {
             ForEach(RSSPodcastPlaybackRate.allCases) { rate in
@@ -148,26 +158,20 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
           .accessibilityValue(playback.playbackRate.label)
           .accessibilityIdentifier("workspace-mini-podcast-rate")
 
-          Button(action: onInsertTimestampCitation) {
-            Label(
-              "插入 [\(RSSAudioEnclosurePlaybackController.formatTime(playback.elapsedSeconds))]",
-              systemImage: "quote.bubble"
-            )
-            .font(.workbenchMetadata)
-            .monospacedDigit()
+          ViewThatFits(in: .horizontal) {
+            insertTimestampMiniButton(compact: false)
+            insertTimestampMiniButton(compact: true)
           }
-          .workbenchProminentActionStyle()
-          .help("一键将当前播放时间戳与节目引用插入正在编辑的草稿")
-          .accessibilityLabel("将当前播放时间戳与节目引用插入正在编辑的草稿")
-          .accessibilityIdentifier("workspace-mini-podcast-insert-timestamp")
 
           Button {
             playback.stop()
           } label: {
             Label("关闭播放器", systemImage: "xmark")
+              .frame(width: 24, height: 24)
+              .contentShape(Rectangle())
           }
           .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           .help("停止并收起迷你播客播放器")
           .accessibilityLabel("停止并收起迷你播客播放器")
           .accessibilityIdentifier("workspace-mini-podcast-close")
@@ -194,5 +198,22 @@ struct RSSWorkspaceMiniPodcastPlayerBar: View {
       .accessibilityLabel("工作区常驻迷你播客播放器")
       .accessibilityIdentifier("workspace-mini-podcast-bar")
     }
+  }
+
+  private func insertTimestampMiniButton(compact: Bool) -> some View {
+    Button(action: onInsertTimestampCitation) {
+      Label(
+        "插入 [\(RSSAudioEnclosurePlaybackController.formatTime(playback.elapsedSeconds))]",
+        systemImage: "quote.bubble"
+      )
+      .workbenchAdaptiveLabelStyle(iconOnly: compact)
+      .font(.workbenchMetadata)
+      .monospacedDigit()
+    }
+    .workbenchProminentActionStyle()
+    .fixedSize()
+    .help("一键将当前播放时间戳与节目引用插入正在编辑的草稿")
+    .accessibilityLabel("将当前播放时间戳与节目引用插入正在编辑的草稿")
+    .accessibilityIdentifier("workspace-mini-podcast-insert-timestamp")
   }
 }

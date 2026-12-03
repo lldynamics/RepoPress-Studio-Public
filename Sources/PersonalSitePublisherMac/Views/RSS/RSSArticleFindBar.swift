@@ -33,6 +33,7 @@ struct RSSArticleFindBar: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
         .disabled(totalMatches == 0)
+        .help("上一个匹配")
         .accessibilityLabel("上一个匹配")
         .accessibilityIdentifier("rss-reader-find-previous")
 
@@ -40,14 +41,19 @@ struct RSSArticleFindBar: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
         .disabled(totalMatches == 0)
+        .help("下一个匹配")
         .accessibilityLabel("下一个匹配")
         .accessibilityIdentifier("rss-reader-find-next")
 
-      Button("关闭查找", systemImage: "xmark", action: onClose)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .accessibilityLabel("关闭页内查找")
-        .accessibilityIdentifier("rss-reader-find-close")
+      Button(action: onClose) {
+        Image(systemName: "xmark")
+          .frame(minWidth: 24, minHeight: 24)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle())
+      .help("关闭页内查找")
+      .accessibilityLabel("关闭页内查找")
+      .accessibilityIdentifier("rss-reader-find-close")
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, WorkbenchSpacing.tight)

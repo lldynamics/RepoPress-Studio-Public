@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -12,6 +13,7 @@ struct PublishOutcomeView: View {
   let openHistoryAction: () -> Void
   let dismissAction: () -> Void
   @State private var isCheckingDeployment = false
+  @State private var didCopyOutcomeURL = false
 
   init(
     store: WorkbenchStore, outcome: WorkspacePublishSession.Outcome, isBusy: Bool,
@@ -57,29 +59,101 @@ struct PublishOutcomeView: View {
       }
 
       Divider()
-      HStack(spacing: 12) {
-        if outcome.offersPushRetry {
-          Button("核对或重新推送…", action: retryPushAction)
-            .disabled(isBusy)
-            .help("先只读核对之前的推送结果；仍有未推送的提交时再确认推送")
-            .accessibilityIdentifier("publish-outcome-retry-push")
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) {
+          outcomeSecondaryActions
+          Spacer()
+          outcomeDoneButton
         }
-        if record != nil {
-          Button("查看发布历史", action: openHistoryAction)
-            .accessibilityIdentifier("publish-outcome-open-history")
+        VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+          WorkbenchFlowLayout(
+            spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight
+          ) {
+            outcomeSecondaryActions
+          }
+          HStack {
+            Spacer()
+            outcomeDoneButton
+          }
         }
-        Spacer()
-        Button(record?.articlePublishTrackingRequest == nil ? "完成" : "继续写作", action: dismissAction)
-          .workbenchProminentActionStyle()
-          .keyboardShortcut(.defaultAction)
-          .keyboardShortcut(.cancelAction)
-          .accessibilityIdentifier("publish-outcome-done")
       }
       .padding(WorkbenchSpacing.spacious)
     }
-    .frame(minWidth: 460, idealWidth: 520)
+    .workbenchSheetSize(.detail)
+    .onExitCommand(perform: dismissAction)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("publish-outcome")
+  }
+
+  @ViewBuilder
+  private var outcomeSecondaryActions: some View {
+    if outcome.offersPushRetry {
+      Button("核对或重新推送…", action: retryPushAction)
+        .disabled(isBusy)
+        .help("先只读核对之前的推送结果；仍有未推送的提交时再确认推送")
+        .accessibilityIdentifier("publish-outcome-retry-push")
+    }
+    if record != nil {
+      Button("查看发布历史", action: openHistoryAction)
+        .accessibilityIdentifier("publish-outcome-open-history")
+    }
+    if outcome.status == .success, let shareURL = resolvedOutcomeShareURL {
+      Button {
+        ClipboardWriter.copy(
+          shareURL.absoluteString,
+          successMessage: String(localized: "已复制文章公开链接。")
+        ) {
+          EditorAccessibilityAnnouncementCenter.announce($0)
+        }
+        didCopyOutcomeURL = true
+        Task { @MainActor in
+          do {
+            try await Task.sleep(for: .seconds(1.5))
+            didCopyOutcomeURL = false
+          } catch {}
+        }
+      } label: {
+        Label(
+          didCopyOutcomeURL ? String(localized: "已复制") : String(localized: "复制链接"),
+          systemImage: didCopyOutcomeURL ? "checkmark" : "link"
+        )
+      }
+      .accessibilityIdentifier("publish-outcome-copy-url")
+
+      Button {
+        ExternalURLOpener.open(shareURL)
+      } label: {
+        Label("浏览器打开", systemImage: "safari")
+      }
+      .accessibilityIdentifier("publish-outcome-open-url")
+    }
+  }
+
+  private var outcomeDoneButton: some View {
+    Button(record?.articlePublishTrackingRequest == nil ? "完成" : "继续写作", action: dismissAction)
+      .workbenchProminentActionStyle()
+      .keyboardShortcut(.defaultAction)
+      .accessibilityIdentifier("publish-outcome-done")
+  }
+
+  private var resolvedOutcomeShareURL: URL? {
+    guard let record else { return nil }
+    let candidates: [String?] = [
+      record.publicURLText,
+      record.articleVerificationTargets.first(where: { $0.draftID == record.draftID })?
+        .publicURLText,
+      record.articleVerificationTargets.first?.publicURLText,
+      record.reviewURL,
+    ]
+    for raw in candidates {
+      if let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty,
+        let url = URL(string: trimmed)
+      {
+        return url
+      }
+    }
+    return nil
   }
 
   private var record: ReleaseRecord? {
@@ -284,7 +358,7 @@ struct ArticlePublishProgressView: View {
 
   private func progressColor(for phase: ArticlePublishProgress.Phase) -> Color {
     switch phase {
-    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.secondaryText
+    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.progress
     case .online: return WorkbenchTheme.success
     case .needsAttention: return WorkbenchTheme.warning
     }

@@ -332,7 +332,47 @@ struct RepositoryPublishBuildTrustConfirmationView: View {
       }
     }
     .padding(WorkbenchSpacing.spacious)
-    .frame(width: 580)
+    .workbenchSheetSize(.compact)
     .accessibilityIdentifier("repository-publish-build-trust-confirmation")
+  }
+}
+
+extension ContentView {
+  @ViewBuilder
+  func readinessInspectorSheetContent(_ request: PublishReadinessNavigationRequest) -> some View {
+    WorkbenchModalSurface {
+      VStack(spacing: 0) {
+        if let initialDraft = store.draft(for: request.draftID) {
+          WorkspaceTaskInspector(
+            section: .writing,
+            draft: Binding(
+              get: { store.draft(for: request.draftID) ?? initialDraft },
+              set: { store.updateDraftFromEditor($0) }
+            ),
+            store: store,
+            rssStore: rssStore,
+            presentation: articleInspectorPresentation
+          )
+          .environment(\.publishReadinessNavigationRequest, request)
+        } else {
+          EmptyStateView(
+            title: "文章已不存在。",
+            systemImage: "doc.questionmark",
+            density: .compactPane
+          )
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        Divider()
+        HStack {
+          Spacer()
+          Button("完成") { readinessInspectorSheet = nil }
+            .workbenchProminentActionStyle()
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(WorkbenchSpacing.card)
+      }
+    }
+    .workbenchSheetSize(.compact)
+    .onExitCommand { readinessInspectorSheet = nil }
   }
 }

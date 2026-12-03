@@ -270,6 +270,7 @@ extension RSSReaderStore {
     note: String = "",
     tags: [String] = [],
     color: RSSHighlightColor? = nil,
+    sourceOffset: Int? = nil, sourceVersion: String? = nil,
     existingID: UUID? = nil
   ) throws -> RSSArticleHighlight {
     guard requireCompleteArticleIndex() else {
@@ -288,6 +289,8 @@ extension RSSReaderStore {
       note: note,
       tags: tags,
       color: color ?? previous?.color ?? .amber,
+      sourceOffset: sourceOffset ?? (previous?.text == text ? previous?.sourceOffset : nil),
+      sourceVersion: sourceVersion ?? (previous?.text == text ? previous?.sourceVersion : nil),
       createdAt: previous?.createdAt ?? now,
       updatedAt: now
     )

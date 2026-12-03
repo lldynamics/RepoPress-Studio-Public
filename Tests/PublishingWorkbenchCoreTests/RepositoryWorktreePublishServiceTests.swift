@@ -975,6 +975,7 @@ final class RepositoryWorktreePublishServiceTests: XCTestCase {
     let initialSHA = try git(["rev-parse", "HEAD"], at: worktree).trimmedForPublishing
     let profile = SiteProfile(
       name: "Test",
+      repositoryBaseURL: remote.absoluteString,
       localRepositoryRootPath: worktree.path,
       repoOwner: "owner",
       repoName: "site",
@@ -1139,6 +1140,9 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }
     var profile = makeProfile()
+    XCTAssertThrowsError(
+      try service.validatedOrigin(fixture.remote.path, profile: profile, root: fixture.worktree))
+    profile.repositoryBaseURL = fixture.remote.absoluteString
     profile.repoOwner = "group/OWNER"
     profile.repoName = " SITE "
 
@@ -1159,6 +1163,7 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
 
     for (owner, name) in [("other", "site"), ("owner", "other"), ("owner", " ")] {
       var profile = makeProfile()
+      profile.repositoryBaseURL = fixture.remote.absoluteString
       profile.repoOwner = owner
       profile.repoName = name
       XCTAssertThrowsError(
@@ -1174,7 +1179,7 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: fixture.base) }
 
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
   }
 
@@ -1185,12 +1190,12 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     try git(["remote", "set-url", "origin", unreviewed], at: fixture.worktree)
     try git(["config", "remote.origin.pushurl", fixture.remote.path], at: fixture.worktree)
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
 
     try git(["config", "remote.origin.pushurl", unreviewed], at: fixture.worktree)
     XCTAssertThrowsError(
-      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree)
+      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree)
     ) {
       XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch(unreviewed))
     }
@@ -1223,7 +1228,7 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
         .trimmedForPublishing,
       fixture.remote.path)
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(), root: fixture.worktree),
+      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
   }
 
@@ -1249,8 +1254,12 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     XCTAssertTrue(try git(["status", "--porcelain"], at: fixture.worktree).isEmpty)
   }
 
-  private func makeProfile() -> SiteProfile {
-    SiteProfile(name: "Remote validation", repoOwner: "owner", repoName: "site")
+  private func makeProfile(localRemote: URL? = nil) -> SiteProfile {
+    SiteProfile(
+      name: "Remote validation",
+      repositoryBaseURL: localRemote?.absoluteString ?? RepositoryProvider.github.defaultBaseURL,
+      repoOwner: "owner", repoName: "site"
+    )
   }
 
   private struct Fixture {

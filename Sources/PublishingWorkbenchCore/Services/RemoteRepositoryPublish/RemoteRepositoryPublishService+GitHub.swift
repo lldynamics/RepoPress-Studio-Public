@@ -171,10 +171,25 @@ extension RemoteRepositoryPublishService {
     token: String,
     includeClosed: Bool = false
   ) async throws -> String? {
+    try await githubPullRequests(
+      repository: repository, sourceBranch: sourceBranch, targetBranch: targetBranch,
+      token: token, includeClosed: includeClosed
+    ).first?.htmlURL
+  }
+
+  func githubPullRequests(
+    repository: RemoteRepository,
+    sourceBranch: String,
+    targetBranch: String,
+    token: String,
+    includeClosed: Bool = false
+  ) async throws -> [GitHubPullRequestResponse] {
+    let owner = encodedPathComponent(repository.owner)
+    let name = encodedPathComponent(repository.name)
     let request = githubRequest(
       repository: repository,
       method: "GET",
-      path: "/repos/\(encodedPathComponent(repository.owner))/\(encodedPathComponent(repository.name))/pulls",
+      path: "/repos/\(owner)/\(name)/pulls",
       token: token,
       queryItems: [
         URLQueryItem(name: "state", value: includeClosed ? "all" : "open"),
@@ -184,6 +199,24 @@ extension RemoteRepositoryPublishService {
     )
     let response = try await data(for: request)
     try validate(response)
-    return try decoder.decode([GitHubPullRequestResponse].self, from: response.data).first?.htmlURL
+    return try decoder.decode([GitHubPullRequestResponse].self, from: response.data)
+  }
+}
+
+struct GitHubPullRequestResponse: Decodable {
+  struct Head: Decodable {
+    var sha: String?
+  }
+
+  var number: Int?
+  var state: String?
+  var htmlURL: String?
+  var head: Head?
+
+  enum CodingKeys: String, CodingKey {
+    case number
+    case state
+    case htmlURL = "html_url"
+    case head
   }
 }

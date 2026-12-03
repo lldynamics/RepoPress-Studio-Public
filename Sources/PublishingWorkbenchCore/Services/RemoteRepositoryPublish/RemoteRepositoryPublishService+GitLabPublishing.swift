@@ -48,19 +48,18 @@ extension RemoteRepositoryPublishService {
           repository: repository, branch: branchName, token: token)
       }()
       : false
-    let previewBaseCommitSHA =
-      mode == .previewBranch
-      ? try await gitLabBranchSHA(
-        repository: repository,
-        branch: reviewBranchExists ? branchName : targetBranch,
-        token: token)
-      : nil
-    if let previewBaseCommitSHA, previewBaseCommitSHA.trimmedForPublishing.nilIfEmpty == nil {
+    let baseBranchForInspection =
+      usesDedicatedBranch && reviewBranchExists ? branchName : targetBranch
+    let baseCommitSHA = try await gitLabBranchSHA(
+      repository: repository,
+      branch: baseBranchForInspection,
+      token: token
+    )
+    guard baseCommitSHA.trimmedForPublishing.nilIfEmpty != nil else {
       throw RemoteRepositoryPublishError.invalidResponse
     }
-    let existenceRef =
-      previewBaseCommitSHA
-      ?? (usesDedicatedBranch && reviewBranchExists ? branchName : targetBranch)
+    let previewBaseCommitSHA: String? = mode == .previewBranch ? baseCommitSHA : nil
+    let existenceRef = baseCommitSHA
 
     var actions: [GitLabCommitAction] = []
     var changedPaths: [String] = []
@@ -242,6 +241,19 @@ extension RemoteRepositoryPublishService {
         totalByteCount: totalSourceByteCount
       )
     )
+
+    let currentBranchSHA = try await gitLabBranchSHA(
+      repository: repository,
+      branch: baseBranchForInspection,
+      token: token
+    )
+    guard currentBranchSHA == baseCommitSHA else {
+      throw RemoteRepositoryPublishError.remoteVersionConflict(
+        path: "refs/heads/\(baseBranchForInspection)",
+        expectedSHA: baseCommitSHA,
+        actualSHA: currentBranchSHA
+      )
+    }
 
     let commitBody = GitLabCreateCommitBody(
       branch: branchName,

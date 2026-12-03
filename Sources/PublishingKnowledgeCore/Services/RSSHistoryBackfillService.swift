@@ -55,21 +55,33 @@ public struct RSSHistoryRobotsPolicy: Sendable {
 
   public func allows(_ url: URL) -> Bool {
     let path = url.path + (url.query.map { "?" + $0 } ?? "")
-    let matches = rules.filter { rule in
-      let anchored = rule.pattern.hasSuffix("$")
-      let pattern = anchored ? String(rule.pattern.dropLast()) : rule.pattern
-      let regex =
-        "^"
-        + pattern.components(separatedBy: "*")
-        .map(NSRegularExpression.escapedPattern(for:)).joined(separator: ".*")
-        + (anchored ? "$" : "")
-      return path.range(of: regex, options: .regularExpression) != nil
-    }
+    let matches = rules.filter { Self.matches(path: path, pattern: $0.pattern) }
     let strongest = matches.max { lhs, rhs in
       if lhs.pattern.count == rhs.pattern.count { return !lhs.allows && rhs.allows }
       return lhs.pattern.count < rhs.pattern.count
     }
     return strongest?.allows ?? true
+  }
+
+  private static func matches(path: String, pattern rawPattern: String) -> Bool {
+    let anchored = rawPattern.hasSuffix("$")
+    let pattern = anchored ? String(rawPattern.dropLast()) : rawPattern
+    let parts = pattern.split(separator: "*", omittingEmptySubsequences: false)
+    guard let first = parts.first else { return true }
+    guard path.hasPrefix(first) else { return false }
+    if parts.count == 1 {
+      return anchored ? path.count == first.count : true
+    }
+    var cursor = path.index(path.startIndex, offsetBy: first.count)
+    for part in parts.dropFirst().dropLast() where !part.isEmpty {
+      guard let found = path[cursor...].range(of: part) else { return false }
+      cursor = found.upperBound
+    }
+    let last = parts[parts.count - 1]
+    if last.isEmpty {
+      return true
+    }
+    return anchored ? path[cursor...].hasSuffix(last) : path[cursor...].range(of: last) != nil
   }
 }
 

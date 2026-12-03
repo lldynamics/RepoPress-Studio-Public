@@ -1,6 +1,17 @@
 import Foundation
 
 extension WorkbenchStore {
+  @discardableResult
+  func applyImageBatchDraftUpdates(_ updates: [UUID: ArticleDraft]) -> Bool {
+    applyReviewedDraftBatch(updates)
+  }
+
+  /// Mutations from a secondary editor must not enter during recovery or shutdown.
+  public var acceptsDraftEditorWrites: Bool {
+    !isPreparingSafeTermination && !isRetryingProjectFileWrites
+      && !persistenceStore.isRecoveryWriteProtected
+  }
+
   /// Commits one editor buffer and only that draft's already-bound file writes.
   /// Other drafts retain their queued tasks, failures, and unsaved editor text.
   @discardableResult
@@ -18,8 +29,12 @@ extension WorkbenchStore {
   /// workspace checkpoint is prepared and committed away from MainActor.
   @discardableResult
   public func saveDraft(draftID: UUID) async -> Bool {
-    guard !Task.isCancelled,
-      let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID),
+    guard !Task.isCancelled else { return false }
+    if siteDraftFileWritesInProgress.contains(draftID) {
+      await waitForPendingSiteDraftFileWrites(draftIDs: [draftID])
+      guard !Task.isCancelled else { return false }
+    }
+    guard let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID),
       let savedDraft = draft(for: draftID)
     else { return false }
     let savedBufferRevision = draftBodyEditorBuffer(for: draftID).revision
@@ -49,9 +64,7 @@ extension WorkbenchStore {
   }
 
   private func prepareExplicitDraftSave(draftID: UUID) -> Bool? {
-    guard !isPreparingSafeTermination,
-      !isRetryingProjectFileWrites,
-      !persistenceStore.isRecoveryWriteProtected,
+    guard acceptsDraftEditorWrites,
       drafts.contains(where: { $0.id == draftID }),
       !siteDraftFileWritesInProgress.contains(draftID)
     else { return nil }

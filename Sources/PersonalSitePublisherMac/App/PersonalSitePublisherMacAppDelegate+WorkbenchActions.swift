@@ -1,6 +1,59 @@
 import AppKit
 
 extension PersonalSitePublisherMacAppDelegate {
+  func finalizeStagedRestoreForExit(_ mayExit: Bool) -> Bool {
+    do {
+      try launchCoordinator?.restoreExitRequest.finish(
+        mayExit: mayExit, currentTarget: workbenchStore?.dataManagement.workspaceRestoreDirectory)
+      return mayExit
+    } catch {
+      let alert = NSAlert(error: error)
+      Task { _ = await WindowSheetPresenter.response(to: alert) }
+      return false
+    }
+  }
+
+  func updateBrowserWorkspace(for phase: WorkbenchLaunchPhase) {
+    guard phase == .ready else {
+      browserWorkbench.stop()
+      return
+    }
+    Task { @MainActor [weak self] in
+      guard let self, let coordinator = launchCoordinator else { return }
+      if CommandLine.arguments.contains("--browser-link"), !browserWorkbench.running {
+        await browserWorkbench.connect(coordinator, remote: false, address: "", restoring: true)
+        do {
+          let link = try browserWorkbench.localBrowserLink()
+          FileHandle.standardOutput.write(Data((link.absoluteString + "\n").utf8))
+        } catch {
+          // Local browser link unavailable; nothing to emit on stdout.
+        }
+      } else {
+        await browserWorkbench.restoreIfRemembered(coordinator)
+      }
+    }
+  }
+
+  func startMenuBarWorkspaceIfNeeded() {
+    if menuOnlyAtLaunch, let coordinator = launchCoordinator {
+      Task {
+        await coordinator.start()
+        if coordinator.phase == .ready, let store = coordinator.store,
+          let rss = coordinator.rssStore
+        {
+          coordinator.activateReadyRuntimeIfNeeded(
+            rssStore: rss, startBackupScheduler: { store.workspaceBackupScheduler.start() }
+          ) { [weak self] in
+            self?.workbenchStore = store
+            if SharedInboxAccessPolicy.isEnabled {
+              ExternalKnowledgeImportCoordinator.shared.install(store: store)
+            }
+          }
+        }
+      }
+    }
+  }
+
   func configureWorkbenchServices(_ cacheMonitor: WorkbenchCacheMemoryPressureMonitor) {
     cacheMonitor.bindKnowledgeStore(workbenchStore?.knowledge)
     guard let workbenchStore else { return }
@@ -19,20 +72,24 @@ extension PersonalSitePublisherMacAppDelegate {
       "pslibrarybackup",
       "psworkspacebackup",
     ]
+    var openedSettingsDocument = false
     for url in urls {
       if url.isFileURL {
         let ext = url.pathExtension.lowercased()
         if handledDocumentExtensions.contains(ext) {
           let destination: SettingsDataDestination = ext == "rpnotes" ? .migration : .backup
           SettingsNavigation.request(destination: .data(destination))
-          openWorkbenchWindow()
-          NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+          openedSettingsDocument = true
         }
         continue
       }
       guard let request = WorkbenchShortcutRequest(url: url) else { continue }
       WorkbenchShortcutCoordinator.shared.enqueue(request)
       openWorkbenchWindow()
+    }
+    if openedSettingsDocument {
+      openWorkbenchWindow()
+      ApplicationSettingsWindowOpener.shared.openSettings()
     }
   }
 

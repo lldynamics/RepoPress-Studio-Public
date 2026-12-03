@@ -1,3 +1,4 @@
+import AppKit
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -21,6 +22,7 @@ struct KnowledgeImportAssistantView: View {
   @State private var isFileDropTargeted = false
   @State private var didAnalyzeInitialSources = false
   @State private var selectedCandidateIDs: Set<UUID> = []
+  @State private var candidateSearchText = ""
   @State private var showsRemainingCandidates = false
   @State private var showsRemainingWarnings = false
   @State private var completedImportResult: KnowledgeImportResult?
@@ -40,15 +42,31 @@ struct KnowledgeImportAssistantView: View {
 
       ScrollView {
         if let completedImportResult {
-          importCompletion(completedImportResult)
+          KnowledgeImportCompletionSection(result: completedImportResult)
             .padding(WorkbenchSpacing.page)
         } else {
           VStack(alignment: .leading, spacing: 18) {
             sourceSection
             if let preview {
-              previewSummary(preview)
+              KnowledgeImportSummarySection(
+                preview: preview,
+                selectedCandidateIDs: selectedCandidateIDs,
+                isDisabled: isAnalyzing || isCommitting,
+                onClearPreview: {
+                  self.preview = nil
+                  selectedCandidateIDs.removeAll()
+                  candidateSearchText = ""
+                  statusMessage = nil
+                }
+              )
               candidateList(preview)
-              warningList(preview)
+              KnowledgeImportWarningSection(
+                warnings: preview.warnings
+                  + preview.candidates
+                  .filter { selectedCandidateIDs.contains($0.id) }
+                  .flatMap(\.warnings),
+                showsRemainingWarnings: $showsRemainingWarnings
+              )
             } else {
               WorkbenchStateView(
                 presentation: WorkbenchStatePresentation(
@@ -68,6 +86,7 @@ struct KnowledgeImportAssistantView: View {
       footer
     }
     .workbenchSheetSize(.wide)
+    .onExitCommand { dismiss() }
     .onAppear {
       guard !didAnalyzeInitialSources, !initialSourceURLs.isEmpty else { return }
       didAnalyzeInitialSources = true
@@ -192,13 +211,61 @@ struct KnowledgeImportAssistantView: View {
         HStack(alignment: .center, spacing: 10) {
           TextField("https://example.com/article", text: $webURLText)
             .textFieldStyle(.roundedBorder)
+            .onSubmit {
+              if webURL != nil && !isAnalyzing && !isCommitting {
+                analyzeWebURL()
+              }
+            }
             .accessibilityLabel("网页地址")
+
+          if webURLText.isEmpty {
+            Button {
+              if let pasted = NSPasteboard.general.string(forType: .string)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !pasted.isEmpty
+              {
+                webURLText = pasted
+              }
+            } label: {
+              Label("粘贴地址", systemImage: "doc.on.clipboard")
+            }
+            .disabled(isAnalyzing || isCommitting)
+            .accessibilityIdentifier("knowledge-import-paste-url")
+          } else {
+            Button {
+              webURLText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空网页地址")
+            .disabled(isAnalyzing || isCommitting)
+            .accessibilityIdentifier("knowledge-import-clear-url")
+          }
+
           Button {
             analyzeWebURL()
           } label: {
             Label("读取网页", systemImage: "globe")
           }
           .disabled(webURL == nil || isAnalyzing || isCommitting)
+        }
+
+        if let hint = KnowledgeImportWebURLHelper.validationHint(for: webURLText) {
+          HStack(spacing: WorkbenchSpacing.control) {
+            Label(hint, systemImage: "exclamationmark.triangle")
+              .font(.workbenchMetadata)
+              .foregroundStyle(WorkbenchTheme.warning)
+            if let fixed = KnowledgeImportWebURLHelper.normalizedHTTPSCandidate(for: webURLText) {
+              Spacer(minLength: 0)
+              Button("转为 HTTPS 地址") {
+                webURLText = fixed
+              }
+              .controlSize(.small)
+              .accessibilityIdentifier("knowledge-import-fix-https")
+            }
+          }
         }
 
         if isAnalyzing {
@@ -236,65 +303,13 @@ struct KnowledgeImportAssistantView: View {
     }
   }
 
-  private func previewSummary(_ preview: KnowledgeImportPreview) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("2. 导入概览")
-        .font(.workbenchHeadline)
-      HStack(spacing: 12) {
-        metric(String(localized: "可导入"), value: "\(preview.importableCount)", image: "tray.and.arrow.down")
-        metric(String(localized: "新增"), value: "\(preview.newCount)", image: "plus.circle")
-        metric(String(localized: "更新"), value: "\(preview.updateCount)", image: "arrow.triangle.2.circlepath")
-        metric(String(localized: "重复"), value: "\(preview.duplicateCount)", image: "doc.on.doc")
-      }
-      let selectedCandidates = preview.candidates.filter {
-        selectedCandidateIDs.contains($0.id)
-      }
-      let selectedImageCount = selectedCandidates.filter { $0.kind == .image }.count
-      let selectedByteCount = selectedCandidates.reduce(into: Int64(0)) { total, candidate in
-        total += Int64(candidate.originalData?.count ?? 0)
-      }
-      if selectedImageCount > 0 {
-        let selectedByteText = ByteCountFormatter.string(
-          fromByteCount: selectedByteCount,
-          countStyle: .file
-        )
-        Label(
-          String(
-            format: String(localized: "已选 %lld 张图片 · %@"),
-            Int64(selectedImageCount),
-            selectedByteText
-          ),
-          systemImage: "photo.stack"
-        )
-        .font(.workbenchMetadata.weight(.medium))
-        .foregroundStyle(.workbenchSecondary)
-      }
-      Text("来源：\(preview.sourceName) · 只会保存到本机资料库，不会生成发布草稿。")
-        .font(.workbenchMetadata)
-        .foregroundStyle(.workbenchSecondary)
-    }
-  }
-
-  private func metric(_ title: String, value: String, image: String) -> some View {
-    HStack(spacing: 8) {
-      Image(systemName: image)
-        .foregroundStyle(.workbenchSecondary)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(value)
-          .font(.workbenchHeadline)
-        Text(title)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-      Spacer(minLength: 0)
-    }
-    .padding(WorkbenchSpacing.card)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(WorkbenchBackgroundStyle.card, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
-  }
-
   private func candidateList(_ preview: KnowledgeImportPreview) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let query = candidateSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let visibleCandidates =
+      query.isEmpty
+      ? preview.candidates
+      : preview.candidates.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         Text("3. 内容预览")
           .font(.workbenchHeadline)
@@ -318,18 +333,55 @@ struct KnowledgeImportAssistantView: View {
         .disabled(isCommitting || isAnalyzing || selectedCandidateIDs.isEmpty)
       }
 
-      ForEach(preview.candidates.prefix(KnowledgeImportSelectionPresentation.initialCandidateLimit)) {
-        candidate in
-        candidateRow(candidate)
+      if preview.candidates.count > 3 {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(.workbenchSecondary)
+            .accessibilityHidden(true)
+          TextField("筛选候选资料标题", text: $candidateSearchText)
+            .textFieldStyle(.plain)
+            .accessibilityLabel("筛选候选资料标题")
+            .accessibilityIdentifier("knowledge-import-candidate-search")
+          if !candidateSearchText.isEmpty {
+            Button {
+              candidateSearchText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("清空搜索词")
+          }
+        }
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.icon)
+        .background(
+          WorkbenchBackgroundStyle.card,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        )
       }
-      let remainingCandidates = preview.candidates.dropFirst(
+
+      ForEach(visibleCandidates.prefix(KnowledgeImportSelectionPresentation.initialCandidateLimit))
+      {
+        candidate in
+        KnowledgeImportCandidateRow(
+          candidate: candidate,
+          isSelected: candidateSelectionBinding(candidate.id),
+          isDisabled: isCommitting || isAnalyzing
+        )
+      }
+      let remainingCandidates = visibleCandidates.dropFirst(
         KnowledgeImportSelectionPresentation.initialCandidateLimit
       )
       if !remainingCandidates.isEmpty {
         DisclosureGroup(isExpanded: $showsRemainingCandidates) {
           LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(remainingCandidates) { candidate in
-              candidateRow(candidate)
+              KnowledgeImportCandidateRow(
+                candidate: candidate,
+                isSelected: candidateSelectionBinding(candidate.id),
+                isDisabled: isCommitting || isAnalyzing
+              )
             }
           }
           .padding(.top, WorkbenchSpacing.control)
@@ -349,50 +401,6 @@ struct KnowledgeImportAssistantView: View {
     }
   }
 
-  private func candidateRow(_ candidate: KnowledgeImportCandidate) -> some View {
-    Toggle(isOn: candidateSelectionBinding(candidate.id)) {
-      HStack(alignment: .top, spacing: 12) {
-        if candidate.kind == .image, let data = candidate.originalData {
-          KnowledgeImageDataThumbnailView(data: data, requestID: candidate.id)
-            .frame(width: 44, height: 44)
-            .accessibilityHidden(true)
-        } else {
-          Image(systemName: candidate.kind.systemImage)
-            .frame(width: 18)
-            .foregroundStyle(.workbenchSecondary)
-        }
-        VStack(alignment: .leading, spacing: 3) {
-          Text(candidate.title)
-            .font(.workbenchBody.weight(.medium))
-            .workbenchTruncatedTitle(candidate.title)
-          Text(KnowledgeImportCandidatePresentation.detail(candidate))
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-            .lineLimit(2)
-        }
-        Spacer()
-        Text(candidate.disposition.localizedDisplayNameKey)
-          .font(.workbenchMetadata.weight(.medium))
-          .foregroundStyle(
-            candidate.disposition == .duplicate
-              ? WorkbenchTheme.secondaryText
-              : candidate.disposition == .update ? WorkbenchTheme.info : WorkbenchTheme.success)
-      }
-    }
-    .toggleStyle(.checkbox)
-    .disabled(isCommitting || isAnalyzing)
-    .padding(WorkbenchSpacing.card)
-    .background(
-      WorkbenchBackgroundStyle.card,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-    )
-    .accessibilityHint(
-      selectedCandidateIDs.contains(candidate.id)
-        ? String(localized: "取消勾选后不会保存这条资料")
-        : String(localized: "勾选后会在确认导入时保存这条资料")
-    )
-  }
-
   private func candidateSelectionBinding(_ candidateID: UUID) -> Binding<Bool> {
     Binding(
       get: { selectedCandidateIDs.contains(candidateID) },
@@ -406,87 +414,38 @@ struct KnowledgeImportAssistantView: View {
     )
   }
 
-  @ViewBuilder
-  private func warningList(_ preview: KnowledgeImportPreview) -> some View {
-    let warnings = preview.warnings
-      + preview.candidates
-        .filter { selectedCandidateIDs.contains($0.id) }
-        .flatMap(\.warnings)
-    if !warnings.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
-        Text("注意")
-          .font(.workbenchHeadline)
-        ForEach(
-          Array(warnings.prefix(KnowledgeImportSelectionPresentation.initialWarningLimit).enumerated()),
-          id: \.offset
-        ) { _, warning in
-          Label(warning, systemImage: "exclamationmark.triangle")
-            .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.warning)
-        }
-        let remainingWarnings = warnings.dropFirst(
-          KnowledgeImportSelectionPresentation.initialWarningLimit
-        )
-        if !remainingWarnings.isEmpty {
-          DisclosureGroup(isExpanded: $showsRemainingWarnings) {
-            VStack(alignment: .leading, spacing: 6) {
-              ForEach(Array(remainingWarnings.enumerated()), id: \.offset) { _, warning in
-                Label(warning, systemImage: "exclamationmark.triangle")
-                  .font(.workbenchMetadata)
-                  .foregroundStyle(WorkbenchTheme.warning)
-              }
-            }
-            .padding(.top, WorkbenchSpacing.icon)
-          } label: {
-            Text("查看其余 \(remainingWarnings.count) 条提醒")
-              .font(.workbenchMetadata.weight(.medium))
-          }
-        }
-      }
-    }
-  }
-
   private var footer: some View {
-    HStack {
+    HStack(spacing: WorkbenchSpacing.control) {
       if completedImportResult == nil {
-        Button("取消") { dismiss() }
-          .keyboardShortcut(.cancelAction)
-          .disabled(isCommitting)
-      } else {
-        Button("完成") { dismiss() }
-          .keyboardShortcut(.defaultAction)
-      }
-
-      if completedImportResult == nil {
-        Spacer()
-
         Text("只会保存已勾选的内容；搜索索引在本机建立。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
+        Spacer(minLength: 0)
+        Button("取消") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+          .disabled(isCommitting)
         if let preview {
           let selectedPreview = KnowledgeImportSelectionPresentation.selectedPreview(
-            from: preview,
-            selectedCandidateIDs: selectedCandidateIDs
-          )
+            from: preview, selectedCandidateIDs: selectedCandidateIDs)
           Button {
             commit(selectedPreview)
           } label: {
-            if isCommitting {
-              Label(String(localized: "正在建立索引"), systemImage: "hourglass")
-            } else {
-              Label(
-                String(
-                  format: String(localized: "确认导入 %@ 条"),
-                  "\(selectedPreview.importableCount)"
-                ),
-                systemImage: "tray.and.arrow.down.fill"
-              )
-            }
+            Label(
+              isCommitting
+                ? String(localized: "正在建立索引")
+                : String(
+                  format: String(localized: "确认导入 %@ 条"), "\(selectedPreview.importableCount)"),
+              systemImage: isCommitting ? "hourglass" : "tray.and.arrow.down.fill")
           }
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
           .disabled(isCommitting || isAnalyzing || selectedPreview.importableCount == 0)
         }
+      } else {
+        Spacer(minLength: 0)
+        Button("完成") { dismiss() }
+          .workbenchProminentActionStyle()
+          .keyboardShortcut(.defaultAction)
       }
     }
     .padding(WorkbenchSpacing.content)
@@ -494,7 +453,8 @@ struct KnowledgeImportAssistantView: View {
 
   private var webURL: URL? {
     guard let url = URL(string: webURLText.trimmedForPublishing),
-          url.scheme?.lowercased() == "https" else { return nil }
+      url.scheme?.lowercased() == "https"
+    else { return nil }
     return url
   }
 
@@ -624,23 +584,6 @@ struct KnowledgeImportAssistantView: View {
         )
       }
     }
-  }
-
-  private func importCompletion(_ result: KnowledgeImportResult) -> some View {
-    let presentation = WorkbenchStatePresentation(
-      kind: .success(
-        detail: String(
-          format: String(localized: "导入完成：新增 %@，更新 %@，跳过 %@。"),
-          "\(result.insertedCount)",
-          "\(result.updatedCount)",
-          "\(result.skippedCount)"
-        )
-      )
-    )
-    return WorkbenchStateView(presentation: presentation, density: .compactPane)
-      .frame(maxWidth: .infinity, minHeight: 260)
-      .accessibilityLabel(Text(verbatim: presentation.announcementText))
-      .accessibilityIdentifier("knowledge-import-completion")
   }
 
   private func previewStatusPresentation(

@@ -52,4 +52,53 @@ final class SlugReferenceUpdateReviewTests: XCTestCase {
         profileID: UUID(), impact: impact,
         targetSlug: "new", sources: [:]))
   }
+
+  func testPhase15SlugReviewFilteringBatchRegexAndFilenameAltHelpers() throws {
+    let profileID = UUID()
+    let targetID = UUID()
+    let body = "See [guide](/old-guide/) here"
+    let source = ArticleDraft(
+      siteProfileID: profileID, title: "Architecture Guide", slug: "arch", bodyMarkdown: body)
+    let text = body as NSString
+    let ref = SiteLinkReference(
+      sourceDraftID: source.id, sourceTitle: source.title,
+      anchorText: "guide", target: "/old-guide/", syntax: .markdown,
+      targetUTF16Range: text.range(of: "/old-guide/"), resolution: .pendingSlugRedirect
+    )
+    let impact = SlugChangeImpact(
+      targetDraftID: targetID, targetTitle: "Target",
+      oldRoutes: ["/old-guide/"], newRoute: "/new-guide/", references: [ref],
+      conflictingAliasRoutes: []
+    )
+    let review = try XCTUnwrap(
+      SlugReferenceUpdateReview(
+        profileID: profileID, impact: impact, targetSlug: "new-guide",
+        sources: [source.id: (source, body, "content/posts/arch.md")]
+      )
+    )
+    XCTAssertEqual(review.filteredArticles(searchText: "arch.md").count, 1)
+    XCTAssertTrue(review.filteredArticles(searchText: "nonexistent").isEmpty)
+    XCTAssertTrue(review.summaryText.contains("/old-guide/ -> /new-guide/"))
+
+    XCTAssertNil(
+      MarkdownBatchReplaceHelper.regexValidationMessage(
+        query: "[unclosed", usesRegularExpression: false
+      )
+    )
+    XCTAssertNotNil(
+      MarkdownBatchReplaceHelper.regexValidationMessage(
+        query: "[unclosed", usesRegularExpression: true
+      )
+    )
+    XCTAssertNil(
+      MarkdownBatchReplaceHelper.regexValidationMessage(
+        query: "\\bSwift\\b", usesRegularExpression: true
+      )
+    )
+
+    XCTAssertEqual(
+      InsertedImageMetadataDraft.suggestedAltFromFilename("macos_editor-overview.png"),
+      "macos editor overview"
+    )
+  }
 }

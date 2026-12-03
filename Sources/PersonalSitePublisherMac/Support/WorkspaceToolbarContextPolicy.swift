@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 
 /// Resolves the primary toolbar by the task currently on screen. Keeping this
 /// policy value-only prevents RSS reading controls from borrowing publishing

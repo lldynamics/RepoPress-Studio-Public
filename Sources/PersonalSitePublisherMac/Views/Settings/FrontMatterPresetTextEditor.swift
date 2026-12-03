@@ -36,6 +36,7 @@ struct FrontMatterPresetTextEditor: NSViewRepresentable {
   func updateNSView(_ scrollView: NSScrollView, context: Context) {
     context.coordinator.parent = self
     guard let textView = scrollView.documentView as? FrontMatterPresetTextView else { return }
+    guard !textView.hasMarkedText() else { return }
     textView.applyTextScale(WorkbenchTextScale.current)
     if textView.string != text { textView.installPreset(text) }
   }
@@ -48,7 +49,9 @@ struct FrontMatterPresetTextEditor: NSViewRepresentable {
     init(parent: FrontMatterPresetTextEditor) { self.parent = parent }
 
     func textDidChange(_ notification: Notification) {
-      guard let textView = notification.object as? NSTextView else { return }
+      guard let textView = notification.object as? NSTextView, !textView.hasMarkedText() else {
+        return
+      }
       parent.text = textView.string
     }
   }
@@ -79,6 +82,7 @@ final class FrontMatterPresetTextView: NSTextView {
   }
 
   func installPreset(_ preset: String) {
+    guard !hasMarkedText() else { return }
     breakUndoCoalescing()
     presetUndoManager.removeAllActions()
     string = preset

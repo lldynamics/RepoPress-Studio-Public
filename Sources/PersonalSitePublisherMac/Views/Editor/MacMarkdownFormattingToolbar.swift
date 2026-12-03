@@ -115,17 +115,32 @@ struct MacMarkdownFormattingToolbar: View {
     case .headingMenu:
       headingMenuButton(showsTitle: showsTitle)
     case .bold:
-      toolbarButton(title: "粗体", systemName: "bold", showsTitle: showsTitle) {
+      toolbarButton(
+        title: "粗体",
+        help: "粗体（⌘B）",
+        systemName: "bold",
+        showsTitle: showsTitle
+      ) {
         onApplyMarkdownFormatting(.bold)
       }
     case .italic:
-      toolbarButton(title: "斜体", systemName: "italic", showsTitle: showsTitle) {
+      toolbarButton(
+        title: "斜体",
+        help: "斜体（⌘I）",
+        systemName: "italic",
+        showsTitle: showsTitle
+      ) {
         onApplyMarkdownFormatting(.italic)
       }
     case .listMenu:
       listMenuButton(showsTitle: showsTitle)
     case .link:
-      toolbarButton(title: "Markdown 链接", systemName: "link", showsTitle: showsTitle) {
+      toolbarButton(
+        title: "Markdown 链接",
+        help: "插入链接（⌘K）",
+        systemName: "link",
+        showsTitle: showsTitle
+      ) {
         onApplyMarkdownFormatting(.link)
       }
     case .image:
@@ -161,7 +176,10 @@ struct MacMarkdownFormattingToolbar: View {
     switch item {
     case .inlineCode:
       toolbarButton(
-        title: "行内代码", systemName: "chevron.left.forwardslash.chevron.right", showsTitle: showsTitle
+        title: "行内代码",
+        help: "行内代码（⌘E）",
+        systemName: "chevron.left.forwardslash.chevron.right",
+        showsTitle: showsTitle
       ) {
         onApplyAdvancedFormatting(.inlineCode)
       }
@@ -323,6 +341,7 @@ struct MacMarkdownFormattingToolbar: View {
 
   private func toolbarButton(
     title: LocalizedStringKey,
+    help: LocalizedStringKey? = nil,
     systemName: String,
     showsTitle: Bool,
     action: @escaping () -> Void
@@ -331,7 +350,7 @@ struct MacMarkdownFormattingToolbar: View {
       toolbarLabel(title, systemName: systemName, showsTitle: showsTitle)
     }
     .foregroundStyle(.workbenchSecondary)
-    .help(title)
+    .help(help ?? title)
     .accessibilityLabel(Text(title))
   }
 

@@ -195,7 +195,7 @@ struct ReaderJustifiedText: NSViewRepresentable {
         guard match.location != NSNotFound else { break }
         output.addAttribute(
           .backgroundColor,
-          value: NSColor.systemYellow.withAlphaComponent(0.26),
+          value: NSColor(WorkbenchTheme.star).withAlphaComponent(0.28),
           range: match
         )
         let nextLocation = NSMaxRange(match)

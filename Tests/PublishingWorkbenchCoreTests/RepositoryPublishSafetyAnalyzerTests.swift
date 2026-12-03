@@ -292,7 +292,8 @@ final class RepositoryScopedPreflightTests: XCTestCase {
     try Data("updated target\n".utf8).write(to: target)
     try Data("staged sibling\n".utf8).write(to: fixture.root.appendingPathComponent("staged.md"))
     _ = try git(["add", "--", "staged.md"], at: fixture.root)
-    let beforeIndex = try git(["diff", "--cached", "--binary"], at: fixture.root)
+    let indexDiff = ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--"]
+    let beforeIndex = try git(indexDiff, at: fixture.root)
     let beforeStatus = try git(
       ["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root)
     let targetData = try Data(contentsOf: target)
@@ -312,7 +313,7 @@ final class RepositoryScopedPreflightTests: XCTestCase {
 
     XCTAssertTrue(result.blocksPublication)
     XCTAssertEqual(result.outcome, .failed(.checkFailed))
-    XCTAssertEqual(try git(["diff", "--cached", "--binary"], at: fixture.root), beforeIndex)
+    XCTAssertEqual(try git(indexDiff, at: fixture.root), beforeIndex)
     XCTAssertEqual(
       try git(["status", "--porcelain=v1", "--untracked-files=all"], at: fixture.root), beforeStatus
     )

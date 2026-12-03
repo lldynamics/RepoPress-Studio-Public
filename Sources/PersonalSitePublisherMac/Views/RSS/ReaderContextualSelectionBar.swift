@@ -36,10 +36,95 @@ enum RSSContextualExplainPromptBuilder {
   }
 }
 
+enum RSSContextualTranslatePromptBuilder {
+  static func prompt(selectedText: String, articleTitle: String?) -> String? {
+    let normalizedSelection = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !normalizedSelection.isEmpty else { return nil }
+    let quoted =
+      normalizedSelection
+      .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map { "> \($0)" }
+      .joined(separator: "\n")
+    let trimmedTitle = articleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if trimmedTitle.isEmpty {
+      return "\(String(localized: "请翻译以下选中内容："))\n\n\(quoted)"
+    }
+    let header = String(
+      format: String(localized: "请翻译以下内容（来自《%@》）："),
+      trimmedTitle
+    )
+    return "\(header)\n\n\(quoted)"
+  }
+}
+
 enum RSSArticleReaderExplainPolicy {
   struct ExecutionResult: Equatable {
     let outcome: ReaderContextualActionOutcome
     let announcement: String
+  }
+
+  @MainActor
+  static func explainAndAnnounce(
+    selectedText: String,
+    articleTitle: String?,
+    commandAction: AIChatWorkspaceCommandAction?
+  ) -> ReaderContextualActionOutcome {
+    let result = execute(
+      selectedText: selectedText,
+      articleTitle: articleTitle,
+      commandAction: commandAction
+    )
+    EditorAccessibilityAnnouncementCenter.announce(result.announcement)
+    return result.outcome
+  }
+
+  @MainActor
+  static func translateAndAnnounce(
+    selectedText: String,
+    articleTitle: String?,
+    commandAction: AIChatWorkspaceCommandAction?
+  ) -> ReaderContextualActionOutcome {
+    let result = executeTranslation(
+      selectedText: selectedText,
+      articleTitle: articleTitle,
+      commandAction: commandAction
+    )
+    EditorAccessibilityAnnouncementCenter.announce(result.announcement)
+    return result.outcome
+  }
+
+  @MainActor
+  static func executeTranslation(
+    selectedText: String,
+    articleTitle: String?,
+    commandAction: AIChatWorkspaceCommandAction?
+  ) -> ExecutionResult {
+    guard let commandAction else {
+      let message = String(localized: "当前窗口无法打开 AI 助手")
+      return ExecutionResult(outcome: .failure(message), announcement: message)
+    }
+    guard commandAction.isAvailable else {
+      let message =
+        commandAction.unavailableReason ?? String(localized: "扩大窗口后可使用详情栏")
+      return ExecutionResult(outcome: .failure(message), announcement: message)
+    }
+    guard
+      let prompt = RSSContextualTranslatePromptBuilder.prompt(
+        selectedText: selectedText,
+        articleTitle: articleTitle
+      ),
+      commandAction.openGeneralPrompt?(prompt) == true
+    else {
+      let message = String(localized: "未能打开 AI 助手")
+      return ExecutionResult(outcome: .failure(message), announcement: message)
+    }
+    return ExecutionResult(
+      outcome: .success(String(localized: "已填入 AI 助手")),
+      announcement: String(
+        format: String(localized: "已在 AI 助手中准备翻译：%@"),
+        String(selectedText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+      )
+    )
   }
 
   @MainActor

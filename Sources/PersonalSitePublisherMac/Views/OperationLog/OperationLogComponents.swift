@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct OperationLogRow: View {
@@ -39,6 +40,7 @@ struct OperationLogRow: View {
 struct OperationLogDetailView: View {
   let entry: OperationLogPresentation.Entry
   let openSyncWorkspace: () -> Void
+  @State private var copiedEntryID: String?
 
   var body: some View {
     ScrollView {
@@ -58,9 +60,39 @@ struct OperationLogDetailView: View {
             }
           }
           Spacer(minLength: 0)
-          Text(entry.outcomeDisplayName)
-            .font(.workbenchBody.weight(.medium))
-            .foregroundStyle(operationLogOutcomeColor(entry.outcome))
+          VStack(alignment: .trailing, spacing: WorkbenchSpacing.tight) {
+            Text(entry.outcomeDisplayName)
+              .font(.workbenchBody.weight(.medium))
+              .foregroundStyle(operationLogOutcomeColor(entry.outcome))
+            Button {
+              let entryID = entry.id
+              ClipboardWriter.copy(
+                entry.formattedClipboardSummary,
+                successMessage: String(localized: "已复制活动摘要。"),
+                announce: EditorAccessibilityAnnouncementCenter.announce
+              ) { _ in
+                copiedEntryID = entryID
+                Task { @MainActor in
+                  do {
+                    try await Task.sleep(for: .milliseconds(1500))
+                  } catch {
+                    return
+                  }
+                  if copiedEntryID == entryID { copiedEntryID = nil }
+                }
+              }
+            } label: {
+              if copiedEntryID == entry.id {
+                Label("已复制摘要", systemImage: "checkmark")
+                  .foregroundStyle(WorkbenchTheme.success)
+              } else {
+                Label("复制摘要", systemImage: "doc.on.doc")
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("operation-log-copy-summary")
+          }
         }
 
         detailSection("活动摘要") {
@@ -114,8 +146,13 @@ struct OperationLogDetailView: View {
     .padding(WorkbenchSpacing.content)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      .quaternary,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous))
+      WorkbenchBackgroundStyle.card,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel, style: .continuous)
+        .strokeBorder(WorkbenchBorderStyle.hairline, lineWidth: 1)
+    )
   }
 
   private func detailRow(_ title: LocalizedStringKey, value: String) -> some View {

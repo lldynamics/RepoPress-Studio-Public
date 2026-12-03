@@ -165,7 +165,7 @@ extension RPNoteCloudSyncEngine {
         } else {
           status = .syncing
         }
-      case .zoneNotFound:
+      case .zoneNotFound, .userDeletedZone:
         zoneReady = false
         if RPNoteCloudBootstrapPolicy.missingZoneRequiresRecovery(persistentState) {
           // A previously established zone disappearing is a destructive remote event.
@@ -184,8 +184,11 @@ extension RPNoteCloudSyncEngine {
       case .batchRequestFailed:
         // Another record in the atomic batch failed; keep the change pending for the next send.
         break
-      case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-        .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
+      case .limitExceeded:
+        splitBatchLimitsIfNeeded()
+        status = .failed(failure.error.localizedDescription)
+      case .quotaExceeded, .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
+        .notAuthenticated, .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
         // The next send rebuilds this note's group; keep the pending change.
         status = .failed(failure.error.localizedDescription)
       default:

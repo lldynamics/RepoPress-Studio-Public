@@ -31,6 +31,7 @@ DEFAULT_TARGETS = (
     "PublishingPreviewCore",
     "PublishingBackupCore",
     "PublishingSyncCore",
+    "PublishingBrowserWorkbenchCore",
     "PublishingWorkbenchCore",
 )
 DEFAULT_SCENARIOS = ("cold", "warm")

@@ -18,7 +18,7 @@ struct LocalContentImportFileMetadata: Codable, Equatable, Sendable {
   ) -> LocalContentImportFileMetadata? {
     let descriptor: Int32 = fileURL.withUnsafeFileSystemRepresentation { path in
       guard let path else { return Int32(-1) }
-      return Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+      return Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
     }
     guard descriptor >= 0 else { return nil }
     defer { Darwin.close(descriptor) }

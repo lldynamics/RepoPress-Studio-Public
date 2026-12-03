@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -259,5 +260,175 @@ extension WritingDraftColumn {
     } else {
       onSelectDraft(filteredDraftIDs[targetIndex])
     }
+  }
+
+  @ViewBuilder
+  func draftContextMenu(for draft: ArticleDraft) -> some View {
+    let actionDraft = liveDraft(for: draft) ?? draft
+    let profile = store.profile(for: actionDraft)
+    let markdownPath = profile.markdownPath(for: actionDraft)
+    let trimmedSlug = actionDraft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    Button {
+      onFocusDraft(draft.id, .writing)
+    } label: {
+      Label("编辑文章", systemImage: "square.and.pencil")
+    }
+
+    if let session = workspaceWindowSession {
+      Button {
+        session.openDraftInTab(draft.id, pinned: false) { section, activeID in
+          store.selectSection(section)
+          _ = store.activateDraftSelectionContext(activeID)
+        }
+      } label: {
+        Label("在新标签页打开", systemImage: "plus.square.on.square")
+      }
+
+      Button {
+        let isCurrentlyPinned = session.writingTabsState.isPinned(draft.id)
+        if isCurrentlyPinned {
+          session.writingTabsState.togglePin(draft.id)
+        } else {
+          session.openDraftInTab(draft.id, pinned: true) { section, activeID in
+            store.selectSection(section)
+            _ = store.activateDraftSelectionContext(activeID)
+          }
+        }
+      } label: {
+        let isPinned = session.writingTabsState.isPinned(draft.id)
+        Label(
+          isPinned ? "取消固定标签页" : "固定到标签栏",
+          systemImage: isPinned ? "pin.slash" : "pin"
+        )
+      }
+
+      if session.writingTabsState.primaryDraftID != draft.id {
+        Button {
+          session.openDraftInSplitComparison(draft.id) { section, activeID in
+            store.selectSection(section)
+            _ = store.activateDraftSelectionContext(activeID)
+          }
+        } label: {
+          Label("在右侧并排对照", systemImage: "rectangle.split.2x1")
+        }
+      }
+    }
+
+    Button {
+      openWindow(id: "content-popout", value: PopOutWindowTarget.draft(draft.id))
+    } label: {
+      Label("弹出为独立窗口", systemImage: "arrow.up.forward.app")
+    }
+
+    if !actionDraft.isGeneralDraft {
+      Button {
+        if let showPublishChecks {
+          onFocusDraft(draft.id, .writing)
+          showPublishChecks()
+        } else {
+          onFocusDraft(draft.id, .contentHealth)
+        }
+      } label: {
+        Label("查看发布检查", systemImage: "checklist")
+      }
+    } else {
+      Button {
+        exportGeneralDraft(actionDraft)
+      } label: {
+        Label("导出 Markdown…", systemImage: "square.and.arrow.up")
+      }
+    }
+
+    if !actionDraft.isGeneralDraft {
+      Divider()
+
+      if let fileURL = resolvedRepositoryFileURL(
+        for: actionDraft,
+        profile: profile,
+        fallbackMarkdownPath: markdownPath
+      ) {
+        Button {
+          NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+        } label: {
+          Label("在访达中显示", systemImage: "folder")
+        }
+      }
+
+      if !markdownPath.isEmpty {
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(markdownPath, forType: .string)
+        } label: {
+          Label("复制相对路径", systemImage: "doc.on.doc")
+        }
+      }
+
+      if !trimmedSlug.isEmpty {
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(trimmedSlug, forType: .string)
+        } label: {
+          Label("复制固定链接（Slug）", systemImage: "link")
+        }
+      }
+    }
+
+    Divider()
+
+    draftOwnershipActions(for: actionDraft)
+
+    if actionDraft.isGeneralDraft {
+      generalDraftFolderActions(for: actionDraft)
+    }
+
+    Button {
+      onFocusDraft(draft.id, .images)
+    } label: {
+      Label("在图片工作台检查此文", systemImage: "photo.on.rectangle")
+    }
+
+    Divider()
+
+    if !actionDraft.isGeneralDraft,
+      actionDraft.repositoryPath?.trimmedForPublishing.nilIfEmpty != nil
+    {
+      Button(role: .destructive) {
+        guard let currentDraft = liveDraft(for: actionDraft) else { return }
+        requestUnpublish(currentDraft)
+      } label: {
+        Label("从网站下线…", systemImage: "globe.badge.chevron.backward")
+      }
+
+      Button {
+        guard let currentDraft = liveDraft(for: actionDraft) else { return }
+        requestDelete(currentDraft)
+      } label: {
+        Label("仅移到回收站…", systemImage: "trash")
+      }
+    } else {
+      Button(role: .destructive) {
+        guard let currentDraft = liveDraft(for: actionDraft) else { return }
+        requestDelete(currentDraft)
+      } label: {
+        Label("删除文章", systemImage: "trash")
+      }
+    }
+  }
+
+  private func resolvedRepositoryFileURL(
+    for draft: ArticleDraft,
+    profile: SiteProfile,
+    fallbackMarkdownPath: String
+  ) -> URL? {
+    let repoRoot = profile.localRepositoryRootPath
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !repoRoot.isEmpty else { return nil }
+    let relativePath =
+      draft.repositoryPath?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+      ?? fallbackMarkdownPath
+    guard !relativePath.isEmpty else { return nil }
+    let candidateURL = URL(fileURLWithPath: repoRoot).appendingPathComponent(relativePath)
+    return FileManager.default.fileExists(atPath: candidateURL.path) ? candidateURL : nil
   }
 }

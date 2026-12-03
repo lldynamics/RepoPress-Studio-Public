@@ -120,7 +120,7 @@ struct MarkdownScrollProgressCoalescer: Equatable, Sendable {
 @MainActor
 final class MarkdownScrollViewSyncBridge: NSObject {
   private let source: MarkdownScrollSyncSource
-  private let onPositionChanged: (MarkdownScrollSyncPosition) -> Void
+  private var onPositionChanged: ((MarkdownScrollSyncPosition) -> Void)?
   private let service = MarkdownScrollSynchronizationService()
   private weak var scrollView: NSScrollView?
   private var sourceLineProvider: ((NSScrollView) -> Int?)?
@@ -155,6 +155,8 @@ final class MarkdownScrollViewSyncBridge: NSObject {
     scrollView = nil
     sourceLineProvider = nil
     sourceLineApplier = nil
+    onViewportChanged = nil
+    onPositionChanged = nil
     hasPendingDisplayLinkDelivery = false
   }
 
@@ -236,15 +238,19 @@ final class MarkdownScrollViewSyncBridge: NSObject {
     scrollView.layoutSubtreeIfNeeded()
     if let sourceLine = update.sourceLine,
       purpose == .synchronization,
-      sourceLineApplier?(sourceLine, scrollView) == true
+      let sourceLineApplier
     {
-      setLastAppliedUpdateID(update.id, for: purpose)
-      isApplyingUpdate = true
-      progressCoalescer.markDelivered(update.progress)
-      DispatchQueue.main.async { [weak self] in
-        self?.isApplyingUpdate = false
+      let applied: Bool
+      do {
+        isApplyingUpdate = true
+        defer { isApplyingUpdate = false }
+        applied = sourceLineApplier(sourceLine, scrollView)
       }
-      return
+      if applied {
+        setLastAppliedUpdateID(update.id, for: purpose)
+        progressCoalescer.markDelivered(update.progress)
+        return
+      }
     }
     let clipView = scrollView.contentView
     let documentRect = clipView.documentRect
@@ -335,7 +341,7 @@ final class MarkdownScrollViewSyncBridge: NSObject {
     displayLink.isPaused = true
     onViewportChanged?()
     guard let progress = progressCoalescer.deliverLatest(), let scrollView else { return }
-    onPositionChanged(reportedPosition(for: scrollView, progress: progress))
+    onPositionChanged?(reportedPosition(for: scrollView, progress: progress))
   }
 
   func reportedPosition(

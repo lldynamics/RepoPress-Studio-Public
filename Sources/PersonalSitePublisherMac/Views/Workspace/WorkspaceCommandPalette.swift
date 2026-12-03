@@ -90,6 +90,21 @@ struct WorkspaceCommandPalette: View {
         .accessibilityLabel(String(localized: "搜索内容、AI 功能、工作区或命令…"))
         .accessibilityIdentifier("workspace-command-palette-query")
         .onSubmit(performSelectedResult)
+        if !query.isEmpty {
+          Button {
+            query = ""
+            isSearchFocused = true
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+              .padding(2)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .help(String(localized: "清除搜索"))
+          .accessibilityLabel(String(localized: "清除搜索"))
+          .accessibilityIdentifier("workspace-command-palette-clear-query")
+        }
         Text("⇧⌘K").workbenchShortcutKeycap()
         Button {
           dismiss()
@@ -122,7 +137,8 @@ struct WorkspaceCommandPalette: View {
         WorkspaceCommandPaletteArticleControls(
           query: $query,
           scope: $articleScope,
-          onBatchReplace: { isBatchReplacePresented = true }
+          onBatchReplace: { isBatchReplacePresented = true },
+          onRefocusSearch: { isSearchFocused = true }
         )
         .padding(.horizontal, WorkbenchSpacing.content)
         .padding(.bottom, WorkbenchSpacing.card)
@@ -198,12 +214,9 @@ struct WorkspaceCommandPalette: View {
               paletteSection(String(localized: "资料")) {
                 ForEach(snapshot.resourceSections) { section in
                   row(
-                    id: sectionResultID(section),
-                    title: localizedSectionTitle(section),
-                    detail: section.keyboardShortcutLabel,
-                    systemImage: section.systemImage,
-                    action: { openSection(section) }
-                  )
+                    id: sectionResultID(section), title: localizedSectionTitle(section),
+                    systemImage: section.systemImage, shortcut: section.keyboardShortcutLabel,
+                    action: { openSection(section) })
                 }
               }
             }
@@ -212,12 +225,9 @@ struct WorkspaceCommandPalette: View {
               paletteSection("RSS") {
                 ForEach(snapshot.rssSections) { section in
                   row(
-                    id: sectionResultID(section),
-                    title: localizedSectionTitle(section),
-                    detail: section.keyboardShortcutLabel,
-                    systemImage: section.systemImage,
-                    action: { openSection(section) }
-                  )
+                    id: sectionResultID(section), title: localizedSectionTitle(section),
+                    systemImage: section.systemImage, shortcut: section.keyboardShortcutLabel,
+                    action: { openSection(section) })
                 }
               }
             }
@@ -226,12 +236,9 @@ struct WorkspaceCommandPalette: View {
               paletteSection(String(localized: "工作区")) {
                 ForEach(snapshot.workspaceSections) { section in
                   row(
-                    id: sectionResultID(section),
-                    title: localizedSectionTitle(section),
-                    detail: section.keyboardShortcutLabel,
-                    systemImage: section.systemImage,
-                    action: { openSection(section) }
-                  )
+                    id: sectionResultID(section), title: localizedSectionTitle(section),
+                    systemImage: section.systemImage, shortcut: section.keyboardShortcutLabel,
+                    action: { openSection(section) })
                 }
               }
             }
@@ -251,10 +258,17 @@ struct WorkspaceCommandPalette: View {
             }
 
             if snapshot.results.isEmpty
-              && (!effectiveScope.includesArticles || normalizedQuery.isEmpty)
+              && (normalizedQuery.isEmpty
+                || (!effectiveScope.includesArticles
+                  && effectiveScope != .resources && effectiveScope != .rss))
             {
-              ContentUnavailableView.search(text: query)
-                .frame(maxWidth: .infinity, minHeight: 220)
+              EmptyStateView(
+                title: "未找到匹配结果",
+                message: "尝试更换关键词或切换搜索范围。",
+                systemImage: "magnifyingglass",
+                density: .compactPane
+              )
+              .frame(maxWidth: .infinity, minHeight: 220)
             }
           }
           .padding(WorkbenchSpacing.content)
@@ -264,6 +278,9 @@ struct WorkspaceCommandPalette: View {
           proxy.scrollTo(selectedResultID, anchor: .center)
         }
       }
+
+      Divider()
+      WorkspaceCommandPaletteFooterBar(resultCount: snapshot.results.count)
     }
     .frame(width: 620, height: 560)
     .onAppear {
@@ -331,6 +348,16 @@ struct WorkspaceCommandPalette: View {
     .onKeyPress(.upArrow) {
       guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
       moveSelection(by: -1)
+      return .handled
+    }
+    .onKeyPress(keys: [.tab], phases: .down) { press in
+      guard press.modifiers.contains(.control) else { return .ignored }
+      let scopes = WorkspaceUnifiedSearchScope.availableScopes(for: moduleVisibility)
+      guard scopes.count > 1, let currentIndex = scopes.firstIndex(of: scope) else {
+        return .ignored
+      }
+      let delta = press.modifiers.contains(.shift) ? -1 : 1
+      scope = scopes[(currentIndex + delta + scopes.count) % scopes.count]
       return .handled
     }
     // Pause click-away dismissal while batch replacement owns a nested sheet.
@@ -416,6 +443,19 @@ struct WorkspaceCommandPalette: View {
     }
     for hit in articleHits {
       results.append(PaletteResult(id: articleHitResultID(hit), action: { openArticleHit(hit) }))
+    }
+    if (normalized.isEmpty
+      && WorkspacePaletteArticleResultPresentation.shouldOfferViewAll(
+        visibleCount: drafts.count, resultCount: matchingDrafts.count))
+      || (!normalized.isEmpty
+        && WorkspacePaletteArticleResultPresentation.shouldOfferViewAll(
+          visibleCount: articleHits.count, resultCount: articleSearch.snapshot.displayedHits.count))
+    {
+      results.append(
+        PaletteResult(id: "action:view-all-articles") {
+          showsAllArticleResults = true
+          synchronizeSelection()
+        })
     }
     for result in knowledgeResults {
       results.append(
@@ -523,7 +563,7 @@ struct WorkspaceCommandPalette: View {
       PaletteCommand(
         id: "workspace:focus-mode",
         title: String(localized: "专注模式"),
-        detail: "⇧⌘F",
+        detail: String(localized: "隐藏侧栏与详情栏，专注当前正文写作"),
         systemImage: "scope",
         shortcut: "⇧⌘F"
       ) {
@@ -791,7 +831,7 @@ struct WorkspaceCommandPalette: View {
         systemImage: "exclamationmark.triangle"
       )
       .font(.workbenchMetadata)
-      .foregroundStyle(.workbenchSecondary)
+      .foregroundStyle(WorkbenchTheme.warning)
       .accessibilityIdentifier("workspace-command-palette-content-search-failed")
     case .ready where !hasResults:
       Text(emptyMessage)
@@ -811,17 +851,15 @@ struct WorkspaceCommandPalette: View {
         resultCount: snapshot.articleMatchCount
       )
     {
-      Button {
+      row(
+        id: "action:view-all-articles",
+        title: String(localized: "查看全部 \(snapshot.articleMatchCount) 篇文章"),
+        systemImage: "list.bullet",
+        identifierOverride: "workspace-command-palette-view-all-articles"
+      ) {
         showsAllArticleResults = true
         synchronizeSelection()
-      } label: {
-        Label(
-          "查看全部 \(snapshot.articleMatchCount) 篇文章",
-          systemImage: "list.bullet"
-        )
       }
-      .buttonStyle(.borderless)
-      .accessibilityIdentifier("workspace-command-palette-view-all-articles")
     }
 
     if articleSearch.isSearching {
@@ -844,17 +882,15 @@ struct WorkspaceCommandPalette: View {
         visibleCount: snapshot.articleHits.count,
         resultCount: articleSearch.snapshot.displayedHits.count
       ) {
-        Button {
+        row(
+          id: "action:view-all-articles",
+          title: String(localized: "显示全部匹配（\(articleSearch.snapshot.displayedHits.count)）"),
+          systemImage: "list.bullet",
+          identifierOverride: "workspace-command-palette-view-all-articles"
+        ) {
           showsAllArticleResults = true
           synchronizeSelection()
-        } label: {
-          Label(
-            "显示全部匹配（\(articleSearch.snapshot.displayedHits.count)）",
-            systemImage: "list.bullet"
-          )
         }
-        .buttonStyle(.borderless)
-        .accessibilityIdentifier("workspace-command-palette-view-all-articles")
       }
       if articleSearch.snapshot.displayedHits.count
         == WorkspaceCommandPaletteArticleSearch.resultLimit
@@ -878,10 +914,11 @@ struct WorkspaceCommandPalette: View {
   private func row(
     id: String,
     title: String,
-    detail: String,
+    detail: String = "",
     systemImage: String,
     shortcut: String? = nil,
     detailLineLimit: Int = 1,
+    identifierOverride: String? = nil,
     action: @escaping () -> Void
   ) -> some View {
     let isSelected = selectedResultID == id
@@ -894,9 +931,7 @@ struct WorkspaceCommandPalette: View {
           .frame(width: 22)
           .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
         VStack(alignment: .leading, spacing: 2) {
-          Text(title)
-            .foregroundStyle(.primary)
-            .workbenchTruncatedTitle(title)
+          Text(title).foregroundStyle(.primary).workbenchTruncatedTitle(title)
           if !detail.isEmpty {
             Text(detail)
               .font(.workbenchMetadata)
@@ -906,66 +941,44 @@ struct WorkspaceCommandPalette: View {
           }
         }
         Spacer()
-        if let shortcut {
-          Text(shortcut).workbenchShortcutKeycap()
-        }
+        if let shortcut { Text(shortcut).workbenchShortcutKeycap() }
       }
       .padding(.horizontal, WorkbenchSpacing.control)
       .padding(.vertical, WorkbenchSpacing.control)
       .contentShape(Rectangle())
       .background(
         isSelected
-          ? workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground)
-          : Color.clear,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-      )
+          ? workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground) : Color.clear,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
     }
     .buttonStyle(WorkbenchFocusRingButtonStyle())
     .id(id)
     .onHover { isHovering in
-      if isHovering {
-        // The highlighted row is also the Return target. Pointer selection
-        // must not scroll, which would move the target before mouse-up.
-        selectionState.select(id)
-      }
+      if isHovering { selectionState.select(id) }
     }
     .accessibilityAddTraits(selectedResultID == id ? .isSelected : [])
-    .accessibilityIdentifier("workspace-command-palette-result-\(id)")
+    .accessibilityIdentifier(identifierOverride ?? "workspace-command-palette-result-\(id)")
   }
 
   private var orderedResults: [PaletteResult] { makeSnapshot().results }
-
-  private func commandResultID(_ command: PaletteCommand) -> String {
-    "command:\(command.id)"
-  }
-
-  private func draftResultID(_ draft: ArticleDraft) -> String {
-    "draft:\(draft.id.uuidString)"
-  }
-
+  private func commandResultID(_ command: PaletteCommand) -> String { "command:\(command.id)" }
+  private func draftResultID(_ draft: ArticleDraft) -> String { "draft:\(draft.id.uuidString)" }
   private func articleHitResultID(_ hit: DraftFullTextSearchHit) -> String {
     "article:\(hit.draftID.uuidString):\(hit.field.rawValue):\(hit.sourceRange.location)"
   }
-
   private func knowledgeResultID(_ result: KnowledgeSearchResult) -> String {
     "knowledge:\(result.id.uuidString)"
   }
-
   private func rssResultID(_ result: RSSWorkspacePaletteSearchResult) -> String {
     "rss:\(result.article.id)"
   }
-
   private func aiPromptResultID(_ prompt: AIPublishingQuickPrompt) -> String {
     "ai-prompt:\(prompt.rawValue)"
   }
-
   private func sectionResultID(_ section: WorkspaceSection) -> String {
     "section:\(section.rawValue)"
   }
-
-  private func settingsResultID(_ item: SettingsSearchItem) -> String {
-    "settings:\(item.id)"
-  }
+  private func settingsResultID(_ item: SettingsSearchItem) -> String { "settings:\(item.id)" }
 
   private func synchronizeSelection() {
     selectionState.synchronize(with: orderedResults.map(\.id))
@@ -1075,28 +1088,10 @@ struct WorkspaceCommandPalette: View {
   private func stablyRankedAIPrompts(
     _ prompts: [AIPublishingQuickPrompt]
   ) -> [AIPublishingQuickPrompt] {
-    let unique = Dictionary(grouping: prompts, by: \.id)
-      .compactMap(\.value.first)
-    let recentOrder = Dictionary(
-      uniqueKeysWithValues: recentAIPromptIDList.enumerated().map {
-        ($0.element, $0.offset)
-      }
+    WorkspaceCommandPalettePromptRanking.stablyRanked(
+      prompts,
+      recentIDList: recentAIPromptIDList
     )
-    return unique.sorted { lhs, rhs in
-      let lhsRecent = recentOrder[lhs.rawValue] ?? Int.max
-      let rhsRecent = recentOrder[rhs.rawValue] ?? Int.max
-      if lhsRecent != rhsRecent {
-        return lhsRecent < rhsRecent
-      }
-      let lhsPrimary = AIPublishingQuickPrompt.primaryPrompts.contains(lhs)
-      let rhsPrimary = AIPublishingQuickPrompt.primaryPrompts.contains(rhs)
-      if lhsPrimary != rhsPrimary {
-        return lhsPrimary
-      }
-      return
-        lhs.localizedDisplayName.localizedStandardCompare(rhs.localizedDisplayName)
-        == .orderedAscending
-    }
   }
 
   private func openAIPrompt(_ prompt: AIPublishingQuickPrompt) {
@@ -1106,34 +1101,4 @@ struct WorkspaceCommandPalette: View {
     onOpenAI(contextDraftID, prompt)
     dismiss()
   }
-}
-
-private struct PaletteCommand: Identifiable {
-  // Identity must survive localization changes and title/detail edits.
-  let id: String
-  let title: String
-  let detail: String
-  let systemImage: String
-  var shortcut: String? = nil
-  let action: () -> Void
-}
-
-private struct PaletteSnapshot {
-  let commands: [PaletteCommand]
-  let aiPrompts: [AIPublishingQuickPrompt]
-  let drafts: [ArticleDraft]
-  let articleHits: [DraftFullTextSearchHit]
-  let articleMatchCount: Int
-  let knowledgeResults: [KnowledgeSearchResult]
-  let rssResults: [RSSWorkspacePaletteSearchResult]
-  let resourceSections: [WorkspaceSection]
-  let rssSections: [WorkspaceSection]
-  let workspaceSections: [WorkspaceSection]
-  let settings: [SettingsSearchItem]
-  let results: [PaletteResult]
-}
-
-private struct PaletteResult {
-  let id: String
-  let action: () -> Void
 }

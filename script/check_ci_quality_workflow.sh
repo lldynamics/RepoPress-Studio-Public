@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKFLOW="$ROOT_DIR/.github/workflows/quality.yml"
 TOOLING_WORKFLOW="$ROOT_DIR/.github/workflows/tooling.yml"
 SHARED_SWIFT_WORKFLOW="$ROOT_DIR/.github/workflows/shared-swift-core.yml"
+PUBLIC_QUALITY_WORKFLOW="$ROOT_DIR/script/public-repository/quality.yml"
 ACCESSIBILITY_RUNTIME_GATE="$ROOT_DIR/script/check_accessibility_runtime.sh"
 RELEASE_CHECKS="$ROOT_DIR/script/release_checks.json"
 CHECKOUT_ACTION="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -18,6 +19,7 @@ fail() {
 [[ -f "$WORKFLOW" ]] || fail "missing .github/workflows/quality.yml"
 [[ -f "$TOOLING_WORKFLOW" ]] || fail "missing .github/workflows/tooling.yml"
 [[ -f "$SHARED_SWIFT_WORKFLOW" ]] || fail "missing .github/workflows/shared-swift-core.yml"
+[[ -f "$PUBLIC_QUALITY_WORKFLOW" ]] || fail "missing script/public-repository/quality.yml"
 [[ -f "$ACCESSIBILITY_RUNTIME_GATE" ]] || fail "missing script/check_accessibility_runtime.sh"
 [[ -f "$RELEASE_CHECKS" ]] || fail "missing script/release_checks.json"
 grep -Eq '^[[:space:]]*push:' "$WORKFLOW" || fail "quality workflow must run on pushes"
@@ -78,7 +80,7 @@ if grep -Fq 'safari-web-extension-packager' "$WORKFLOW" \
   || grep -Fq 'safari-web-extension-packager' "$TOOLING_WORKFLOW"; then
   fail "CI still requires the removed Safari extension packager"
 fi
-for workflow_path in "$WORKFLOW" "$TOOLING_WORKFLOW"; do
+for workflow_path in "$WORKFLOW" "$TOOLING_WORKFLOW" "$PUBLIC_QUALITY_WORKFLOW"; do
   grep -Fq "uses: $CHECKOUT_ACTION" "$workflow_path" \
     || fail "$(basename "$workflow_path") must pin actions/checkout to the approved commit"
   grep -Fq "uses: $UPLOAD_ARTIFACT_ACTION" "$workflow_path" \
@@ -438,8 +440,20 @@ grep -Fq -- '--summary-markdown .build/tooling-gate-summary.md' "$TOOLING_WORKFL
 grep -Fq 'GITHUB_STEP_SUMMARY' "$TOOLING_WORKFLOW" \
   || fail "release-tooling workflow must publish its readable summary"
 
+if grep -Fq 'brew install ripgrep' "$PUBLIC_QUALITY_WORKFLOW"; then
+  fail "public quality workflow must not depend on Homebrew ripgrep installation"
+fi
+for public_check in \
+  ui-product-contract \
+  accessibility-static \
+  repository-source-boundary \
+  build-version \
+  shared-repopress-source-lock; do
+  grep -Fq -- "--check $public_check" "$PUBLIC_QUALITY_WORKFLOW" \
+    || fail "public quality workflow must run --check $public_check"
+done
 if grep -Eq '(github_pat_|ghp_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|Authorization:[[:space:]]*Bearer)' \
-  "$WORKFLOW" "$TOOLING_WORKFLOW"; then
+  "$WORKFLOW" "$TOOLING_WORKFLOW" "$PUBLIC_QUALITY_WORKFLOW"; then
   fail "workflow contains token-like content"
 fi
 

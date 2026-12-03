@@ -55,6 +55,7 @@ struct AIChatStructuredEditReviewCard: View {
   let recordDecision: (AILocalEditFeedbackDecision, AIStructuredEditProposal, String?) -> Void
 
   @State private var review: AIStructuredEditReview
+  @State private var conflictMessage: String?
 
   init(
     message: AIPublishingChatMessage,
@@ -126,25 +127,36 @@ struct AIChatStructuredEditReviewCard: View {
           in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
       }
 
-      HStack {
+      if let conflictMessage {
+        Label(conflictMessage, systemImage: "exclamationmark.triangle")
+          .font(.workbenchMetadata)
+          .foregroundStyle(WorkbenchTheme.warning)
+      }
+
+      WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight) {
         Button("选择全部修改") {
+          conflictMessage = nil
           for proposal in payload.document.changes {
             recordDecision(.accepted, proposal, message.model)
           }
           review = AIStructuredEditReviewService.acceptingAll(in: review)
         }
+        .fixedSize()
         Button("取消全部选择") {
+          conflictMessage = nil
           for proposal in payload.document.changes {
             recordDecision(.rejected, proposal, message.model)
           }
           review = AIStructuredEditReviewService.rejectingAll(in: review)
         }
-        Spacer()
+        .fixedSize()
         Button {
           preview(review)
         } label: {
           Label("预览所选修改", systemImage: "rectangle.split.2x1")
         }
+        .workbenchProminentActionStyle()
+        .fixedSize()
         .disabled(acceptedCount == 0)
       }
       .controlSize(.small)
@@ -168,8 +180,10 @@ struct AIChatStructuredEditReviewCard: View {
     decision: AIStructuredEditDecision,
     proposal: AIStructuredEditProposal
   ) -> some View {
-    Button {
+    let isSelected = review.decision(for: proposal.id) == decision
+    return Button {
       do {
+        conflictMessage = nil
         switch decision {
         case .accepted:
           review = try AIStructuredEditReviewService.accepting(
@@ -186,16 +200,19 @@ struct AIChatStructuredEditReviewCard: View {
         case .pending:
           break
         }
-      } catch {}
+      } catch {
+        conflictMessage = String(localized: "该修改与已选的其他修改区间重叠，请先取消冲突项。")
+      }
     } label: {
       Label(title, systemImage: systemImage)
     }
     .buttonStyle(.bordered)
     .tint(
-      review.decision(for: proposal.id) == decision
-        ? WorkbenchTheme.primary
+      isSelected
+        ? (decision == .accepted ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
         : nil
     )
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 }
 

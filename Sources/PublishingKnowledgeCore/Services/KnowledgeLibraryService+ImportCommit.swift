@@ -3,7 +3,7 @@ import PublishingCoreSupport
 
 extension KnowledgeLibraryService {
   public func makeSourceRefreshPreview(
-    documentID: UUID
+    documentID: UUID, replacement: KnowledgeImportPreview? = nil
   ) async throws -> KnowledgeSourceRefreshPreview {
     guard let document = try document(id: documentID),
       let currentRevision = try database().currentRevision(documentID: documentID),
@@ -13,7 +13,12 @@ extension KnowledgeLibraryService {
     }
 
     var importPreview: KnowledgeImportPreview
-    if sourceURL.isFileURL {
+    if let replacement {
+      guard sourceURL.isFileURL, replacement.candidates.count == 1,
+        replacement.candidates.first?.kind == document.kind
+      else { throw KnowledgeLibraryError.sourceRefreshUnavailable }
+      importPreview = replacement
+    } else if sourceURL.isFileURL {
       importPreview = try await makeImportPreview(sourceURL: sourceURL)
     } else if ["http", "https"].contains(sourceURL.scheme?.lowercased() ?? "") {
       importPreview = try await makeWebImportPreview(url: sourceURL)
@@ -25,6 +30,7 @@ extension KnowledgeLibraryService {
     }
 
     var candidate = importPreview.candidates[0]
+    candidate.sourceURL = sourceURL
     candidate.existingDocumentID = documentID
     candidate.expectedCurrentRevisionID = currentRevision.id
     candidate.disposition =

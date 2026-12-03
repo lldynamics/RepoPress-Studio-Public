@@ -190,13 +190,15 @@ private struct ProjectFileConflictReviewView: View {
               .accessibilityIdentifier("project-file-conflict-merged-document")
           }
         }
-        .padding(16)
+        .padding(WorkbenchSpacing.page)
       }
     } else {
-      ContentUnavailableView(
-        String(localized: "无法读取冲突内容"),
-        systemImage: "exclamationmark.triangle",
-        description: Text(loadError ?? String(localized: "请重新读取；应用不会自动覆盖未审阅内容。"))
+      EmptyStateView(
+        title: "无法读取冲突内容",
+        message: LocalizedStringKey(
+          stringLiteral: loadError ?? String(localized: "请重新读取；应用不会自动覆盖未审阅内容。")
+        ),
+        systemImage: "exclamationmark.triangle"
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .accessibilityIdentifier("project-file-conflict-load-error")

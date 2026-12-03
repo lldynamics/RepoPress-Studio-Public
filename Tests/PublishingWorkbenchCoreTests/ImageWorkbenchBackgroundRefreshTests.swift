@@ -679,7 +679,7 @@ private actor ImageRefreshLifetimeGate {
   func releaseAll() {
     let pending = continuations
     continuations.removeAll()
-    pending.forEach { $0.resume() }
+    for continuation in pending { continuation.resume() }
   }
 }
 

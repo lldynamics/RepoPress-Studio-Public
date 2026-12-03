@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct DraftRecoveryPanel: View {
   @ObservedObject var store: WorkbenchStore
   @Environment(\.dismiss) private var dismiss
   @State private var discardCandidate: DraftRecoveryRecord?
+  @State private var copiedRecordID: UUID?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -28,20 +30,35 @@ struct DraftRecoveryPanel: View {
       }
 
       if store.pendingDraftRecoveries.isEmpty {
-        ContentUnavailableView(
-          "没有待恢复草稿",
+        EmptyStateView(
+          title: "没有待恢复草稿",
+          message: "当前工作台没有可恢复的未保存编辑。",
           systemImage: "checkmark.circle",
-          description: Text("当前工作台没有可恢复的未保存编辑。")
+          density: .compactPane
         )
       } else {
         List(store.pendingDraftRecoveries) { record in
           DraftRecoveryRow(
             record: record,
             profileName: store.profiles.first(where: { $0.id == record.siteProfileID })?.name,
+            isCopied: copiedRecordID == record.id,
             restore: {
               _ = store.restoreDraftRecovery(record)
               if store.pendingDraftRecoveries.isEmpty {
                 dismiss()
+              }
+            },
+            copyBody: {
+              ClipboardWriter.copy(
+                record.recoveredBodyMarkdown,
+                successMessage: String(localized: "已复制恢复草稿正文。")
+              ) {
+                EditorAccessibilityAnnouncementCenter.announce($0)
+              }
+              copiedRecordID = record.id
+              Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+                if copiedRecordID == record.id { copiedRecordID = nil }
               }
             },
             discard: {
@@ -53,15 +70,31 @@ struct DraftRecoveryPanel: View {
       }
 
       HStack {
-        Spacer()
         Button("稍后处理") {
           dismiss()
         }
         .keyboardShortcut(.cancelAction)
+
+        Spacer()
+
+        if store.pendingDraftRecoveries.count > 1 {
+          Button("全部恢复") {
+            let snapshots = store.pendingDraftRecoveries
+            for record in snapshots {
+              _ = store.restoreDraftRecovery(record)
+            }
+            if store.pendingDraftRecoveries.isEmpty {
+              dismiss()
+            }
+          }
+          .workbenchProminentActionStyle()
+          .accessibilityIdentifier("draft-recovery-restore-all")
+        }
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(minWidth: 560, idealWidth: 640, minHeight: 360, idealHeight: 460)
+    .frame(minWidth: 580, idealWidth: 680, minHeight: 380, idealHeight: 500)
+    .onExitCommand { dismiss() }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("未保存草稿恢复")
     .confirmationDialog(
@@ -98,16 +131,26 @@ struct DraftRecoveryPanel: View {
 private struct DraftRecoveryRow: View {
   let record: DraftRecoveryRecord
   let profileName: String?
+  let isCopied: Bool
   let restore: () -> Void
+  let copyBody: () -> Void
   let discard: () -> Void
 
+  private var trimmedRecoveredBody: String {
+    record.recoveredBodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let charCountText = trimmedRecoveredBody.count.formatted()
+    return VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(record.title)
           .font(.workbenchHeadline)
           .lineLimit(2)
         Spacer(minLength: 8)
+        Text("约 \(charCountText) 字")
+          .font(.workbenchMetadata.monospacedDigit())
+          .foregroundStyle(.workbenchSecondary)
         Text(record.capturedAt, style: .relative)
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
@@ -124,12 +167,37 @@ private struct DraftRecoveryRow: View {
       .font(.workbenchMetadata)
       .foregroundStyle(.workbenchSecondary)
 
-      HStack {
+      if !trimmedRecoveredBody.isEmpty {
+        DisclosureGroup("预览未保存正文") {
+          Text(trimmedRecoveredBody)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(8)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, WorkbenchSpacing.tight)
+        }
+        .font(.workbenchMetadata)
+      }
+
+      HStack(spacing: WorkbenchSpacing.control) {
         Button("恢复") {
           restore()
         }
         .workbenchProminentActionStyle()
         .accessibilityLabel(String(localized: "恢复 \(record.title)"))
+
+        Button(action: copyBody) {
+          if isCopied {
+            Label("已复制正文", systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Label("复制正文", systemImage: "doc.on.doc")
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(trimmedRecoveredBody.isEmpty)
+        .accessibilityIdentifier("draft-recovery-copy-\(record.id.uuidString)")
 
         Button("丢弃恢复内容") {
           discard()

@@ -145,6 +145,26 @@ enum RSSHighlightCompilationFormatter {
     return Array(result.prefix(12))
   }
 
+  static func filterEntries(
+    _ entries: [RSSHighlightCompilationArticleEntry],
+    searchText: String
+  ) -> [RSSHighlightCompilationArticleEntry] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return entries }
+    return entries.filter { entry in
+      if entry.articleTitle.localizedCaseInsensitiveContains(query)
+        || entry.feedTitle.localizedCaseInsensitiveContains(query)
+      {
+        return true
+      }
+      return entry.highlights.contains { highlight in
+        highlight.text.localizedCaseInsensitiveContains(query)
+          || highlight.note.localizedCaseInsensitiveContains(query)
+          || highlight.tags.contains { $0.localizedCaseInsensitiveContains(query) }
+      }
+    }
+  }
+
   private static func isEnglish(_ locale: Locale) -> Bool {
     locale.language.languageCode?.identifier.lowercased().hasPrefix("en") == true
   }
@@ -270,6 +290,9 @@ struct RSSHighlightCompilationSheet: View {
   @State private var selectedArticleIDs: Set<String>
   @State private var saveAsGeneralDraft: Bool
   @State private var selectedProfileID: UUID?
+  @State private var articleSearchText = ""
+  @State private var showsMarkdownPreview = false
+  @State private var didCopyMarkdown = false
 
   init(
     rssStore: RSSReaderStore,
@@ -299,12 +322,24 @@ struct RSSHighlightCompilationSheet: View {
     RSSHighlightCompilationFormatter.buildEntries(from: rssStore, colorFilter: colorFilter)
   }
 
+  private var filteredEntries: [RSSHighlightCompilationArticleEntry] {
+    RSSHighlightCompilationFormatter.filterEntries(availableEntries, searchText: articleSearchText)
+  }
+
   private var selectedEntries: [RSSHighlightCompilationArticleEntry] {
     availableEntries.filter { selectedArticleIDs.contains($0.articleID) }
   }
 
   private var selectedHighlightCount: Int {
     selectedEntries.reduce(0) { $0 + $1.highlights.count }
+  }
+
+  private var synthesizedPreviewMarkdown: String {
+    RSSHighlightCompilationFormatter.synthesizeMarkdown(
+      introduction: introduction,
+      style: style,
+      entries: selectedEntries
+    )
   }
 
   var body: some View {
@@ -362,55 +397,128 @@ struct RSSHighlightCompilationSheet: View {
               .font(.workbenchMetadata)
               .foregroundStyle(.workbenchSecondary)
           } else {
-            ForEach(availableEntries) { entry in
-              Toggle(
-                isOn: Binding(
-                  get: { selectedArticleIDs.contains(entry.articleID) },
-                  set: { isOn in
-                    if isOn {
-                      selectedArticleIDs.insert(entry.articleID)
-                    } else {
-                      selectedArticleIDs.remove(entry.articleID)
-                    }
-                  }
-                )
-              ) {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(entry.articleTitle)
-                    .font(.workbenchBody.weight(.medium))
-                    .lineLimit(1)
-                  Text("\(entry.feedTitle) · \(entry.highlights.count) 条高亮")
-                    .font(.workbenchMetadata)
+            HStack(spacing: WorkbenchSpacing.icon) {
+              Image(systemName: "magnifyingglass")
+                .foregroundStyle(.workbenchSecondary)
+              TextField(String(localized: "筛选文章标题、订阅源或批注内容"), text: $articleSearchText)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("筛选高亮文章")
+                .accessibilityIdentifier("rss-highlight-compile-search")
+              if !articleSearchText.isEmpty {
+                Button {
+                  articleSearchText = ""
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.workbenchSecondary)
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("清空高亮文章筛选")
+                .accessibilityIdentifier("rss-highlight-compile-search-clear")
               }
-              .accessibilityIdentifier("rss-highlight-compile-article-\(entry.articleID)")
+            }
+
+            if filteredEntries.isEmpty {
+              Text("未找到匹配当前筛选词的高亮文章。")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+            } else {
+              ForEach(filteredEntries) { entry in
+                Toggle(
+                  isOn: Binding(
+                    get: { selectedArticleIDs.contains(entry.articleID) },
+                    set: { isOn in
+                      didCopyMarkdown = false
+                      if isOn {
+                        selectedArticleIDs.insert(entry.articleID)
+                      } else {
+                        selectedArticleIDs.remove(entry.articleID)
+                      }
+                    }
+                  )
+                ) {
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.articleTitle)
+                      .font(.workbenchBody.weight(.medium))
+                      .lineLimit(1)
+                    Text("\(entry.feedTitle) · \(entry.highlights.count) 条高亮")
+                      .font(.workbenchMetadata)
+                      .foregroundStyle(.workbenchSecondary)
+                  }
+                }
+                .accessibilityIdentifier("rss-highlight-compile-article-\(entry.articleID)")
+              }
             }
           }
         } header: {
-          HStack {
+          HStack(spacing: WorkbenchSpacing.control) {
             Text("勾选文章（已选 \(selectedEntries.count) 篇 / \(selectedHighlightCount) 条高亮）")
             Spacer()
             if let initialArticleID,
               availableEntries.contains(where: { $0.articleID == initialArticleID })
             {
               Button("仅当前文章") {
+                didCopyMarkdown = false
                 selectedArticleIDs = [initialArticleID]
               }
               .buttonStyle(.borderless)
               .accessibilityIdentifier("rss-highlight-compile-only-current")
             }
             Button("全选") {
-              selectedArticleIDs = Set(availableEntries.map(\.articleID))
+              didCopyMarkdown = false
+              selectedArticleIDs.formUnion(filteredEntries.map(\.articleID))
             }
             .buttonStyle(.borderless)
+            .disabled(filteredEntries.isEmpty)
             .accessibilityIdentifier("rss-highlight-compile-select-all")
+            Button("清空") {
+              didCopyMarkdown = false
+              selectedArticleIDs.subtract(filteredEntries.map(\.articleID))
+            }
+            .buttonStyle(.borderless)
+            .disabled(selectedEntries.isEmpty)
+            .accessibilityIdentifier("rss-highlight-compile-clear-selection")
+          }
+        }
+
+        if !selectedEntries.isEmpty {
+          Section {
+            DisclosureGroup(isExpanded: $showsMarkdownPreview) {
+              ScrollView {
+                Text(synthesizedPreviewMarkdown)
+                  .font(.workbenchMetadata.monospaced())
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.vertical, WorkbenchSpacing.tight)
+              }
+              .frame(maxHeight: 160)
+            } label: {
+              Text("预览合成 Markdown")
+                .font(.workbenchBody)
+            }
+            .accessibilityIdentifier("rss-highlight-compile-preview-toggle")
           }
         }
       }
       .formStyle(.grouped)
 
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Button {
+          ClipboardWriter.copy(
+            synthesizedPreviewMarkdown,
+            successMessage: String(localized: "已复制合成 Markdown。")
+          ) { _ in
+            didCopyMarkdown = true
+          }
+        } label: {
+          Label(
+            didCopyMarkdown ? "已复制 Markdown" : "复制 Markdown",
+            systemImage: didCopyMarkdown ? "checkmark" : "doc.on.doc"
+          )
+        }
+        .buttonStyle(.bordered)
+        .disabled(selectedEntries.isEmpty)
+        .accessibilityIdentifier("rss-highlight-compile-copy-markdown")
+
         Spacer()
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -425,7 +533,8 @@ struct RSSHighlightCompilationSheet: View {
       }
     }
     .padding(WorkbenchSpacing.spacious)
-    .frame(minWidth: 560, minHeight: 520)
+    .frame(minWidth: 560, minHeight: 540)
+    .onExitCommand { dismiss() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-highlight-compilation-sheet")
   }

@@ -83,6 +83,23 @@ final class MarkdownBodySectionFoldingAndHeightEstimatorTests: XCTestCase {
     XCTAssertNotEqual(newDeepDive.headingLocation, deepDive.headingLocation)
   }
 
+  func testColdStartHeightScanPreservesLineMetricsAcrossUTF16BufferBoundary() {
+    let prefix = "outside "
+    let body =
+      String(repeating: "x", count: 4_095)
+      + "😀\r\n中" + String(repeating: "a", count: 16) + "\n"
+    let source = (prefix + body + "outside") as NSString
+    let range = NSRange(location: prefix.utf16.count, length: body.utf16.count)
+
+    let metrics = MarkdownColdStartHeightEstimator.scanMetrics(
+      in: source, range: range, columnsPerWrappedLine: 16
+    )
+
+    XCTAssertEqual(metrics.utf16Length, range.length)
+    XCTAssertEqual(metrics.physicalLineCount, 3)
+    XCTAssertEqual(metrics.estimatedWrappedLineCount, 260)
+  }
+
   func testColdStartHeightEstimatorScalesLinearlyOn500kUTF16Manuscript() {
     let block = """
       ## 章节标题 Chapter Heading

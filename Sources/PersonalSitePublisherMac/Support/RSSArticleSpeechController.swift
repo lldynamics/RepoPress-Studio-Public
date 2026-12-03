@@ -66,6 +66,26 @@ final class RSSArticleSpeechController: NSObject, ObservableObject, AVSpeechSynt
     speakRemaining(from: 0, paused: false)
   }
 
+  func speakSelection(_ selection: String, in article: RSSArticle) {
+    let text = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    let selectionSessionID = "\(article.id)#selection"
+    if currentArticleID == selectionSessionID, sourceText == text, isSpeaking {
+      stop()
+      return
+    }
+    stop()
+
+    sourceText = text
+    currentArticleID = selectionSessionID
+    currentSpeechHighlight = nil
+    speechLanguageTag = RSSArticleLanguageResolver.languageTag(for: article)
+    sentenceRanges = Self.sentenceRanges(in: text)
+    currentSentenceIndex = 0
+    spokenUTF16Offset = 0
+    speakRemaining(from: 0, paused: false)
+  }
+
   func pause() {
     guard isSpeaking, !isPaused else { return }
     if synthesizer.pauseSpeaking(at: .immediate) {

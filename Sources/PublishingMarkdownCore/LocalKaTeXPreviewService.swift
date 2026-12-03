@@ -89,7 +89,11 @@ public enum LocalKaTeXPreviewService {
           isBlock: candidate.isBlock,
           source: candidate.source
         ))
-      prepared = (prepared as NSString).replacingCharacters(in: candidate.range, with: token)
+      let replacementText = candidate.isBlock ? "\n\n\(token)\n\n" : token
+      prepared = (prepared as NSString).replacingCharacters(
+        in: candidate.range,
+        with: replacementText
+      )
     }
     return LocalKaTeXPreviewPreparation(markdown: prepared, replacements: replacements)
   }
@@ -109,6 +113,13 @@ public enum LocalKaTeXPreviewService {
           of: "<p>\(replacement.token)</p>",
           with: replacement.html
         )
+      if restored.contains(replacement.token) {
+        restored = MarkdownEmbeddedHTMLService.replacingStandaloneBlockToken(
+          replacement.token,
+          with: replacement.html,
+          in: restored
+        )
+      }
     }
     let inline = replacements.filter { !$0.isBlock }.map {
       (token: $0.token, html: $0.html, source: $0.source)

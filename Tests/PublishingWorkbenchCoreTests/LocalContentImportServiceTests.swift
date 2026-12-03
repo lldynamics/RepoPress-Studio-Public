@@ -195,7 +195,12 @@ final class LocalContentImportServiceTests: XCTestCase {
 
     XCTAssertEqual(draft.slug, "jekyll-imported")
     XCTAssertEqual(draft.repositoryPath, "_posts/2026-08-29-jekyll-imported.md")
-    XCTAssertEqual(Calendar(identifier: .gregorian).component(.year, from: draft.date), 2026)
+    XCTAssertEqual(profile.markdownPath(for: draft), "_posts/2026-08-29-jekyll-imported.md")
+    let components = Calendar(identifier: .gregorian).dateComponents(
+      [.year, .month, .day], from: draft.date)
+    XCTAssertEqual(components.year, 2026)
+    XCTAssertEqual(components.month, 8)
+    XCTAssertEqual(components.day, 29)
   }
 
   func testImportsCoverAndMarkdownImagesAsAttachments() throws {

@@ -34,6 +34,7 @@ extension MacMarkdownTextView {
   func makeCoordinator() -> Coordinator {
     Coordinator(
       text: $text,
+      documentID: commandTargetDocumentID,
       bodyMarkdown: bodyMarkdown,
       bodyUTF16Offset: bodyUTF16Offset,
       bindingFlushClock: bindingFlushClock,
@@ -127,10 +128,14 @@ extension MacMarkdownTextView.Coordinator {
 
 extension MacMarkdownTextView {
   static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
-    (nsView as? MarkdownEditorScrollView)?.onColumnGeometryChange = nil
+    if let editorScrollView = nsView as? MarkdownEditorScrollView {
+      editorScrollView.onColumnGeometryChange = nil
+      editorScrollView.onTextContainerInsetChange = nil
+    }
     coordinator.commandTarget?.unbind(from: coordinator)
     coordinator.liveBlockPreviews.reset()
     coordinator.flushPendingBindingWritesForDismantle()
+    coordinator.clearCallbacksForDismantle()
     coordinator.invalidateContextualAnchorPublication()
     coordinator.statisticsSession.invalidate()
     MacMarkdownEditorTerminationFlushRegistry.unregister(coordinator)
@@ -138,11 +143,23 @@ extension MacMarkdownTextView {
     coordinator.cancelReadOnlyPresentationTasks()
     if let textView = nsView.documentView as? DroppableMarkdownTextView {
       textView.inlineImagePopover?.close()
+      textView.fileDropTargetChangedHandler = nil
       textView.inlineImageToolsProvider = nil
+      textView.fileDropHandler = nil
+      textView.knowledgeMarkdownDropHandler = nil
+      textView.smartPasteHandler = nil
+      textView.markdownFormattingHandler = nil
+      textView.markdownLineEditingHandler = nil
+      textView.markdownTableContextProvider = nil
+      textView.markdownTableEditingHandler = nil
+      textView.slashCommandKeyHandler = nil
+      textView.ghostTextAcceptHandler = nil
+      textView.ghostTextDismissHandler = nil
+      textView.inlineAIRequestHandler = nil
+      textView.markdownBlockMarkerTaskToggleHandler = nil
+      textView.markdownFoldedSectionUnfoldHandler = nil
       textView.willBecomeFirstResponderHandler = nil
       textView.didResignFirstResponderHandler = nil
-      textView.inlineAIRequestHandler = nil
-      textView.slashCommandKeyHandler = nil
       textView.delegate = nil
     } else {
       (nsView.documentView as? NSTextView)?.delegate = nil

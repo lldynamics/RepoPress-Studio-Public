@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -154,6 +155,7 @@ struct DraftVersionComparisonView: View {
   @State private var target = DraftVersionComparisonTarget.current
   @State private var changesOnly = false
   @State private var isRestoreConfirmationPresented = false
+  @State private var copiedSourceVersionID: UUID?
 
   init(store: WorkbenchStore, sourceVersion: DraftVersionSnapshot) {
     self.store = store
@@ -279,6 +281,22 @@ struct DraftVersionComparisonView: View {
   private var restoreActions: some View {
     HStack {
       Spacer(minLength: 0)
+      if let selectedSourceVersion {
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(selectedSourceVersion.draft.bodyMarkdown, forType: .string)
+          copiedSourceVersionID = selectedSourceVersion.id
+        } label: {
+          if copiedSourceVersionID == selectedSourceVersion.id {
+            Label("已复制正文", systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Label("复制左侧正文", systemImage: "doc.on.doc")
+          }
+        }
+        .disabled(selectedSourceVersion.draft.bodyMarkdown.trimmedForPublishing.isEmpty)
+        .accessibilityIdentifier("draft-version-copy-source-body")
+      }
       Button("取消") {
         dismiss()
       }
@@ -300,15 +318,35 @@ struct DraftVersionComparisonView: View {
     }
   }
 
+  @ViewBuilder
+  private var swapSidesButton: some View {
+    if case .version(let targetVersionID) = target,
+      versions.contains(where: { $0.id == targetVersionID })
+    {
+      Button {
+        let previousSource = sourceVersionID
+        sourceVersionID = targetVersionID
+        target = .version(previousSource)
+      } label: {
+        Image(systemName: "arrow.left.arrow.right")
+      }
+      .help("互换左右对比版本")
+      .accessibilityLabel("互换左右对比版本")
+      .accessibilityIdentifier("draft-version-swap-sides")
+    }
+  }
+
   private var comparisonHeader: some View {
     VStack(alignment: .leading, spacing: 12) {
       ViewThatFits(in: .horizontal) {
-        HStack(alignment: .top, spacing: 20) {
+        HStack(alignment: .bottom, spacing: 12) {
           sourcePicker
+          swapSidesButton
           targetPicker
         }
         VStack(alignment: .leading, spacing: 12) {
           sourcePicker
+          swapSidesButton
           targetPicker
         }
       }
@@ -396,9 +434,25 @@ struct DraftVersionComparisonView: View {
   }
 
   private func comparisonContent(_ comparison: DraftVersionComparison) -> some View {
-    GeometryReader { geometry in
+    let isIdentical =
+      comparison.fieldChanges.isEmpty
+      && comparison.addedLineCount == 0
+      && comparison.removedLineCount == 0
+    return GeometryReader { geometry in
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
+          if isIdentical {
+            Label("所选两个版本的元数据与正文内容完全一致", systemImage: "checkmark.circle.fill")
+              .font(.workbenchBody.weight(.medium))
+              .foregroundStyle(WorkbenchTheme.success)
+              .padding(WorkbenchSpacing.card)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                WorkbenchTheme.success.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+              )
+              .accessibilityIdentifier("draft-version-identical-banner")
+          }
           metadataChanges(comparison.fieldChanges)
           DraftVersionAlignedBodyView(
             rows: comparison.alignedBodyRows,

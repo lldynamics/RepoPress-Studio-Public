@@ -17,14 +17,15 @@ extension WorkbenchHeadlessService {
             "purpose": .string($0.purpose.rawValue),
           ])
         })
-      result["articleCount"] = .number(Double(snapshot.drafts.count))
+      result["articleCount"] = .number(
+        Double(visibleDrafts(in: snapshot).count))
     case "articles.list":
       try arguments.allowing(["profileID", "search", "limit", "offset"])
       let profileID = try arguments.uuid("profileID")
       let search = try arguments.string("search") ?? ""
       let limit = try arguments.integer("limit", default: 50, range: 1...100)
       let offset = try arguments.integer("offset", default: 0, range: 0...1_000_000)
-      let matches = snapshot.drafts.filter { draft in
+      let matches = visibleDrafts(in: snapshot).filter { draft in
         (profileID == nil || (!draft.isGeneralDraft && draft.siteProfileID == profileID))
           && (search.isEmpty || draft.title.localizedCaseInsensitiveContains(search)
             || draft.bodyMarkdown.localizedCaseInsensitiveContains(search))
@@ -46,12 +47,15 @@ extension WorkbenchHeadlessService {
         guard let profile = snapshot.profiles.first(where: { $0.id == draft.siteProfileID }) else {
           throw WorkbenchHeadlessFailure(code: "not_found", message: "Site profile not found.")
         }
-        var issues = PreflightCheckService().run(
+        let visibleSiteDrafts = visibleDrafts(in: snapshot).filter {
+          !$0.isGeneralDraft && $0.siteProfileID == profile.id
+        }
+        let baseIssues = PreflightCheckService().run(
           draft: draft,
-          allDrafts: snapshot.drafts.filter {
-            !$0.isGeneralDraft && $0.siteProfileID == profile.id
-          },
+          allDrafts: visibleSiteDrafts,
           profile: profile, includeRepositoryReadiness: false)
+        let linkAudit = SiteLinkAuditService().report(drafts: visibleSiteDrafts, profile: profile)
+        var issues = linkAudit.mergingPreflightIssues(baseIssues, for: draft)
         if draft.isGeneralDraft || profile.purpose == .generalDraftBackup {
           issues.append(
             PreflightIssue(
@@ -65,7 +69,7 @@ extension WorkbenchHeadlessService {
         result["issues"] = try .encoded(issues)
         result["notChecked"] = .array(
           [
-            "remote_access", "repository_freshness", "site_build", "deployment", "link_audit",
+            "remote_access", "repository_freshness", "site_build", "deployment",
           ].map(WorkbenchHeadlessJSON.string))
       }
     default:
@@ -81,7 +85,19 @@ extension WorkbenchHeadlessService {
     switch command {
     case "rss.feeds":
       try arguments.allowing([])
-      return .object(["feeds": try .encoded(reader.feeds())])
+      return .object([
+        "feeds": .array(
+          try reader.feeds().map { feed in
+            .object([
+              "id": .string(feed.id.uuidString),
+              "title": .string(feed.customTitle ?? feed.title),
+              "folder": feed.folder.map(WorkbenchHeadlessJSON.string) ?? .null,
+              "isPinned": .bool(feed.isPinned),
+              "isPaused": .bool(feed.isPaused),
+              "lastUpdatedAt": try .encoded(feed.lastUpdatedAt),
+            ])
+          }),
+      ])
     case "rss.articles":
       try arguments.allowing(["feedID", "search", "unreadOnly", "limit", "offset"])
       let articles = try reader.articles(
@@ -103,11 +119,15 @@ extension WorkbenchHeadlessService {
     }
   }
 
+  func visibleDrafts(in snapshot: WorkbenchSnapshot) -> [ArticleDraft] {
+    excludesPrivateDrafts ? snapshot.drafts.filter { !$0.isPrivate } : snapshot.drafts
+  }
+
   func findDraft(_ arguments: WorkbenchHeadlessArguments, in snapshot: WorkbenchSnapshot) throws
     -> ArticleDraft
   {
     guard let id = try arguments.uuid("draftID", required: true),
-      let draft = snapshot.drafts.first(where: { $0.id == id })
+      let draft = visibleDrafts(in: snapshot).first(where: { $0.id == id })
     else { throw WorkbenchHeadlessFailure(code: "not_found", message: "Draft not found.") }
     return draft
   }
@@ -125,7 +145,20 @@ extension WorkbenchHeadlessService {
       "general": .bool(draft.isGeneralDraft), "title": .string(draft.title),
       "slug": .string(draft.slug),
       "summary": .string(draft.summary), "tags": try .encoded(draft.tags),
-      "categories": try .encoded(draft.categories), "isDraft": .bool(draft.draft),
+      "categories": try .encoded(draft.categories),
+      "authors": try .encoded(draft.authors),
+      "aliases": try .encoded(draft.aliases),
+      "date": try .encoded(draft.date),
+      "isDraft": .bool(draft.draft),
+      "targetWordCount": draft.targetWordCount.map { .number(Double($0)) } ?? .null,
+      "coverAttachmentID": draft.coverAttachmentID.map { .string($0.uuidString) } ?? .null,
+      "repositoryPath": draft.repositoryPath.map(WorkbenchHeadlessJSON.string) ?? .null,
+      "translationLink": draft.translationLink.map {
+        .object([
+          "sourceDraftID": .string($0.sourceDraftID.uuidString),
+          "targetLanguageCode": .string($0.targetLanguageCode),
+        ])
+      } ?? .null,
       "updatedAt": try .encoded(draft.updatedAt), "revision": .string(try draftRevision(draft)),
     ]
     if includeBody { result["bodyMarkdown"] = .string(draft.bodyMarkdown) }

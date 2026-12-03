@@ -1,5 +1,5 @@
-import PublishingCoreSupport
 import Foundation
+import PublishingCoreSupport
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -240,26 +240,30 @@ extension RSSArticleList {
                       feed: feedLookup[article.feedID],
                       orderedArticles: contextOrderedArticles
                     )
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                      .background(
-                        selectedArticleID == article.id
-                          ? workbenchAccentColor.opacity(0.12)
-                          : Color.clear
-                      )
-                      .overlay(alignment: .leading) {
-                        if selectedArticleID == article.id {
-                          Rectangle()
-                            .fill(workbenchAccentColor)
-                            .frame(width: 3)
-                            .frame(maxHeight: .infinity)
-                            .allowsHitTesting(false)
-                        }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                      selectedArticleID == article.id
+                        ? workbenchAccentColor.opacity(0.12)
+                        : Color.clear
+                    )
+                    .overlay(alignment: .leading) {
+                      if selectedArticleID == article.id {
+                        Rectangle()
+                          .fill(workbenchAccentColor)
+                          .frame(width: 3)
+                          .frame(maxHeight: .infinity)
+                          .allowsHitTesting(false)
                       }
-                      .contentShape(Rectangle())
-                      .id(article.id)
-                      .onTapGesture {
+                    }
+                    .contentShape(Rectangle())
+                    .id(article.id)
+                    .onTapGesture {
+                      if isBatchSelectionMode {
+                        toggleBatchSelection(article.id)
+                      } else {
                         selectArticle(article.id)
                       }
+                    }
                   }
                 } header: {
                   if let title = section.title {
@@ -327,6 +331,10 @@ extension RSSArticleList {
                 .accessibilityIdentifier("rss-list-load-more-remote")
               }
             }
+          }
+          .onChange(of: selectedArticleID) { _, newID in
+            guard let newID, articles.contains(where: { $0.id == newID }) else { return }
+            proxy.scrollTo(newID)
           }
           .accessibilityLabel("RSS 文章列表")
           .accessibilityIdentifier("rss-article-list")

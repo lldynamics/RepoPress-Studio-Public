@@ -595,12 +595,9 @@ extension WorkbenchStore {
     return result
   }
 
-  /// Applies image-worker output as one store transaction. The worker has
-  /// already checked immutable operation baselines; this boundary performs one
-  /// publication, one derived-cache invalidation, one preflight refresh, and
-  /// one durable save for all accepted drafts.
+  /// Applies reviewed drafts in one transaction and keeps their pre-edit versions.
   @discardableResult
-  func applyImageBatchDraftUpdates(_ updatedDraftsByID: [UUID: ArticleDraft]) -> Bool {
+  func applyReviewedDraftBatch(_ updatedDraftsByID: [UUID: ArticleDraft]) -> Bool {
     guard !updatedDraftsByID.isEmpty else { return false }
     let updatedDraftIDs = Set(updatedDraftsByID.keys)
     guard drafts.filter({ updatedDraftIDs.contains($0.id) }).count == updatedDraftIDs.count else {

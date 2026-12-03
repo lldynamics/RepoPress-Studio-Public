@@ -10,6 +10,7 @@ struct RepositoryImageBrowserView: View {
   let onProcess: (ImageWorkbenchBatchAction) -> Void
   let onOpenRepositorySettings: () -> Void
   @FocusState private var galleryFocused: Bool
+  @State private var isDropTargeted = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -32,6 +33,19 @@ struct RepositoryImageBrowserView: View {
       statusBar
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay {
+      if isDropTargeted {
+        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.panel)
+          .strokeBorder(WorkbenchTheme.brand, style: StrokeStyle(lineWidth: 2, dash: [6]))
+          .padding(WorkbenchSpacing.tight)
+          .allowsHitTesting(false)
+      }
+    }
+    .dropDestination(for: URL.self) { urls, _ in
+      importExternalImages(urls)
+    } isTargeted: { targeted in
+      isDropTargeted = targeted
+    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("仓库图片")
     .accessibilityIdentifier("repository-image-browser")
@@ -127,10 +141,35 @@ struct RepositoryImageBrowserView: View {
   }
 
   private var searchField: some View {
-    TextField("搜索文件名或仓库路径", text: $session.query)
-      .textFieldStyle(.roundedBorder)
-      .accessibilityLabel("搜索当前图片范围")
-      .accessibilityIdentifier("repository-image-search")
+    HStack(spacing: WorkbenchSpacing.icon) {
+      Image(systemName: "magnifyingglass")
+        .foregroundStyle(.workbenchSecondary)
+        .accessibilityHidden(true)
+      TextField("搜索文件名或仓库路径", text: $session.query)
+        .textFieldStyle(.plain)
+        .accessibilityLabel("搜索当前图片范围")
+        .accessibilityIdentifier("repository-image-search")
+      if !session.query.isEmpty {
+        Button {
+          session.query = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.workbenchSecondary)
+            .padding(2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help(String(localized: "清除搜索"))
+        .accessibilityLabel(String(localized: "清除搜索"))
+        .accessibilityIdentifier("repository-image-search-clear")
+      }
+    }
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.icon)
+    .background(
+      WorkbenchBackgroundStyle.control,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
   }
 
   private var refreshButton: some View {
@@ -212,6 +251,7 @@ struct RepositoryImageBrowserView: View {
       List(selection: $session.selectedPaths) {
         ForEach(session.visibleAssets) { asset in
           RepositoryImageGalleryRow(asset: asset).tag(asset.repositoryPath)
+            .onDrag { makeDragItemProvider(for: asset) }
             .contextMenu { fileActions(asset) }
             .onTapGesture(count: 2) { session.previewURL = asset.fileURL }
         }
@@ -243,12 +283,15 @@ struct RepositoryImageBrowserView: View {
                 )
               } label: {
                 RepositoryImageGalleryTile(
-                  asset: asset, isSelected: session.selectedPaths.contains(asset.repositoryPath),
-                  thumbnailSize: session.thumbnailSize
+                  asset: asset,
+                  isSelected: session.selectedPaths.contains(asset.repositoryPath),
+                  thumbnailSize: session.thumbnailSize,
+                  showsSelectionBadge: session.selectedPaths.count > 1
                 )
               }
               .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.card))
               .id(asset.repositoryPath)
+              .onDrag { makeDragItemProvider(for: asset) }
               .contextMenu { fileActions(asset) }
               .simultaneousGesture(
                 TapGesture(count: 2).onEnded { session.previewURL = asset.fileURL }
@@ -295,14 +338,80 @@ struct RepositoryImageBrowserView: View {
   }
 
   private func fileActions(_ asset: RepositoryImageAsset) -> some View {
-    Group {
+    let altStem = URL(fileURLWithPath: asset.filename).deletingPathExtension().lastPathComponent
+    return Group {
       Button("预览") { session.previewURL = asset.fileURL }
       Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([asset.fileURL]) }
+      Divider()
+      Button("复制 Markdown 图片代码") {
+        ClipboardWriter.copy(
+          "![\(altStem)](\(asset.repositoryPath))",
+          successMessage: String(localized: "已复制 Markdown 图片代码。"),
+          announce: EditorAccessibilityAnnouncementCenter.announce
+        ) { _ in }
+      }
       Button("复制路径") {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(asset.repositoryPath, forType: .string)
+        ClipboardWriter.copy(
+          asset.repositoryPath,
+          successMessage: String(localized: "已复制仓库路径。"),
+          announce: EditorAccessibilityAnnouncementCenter.announce
+        ) { _ in }
       }
     }
+  }
+
+  private func makeDragItemProvider(for asset: RepositoryImageAsset) -> NSItemProvider {
+    let altStem = URL(fileURLWithPath: asset.filename).deletingPathExtension().lastPathComponent
+    let markdown = "![\(altStem)](\(asset.repositoryPath))"
+    let provider = NSItemProvider(object: markdown as NSString)
+    provider.suggestedName = asset.filename
+    provider.registerObject(asset.fileURL as NSURL, visibility: .all)
+    return provider
+  }
+
+  private func importExternalImages(_ urls: [URL]) -> Bool {
+    guard let inventory = session.inventory else { return false }
+    let allowedExtensions: Set<String> = [
+      "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic", "tiff", "tif",
+    ]
+    let imageURLs = urls.filter {
+      $0.isFileURL && allowedExtensions.contains($0.pathExtension.lowercased())
+    }
+    guard !imageURLs.isEmpty else { return false }
+    let relativeFolder: String
+    if case .folder(let path) = session.scope {
+      relativeFolder = path
+    } else {
+      relativeFolder = inventory.assetRootPath
+    }
+    let destinationDirectory = URL(fileURLWithPath: inventory.repositoryRootPath, isDirectory: true)
+      .appendingPathComponent(relativeFolder, isDirectory: true)
+    let fileManager = FileManager.default
+    var didImport = false
+    do {
+      try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+      for sourceURL in imageURLs {
+        let standardizedSource = sourceURL.standardizedFileURL
+        var targetURL = destinationDirectory.appendingPathComponent(sourceURL.lastPathComponent)
+        if standardizedSource == targetURL.standardizedFileURL { continue }
+        let stem = targetURL.deletingPathExtension().lastPathComponent
+        let ext = targetURL.pathExtension
+        var suffix = 2
+        while fileManager.fileExists(atPath: targetURL.path) {
+          let candidateName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+          targetURL = destinationDirectory.appendingPathComponent(candidateName)
+          suffix += 1
+        }
+        try fileManager.copyItem(at: sourceURL, to: targetURL)
+        didImport = true
+      }
+    } catch {
+      session.errorMessage = error.localizedDescription
+    }
+    if didImport {
+      onRefresh()
+    }
+    return didImport
   }
 
   private var emptyState: some View {
@@ -328,6 +437,26 @@ struct RepositoryImageBrowserView: View {
       Text("\(session.visibleAssets.count) 张图片 · 已选择 \(session.selectedPaths.count) 张")
         .font(.workbenchSupporting).foregroundStyle(.workbenchSecondary)
         .accessibilityIdentifier("repository-image-selection-status")
+
+      if !session.visibleAssets.isEmpty {
+        if session.selectedPaths.count < session.visibleAssets.count {
+          Button("全选") {
+            session.selectedPaths = Set(session.visibleAssets.map(\.repositoryPath))
+          }
+          .buttonStyle(.borderless)
+          .font(.workbenchMetadata)
+          .accessibilityIdentifier("repository-image-select-all")
+        }
+        if !session.selectedPaths.isEmpty {
+          Button("取消选择") {
+            session.selectedPaths.removeAll()
+          }
+          .buttonStyle(.borderless)
+          .font(.workbenchMetadata)
+          .accessibilityIdentifier("repository-image-clear-selection")
+        }
+      }
+
       Spacer(minLength: 8)
       if session.displayMode == .grid {
         Image(systemName: "square.grid.3x3").foregroundStyle(.workbenchSecondary)

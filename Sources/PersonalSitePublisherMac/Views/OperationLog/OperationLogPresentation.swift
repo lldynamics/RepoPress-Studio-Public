@@ -153,6 +153,22 @@ enum OperationLogPresentation {
       self.systemImage = systemImage
     }
 
+    var formattedClipboardSummary: String {
+      var lines = [
+        "\(title) [\(outcomeDisplayName)]",
+        "\(String(localized: "类别"))：\(categoryDisplayName) · \(String(localized: "执行方"))：\(actorDisplayName)",
+        "\(String(localized: "时间"))：\(occurredAt.formatted(.dateTime.year().month().day().hour().minute()))",
+      ]
+      if let targetLabel {
+        lines.append("\(String(localized: "目标"))：\(targetLabel)")
+      }
+      if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        lines.append("")
+        lines.append(summary)
+      }
+      return lines.joined(separator: "\n")
+    }
+
     fileprivate var searchableText: [String] {
       [
         sourceLabel,
@@ -172,6 +188,18 @@ enum OperationLogPresentation {
     var outcome: Outcome?
     var profileID: UUID?
     var timeRange: TimeRange = .all
+
+    var hasActiveMenuFilters: Bool {
+      category != nil || outcome != nil || profileID != nil || timeRange != .all
+    }
+
+    var hasActiveFilters: Bool {
+      !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasActiveMenuFilters
+    }
+
+    mutating func reset() {
+      self = Self()
+    }
   }
 
   struct DaySection: Identifiable, Equatable, Sendable {

@@ -64,6 +64,16 @@ final class MarkdownHTMLRenderingServiceTests: XCTestCase {
     XCTAssertFalse(html.contains("javascript:"))
   }
 
+  func testBrowserPreviewPreservesListStartAndLiteralTaskMarkers() {
+    let markdown = #"10. Ten\#n\#n- [X] **Done**\#n- [ ] Pending\#n- \[x] Literal\#n- `[ ] code`"#
+    let html = MarkdownHTMLRenderingService.renderBody(markdown, rendersTaskLists: true)
+    XCTAssertTrue(html.contains(#"<ol start="10">"#))
+    XCTAssertTrue(html.contains(#"<input type="checkbox" disabled checked> <strong>Done</strong>"#))
+    XCTAssertTrue(html.contains(#"<input type="checkbox" disabled> Pending"#))
+    XCTAssertTrue(html.contains("[x] Literal"))
+    XCTAssertTrue(html.contains("<code>[ ] code</code>"))
+  }
+
   func testEscapesRawHTML() {
     let html = MarkdownHTMLRenderingService.renderBody(
       "<script>alert('preview')</script>"

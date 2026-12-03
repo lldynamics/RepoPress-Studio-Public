@@ -205,14 +205,16 @@ final class SEOSocialPreviewServiceTests: XCTestCase {
       ))
   }
 
-  func testSnapshotUsesJekyllDatedPermalinkForCanonicalAndMetaURLs() {
+  func testSnapshotUsesJekyllDatedPermalinkForCanonicalAndMetaURLs() throws {
     var profile = SiteProfile.defaultProfile
     profile.name = "Jekyll Notes"
     profile.applyPublishingDefaults(for: .jekyll)
+    let date = try XCTUnwrap(
+      Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 7, day: 7)))
     let draft = ArticleDraft(
       siteProfileID: profile.id,
       title: "Jekyll 社交预览",
-      date: Date(timeIntervalSince1970: 1_783_396_800),
+      date: date,
       slug: "jekyll-social-preview",
       draft: false,
       summary: "这篇文章验证 Jekyll 日期文章在 SEO 社交预览中使用公开 permalink。",

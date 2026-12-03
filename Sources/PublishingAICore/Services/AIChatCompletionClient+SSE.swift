@@ -47,6 +47,25 @@ extension AIChatCompletionClient {
             if trimmed.hasPrefix(":") || trimmed.hasPrefix("event:") {
               continue
             }
+            if dataLines.isEmpty && isRawStreamPayloadLine(trimmed) {
+              try validateSSELine(trimmed, currentEventByteCount: &eventByteCount)
+              let termination = try emitSSEEvent(
+                [trimmed],
+                sensitiveValues: sensitiveValues,
+                toolCallAccumulator: &toolCallAccumulator,
+                anthropicState: &anthropicState,
+                requiresAnthropicMessageStop: requiresAnthropicMessageStop,
+                continuation: continuation
+              )
+              if termination == .immediate {
+                continuation.finish()
+                return
+              }
+              hasFinishReason = hasFinishReason || termination == .atEndOfStream
+              dataLines.removeAll(keepingCapacity: true)
+              eventByteCount = 0
+              continue
+            }
             if isRawStreamPayloadLine(trimmed) {
               try validateSSELine(trimmed, currentEventByteCount: &eventByteCount)
               dataLines.append(trimmed)
@@ -261,15 +280,23 @@ extension AIChatCompletionClient {
       let block = decoded.contentBlock
       let toolDelta: AIToolCallDelta?
       if block?.type == "tool_use" {
+        var fallbackArguments: String?
         if let input = block?.input {
-          guard case .object = input else {
+          guard case .object(let dictionary) = input else {
             throw AIChatCompletionClientError.invalidResponse
+          }
+          if !dictionary.isEmpty {
+            fallbackArguments = String(
+              data: try encoder.encode(input),
+              encoding: .utf8
+            )
           }
         }
         toolDelta = state.startTool(
           index: index,
           id: block?.id,
-          name: block?.name
+          name: block?.name,
+          fallbackArguments: fallbackArguments
         )
       } else {
         toolDelta = nil
@@ -313,10 +340,11 @@ extension AIChatCompletionClient {
       return .none
 
     case "content_block_stop":
-      try state.validateToolInput(at: decoded.index ?? 0)
+      let fallbackDelta = try state.finalizeToolInput(at: decoded.index ?? 0)
       continuation.yield(
         AIChatStreamUpdate(
           contentDelta: "",
+          toolCallDeltas: fallbackDelta.map { [$0] } ?? [],
           toolCalls: state.toolCalls,
           tokenUsage: state.tokenUsage
         )

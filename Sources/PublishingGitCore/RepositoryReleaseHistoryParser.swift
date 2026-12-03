@@ -49,9 +49,10 @@ public struct RepositoryReleaseHistoryParser: Sendable {
     let nextCursor = hasExtraCommit ? visibleCommits.last?.sha : nil
 
     var partial = hasExtraCommit || !diagnostics.isEmpty
-    if commitResult.didTimeOut || commitResult.wasOutputTruncated ||
-        tagResult.didTimeOut || tagResult.wasOutputTruncated ||
-        notesResult?.didTimeOut == true || notesResult?.wasOutputTruncated == true {
+    if commitResult.didTimeOut || commitResult.wasOutputTruncated || tagResult.didTimeOut
+      || tagResult.wasOutputTruncated || notesResult?.didTimeOut == true
+      || notesResult?.wasOutputTruncated == true
+    {
       partial = true
     }
 
@@ -125,10 +126,11 @@ public struct RepositoryReleaseHistoryParser: Sendable {
 
     for (index, fields) in records(in: output).enumerated() {
       guard fields.count >= 4 else {
-        diagnostics.append(diagnostic(
-          "历史记录 \(index + 1) 缺少必要字段。",
-          source: "history"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "历史记录 \(index + 1) 缺少必要字段。",
+            source: "history"
+          ))
         continue
       }
 
@@ -137,17 +139,19 @@ public struct RepositoryReleaseHistoryParser: Sendable {
       let dateText = fields[2].trimmingCharacters(in: .whitespacesAndNewlines)
       let message = trimCommitMessage(fields[3])
       guard isObjectName(sha) else {
-        diagnostics.append(diagnostic(
-          "历史记录 \(index + 1) 的 commit SHA 无效。",
-          source: "history"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "历史记录 \(index + 1) 的 commit SHA 无效。",
+            source: "history"
+          ))
         continue
       }
       guard !author.isEmpty, !message.isEmpty else {
-        diagnostics.append(diagnostic(
-          "历史记录 \(index + 1) 缺少作者或提交消息。",
-          source: "history"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "历史记录 \(index + 1) 缺少作者或提交消息。",
+            source: "history"
+          ))
         continue
       }
 
@@ -178,20 +182,22 @@ public struct RepositoryReleaseHistoryParser: Sendable {
 
     for (index, fields) in records(in: output).enumerated() {
       guard fields.count >= 3 else {
-        diagnostics.append(diagnostic(
-          "标签记录 \(index + 1) 缺少必要字段。",
-          source: "tags"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "标签记录 \(index + 1) 缺少必要字段。",
+            source: "tags"
+          ))
         continue
       }
 
       let name = fields[0]
       let objectSHA = fields[1].trimmingCharacters(in: .whitespacesAndNewlines)
       guard !name.isEmpty, isObjectName(objectSHA) else {
-        diagnostics.append(diagnostic(
-          "标签记录 \(index + 1) 的名称或 SHA 无效。",
-          source: "tags"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "标签记录 \(index + 1) 的名称或 SHA 无效。",
+            source: "tags"
+          ))
         continue
       }
 
@@ -223,10 +229,11 @@ public struct RepositoryReleaseHistoryParser: Sendable {
       }
 
       if let peeledSHA, !isObjectName(peeledSHA) {
-        diagnostics.append(diagnostic(
-          "标签记录 \(index + 1) 的 peeled SHA 无效。",
-          source: "tags"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "标签记录 \(index + 1) 的 peeled SHA 无效。",
+            source: "tags"
+          ))
         continue
       }
 
@@ -261,10 +268,11 @@ public struct RepositoryReleaseHistoryParser: Sendable {
 
     for (index, fields) in records(in: output).enumerated() {
       guard fields.count >= 2 else {
-        diagnostics.append(diagnostic(
-          "Commit note 记录 \(index + 1) 缺少必要字段。",
-          source: "notes"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "Commit note 记录 \(index + 1) 缺少必要字段。",
+            source: "notes"
+          ))
         continue
       }
 
@@ -273,7 +281,8 @@ public struct RepositoryReleaseHistoryParser: Sendable {
       if let commitSHA, isObjectName(commitSHA) {
         associatedSHA = commitSHA
       } else if fields.count >= 3,
-                isObjectName(fields[1].trimmingCharacters(in: .whitespacesAndNewlines)) {
+        isObjectName(fields[1].trimmingCharacters(in: .whitespacesAndNewlines))
+      {
         associatedSHA = fields[1].trimmingCharacters(in: .whitespacesAndNewlines)
       } else {
         associatedSHA = fields.first.map {
@@ -282,28 +291,32 @@ public struct RepositoryReleaseHistoryParser: Sendable {
       }
 
       guard let associatedSHA, isObjectName(associatedSHA) else {
-        diagnostics.append(diagnostic(
-          "Commit note 记录 \(index + 1) 的 commit SHA 无效。",
-          source: "notes"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "Commit note 记录 \(index + 1) 的 commit SHA 无效。",
+            source: "notes"
+          ))
         continue
       }
 
       guard Data(json.utf8).count <= Self.maximumNoteBytes else {
-        diagnostics.append(diagnostic(
-          "Commit note 记录 \(index + 1) 超过 16 KiB 限制。",
-          source: "notes"
-        ))
+        diagnostics.append(
+          diagnostic(
+            "Commit note 记录 \(index + 1) 超过 16 KiB 限制。",
+            source: "notes"
+          ))
         continue
       }
 
       guard let object = jsonObject(from: json),
-            let schema = schemaVersion(in: object),
-            schema == 1 else {
-        diagnostics.append(diagnostic(
-          "Commit note 记录 \(index + 1) 不是有效的 schema=1 JSON。",
-          source: "notes"
-        ))
+        let schema = schemaVersion(in: object),
+        schema == 1
+      else {
+        diagnostics.append(
+          diagnostic(
+            "Commit note 记录 \(index + 1) 不是有效的 schema=1 JSON。",
+            source: "notes"
+          ))
         continue
       }
 
@@ -345,7 +358,8 @@ public struct RepositoryReleaseHistoryParser: Sendable {
   private func records(in output: String) -> [[String]] {
     guard !output.isEmpty else { return [] }
 
-    return output
+    return
+      output
       .components(separatedBy: "\0\0")
       .filter { !$0.isEmpty }
       .map { record in
@@ -363,8 +377,9 @@ public struct RepositoryReleaseHistoryParser: Sendable {
 
   private func jsonObject(from value: String) -> [String: Any]? {
     guard let data = value.data(using: .utf8),
-          let object = try? JSONSerialization.jsonObject(with: data),
-          let dictionary = object as? [String: Any] else {
+      let object = try? JSONSerialization.jsonObject(with: data),
+      let dictionary = object as? [String: Any]
+    else {
       return nil
     }
     return dictionary
@@ -454,8 +469,8 @@ public struct RepositoryReleaseHistoryParser: Sendable {
   }
 }
 
-private extension String {
-  var nilIfEmpty: String? {
+extension String {
+  fileprivate var nilIfEmpty: String? {
     isEmpty ? nil : self
   }
 }

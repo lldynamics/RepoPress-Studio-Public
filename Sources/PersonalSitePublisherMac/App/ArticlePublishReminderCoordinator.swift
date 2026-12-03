@@ -28,13 +28,19 @@ final class ArticlePublishReminderCoordinator: NSObject, UNUserNotificationCente
     scheduleReconciliation()
   }
 
+  private static var systemCenter: UNUserNotificationCenter? {
+    RSSNotificationCoordinator.canUseSystemNotificationCenter
+      ? UNUserNotificationCenter.current()
+      : nil
+  }
+
   func configureLaunch(openWorkbench: @escaping () -> Void) {
     self.openWorkbench = openWorkbench
-    UNUserNotificationCenter.current().delegate = self
+    Self.systemCenter?.delegate = self
   }
 
   func requestPermission() async throws -> Bool {
-    let center = UNUserNotificationCenter.current()
+    guard let center = Self.systemCenter else { return false }
     let settings = await center.notificationSettings()
     switch settings.authorizationStatus {
     case .authorized, .provisional: return true
@@ -67,7 +73,7 @@ final class ArticlePublishReminderCoordinator: NSObject, UNUserNotificationCente
   }
 
   private func reconcile(_ plans: [ArticlePublishReminderPlan], revision: UInt64) async {
-    let center = UNUserNotificationCenter.current()
+    guard let center = Self.systemCenter else { return }
     let pending = await center.pendingNotificationRequests()
     guard self.revision == revision else { return }
     let wantedIDs = Set(plans.map(\.identifier))

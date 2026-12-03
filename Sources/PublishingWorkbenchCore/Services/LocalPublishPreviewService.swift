@@ -105,11 +105,22 @@ public struct LocalPublishPreview: Codable, Hashable, Sendable {
 public struct LocalPublishPreviewService: Sendable {
   static let transactionFileName = ".repopress-local-publish-transaction.json"
   private let fileSystem: SendableFileManager
+  let transactionStateDirectory: URL
 
   var fileManager: FileManager { fileSystem.value }
 
   public init(fileManager: FileManager = .default) {
+    self.init(
+      fileManager: fileManager,
+      transactionStateDirectory: fileManager.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/RepoPress Studio", isDirectory: true)
+        .appendingPathComponent("LocalPublishTransactions", isDirectory: true)
+    )
+  }
+
+  init(fileManager: FileManager = .default, transactionStateDirectory: URL) {
     self.fileSystem = SendableFileManager(fileManager)
+    self.transactionStateDirectory = transactionStateDirectory.standardizedFileURL
   }
 
   public func preview(package: PublishPackage, profile: SiteProfile) -> LocalPublishPreview {

@@ -1,3 +1,4 @@
+import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -7,7 +8,17 @@ struct WorkspaceCommandPaletteArticleControls: View {
   @Binding var query: String
   @Binding var scope: DraftFullTextSearchScope
   let onBatchReplace: () -> Void
+  var onRefocusSearch: (() -> Void)? = nil
   @AppStorage("draftFullTextSavedQueriesV1") private var savedQueriesStorage = ""
+
+  private static let syntaxTokens: [(label: String, token: String)] = [
+    ("title:", "title:"),
+    ("tag:", "tag:"),
+    ("status:draft", "status:draft "),
+    ("status:published", "status:published "),
+    ("is:private", "is:private "),
+    ("after:", "after:"),
+  ]
 
   private var parsedQuery: DraftFullTextSearchQuery { DraftFullTextSearchQuery(query) }
   private var savedQueries: [DraftFullTextSavedQuery] {
@@ -44,9 +55,31 @@ struct WorkspaceCommandPaletteArticleControls: View {
       }
 
       if parsedQuery.invalidFilters.isEmpty {
-        Text("支持 title:、tag:、status:、before:、after:、is:private；日期按文章日期。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: WorkbenchSpacing.tight) {
+            Text("快捷语法：")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+            ForEach(Self.syntaxTokens, id: \.label) { item in
+              Button {
+                appendSyntaxToken(item.token)
+              } label: {
+                Text(verbatim: item.label)
+                  .font(.workbenchMetadata.monospaced())
+                  .foregroundStyle(.workbenchSecondary)
+                  .padding(.horizontal, WorkbenchSpacing.icon)
+                  .padding(.vertical, 2)
+                  .background(WorkbenchBackgroundStyle.control, in: Capsule())
+              }
+              .buttonStyle(
+                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.bubble)
+              )
+              .help(String(localized: "点击插入过滤条件 \(item.label)"))
+              .accessibilityLabel(String(localized: "插入过滤条件 \(item.label)"))
+              .accessibilityIdentifier("command-palette-syntax-chip-\(item.label)")
+            }
+          }
+        }
       } else {
         Label(
           "无法识别的搜索条件：\(parsedQuery.invalidFilters.joined(separator: "、"))",
@@ -56,6 +89,18 @@ struct WorkspaceCommandPaletteArticleControls: View {
         .foregroundStyle(WorkbenchTheme.warning)
       }
     }
+  }
+
+  static func appendingSyntaxToken(_ token: String, to query: String) -> String {
+    if query.isEmpty || query.last?.isWhitespace == true {
+      return query + token
+    }
+    return query + " " + token
+  }
+
+  private func appendSyntaxToken(_ token: String) {
+    query = Self.appendingSyntaxToken(token, to: query)
+    onRefocusSearch?()
   }
 
   private var savedQueriesMenu: some View {
@@ -103,4 +148,99 @@ struct WorkspaceCommandPaletteArticleControls: View {
     .help("保存、载入或删除全文搜索查询")
     .accessibilityLabel("保存的全文搜索查询")
   }
+}
+
+struct WorkspaceCommandPaletteFooterBar: View {
+  let resultCount: Int
+
+  var body: some View {
+    HStack(spacing: WorkbenchSpacing.card) {
+      if resultCount > 0 {
+        let countText = resultCount.formatted()
+        Text("共 \(countText) 项可打开")
+          .font(.workbenchMetadata.monospacedDigit())
+          .foregroundStyle(.workbenchSecondary)
+      }
+      Spacer(minLength: WorkbenchSpacing.control)
+      HStack(spacing: WorkbenchSpacing.control) {
+        shortcutHint(key: "↑↓", label: "选择")
+        shortcutHint(key: "↩", label: "打开")
+        shortcutHint(key: "⌃⇥", label: "切换范围")
+        shortcutHint(key: "⎋", label: "关闭")
+      }
+    }
+    .padding(.horizontal, WorkbenchSpacing.content)
+    .padding(.vertical, WorkbenchSpacing.icon)
+    .background(WorkbenchSurface.sidebar.opacity(0.45))
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("workspace-command-palette-footer")
+  }
+
+  private func shortcutHint(key: String, label: LocalizedStringKey) -> some View {
+    HStack(spacing: WorkbenchSpacing.tight) {
+      Text(verbatim: key).workbenchShortcutKeycap()
+      Text(label)
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+    }
+  }
+}
+
+enum WorkspaceCommandPalettePromptRanking {
+  static func stablyRanked(
+    _ prompts: [AIPublishingQuickPrompt],
+    recentIDList: [String]
+  ) -> [AIPublishingQuickPrompt] {
+    let unique = Dictionary(grouping: prompts, by: \.id)
+      .compactMap(\.value.first)
+    let recentOrder = Dictionary(
+      uniqueKeysWithValues: recentIDList.enumerated().map {
+        ($0.element, $0.offset)
+      }
+    )
+    return unique.sorted { lhs, rhs in
+      let lhsRecent = recentOrder[lhs.rawValue] ?? Int.max
+      let rhsRecent = recentOrder[rhs.rawValue] ?? Int.max
+      if lhsRecent != rhsRecent {
+        return lhsRecent < rhsRecent
+      }
+      let lhsPrimary = AIPublishingQuickPrompt.primaryPrompts.contains(lhs)
+      let rhsPrimary = AIPublishingQuickPrompt.primaryPrompts.contains(rhs)
+      if lhsPrimary != rhsPrimary {
+        return lhsPrimary
+      }
+      return
+        lhs.localizedDisplayName.localizedStandardCompare(rhs.localizedDisplayName)
+        == .orderedAscending
+    }
+  }
+}
+
+struct PaletteCommand: Identifiable {
+  let id: String
+  let title: String
+  let detail: String
+  let systemImage: String
+  var shortcut: String? = nil
+  let action: () -> Void
+}
+
+struct PaletteSnapshot {
+  let commands: [PaletteCommand]
+  let aiPrompts: [AIPublishingQuickPrompt]
+  let drafts: [ArticleDraft]
+  let articleHits: [DraftFullTextSearchHit]
+  let articleMatchCount: Int
+  let knowledgeResults: [KnowledgeSearchResult]
+  let rssResults: [RSSWorkspacePaletteSearchResult]
+  let resourceSections: [WorkspaceSection]
+  let rssSections: [WorkspaceSection]
+  let workspaceSections: [WorkspaceSection]
+  let settings: [SettingsSearchItem]
+  let results: [PaletteResult]
+}
+
+struct PaletteResult {
+  let id: String
+  let action: () -> Void
 }

@@ -112,6 +112,96 @@ struct WorkbenchDataRootInitializationTests {
     #expect(try Data(contentsOf: finderMetadataURL) == Data("finder".utf8))
   }
 
+  @Test
+  func bootstrapAndMigrationDoNotOverwriteBackupOrRecordStoreWithBlankWorkbenchJSON() throws {
+    let parentURL = try makeTemporaryDirectory(prefix: "data-root-preserve-workbench-state")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: parentURL)
+      } catch {}
+    }
+
+    let backupSourceURL = parentURL.appendingPathComponent("backup-source", isDirectory: true)
+    let backupDestURL = parentURL.appendingPathComponent("backup-dest", isDirectory: true)
+    try FileManager.default.createDirectory(at: backupSourceURL, withIntermediateDirectories: false)
+    let backupSourceLayout = WorkbenchDataRootLayout(rootURL: backupSourceURL)
+    let profile = SiteProfile.defaultProfile
+    var preservedDraft = ArticleDraft.empty(profile: profile)
+    preservedDraft.title = "Preserved Backup Draft"
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile],
+      activeProfileID: profile.id,
+      drafts: [preservedDraft],
+      releaseRecords: []
+    )
+    let persistence = WorkbenchPersistence(fileURL: backupSourceLayout.workbenchFileURL)
+    _ = try persistence.save(snapshot)
+    #expect(
+      FileManager.default.fileExists(atPath: backupSourceLayout.workbenchLastKnownGoodURL.path)
+    )
+    try FileManager.default.removeItem(at: persistence.fileURL)
+
+    let backupResult = try WorkbenchDataRootMigrator().copyLegacyRoot(
+      from: backupSourceURL,
+      to: backupDestURL,
+      appVersion: "test"
+    )
+    let backupDestLayout = WorkbenchDataRootLayout(rootURL: backupDestURL)
+    #expect(!FileManager.default.fileExists(atPath: backupDestLayout.workbenchFileURL.path))
+    #expect(
+      FileManager.default.fileExists(atPath: backupDestLayout.workbenchLastKnownGoodURL.path)
+    )
+    let loadedBackup = try #require(
+      try WorkbenchPersistence(fileURL: backupDestLayout.workbenchFileURL).load()
+    )
+    #expect(loadedBackup.drafts.first?.title == "Preserved Backup Draft")
+    #expect(
+      WorkbenchDataRootInspector().probe(at: backupDestURL) == .existing(backupResult.manifest)
+    )
+
+    let storeSourceURL = parentURL.appendingPathComponent("store-source", isDirectory: true)
+    let storeDestURL = parentURL.appendingPathComponent("store-dest", isDirectory: true)
+    try FileManager.default.createDirectory(at: storeSourceURL, withIntermediateDirectories: false)
+    let storeSourceLayout = WorkbenchDataRootLayout(rootURL: storeSourceURL)
+    try FileManager.default.createDirectory(
+      at: storeSourceLayout.workbenchRecordStoreURL,
+      withIntermediateDirectories: true
+    )
+    let sqliteData = Data("sqlite-record-store".utf8)
+    try sqliteData.write(
+      to: storeSourceLayout.workbenchRecordStoreURL.appendingPathComponent("records.sqlite")
+    )
+
+    let storeResult = try WorkbenchDataRootMigrator().copyLegacyRoot(
+      from: storeSourceURL,
+      to: storeDestURL,
+      appVersion: "test"
+    )
+    let storeDestLayout = WorkbenchDataRootLayout(rootURL: storeDestURL)
+    #expect(!FileManager.default.fileExists(atPath: storeDestLayout.workbenchFileURL.path))
+    #expect(
+      try Data(
+        contentsOf: storeDestLayout.workbenchRecordStoreURL.appendingPathComponent("records.sqlite")
+      ) == sqliteData
+    )
+    #expect(WorkbenchDataRootInspector().probe(at: storeDestURL) == .existing(storeResult.manifest))
+
+    let stagedOnlyLayout = WorkbenchDataRootLayout(
+      rootURL: parentURL.appendingPathComponent("staged-only", isDirectory: true)
+    )
+    try FileManager.default.createDirectory(
+      at: stagedOnlyLayout.workbenchRecordStoreURL,
+      withIntermediateDirectories: true
+    )
+    try sqliteData.write(
+      to: stagedOnlyLayout.workbenchRecordStoreURL.appendingPathComponent("records.sqlite")
+    )
+    let initializer = WorkbenchDataRootInitializer()
+    try initializer.bootstrapMissingComponents(in: stagedOnlyLayout, fileManager: .default)
+    try initializer.validateCompleteRoot(stagedOnlyLayout)
+    #expect(!FileManager.default.fileExists(atPath: stagedOnlyLayout.workbenchFileURL.path))
+  }
+
   private func makeTemporaryDirectory(prefix: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

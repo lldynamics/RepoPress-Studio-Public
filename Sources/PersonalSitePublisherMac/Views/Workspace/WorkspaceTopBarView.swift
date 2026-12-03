@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PublishingWorkbenchCore
 import SwiftUI
@@ -76,12 +77,23 @@ enum WorkspaceTopBarPresentation {
     }
   }
 
-  static func searchWidth(for density: Density) -> CGFloat {
+  static func searchWidth(for density: Density, scale: CGFloat = 1) -> CGFloat {
+    let base: CGFloat =
+      switch density {
+      case .expanded: 340
+      case .compact: 216
+      case .minimal: 32
+      }
+    guard scale != 1 else { return base }
     switch density {
-    case .expanded: 340
-    case .compact: 216
-    case .minimal: 32
+    case .expanded: return min(420, (base * scale).rounded())
+    case .compact: return min(272, (base * scale).rounded())
+    case .minimal: return max(base, (base * scale).rounded())
     }
+  }
+
+  static func searchHeight(scale: CGFloat = 1) -> CGFloat {
+    max(28, (28 * scale).rounded())
   }
 
   /// The toolbar may only report a healthy repository after every blocking
@@ -114,6 +126,7 @@ struct WorkspaceToolbarMenuLabel: View {
   let showsTitle: Bool
   var iconColor: Color = WorkbenchTheme.secondaryText
   var siteKindDisplayName: String = ""
+  var showsMenuChevron = false
 
   var body: some View {
     HStack(spacing: 5) {
@@ -131,6 +144,11 @@ struct WorkspaceToolbarMenuLabel: View {
             .padding(.horizontal, WorkbenchSpacing.tight)
             .padding(.vertical, 1)
             .background(Color.primary.opacity(0.06), in: Capsule())
+            .foregroundStyle(.workbenchSecondary)
+        }
+        if showsMenuChevron {
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: WorkbenchIconSize.indicator, weight: .semibold))
             .foregroundStyle(.workbenchSecondary)
         }
       }
@@ -351,76 +369,12 @@ struct WorkspaceSidebarToggleToolbarButton: View {
   }
 }
 
-/// A single, independently accessible toolbar action. It deliberately stays
-/// a `Button` so callers can place several instances in one native
-/// `ToolbarItemGroup(.primaryAction)` without turning the action row into a
-/// custom hit target or menu.
-struct WorkspaceToolbarActionButton: View {
-  let title: String
-  let systemImage: String
-  let accessibilityIdentifier: String
-  let isActive: Bool
-  let isEnabled: Bool
-  let showsTitle: Bool
-  let help: String
-  let action: () -> Void
-
-  init(
-    title: String,
-    systemImage: String,
-    accessibilityIdentifier: String,
-    isActive: Bool = false,
-    isEnabled: Bool = true,
-    showsTitle: Bool = false,
-    help: String? = nil,
-    action: @escaping () -> Void
-  ) {
-    self.title = title
-    self.systemImage = systemImage
-    self.accessibilityIdentifier = accessibilityIdentifier
-    self.isActive = isActive
-    self.isEnabled = isEnabled
-    self.showsTitle = showsTitle
-    self.help = help ?? title
-    self.action = action
-  }
-
-  var body: some View {
-    Button(action: action) {
-      Label(title, systemImage: systemImage)
-    }
-    .buttonStyle(
-      WorkspaceToolbarIconButtonStyle(
-        isActive: isActive,
-        showsTitle: showsTitle
-      )
-    )
-    .disabled(!isEnabled)
-    .help(help)
-    .accessibilityLabel(title)
-    .accessibilityIdentifier(accessibilityIdentifier)
-  }
-}
-
-struct WorkspaceKnowledgeToolbar: View {
-  @ObservedObject var commandRouter: WorkspaceSceneCommandRouter
-
-  var body: some View {
-    WorkspaceToolbarActionButton(
-      title: String(localized: "导入资料"),
-      systemImage: "square.and.arrow.down",
-      accessibilityIdentifier: "workspace-library-import",
-      isEnabled: commandRouter.knowledgeLibraryCommandActions != nil,
-      action: { commandRouter.knowledgeLibraryCommandActions?.importSources() }
-    )
-  }
-}
-
 struct WorkspacePreviewToolbarButton: View {
   let availability: WorkspaceTopBarPresentation.PreviewAvailability
   let showsTitle: Bool
   let openLivePreview: () -> Void
   let openBrowserPreview: () -> Void
+  var stopLivePreview: (() -> Void)? = nil
 
   var body: some View {
     Menu {
@@ -431,17 +385,37 @@ struct WorkspacePreviewToolbarButton: View {
 
       Button(action: openLivePreview) {
         Label(
-          String(localized: "在应用内预览"),
+          availability.isLivePreviewRunning
+            ? String(localized: "打开应用内实时预览（运行中）")
+            : String(localized: "在应用内预览"),
           systemImage: availability.isLivePreviewRunning ? "play.rectangle.fill" : "play.rectangle"
         )
+      }
+
+      if availability.isLivePreviewRunning, let stopLivePreview {
+        Divider()
+        Button(action: stopLivePreview) {
+          Label(String(localized: "停止本地预览服务"), systemImage: "stop.circle")
+        }
       }
     } label: {
       // Menus ignore the toolbar ButtonStyle, so the title visibility must be
       // chosen on the label itself.
-      if showsTitle {
-        previewLabel.labelStyle(.titleAndIcon)
-      } else {
-        previewLabel.labelStyle(.iconOnly)
+      Group {
+        if showsTitle {
+          previewLabel.labelStyle(.titleAndIcon)
+        } else {
+          previewLabel.labelStyle(.iconOnly)
+        }
+      }
+      .overlay(alignment: .topTrailing) {
+        if availability.isLivePreviewRunning {
+          Circle()
+            .fill(WorkbenchTheme.success)
+            .frame(width: 6, height: 6)
+            .offset(x: 3, y: -1)
+            .accessibilityHidden(true)
+        }
       }
     } primaryAction: {
       switch availability.defaultAction {
@@ -470,6 +444,7 @@ struct WorkspacePreviewToolbarButton: View {
 }
 
 struct WorkspaceToolbarLeadingContent: View {
+  @Environment(\.settingsWorkspaceCommandAction) private var settingsWorkspaceCommandAction
   let store: WorkbenchStore
   @ObservedObject private var shell: WorkbenchShellFeatureFacade
   @ObservedObject private var publishStatus: WorkbenchPublishStatusFeatureFacade
@@ -482,6 +457,21 @@ struct WorkspaceToolbarLeadingContent: View {
     _publishStatus = ObservedObject(wrappedValue: store.publishStatus)
     self.isCompact = isCompact
     self.openSiteSettings = openSiteSettings
+  }
+
+  private var trimmedRepositoryPath: String? {
+    let trimmed = shell.activeProfile.localRepositoryRootPath
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+
+  private var resolvedDeploymentSiteURL: URL? {
+    guard
+      let raw = shell.activeProfile.deploymentSiteURL?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty
+    else { return nil }
+    return URL(string: raw)
   }
 
   var body: some View {
@@ -498,13 +488,50 @@ struct WorkspaceToolbarLeadingContent: View {
         }
       }
       Divider()
-      Button(String(localized: "站点设置…"), action: openSiteSettings)
+      Button {
+        Task { await store.repository.scanAsync() }
+      } label: {
+        Label(String(localized: "重新扫描仓库"), systemImage: "arrow.clockwise")
+      }
+      .disabled(trimmedRepositoryPath == nil)
+
+      Button {
+        guard let trimmedRepositoryPath else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: trimmedRepositoryPath)]
+        )
+      } label: {
+        Label(String(localized: "在访达中显示仓库"), systemImage: "folder")
+      }
+      .disabled(trimmedRepositoryPath == nil)
+
+      if let liveURL = resolvedDeploymentSiteURL {
+        Button {
+          NSWorkspace.shared.open(liveURL)
+        } label: {
+          Label(String(localized: "打开线上网站主页"), systemImage: "safari")
+        }
+      }
+
+      Divider()
+      Button {
+        if let settingsWorkspaceCommandAction {
+          settingsWorkspaceCommandAction.open(.tab(.defaultRules))
+        } else {
+          openSiteSettings()
+        }
+      } label: {
+        Label(String(localized: "内容与路径设置…"), systemImage: "slider.horizontal.3")
+      }
+      Button(action: openSiteSettings) {
+        Label(String(localized: "站点设置…"), systemImage: "network")
+      }
     } label: {
       WorkspaceToolbarMenuLabel(
         title: shell.activeProfile.name,
         systemImage: "globe",
         showsTitle: !isCompact,
-        siteKindDisplayName: shell.activeProfile.siteKind.localizedDisplayName
+        siteKindDisplayName: shell.activeProfile.siteKind.localizedDisplayName,
+        showsMenuChevron: !isCompact
       )
       .overlay(alignment: .topLeading) {
         Circle()

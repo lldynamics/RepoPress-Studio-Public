@@ -86,6 +86,37 @@ final class RepositoryReleaseHistoryParserTests: XCTestCase {
     XCTAssertEqual(result.diagnostics.count, 2)
   }
 
+  func testMalformedRecordsPreserveGoodCommitsTagsAndNotesWithSourceDiagnostics() {
+    func output(_ records: [[String]]) -> String {
+      records.map { $0.joined(separator: "\0") }.joined(separator: "\0\0")
+    }
+    let date = "2026-08-26T08:00:00Z"
+    let note = #"{"schema":1,"kind":"publish"}"#
+    let snapshot = parser.parse(
+      commitOutput: output([
+        [sha1], ["bad-sha", "Author", date, "Description"],
+        [sha1, " ", date, "Description"], [sha256, "Author", date, "Keep this commit"],
+      ]),
+      tagOutput: output([
+        ["incomplete", sha1], ["v0", "bad-sha", "Invalid object"],
+        ["v1", sha1, "tag", "Invalid target", "bad-sha", "commit"],
+        ["v2", sha256, "Working tag"],
+      ]),
+      noteOutput: output([[sha1], ["bad-sha", note], [sha256, note]]))
+
+    XCTAssertTrue(snapshot.partial)
+    XCTAssertEqual(snapshot.commits.map(\.sha), [sha256])
+    XCTAssertEqual(snapshot.tags.map(\.name), ["v2"])
+    XCTAssertEqual(snapshot.notes.map(\.metadata), [["schema": "1", "kind": "publish"]])
+    XCTAssertEqual(
+      snapshot.diagnostics.map(\.source),
+      ["history", "history", "history", "tags", "tags", "tags", "notes", "notes"])
+    let diagnostics = snapshot.diagnostics.map(\.message)
+    XCTAssertTrue(diagnostics.contains { $0.contains("缺少必要字段") })
+    XCTAssertTrue(diagnostics.contains { $0.contains("缺少作者") })
+    XCTAssertTrue(diagnostics.contains { $0.contains("peeled SHA") })
+  }
+
   func testCommandFailuresRemainRepresentedInAvailabilityAndDiagnostics() {
     let history = GitCommandResult(
       terminationStatus: 128,

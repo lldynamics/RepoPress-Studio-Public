@@ -111,6 +111,14 @@ package enum RSSNetworkURLPolicy {
     (try? syntacticallyValidatedURL(url, allowsPrivateNetworkAccess: true)) != nil
   }
 
+  static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
+    let scheme = first.scheme?.lowercased()
+    let defaultPort = scheme == "https" ? 443 : 80
+    return scheme == second.scheme?.lowercased()
+      && first.host?.lowercased() == second.host?.lowercased()
+      && (first.port ?? defaultPort) == (second.port ?? defaultPort)
+  }
+
   private static func normalizedHost(of url: URL) throws -> String {
     guard let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host?.nilIfEmpty
     else {
@@ -275,6 +283,57 @@ package enum RSSNetworkHTTPClient {
 
   static let maximumRedirectCount = 5
 
+  package static func streamAudio(
+    _ original: URLRequest,
+    allowsPrivateNetworkAccess: Bool,
+    resolver: RSSNetworkURLPolicy.Resolver? = nil,
+    onResponse: @escaping @Sendable (HTTPURLResponse) throws -> Void,
+    onData: @escaping @Sendable (Data) throws -> Void
+  ) async throws {
+    guard let origin = original.url else { throw RSSReaderError.invalidFeedURL }
+    var current = original
+    var initialDestinationWasPrivate = false
+    for hop in 0...maximumRedirectCount {
+      try Task.checkCancellation()
+      guard let url = current.url else { throw RSSReaderError.invalidFeedURL }
+      guard origin.scheme?.lowercased() != "https" || url.scheme?.lowercased() == "https"
+      else { throw RSSReaderError.unsupportedFeedURL }
+      let permitsPrivate =
+        allowsPrivateNetworkAccess
+        && (hop == 0
+          || (initialDestinationWasPrivate && RSSNetworkURLPolicy.sameOrigin(origin, url)))
+      let endpoint = try RSSNetworkURLPolicy.validatedEndpoint(
+        url, allowsPrivateNetworkAccess: permitsPrivate,
+        resolver: resolver ?? RSSNetworkURLPolicy.defaultResolver)
+      if hop == 0 {
+        initialDestinationWasPrivate = endpoint.addresses.allSatisfy { !$0.isPubliclyRoutable }
+      }
+      current.url = endpoint.url
+      let result = try await KnowledgePinnedHTTPSClient.streamAudio(
+        current, addresses: endpoint.addresses,
+        sink: .init(
+          head: { status, headers in
+            let encoding = headers["content-encoding"]?.lowercased()
+            guard encoding == nil || encoding == "identity",
+              let response = HTTPURLResponse(
+                url: endpoint.url, statusCode: status, httpVersion: "HTTP/1.1",
+                headerFields: headers)
+            else { throw RSSReaderError.invalidHTTPResponse }
+            try onResponse(response)
+          },
+          body: onData))
+      if (200...299).contains(result.statusCode) { return }
+      guard [301, 302, 303, 307, 308].contains(result.statusCode),
+        hop < maximumRedirectCount,
+        let location = result.header("location"),
+        let next = URL(string: location, relativeTo: endpoint.url)?.absoluteURL
+      else { throw RSSReaderError.invalidHTTPResponse }
+      // Audio redirects can go to a CDN. Carry the byte range only.
+      current = URLRequest(url: next, timeoutInterval: original.timeoutInterval)
+      current.setValue(original.value(forHTTPHeaderField: "Range"), forHTTPHeaderField: "Range")
+    }
+  }
+
   package static func data(
     for originalRequest: URLRequest,
     maximumByteCount: Int,
@@ -315,16 +374,25 @@ package enum RSSNetworkHTTPClient {
     var currentURL = originalURL
     var trackingPermanentRedirectChain = true
     var permanentRedirectURL: URL?
+    var initialDestinationWasPrivate = false
     for redirectCount in 0...Self.maximumRedirectCount {
       try Task.checkCancellation()
       // Optional caller scope applies BEFORE connecting, including redirects.
       // History backfill uses it for same-origin and robots restrictions.
       try additionalURLValidation?(currentURL)
+      let sameOrigin = currentURL.scheme?.lowercased() == originalURL.scheme?.lowercased()
+        && currentURL.host?.lowercased() == originalURL.host?.lowercased()
+        && currentURL.port == originalURL.port
+      let permitsPrivateDestination = allowsPrivateNetworkAccess
+        && (redirectCount == 0 || (initialDestinationWasPrivate && sameOrigin))
       let endpoint = try RSSNetworkURLPolicy.validatedEndpoint(
         currentURL,
-        allowsPrivateNetworkAccess: allowsPrivateNetworkAccess,
+        allowsPrivateNetworkAccess: permitsPrivateDestination,
         resolver: resolver
       )
+      if redirectCount == 0 {
+        initialDestinationWasPrivate = endpoint.addresses.allSatisfy { !$0.isPubliclyRoutable }
+      }
       request.url = endpoint.url
       let received: KnowledgePinnedHTTPResponse
       do {

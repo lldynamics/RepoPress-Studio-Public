@@ -20,7 +20,13 @@ public enum SafeFileReadError: Error, Equatable, Sendable {
 /// Low-level safe file IO shared by leaf modules. Presentation layers map
 /// `SafeFileReadError` into localized domain errors.
 public enum SafeFileReader {
-  public static func data(at url: URL, maximumByteCount: Int) throws -> Data {
+  private static let maximumPathDepth = 64
+
+  public static func data(
+    at url: URL,
+    maximumByteCount: Int,
+    rejectHardlinks: Bool = false
+  ) throws -> Data {
     guard maximumByteCount > 0 else {
       throw SafeFileReadError.invalidByteLimit
     }
@@ -36,7 +42,8 @@ public enum SafeFileReader {
       return try readData(
         descriptor: descriptor,
         displayPath: path,
-        maximumByteCount: maximumByteCount
+        maximumByteCount: maximumByteCount,
+        rejectHardlinks: rejectHardlinks
       )
     #else
       let resourceValues = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -57,7 +64,8 @@ public enum SafeFileReader {
   public static func data(
     relativePath: String,
     under rootURL: URL,
-    maximumByteCount: Int
+    maximumByteCount: Int,
+    rejectHardlinks: Bool = true
   ) throws -> Data {
     guard maximumByteCount > 0 else {
       throw SafeFileReadError.invalidByteLimit
@@ -103,18 +111,28 @@ public enum SafeFileReader {
       return try readData(
         descriptor: descriptor,
         displayPath: relativePath,
-        maximumByteCount: maximumByteCount
+        maximumByteCount: maximumByteCount,
+        rejectHardlinks: rejectHardlinks
       )
     #else
       return try data(
         at: components.reduce(rootURL) { $0.appendingPathComponent($1) },
-        maximumByteCount: maximumByteCount
+        maximumByteCount: maximumByteCount,
+        rejectHardlinks: rejectHardlinks
       )
     #endif
   }
 
-  public static func utf8String(at url: URL, maximumByteCount: Int) throws -> String {
-    let data = try data(at: url, maximumByteCount: maximumByteCount)
+  public static func utf8String(
+    at url: URL,
+    maximumByteCount: Int,
+    rejectHardlinks: Bool = false
+  ) throws -> String {
+    let data = try data(
+      at: url,
+      maximumByteCount: maximumByteCount,
+      rejectHardlinks: rejectHardlinks
+    )
     guard let string = String(data: data, encoding: .utf8) else {
       throw SafeFileReadError.invalidUTF8(url.path)
     }
@@ -124,12 +142,14 @@ public enum SafeFileReader {
   public static func utf8String(
     relativePath: String,
     under rootURL: URL,
-    maximumByteCount: Int
+    maximumByteCount: Int,
+    rejectHardlinks: Bool = true
   ) throws -> String {
     let data = try data(
       relativePath: relativePath,
       under: rootURL,
-      maximumByteCount: maximumByteCount
+      maximumByteCount: maximumByteCount,
+      rejectHardlinks: rejectHardlinks
     )
     guard let string = String(data: data, encoding: .utf8) else {
       throw SafeFileReadError.invalidUTF8(relativePath)
@@ -137,7 +157,11 @@ public enum SafeFileReader {
     return string
   }
 
-  public static func sha256(at url: URL, maximumByteCount: Int) throws -> Data {
+  public static func sha256(
+    at url: URL,
+    maximumByteCount: Int,
+    rejectHardlinks: Bool = false
+  ) throws -> Data {
     guard maximumByteCount > 0 else {
       throw SafeFileReadError.invalidByteLimit
     }
@@ -153,10 +177,19 @@ public enum SafeFileReader {
       return try sha256(
         descriptor: descriptor,
         displayPath: path,
-        maximumByteCount: maximumByteCount
+        maximumByteCount: maximumByteCount,
+        rejectHardlinks: rejectHardlinks
       )
     #else
-      return Data(SHA256.hash(data: try data(at: url, maximumByteCount: maximumByteCount)))
+      return Data(
+        SHA256.hash(
+          data: try data(
+            at: url,
+            maximumByteCount: maximumByteCount,
+            rejectHardlinks: rejectHardlinks
+          )
+        )
+      )
     #endif
   }
 }
@@ -174,6 +207,7 @@ extension SafeFileReader {
       .split(separator: "/", omittingEmptySubsequences: false)
       .map(String.init)
     guard !components.isEmpty,
+      components.count <= maximumPathDepth,
       components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
     else {
       throw SafeFileReadError.unsafeRelativePath(relativePath)
@@ -185,13 +219,16 @@ extension SafeFileReader {
     fileprivate static func sha256(
       descriptor: Int32,
       displayPath: String,
-      maximumByteCount: Int
+      maximumByteCount: Int,
+      rejectHardlinks: Bool
     ) throws -> Data {
       var metadata = stat()
       guard Darwin.fstat(descriptor, &metadata) == 0 else {
         throw SafeFileReadError.cannotInspect(displayPath, errno)
       }
-      guard (metadata.st_mode & S_IFMT) == S_IFREG else {
+      guard (metadata.st_mode & S_IFMT) == S_IFREG,
+        !rejectHardlinks || metadata.st_nlink == 1
+      else {
         throw SafeFileReadError.notRegularFile(displayPath)
       }
       guard metadata.st_size >= 0,
@@ -224,13 +261,16 @@ extension SafeFileReader {
     fileprivate static func readData(
       descriptor: Int32,
       displayPath: String,
-      maximumByteCount: Int
+      maximumByteCount: Int,
+      rejectHardlinks: Bool
     ) throws -> Data {
       var metadata = stat()
       guard Darwin.fstat(descriptor, &metadata) == 0 else {
         throw SafeFileReadError.cannotInspect(displayPath, errno)
       }
-      guard (metadata.st_mode & S_IFMT) == S_IFREG else {
+      guard (metadata.st_mode & S_IFMT) == S_IFREG,
+        !rejectHardlinks || metadata.st_nlink == 1
+      else {
         throw SafeFileReadError.notRegularFile(displayPath)
       }
       guard metadata.st_size >= 0,

@@ -106,6 +106,8 @@ struct RSSArticleWebView: NSViewRepresentable {
     private var renderTask: Task<Void, Never>?
     private var pendingNavigation: WKNavigation?
     private var activeRenderedHTMLURL: URL?
+    private var activeReadAccessURL: URL?
+    private var consecutiveProcessTerminationCount = 0
     private var callbacksEnabled = false
     var lastAppliedSpeechHighlight: RSSArticleSpeechHighlight?
     var lastAppliedReadingPreferencesToken: String?
@@ -158,6 +160,8 @@ struct RSSArticleWebView: NSViewRepresentable {
       renderTask?.cancel()
       renderTask = nil
       pendingNavigation = nil
+      activeReadAccessURL = nil
+      consecutiveProcessTerminationCount = 0
       if let renderedURL = activeRenderedHTMLURL {
         activeRenderedHTMLURL = nil
         do {
@@ -204,6 +208,7 @@ struct RSSArticleWebView: NSViewRepresentable {
       renderTask?.cancel()
       callbacksEnabled = false
       pendingNavigation = nil
+      consecutiveProcessTerminationCount = 0
       pendingMediaCacheDirectoryURL = mediaCacheDirectoryURL
 
       let detachedTask = Task.detached(priority: .userInitiated) {
@@ -235,13 +240,9 @@ struct RSSArticleWebView: NSViewRepresentable {
         do {
           let (_, staged) = try await withTaskCancellationHandler(
             operation: { try await detachedTask.value },
-            onCancel: { detachedTask.cancel() }
-          )
-          guard !Task.isCancelled,
-            let self,
-            let webView,
-            self.renderGeneration == generation,
-            self.lastRenderToken == token
+            onCancel: { detachedTask.cancel() })
+          guard !Task.isCancelled, let self, let webView,
+            self.renderGeneration == generation, self.lastRenderToken == token
           else {
             try? FileManager.default.removeItem(at: staged.htmlURL)
             return
@@ -251,10 +252,9 @@ struct RSSArticleWebView: NSViewRepresentable {
             try? FileManager.default.removeItem(at: previousURL)
           }
           self.activeRenderedHTMLURL = staged.htmlURL
+          self.activeReadAccessURL = staged.readAccessURL
           self.pendingNavigation = webView.loadFileURL(
-            staged.htmlURL,
-            allowingReadAccessTo: staged.readAccessURL
-          )
+            staged.htmlURL, allowingReadAccessTo: staged.readAccessURL)
         } catch is CancellationError {
           return
         } catch {
@@ -327,29 +327,24 @@ struct RSSArticleWebView: NSViewRepresentable {
       decisionHandler(.cancel)
     }
 
-    func webView(
-      _ webView: WKWebView,
-      didFinish navigation: WKNavigation!
-    ) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       guard let pendingNavigation, navigation === pendingNavigation else { return }
       callbacksEnabled = true
+      consecutiveProcessTerminationCount = 0
       hideHorizontalScrollers(in: webView)
       applyReadingPreferences(to: webView)
       applyHighlights(to: webView)
       let progress = min(max(pendingReadingProgress, 0), 1)
       evaluateReaderJavaScript(
         in: webView,
-        "window.rssApplyReadingProgress && window.rssApplyReadingProgress(\(progress));"
-      )
+        "window.rssApplyReadingProgress && window.rssApplyReadingProgress(\(progress));")
       applySpeechHighlight(to: webView)
       applyFindQuery(pendingFindQuery, to: webView, force: true)
     }
 
     func hideHorizontalScrollers(in webView: WKWebView, allowDeferredRetry: Bool = true) {
       RSSArticleWebViewRenderSupport.hideHorizontalScrollers(
-        in: webView,
-        allowDeferredRetry: allowDeferredRetry
-      )
+        in: webView, allowDeferredRetry: allowDeferredRetry)
     }
 
     func webView(
@@ -359,6 +354,24 @@ struct RSSArticleWebView: NSViewRepresentable {
     ) {
       guard let pendingNavigation, navigation === pendingNavigation else { return }
       onNavigationError(error.localizedDescription)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      callbacksEnabled = false
+      pendingNavigation = nil
+      lastAppliedReadingPreferencesToken = nil
+      lastAppliedSpeechHighlight = nil
+      lastAppliedFindQuery = ""
+      if let renderedURL = activeRenderedHTMLURL,
+        FileManager.default.fileExists(atPath: renderedURL.path),
+        consecutiveProcessTerminationCount < 2
+      {
+        consecutiveProcessTerminationCount += 1
+        let accessURL = activeReadAccessURL ?? renderedURL.deletingLastPathComponent()
+        pendingNavigation = webView.loadFileURL(renderedURL, allowingReadAccessTo: accessURL)
+      } else {
+        onNavigationError(WKError(.webContentProcessTerminated).localizedDescription)
+      }
     }
 
     func applyReadingPreferences(to webView: WKWebView) {
@@ -428,31 +441,23 @@ struct RSSArticleWebView: NSViewRepresentable {
       lastAppliedFindQuery = trimmed
       if trimmed.isEmpty {
         evaluateReaderJavaScript(
-          in: webView,
-          "window.rssClearFindMatches && window.rssClearFindMatches();"
-        )
+          in: webView, "window.rssClearFindMatches && window.rssClearFindMatches();")
       } else {
         evaluateReaderJavaScript(
-          in: webView,
-          "window.rssFindInPage && window.rssFindInPage(\(json(trimmed)));"
-        )
+          in: webView, "window.rssFindInPage && window.rssFindInPage(\(json(trimmed)));")
       }
     }
 
     func stepFind(direction: Int, to webView: WKWebView) {
       guard callbacksEnabled, direction != 0 else { return }
       evaluateReaderJavaScript(
-        in: webView,
-        "window.rssStepFindMatch && window.rssStepFindMatch(\(direction));"
-      )
+        in: webView, "window.rssStepFindMatch && window.rssStepFindMatch(\(direction));")
     }
 
     func scrollToHeading(index: Int, to webView: WKWebView) {
       guard callbacksEnabled else { return }
       evaluateReaderJavaScript(
-        in: webView,
-        "window.rssScrollToHeading && window.rssScrollToHeading(\(index));"
-      )
+        in: webView, "window.rssScrollToHeading && window.rssScrollToHeading(\(index));")
     }
 
     private func evaluateReaderJavaScript(in webView: WKWebView, _ script: String) {

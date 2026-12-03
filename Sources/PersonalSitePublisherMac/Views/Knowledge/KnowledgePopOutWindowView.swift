@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
@@ -14,7 +15,24 @@ struct KnowledgePopOutWindowView: View {
   @State private var presentation: Presentation = .loading
   @State private var readerBlocks: [KnowledgeDocumentBlock] = []
   @State private var originalFileURL: URL?
+  @State private var searchText = ""
+  @State private var didCopyCitation = false
+  @State private var didCopyFullText = false
   @State private var retryID = UUID()
+  @AppStorage(ReaderTypographyConfiguration.fontSizeKey)
+  private var readingFontSize = ReaderTypographyConfiguration.defaultFontSize
+  @AppStorage(ReaderTypographyConfiguration.lineSpacingKey)
+  private var readingLineSpacing = ReaderTypographyConfiguration.defaultLineSpacing
+  @AppStorage(ReaderTypographyConfiguration.paragraphSpacingKey)
+  private var readingParagraphSpacing = ReaderTypographyConfiguration.defaultParagraphSpacing
+  @AppStorage(ReaderTypographyConfiguration.fontFamilyKey)
+  private var readingFontFamilyRawValue = ReaderTypographyConfiguration.defaultFontFamily.rawValue
+  @AppStorage(ReaderTypographyConfiguration.textAlignmentKey)
+  private var readingTextAlignmentRawValue = ReaderTypographyConfiguration.defaultTextAlignment
+    .rawValue
+  @AppStorage(ReaderTypographyConfiguration.codeHighlightThemeKey)
+  private var readingCodeHighlightThemeRawValue = ReaderTypographyConfiguration
+    .defaultCodeHighlightTheme.rawValue
 
   init(store: WorkbenchStore, knowledge: KnowledgeStore, documentID: UUID) {
     self.store = store
@@ -74,20 +92,25 @@ struct KnowledgePopOutWindowView: View {
 
   @ViewBuilder
   private func documentView(document: KnowledgeDocument, text: String) -> some View {
+    let matchingBlocks = filteredBlocks(for: searchText)
     VStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 5) {
-        Label(document.kind.localizedDisplayName, systemImage: document.kind.systemImage)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        Text(document.title)
-          .font(.workbenchTitle2.weight(.semibold))
-          .textSelection(.enabled)
-        if !document.sourceName.isEmpty {
-          Text(document.sourceName)
-            .font(.workbenchBody)
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        VStack(alignment: .leading, spacing: 5) {
+          Label(document.kind.localizedDisplayName, systemImage: document.kind.systemImage)
+            .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
+          Text(document.title)
+            .font(.workbenchTitle2.weight(.semibold))
             .textSelection(.enabled)
+          if !document.sourceName.isEmpty {
+            Text(document.sourceName)
+              .font(.workbenchBody)
+              .foregroundStyle(.workbenchSecondary)
+              .textSelection(.enabled)
+          }
         }
+
+        documentToolbar(document: document, text: text, matchingCount: matchingBlocks.count)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(WorkbenchSpacing.page)
@@ -111,13 +134,49 @@ struct KnowledgePopOutWindowView: View {
             systemImage: "doc.text.magnifyingglass"
           )
           .padding(WorkbenchSpacing.spacious + WorkbenchSpacing.control)
-        } else {
-          LazyVStack(alignment: .leading, spacing: 14) {
-            ForEach(readerBlocks) { block in
-              blockView(block)
-            }
+        } else if matchingBlocks.isEmpty {
+          EmptyStateView(
+            title: "没有匹配的段落",
+            systemImage: "magnifyingglass",
+            density: .compactPane,
+            actionTitle: "清空搜索词",
+            actionSystemImage: "xmark.circle"
+          ) {
+            searchText = ""
           }
-          .textSelection(.enabled)
+          .padding(WorkbenchSpacing.spacious)
+        } else {
+          let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+          KnowledgeDocumentReader(
+            blocks: matchingBlocks,
+            isLoading: false,
+            errorMessage: nil,
+            highlightedBlockID: nil,
+            highlightTerms: trimmedSearch.isEmpty ? [] : [trimmedSearch],
+            fontSize: readingFontSize,
+            lineSpacing: readingLineSpacing,
+            paragraphSpacing: readingParagraphSpacing,
+            fontFamily: ReaderFontFamily(rawValue: readingFontFamilyRawValue)
+              ?? ReaderTypographyConfiguration.defaultFontFamily,
+            textAlignment: ReaderTextAlignment(rawValue: readingTextAlignmentRawValue)
+              ?? ReaderTypographyConfiguration.defaultTextAlignment,
+            codeHighlightTheme: ReaderCodeHighlightTheme(
+              rawValue: readingCodeHighlightThemeRawValue)
+              ?? ReaderTypographyConfiguration.defaultCodeHighlightTheme,
+            retry: { retryID = UUID() },
+            onAnnotateBlock: { block in
+              ClipboardWriter.copy("> \(block.text)", successMessage: String(localized: "已复制段落摘录。"))
+              {
+                EditorAccessibilityAnnouncementCenter.announce($0)
+              }
+            },
+            onCopyBlockCitation: { block in
+              let citation = "> \(block.text)\n— \(document.title)"
+              ClipboardWriter.copy(citation, successMessage: String(localized: "已复制段落引用。")) {
+                EditorAccessibilityAnnouncementCenter.announce($0)
+              }
+            }
+          )
           .frame(maxWidth: 900, alignment: .leading)
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(WorkbenchSpacing.spacious)
@@ -129,83 +188,178 @@ struct KnowledgePopOutWindowView: View {
     .accessibilityIdentifier("knowledge-pop-out-window")
   }
 
-  @ViewBuilder
-  private func blockView(_ block: KnowledgeDocumentBlock) -> some View {
-    switch block.kind {
-    case .heading(let level):
-      markdownText(block.text)
-        .font(headingFont(level))
-        .padding(.top, level <= 2 ? 8 : 3)
-        .accessibilityHeading(headingLevel(level))
-
-    case .paragraph:
-      markdownText(block.text)
-        .font(.workbenchBody)
-        .lineSpacing(5)
-
-    case .quote:
-      markdownText(block.text)
-        .font(.workbenchBody)
-        .foregroundStyle(.workbenchSecondary)
-        .lineSpacing(5)
-        .padding(.leading, WorkbenchSpacing.content)
-        .overlay(alignment: .leading) {
-          Rectangle()
-            .fill(WorkbenchBorderStyle.stroke)
-            .frame(width: 2)
+  private func documentToolbar(
+    document: KnowledgeDocument,
+    text: String,
+    matchingCount: Int
+  ) -> some View {
+    let hasSearch = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let matchCountText = matchingCount.formatted()
+    return HStack(spacing: WorkbenchSpacing.control) {
+      if document.kind != .image && !readerBlocks.isEmpty {
+        HStack(spacing: WorkbenchSpacing.icon) {
+          Image(systemName: "magnifyingglass")
+            .foregroundStyle(.workbenchSecondary)
+            .accessibilityHidden(true)
+          TextField("在资料正文内筛选段落", text: $searchText)
+            .textFieldStyle(.plain)
+            .accessibilityLabel("在资料正文内筛选段落")
+            .accessibilityIdentifier("knowledge-pop-out-search")
+          if !searchText.isEmpty {
+            Button {
+              searchText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+            .help("清空搜索词")
+            .accessibilityLabel("清空搜索词")
+            .accessibilityIdentifier("knowledge-pop-out-search-clear")
+          }
         }
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.icon)
+        .frame(maxWidth: 260)
+        .background(
+          WorkbenchBackgroundStyle.control,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        )
 
-    case .unorderedListItem:
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("•")
-          .foregroundStyle(.workbenchSecondary)
-        markdownText(block.text)
-          .font(.workbenchBody)
-          .lineSpacing(5)
-      }
-
-    case .orderedListItem(let number):
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(verbatim: number.map { "\($0)." } ?? "•")
-          .foregroundStyle(.workbenchSecondary)
-          .frame(minWidth: 20, alignment: .trailing)
-        markdownText(block.text)
-          .font(.workbenchBody)
-          .lineSpacing(5)
-      }
-
-    case .code(let language):
-      VStack(alignment: .leading, spacing: 6) {
-        if let language, !language.isEmpty {
-          Text(language.uppercased())
-            .font(.workbenchMetadata.weight(.semibold))
+        if hasSearch {
+          Text("匹配 \(matchCountText) 段")
+            .font(.workbenchMetadata.monospacedDigit())
             .foregroundStyle(.workbenchSecondary)
         }
-        Text(block.text)
-          .font(.workbenchBody.monospaced())
-          .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(WorkbenchSpacing.card)
-      .background(.quaternary, in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
 
-    case .locator:
-      Label(block.text, systemImage: "mappin.and.ellipse")
-        .font(.workbenchMetadata.weight(.medium))
-        .foregroundStyle(.workbenchSecondary)
+      Spacer(minLength: 0)
 
-    case .separator:
-      Divider()
+      if document.kind != .image && !readerBlocks.isEmpty {
+        ReaderTypographyMenu(
+          fontSize: $readingFontSize,
+          lineSpacing: $readingLineSpacing,
+          paragraphSpacing: $readingParagraphSpacing,
+          fontFamily: Binding(
+            get: {
+              ReaderFontFamily(rawValue: readingFontFamilyRawValue)
+                ?? ReaderTypographyConfiguration.defaultFontFamily
+            },
+            set: { readingFontFamilyRawValue = $0.rawValue }
+          ),
+          textAlignment: Binding(
+            get: {
+              ReaderTextAlignment(rawValue: readingTextAlignmentRawValue)
+                ?? ReaderTypographyConfiguration.defaultTextAlignment
+            },
+            set: { readingTextAlignmentRawValue = $0.rawValue }
+          ),
+          codeHighlightTheme: Binding(
+            get: {
+              ReaderCodeHighlightTheme(rawValue: readingCodeHighlightThemeRawValue)
+                ?? ReaderTypographyConfiguration.defaultCodeHighlightTheme
+            },
+            set: { readingCodeHighlightThemeRawValue = $0.rawValue }
+          ),
+          readingTheme: nil,
+          accessibilityIdentifier: "knowledge-pop-out-typography"
+        )
+        .labelStyle(.iconOnly)
+      }
+
+      Button {
+        let citation: String
+        if let sourceURL = document.sourceURL,
+          let scheme = sourceURL.scheme?.lowercased(),
+          scheme == "http" || scheme == "https"
+        {
+          citation = "[\(document.title)](\(sourceURL.absoluteString))"
+        } else {
+          citation = "《\(document.title)》"
+        }
+        ClipboardWriter.copy(citation, successMessage: String(localized: "已复制资料引用。")) {
+          EditorAccessibilityAnnouncementCenter.announce($0)
+        }
+        didCopyCitation = true
+        Task { @MainActor in
+          do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+          didCopyCitation = false
+        }
+      } label: {
+        if didCopyCitation {
+          Label("已复制引用", systemImage: "checkmark")
+            .foregroundStyle(WorkbenchTheme.success)
+        } else {
+          Label("复制引用", systemImage: "quote.opening")
+        }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .accessibilityIdentifier("knowledge-pop-out-copy-citation")
+
+      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        Button {
+          ClipboardWriter.copy(text, successMessage: String(localized: "已复制资料全文。")) {
+            EditorAccessibilityAnnouncementCenter.announce($0)
+          }
+          didCopyFullText = true
+          Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+            didCopyFullText = false
+          }
+        } label: {
+          if didCopyFullText {
+            Label("已复制全文", systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Label("复制全文", systemImage: "doc.on.doc")
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityIdentifier("knowledge-pop-out-copy-text")
+      }
+
+      if let originalFileURL, FileManager.default.fileExists(atPath: originalFileURL.path) {
+        Button {
+          NSWorkspace.shared.activateFileViewerSelecting([originalFileURL])
+        } label: {
+          Label("在访达中显示", systemImage: "folder")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityIdentifier("knowledge-pop-out-reveal-in-finder")
+      } else if let sourceURL = document.sourceURL,
+        let scheme = sourceURL.scheme?.lowercased(),
+        scheme == "http" || scheme == "https"
+      {
+        Button {
+          NSWorkspace.shared.open(sourceURL)
+        } label: {
+          Label("打开原链接", systemImage: "safari")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityIdentifier("knowledge-pop-out-open-source")
+      }
     }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("knowledge-pop-out-toolbar")
   }
 
-  private func markdownText(_ source: String) -> Text {
-    let options = AttributedString.MarkdownParsingOptions(
-      interpretedSyntax: .inlineOnlyPreservingWhitespace
-    )
-    let text =
-      (try? AttributedString(markdown: source, options: options))
-      ?? AttributedString(source)
-    return Text(text)
+  private func filteredBlocks(for rawQuery: String) -> [KnowledgeDocumentBlock] {
+    let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return readerBlocks }
+    return readerBlocks.filter { block in
+      block.text.range(
+        of: query,
+        options: [.caseInsensitive, .diacriticInsensitive],
+        range: nil,
+        locale: .autoupdatingCurrent
+      ) != nil
+    }
   }
 
   private func unavailableView(
@@ -213,18 +367,12 @@ struct KnowledgePopOutWindowView: View {
     message: String,
     systemImage: String
   ) -> some View {
-    VStack(spacing: 10) {
-      Image(systemName: systemImage)
-        .font(.workbenchLargeTitle)
-        .foregroundStyle(.workbenchSecondary)
-      Text(title)
-        .font(.workbenchHeadline)
-      Text(message)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.center)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .padding(WorkbenchSpacing.spacious + WorkbenchSpacing.control)
+    EmptyStateView(
+      title: LocalizedStringKey(stringLiteral: title),
+      message: LocalizedStringKey(stringLiteral: message),
+      systemImage: systemImage,
+      density: .fullPage
+    )
   }
 
   private var taskID: TaskID {
@@ -292,26 +440,6 @@ struct KnowledgePopOutWindowView: View {
       await parsingTask.value
     } onCancel: {
       parsingTask.cancel()
-    }
-  }
-
-  private func headingFont(_ level: Int) -> Font {
-    switch level {
-    case 1: .workbenchTitle.weight(.semibold)
-    case 2: .workbenchTitle2.weight(.semibold)
-    case 3: .workbenchTitle3.weight(.semibold)
-    default: .workbenchHeadline
-    }
-  }
-
-  private func headingLevel(_ level: Int) -> AccessibilityHeadingLevel {
-    switch level {
-    case 1: .h1
-    case 2: .h2
-    case 3: .h3
-    case 4: .h4
-    case 5: .h5
-    default: .h6
     }
   }
 }

@@ -34,8 +34,10 @@ struct RepositoryPermissionSettingsView: View {
           isPresented = false
         } label: {
           Image(systemName: "xmark")
+            .frame(minWidth: 24, minHeight: 24)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(WorkbenchFocusRingButtonStyle())
         .help("关闭仓库连接诊断")
         .accessibilityLabel("关闭仓库连接诊断")
       }

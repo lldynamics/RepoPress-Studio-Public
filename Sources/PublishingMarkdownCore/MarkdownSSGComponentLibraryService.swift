@@ -184,7 +184,7 @@ public enum MarkdownSSGComponentLibraryService {
     var pending: [PendingComponent] = []
     var cursor = 0
     var lineNumber = 1
-    var fenced = false
+    var activeFence: (marker: Character, count: Int)?
     var rawName: String?
     var htmlComment = false
 
@@ -193,7 +193,7 @@ public enum MarkdownSSGComponentLibraryService {
       let line = source.substring(with: lineRange)
       let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
 
-      if isFence(trimmed) { fenced.toggle() }
+      updateFenceState(line, activeFence: &activeFence)
       if htmlComment {
         if trimmed.contains("-->") { htmlComment = false }
         cursor = NSMaxRange(lineRange)
@@ -206,7 +206,7 @@ public enum MarkdownSSGComponentLibraryService {
         lineNumber += 1
         continue
       }
-      if fenced {
+      if activeFence != nil {
         cursor = NSMaxRange(lineRange)
         lineNumber += 1
         continue
@@ -301,19 +301,19 @@ public enum MarkdownSSGComponentLibraryService {
     var result: [MarkdownSSGComponentReference] = []
     var cursor = 0
     var line = 1
-    var fenced = false
+    var activeFence: (marker: Character, count: Int)?
     var htmlComment = false
     var rawName: String?
     while cursor < source.length {
       let range = source.lineRange(for: NSRange(location: cursor, length: 0))
       let text = source.substring(with: range)
       let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-      if isFence(trimmed) { fenced.toggle() }
+      updateFenceState(text, activeFence: &activeFence)
       if htmlComment {
         if trimmed.contains("-->") { htmlComment = false }
       } else if trimmed.contains("<!--") {
         htmlComment = !trimmed.contains("-->")
-      } else if !fenced {
+      } else if activeFence == nil {
         for token in parseShortcodeTokens(in: text, base: range.location)
         where !isInInlineCode(text, offset: token.range.location - range.location) {
           if let raw = rawName {

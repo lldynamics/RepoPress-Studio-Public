@@ -150,6 +150,9 @@ struct SelectionEditPreviewPanel: View {
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55))
     }
+    .onExitCommand {
+      onDiscard()
+    }
     .onChange(of: preview.id) { _, _ in
       copyMessage = nil
     }
@@ -362,6 +365,19 @@ struct SelectionEditPreviewPanel: View {
           .accessibilityLabel(String(localized: "快捷追问微调指令"))
           .accessibilityIdentifier("ai-selection-preview-followup-input")
 
+        if !followUpInstruction.isEmpty && !isRefining {
+          Button {
+            followUpInstruction = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel(String(localized: "清空微调指令"))
+          .accessibilityIdentifier("ai-selection-preview-followup-clear")
+        }
+
         Button {
           submitCustomFollowUp()
         } label: {
@@ -422,6 +438,24 @@ struct SelectionEditPreviewPanel: View {
   ) -> some View {
     HStack(spacing: WorkbenchSpacing.control) {
       primaryButton(primaryAction)
+
+      if case .apply = primaryAction, !preview.trimmedReplacementText.isEmpty {
+        Button {
+          let payload =
+            preview.isTruncated
+            ? AIPublishingTruncationNotice.marker + "\n\n" + preview.trimmedReplacementText
+            : preview.trimmedReplacementText
+          ClipboardWriter.copy(payload, successMessage: String(localized: "已复制建议到剪贴板。")) {
+            message in
+            copyMessage = message
+            EditorAccessibilityAnnouncementCenter.announce(message)
+          }
+        } label: {
+          Label("复制建议", systemImage: "doc.on.doc")
+        }
+        .disabled(isRefining)
+        .accessibilityIdentifier("ai-selection-preview-copy-suggestion")
+      }
 
       Button(action: onDiscard) {
         Label(

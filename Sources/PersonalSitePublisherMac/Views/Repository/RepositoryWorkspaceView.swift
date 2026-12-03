@@ -15,6 +15,7 @@ struct RepositoryWorkspaceView: View {
   @Environment(\.publishCommandAction) var publishCommandAction
   @Environment(\.localSitePreviewCommandAction) var localSitePreviewCommandAction
   @Environment(\.settingsWorkspaceCommandAction) var settingsWorkspaceCommandAction
+  @Environment(\.showPublishChecks) var showPublishChecks
   @State var isOverviewMoreToolsExpanded = false
   @State var pendingRepositoryCreationTarget: SiteOperationConfirmationTarget?
   @State var createsPrivateRepository = true

@@ -36,7 +36,7 @@ struct FirstRunRepositoryHandoffView: View {
           Text("部分文件未能导入，可在站点检查中查看详情；已加入的文章可以继续编辑。")
             .foregroundStyle(.workbenchSecondary)
         }
-        HStack {
+        HStack(spacing: WorkbenchSpacing.control) {
           if let latestDraftID {
             Button("打开最近文章") {
               if !openDraft(latestDraftID) { state = .cancelled }
@@ -44,11 +44,19 @@ struct FirstRunRepositoryHandoffView: View {
             .workbenchProminentActionStyle()
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("first-run-open-recent-article")
+
+            Button("新建文章") {
+              if !createDraft() { state = .cancelled }
+            }
+            .accessibilityIdentifier("first-run-create-article")
+          } else {
+            Button(availableCount == 0 ? "新建第一篇文章" : "新建文章") {
+              if !createDraft() { state = .cancelled }
+            }
+            .workbenchProminentActionStyle()
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("first-run-create-article")
           }
-          Button(availableCount == 0 ? "新建第一篇文章" : "新建文章") {
-            if !createDraft() { state = .cancelled }
-          }
-          .accessibilityIdentifier("first-run-create-article")
         }
       case .failed:
         Text("文章准备未完成。请检查仓库访问权限、内容目录和文件读取问题后重试。")
@@ -62,18 +70,19 @@ struct FirstRunRepositoryHandoffView: View {
 
       Divider()
       HStack {
-        Button("关闭", action: close)
-          .keyboardShortcut(.cancelAction)
-        Spacer()
         if state != .preparing {
           Button("查看站点检查", action: inspectRepository)
             .accessibilityIdentifier("first-run-inspect-repository")
         }
+        Spacer()
+        Button("关闭", action: close)
+          .keyboardShortcut(.cancelAction)
       }
     }
     .padding(WorkbenchSpacing.spacious)
-    .frame(width: 520, alignment: .leading)
+    .workbenchSheetSize(.compact)
     .fixedSize(horizontal: false, vertical: true)
+    .onExitCommand(perform: close)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("first-run-writing-handoff")
     .task(id: attemptNumber) {

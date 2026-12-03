@@ -25,6 +25,7 @@ struct AIChatModelQuickSwitchSheet: View {
   @State private var testedKeyAvailability: KeychainTokenAvailability?
   @State private var connectionTestRequestState = AIChatConnectionTestRequestState()
   @State private var connectionTestTask: Task<Void, Never>?
+  @State private var didCopyActiveModel = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -68,7 +69,7 @@ struct AIChatModelQuickSwitchSheet: View {
 
       Divider()
 
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
         Button {
           testConnection()
         } label: {
@@ -87,6 +88,23 @@ struct AIChatModelQuickSwitchSheet: View {
             || currentConfig.isRetiredAccountConnection
         )
 
+        if let activeModel = currentSelection?.activeModel.nilIfEmpty {
+          Button {
+            ClipboardWriter.copy(
+              activeModel,
+              successMessage: String(localized: "已复制模型名称。")
+            ) { _ in
+              didCopyActiveModel = true
+            }
+          } label: {
+            Label(
+              didCopyActiveModel ? "已复制模型名" : "复制模型名",
+              systemImage: didCopyActiveModel ? "checkmark" : "doc.on.doc"
+            )
+          }
+          .accessibilityIdentifier("ai-quick-switch-copy-model")
+        }
+
         Spacer()
 
         Button(String(localized: "完成")) {
@@ -100,6 +118,7 @@ struct AIChatModelQuickSwitchSheet: View {
     }
     .frame(minWidth: 500, idealWidth: 560, minHeight: 620, idealHeight: 720)
     .workbenchGlassContainer(material: .regularMaterial)
+    .onExitCommand { dismiss() }
     .onAppear {
       refreshCurrentKeyAvailability()
       synchronizeCustomModelInput()
@@ -116,6 +135,7 @@ struct AIChatModelQuickSwitchSheet: View {
       synchronizeCustomModelInput()
     }
     .onChange(of: currentSelectedModel) { _, _ in
+      didCopyActiveModel = false
       invalidateConnectionTest()
       synchronizeCustomModelInput()
     }
@@ -421,11 +441,23 @@ struct AIChatModelQuickSwitchSheet: View {
       }
 
       if AIChatInspectorHeaderPresentation.showsCustomModelInput(selection: currentSelection) {
-        HStack(spacing: 8) {
+        HStack(spacing: WorkbenchSpacing.icon) {
           TextField(String(localized: "输入模型名"), text: $customModelInput)
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel(String(localized: "自定义模型名称"))
             .onSubmit(applyCustomModel)
+
+          if !customModelInput.isEmpty {
+            Button {
+              customModelInput = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(String(localized: "清空自定义模型名"))
+            .accessibilityIdentifier("ai-quick-switch-custom-model-clear")
+          }
 
           Button(String(localized: "应用"), action: applyCustomModel)
             .disabled(customModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

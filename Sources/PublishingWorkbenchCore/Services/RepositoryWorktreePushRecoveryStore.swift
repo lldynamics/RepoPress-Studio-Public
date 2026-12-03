@@ -13,11 +13,13 @@ struct RepositoryWorktreePushRecoveryRecord: Codable, Hashable, Sendable {
   let committedPaths: [String]
   let article: RepositoryWorktreeArticleVerificationTarget?
   let articleTrackingRequest: ArticlePublishTrackingRequest?
+  let receiptID: UUID?
   let createdAt: Date
 
   init(
     profile: SiteProfile, confirmation: RepositoryWorktreePublishConfirmation, commitSHA: String,
-    trackingRequest: ArticlePublishTrackingRequest? = nil
+    trackingRequest: ArticlePublishTrackingRequest? = nil,
+    receiptID: UUID? = nil
   ) {
     profileID = profile.id
     repositoryIdentity = DraftRepositoryIdentity(profile: profile)
@@ -31,6 +33,7 @@ struct RepositoryWorktreePushRecoveryRecord: Codable, Hashable, Sendable {
     articleTrackingRequest =
       confirmation.isScoped
       ? trackingRequest ?? ArticlePublishTrackingRequest(profile: profile) : nil
+    self.receiptID = receiptID
     createdAt = Date()
   }
 }
@@ -130,16 +133,20 @@ extension RepositoryWorktreePushRetryService {
   ) throws -> RepositoryWorktreePublishResult? {
     guard record.profileID == profile.id,
       record.repositoryIdentity == DraftRepositoryIdentity(profile: profile),
-      let root = profile.localRepositoryRootURL?.standardizedFileURL,
-      root.path == record.repositoryRoot,
+      let root = profile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath(),
+      root.path
+        == URL(fileURLWithPath: record.repositoryRoot).standardizedFileURL
+        .resolvingSymlinksInPath().path,
       record.branch == (profile.branch.trimmedForPublishing.nilIfEmpty ?? "main"),
       [40, 64].contains(record.commitSHA.count), record.commitSHA.allSatisfy(\.isHexDigit)
     else { throw RepositoryWorktreePublishError.snapshotDrift }
     let topLevel = try output(["rev-parse", "--show-toplevel"], root: root).trimmedForPublishing
     let common = try output(["rev-parse", "--git-common-dir"], root: root).trimmedForPublishing
-    guard URL(fileURLWithPath: topLevel).standardizedFileURL == root,
-      URL(fileURLWithPath: common, relativeTo: root).standardizedFileURL.path
-        == record.gitCommonDirectory,
+    guard URL(fileURLWithPath: topLevel).standardizedFileURL.resolvingSymlinksInPath() == root,
+      URL(fileURLWithPath: common, relativeTo: root).standardizedFileURL.resolvingSymlinksInPath()
+        .path
+        == URL(fileURLWithPath: record.gitCommonDirectory).standardizedFileURL
+        .resolvingSymlinksInPath().path,
       try output(["symbolic-ref", "--quiet", "--short", "HEAD"], root: root).trimmedForPublishing
         == record.branch,
       ArticleDraft.repositoryDocumentDigest(try validatedPushOrigin(profile: profile, root: root))

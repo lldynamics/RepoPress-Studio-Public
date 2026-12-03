@@ -1,3 +1,4 @@
+import AppKit
 import PublishingKnowledgeCore
 import SwiftUI
 
@@ -7,6 +8,26 @@ struct RSSMenuBarPeekItem: Equatable, Identifiable, Sendable {
   let title: String
   let feedTitle: String
   let publishedAt: Date
+  let link: URL?
+  let isStarred: Bool
+
+  init(
+    id: String,
+    feedID: UUID,
+    title: String,
+    feedTitle: String,
+    publishedAt: Date,
+    link: URL? = nil,
+    isStarred: Bool = false
+  ) {
+    self.id = id
+    self.feedID = feedID
+    self.title = title
+    self.feedTitle = feedTitle
+    self.publishedAt = publishedAt
+    self.link = link
+    self.isStarred = isStarred
+  }
 }
 
 enum RSSMenuBarPeekPresentation {
@@ -23,18 +44,79 @@ enum RSSMenuBarPeekPresentation {
         feedID: header.feedID,
         title: header.title,
         feedTitle: feedsByID[header.feedID]?.displayTitle ?? String(localized: "未命名订阅"),
-        publishedAt: header.publishedAt ?? header.fetchedAt
+        publishedAt: header.publishedAt ?? header.fetchedAt,
+        link: header.link,
+        isStarred: header.isStarred
       )
     }
     return (max(store.unreadCount, items.count), items)
   }
+
+  static func badgeText(for unreadCount: Int) -> String? {
+    guard unreadCount > 0 else { return nil }
+    return unreadCount > 99 ? "99+" : "\(unreadCount)"
+  }
+
+  static func detectedClipboardURL(from pasteboard: NSPasteboard?) -> URL? {
+    guard
+      let raw = pasteboard?.string(forType: .string)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty,
+      raw.count <= 2_048,
+      !raw.contains(where: \.isNewline),
+      let components = URLComponents(string: raw),
+      let scheme = components.scheme?.lowercased(),
+      scheme == "http" || scheme == "https" || scheme == "feed",
+      let host = components.host, !host.isEmpty,
+      let url = components.url
+    else {
+      return nil
+    }
+    return url
+  }
+}
+
+struct RSSMenuBarStatusLabel: View {
+  let rssStore: RSSReaderStore?
+
+  var body: some View {
+    if let rssStore {
+      RSSMenuBarObservedStatusLabel(rssStore: rssStore)
+    } else {
+      Label(String(localized: "RepoPress RSS"), systemImage: "dot.radiowaves.left.and.right")
+    }
+  }
+}
+
+private struct RSSMenuBarObservedStatusLabel: View {
+  @ObservedObject var rssStore: RSSReaderStore
+
+  var body: some View {
+    let unread = rssStore.unreadCount
+    if let badge = RSSMenuBarPeekPresentation.badgeText(for: unread) {
+      HStack(spacing: 2) {
+        Image(systemName: "dot.radiowaves.left.and.right")
+        Text(verbatim: badge)
+          .font(.workbenchMetadata.monospacedDigit())
+      }
+      .accessibilityLabel(Text("RepoPress RSS"))
+      .accessibilityValue(
+        Text(String(format: String(localized: "%lld 篇未读"), Int64(unread))))
+    } else {
+      Label(String(localized: "RepoPress RSS"), systemImage: "dot.radiowaves.left.and.right")
+    }
+  }
 }
 
 struct RSSMenuBarPeekView: View {
+  @Environment(\.dismiss) private var dismiss
   let rssStore: RSSReaderStore?
   let openWorkbench: () -> Void
   let enqueueShortcut: (WorkbenchShortcutRequest) -> Void
   let quickCapture: ((String, Bool) -> Bool)?
+  let quickCaptureWithID: ((String, Bool) -> UUID?)?
+  let openExternalURL: (URL) -> Bool
+  let pasteboard: NSPasteboard?
 
   init(
     rssStore: RSSReaderStore?,
@@ -42,21 +124,36 @@ struct RSSMenuBarPeekView: View {
     enqueueShortcut: @escaping (WorkbenchShortcutRequest) -> Void = {
       WorkbenchShortcutCoordinator.shared.enqueue($0)
     },
-    quickCapture: ((String, Bool) -> Bool)? = nil
+    quickCapture: ((String, Bool) -> Bool)? = nil,
+    quickCaptureWithID: ((String, Bool) -> UUID?)? = nil,
+    openExternalURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+    pasteboard: NSPasteboard? = nil
   ) {
     self.rssStore = rssStore
     self.openWorkbench = openWorkbench
     self.enqueueShortcut = enqueueShortcut
     self.quickCapture = quickCapture
+    self.quickCaptureWithID = quickCaptureWithID
+    self.openExternalURL = openExternalURL
+    self.pasteboard = pasteboard
   }
 
   var body: some View {
     if let rssStore {
       RSSMenuBarPeekContent(
         rssStore: rssStore,
-        openWorkbench: openWorkbench,
+        openWorkbench: {
+          dismiss()
+          openWorkbench()
+        },
         enqueueShortcut: enqueueShortcut,
-        quickCapture: quickCapture
+        quickCapture: resolvedCaptureClosure,
+        openExternalURL: { url in
+          let opened = openExternalURL(url)
+          if opened { dismiss() }
+          return opened
+        },
+        pasteboard: pasteboard
       )
     } else {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
@@ -65,15 +162,33 @@ struct RSSMenuBarPeekView: View {
         Text("请先在主窗口完成数据文件夹设置。")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
-        Button("打开主窗口", action: openWorkbench)
-          .buttonStyle(.bordered)
-          .accessibilityIdentifier("rss-menu-bar-unavailable-open")
+        Button("打开主窗口") {
+          dismiss()
+          openWorkbench()
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("rss-menu-bar-unavailable-open")
       }
       .padding(WorkbenchSpacing.card)
-      .frame(width: 300)
+      .frame(width: min(420, (300 * WorkbenchTextScale.current).rounded()))
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("rss-menu-bar-peek-unavailable")
     }
+  }
+
+  private var resolvedCaptureClosure: ((String, Bool) -> (saved: Bool, createdID: UUID?))? {
+    if let quickCaptureWithID {
+      return { text, isPrivate in
+        let id = quickCaptureWithID(text, isPrivate)
+        return (id != nil, id)
+      }
+    }
+    if let quickCapture {
+      return { text, isPrivate in
+        (quickCapture(text, isPrivate), nil)
+      }
+    }
+    return nil
   }
 }
 
@@ -81,66 +196,30 @@ struct RSSMenuBarPeekContent: View {
   @ObservedObject var rssStore: RSSReaderStore
   let openWorkbench: () -> Void
   let enqueueShortcut: (WorkbenchShortcutRequest) -> Void
-  let quickCapture: ((String, Bool) -> Bool)?
+  let quickCapture: ((String, Bool) -> (saved: Bool, createdID: UUID?))?
+  let openExternalURL: (URL) -> Bool
+  let pasteboard: NSPasteboard?
   @State private var quickNoteText = ""
   @State private var quickNoteIsPrivate = false
-  @State private var quickCaptureFeedback: (message: String, isError: Bool)?
+  @State private var quickCaptureFeedback: (message: String, isError: Bool, createdID: UUID?)?
+  @State private var feedbackDismissTask: Task<Void, Never>?
+  @State private var didBatchMarkReadInPeek = false
+  @State private var clipboardURL: URL?
 
   var body: some View {
     let summary = RSSMenuBarPeekPresentation.unreadSummary(in: rssStore)
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
       if let quickCapture {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-          HStack(spacing: WorkbenchSpacing.tight) {
-            TextField("1 秒速记微笔记…", text: $quickNoteText)
-              .textFieldStyle(.roundedBorder)
-              .accessibilityLabel("速记微笔记")
-              .onSubmit {
-                submitQuickCapture(using: quickCapture)
-              }
-              .onChange(of: quickNoteText) { _, newValue in
-                if !newValue.isEmpty { quickCaptureFeedback = nil }
-              }
-              .accessibilityIdentifier("rss-menu-bar-quick-note-input")
-            Toggle("私密", isOn: $quickNoteIsPrivate)
-              .toggleStyle(.checkbox)
-              .font(.workbenchMetadata)
-              .accessibilityIdentifier("rss-menu-bar-quick-note-private")
-            Button("记入") {
-              submitQuickCapture(using: quickCapture)
-            }
-            .workbenchProminentActionStyle()
-            .disabled(quickNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityIdentifier("rss-menu-bar-quick-note-submit")
-          }
-          if let feedback = quickCaptureFeedback {
-            Text(feedback.message)
-              .font(.workbenchMetadata)
-              .foregroundStyle(feedback.isError ? WorkbenchTheme.risk : WorkbenchTheme.success)
-              .accessibilityIdentifier("rss-menu-bar-quick-note-feedback")
-          }
-        }
+        quickCaptureSection(using: quickCapture)
         Divider()
       }
 
-      HStack(spacing: WorkbenchSpacing.control) {
-        Text("RSS 未读速览")
-          .font(.workbenchHeadline)
-        Text(String(format: String(localized: "%lld 篇未读"), Int64(summary.totalUnreadCount)))
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-        Spacer()
-        Button {
-          Task { await rssStore.refreshAll() }
-        } label: {
-          Image(systemName: "arrow.clockwise")
-        }
-        .buttonStyle(.borderless)
-        .disabled(rssStore.isRefreshing)
-        .help("刷新全部订阅")
-        .accessibilityLabel("刷新全部 RSS 订阅")
-        .accessibilityIdentifier("rss-menu-bar-refresh")
+      if let clipboardURL {
+        clipboardQuickBar(for: clipboardURL)
+        Divider()
       }
+
+      headerBar(summary: summary)
 
       Divider()
 
@@ -156,12 +235,20 @@ struct RSSMenuBarPeekContent: View {
               RSSMenuBarPeekRow(
                 item: item,
                 onOpen: { openArticle(item) },
+                onOpenWeb: item.link.map { link in
+                  {
+                    if openExternalURL(link) {
+                      rssStore.markRead(item.id)
+                    }
+                  }
+                },
+                onToggleStar: { rssStore.toggleStarred(item.id) },
                 onMarkRead: { rssStore.markRead(item.id) }
               )
             }
           }
         }
-        .frame(maxHeight: 280)
+        .frame(maxHeight: 300)
       }
 
       Divider()
@@ -174,14 +261,158 @@ struct RSSMenuBarPeekContent: View {
         .accessibilityIdentifier("rss-menu-bar-open-rss")
         Spacer()
         Button("打开主窗口", action: openWorkbench)
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
           .accessibilityIdentifier("rss-menu-bar-open-workbench")
       }
     }
     .padding(WorkbenchSpacing.card)
-    .frame(width: 340)
+    .frame(width: min(460, (360 * WorkbenchTextScale.current).rounded()))
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-menu-bar-peek-view")
+    .onAppear {
+      clipboardURL = RSSMenuBarPeekPresentation.detectedClipboardURL(from: pasteboard)
+    }
+    .onDisappear {
+      feedbackDismissTask?.cancel()
+    }
+  }
+
+  private func quickCaptureSection(
+    using capture: @escaping (String, Bool) -> (saved: Bool, createdID: UUID?)
+  ) -> some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+      TextField("1 秒速记微笔记…", text: $quickNoteText, axis: .vertical)
+        .lineLimit(1...4)
+        .textFieldStyle(.roundedBorder)
+        .accessibilityLabel("速记微笔记")
+        .onSubmit {
+          submitQuickCapture(using: capture)
+        }
+        .onChange(of: quickNoteText) { _, newValue in
+          if !newValue.isEmpty { quickCaptureFeedback = nil }
+        }
+        .accessibilityIdentifier("rss-menu-bar-quick-note-input")
+
+      HStack(spacing: WorkbenchSpacing.control) {
+        Toggle("私密", isOn: $quickNoteIsPrivate)
+          .toggleStyle(.checkbox)
+          .font(.workbenchMetadata)
+          .accessibilityIdentifier("rss-menu-bar-quick-note-private")
+        Spacer()
+        Button("记入") {
+          submitQuickCapture(using: capture)
+        }
+        .workbenchProminentActionStyle()
+        .controlSize(.small)
+        .disabled(quickNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .accessibilityIdentifier("rss-menu-bar-quick-note-submit")
+      }
+
+      if let feedback = quickCaptureFeedback {
+        HStack(spacing: WorkbenchSpacing.control) {
+          Text(feedback.message)
+            .font(.workbenchMetadata)
+            .foregroundStyle(feedback.isError ? WorkbenchTheme.risk : WorkbenchTheme.success)
+            .accessibilityIdentifier("rss-menu-bar-quick-note-feedback")
+          Spacer()
+          if let createdID = feedback.createdID {
+            Button("在主窗口打开") {
+              enqueueShortcut(.openArticle(createdID))
+              openWorkbench()
+            }
+            .buttonStyle(.borderless)
+            .font(.workbenchMetadata)
+            .accessibilityIdentifier("rss-menu-bar-open-captured-note")
+          }
+        }
+      }
+    }
+  }
+
+  private func clipboardQuickBar(for url: URL) -> some View {
+    let host = url.host ?? url.absoluteString
+    let isFeedScheme = url.scheme?.lowercased() == "feed"
+    return HStack(spacing: WorkbenchSpacing.control) {
+      Image(systemName: "link")
+        .font(.system(size: WorkbenchIconSize.inline))
+        .foregroundStyle(.workbenchSecondary)
+        .accessibilityHidden(true)
+      Text(verbatim: host)
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer(minLength: WorkbenchSpacing.tight)
+      Button("订阅源") {
+        enqueueShortcut(.subscribeRSSFeed(url))
+        openWorkbench()
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .accessibilityIdentifier("rss-menu-bar-clipboard-subscribe")
+
+      if !isFeedScheme {
+        Button("剪藏网页") {
+          enqueueShortcut(.saveWeb(url: url, title: nil))
+          openWorkbench()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityIdentifier("rss-menu-bar-clipboard-save-web")
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("rss-menu-bar-clipboard-bar")
+  }
+
+  private func headerBar(
+    summary: (totalUnreadCount: Int, items: [RSSMenuBarPeekItem])
+  ) -> some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      Text("RSS 未读速览")
+        .font(.workbenchHeadline)
+      Text(String(format: String(localized: "%lld 篇未读"), Int64(summary.totalUnreadCount)))
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+      Spacer()
+
+      if didBatchMarkReadInPeek && rssStore.canUndoLastBatchRead {
+        Button("撤销") {
+          _ = rssStore.undoLastBatchRead()
+          didBatchMarkReadInPeek = false
+        }
+        .buttonStyle(.borderless)
+        .font(.workbenchMetadata)
+        .accessibilityIdentifier("rss-menu-bar-undo-batch-read")
+      } else if !summary.items.isEmpty {
+        Button("全部已读") {
+          let count = rssStore.markAllRead(articleIDs: Set(summary.items.map(\.id)))
+          if count > 0 {
+            didBatchMarkReadInPeek = true
+          }
+        }
+        .buttonStyle(.borderless)
+        .font(.workbenchMetadata)
+        .help("将当前速览列表中的未读文章标为已读")
+        .accessibilityIdentifier("rss-menu-bar-mark-all-read")
+      }
+
+      Button {
+        Task { await rssStore.refreshAll() }
+      } label: {
+        if rssStore.isRefreshing {
+          ProgressView()
+            .controlSize(.small)
+        } else {
+          Image(systemName: "arrow.clockwise")
+        }
+      }
+      .buttonStyle(.borderless)
+      .disabled(rssStore.isRefreshing)
+      .help("刷新全部订阅")
+      .accessibilityLabel("刷新全部 RSS 订阅")
+      .accessibilityIdentifier("rss-menu-bar-refresh")
+    }
   }
 
   func openArticle(_ item: RSSMenuBarPeekItem) {
@@ -194,111 +425,26 @@ struct RSSMenuBarPeekContent: View {
     openWorkbench()
   }
 
-  private func submitQuickCapture(using capture: (String, Bool) -> Bool) {
+  private func submitQuickCapture(
+    using capture: (String, Bool) -> (saved: Bool, createdID: UUID?)
+  ) {
     let text = quickNoteText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
-    if capture(text, quickNoteIsPrivate) {
+    feedbackDismissTask?.cancel()
+    let outcome = capture(text, quickNoteIsPrivate)
+    if outcome.saved {
       quickNoteText = ""
-      quickCaptureFeedback = (String(localized: "已保存速记。"), false)
+      let createdID = outcome.createdID
+      quickCaptureFeedback = (String(localized: "已保存速记。"), false, createdID)
+      feedbackDismissTask = Task { @MainActor in
+        do { try await Task.sleep(for: .seconds(4)) } catch { return }
+        guard !Task.isCancelled else { return }
+        if quickCaptureFeedback?.isError == false {
+          quickCaptureFeedback = nil
+        }
+      }
     } else {
-      quickCaptureFeedback = (String(localized: "速记保存失败，请在主窗口检查仓库状态。"), true)
+      quickCaptureFeedback = (String(localized: "速记保存失败，请在主窗口检查仓库状态。"), true, nil)
     }
-  }
-}
-
-private struct RSSMenuBarPeekRow: View {
-  let item: RSSMenuBarPeekItem
-  let onOpen: () -> Void
-  let onMarkRead: () -> Void
-
-  var body: some View {
-    HStack(alignment: .top, spacing: WorkbenchSpacing.control) {
-      Button(action: onOpen) {
-        VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-          Text(item.title)
-            .font(.workbenchBody.weight(.medium))
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-          HStack(spacing: WorkbenchSpacing.tight) {
-            Text(item.feedTitle)
-            Text(RSSArticleDatePresentation.string(for: item.publishedAt, now: Date()))
-          }
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .buttonStyle(.borderless)
-      .accessibilityIdentifier("rss-menu-bar-item-\(item.id)")
-
-      Button(action: onMarkRead) {
-        Image(systemName: "checkmark.circle")
-      }
-      .buttonStyle(.borderless)
-      .help("标为已读")
-      .accessibilityLabel("标为已读：\(item.title)")
-      .accessibilityIdentifier("rss-menu-bar-mark-read-\(item.id)")
-    }
-    .padding(.vertical, WorkbenchSpacing.tight)
-  }
-}
-
-@MainActor
-struct RSSMenuBarPeekScene: Scene {
-  @WorkspaceModuleVisibilityStorage private var moduleVisibility
-  @ObservedObject var coordinator: WorkbenchLaunchCoordinator
-  let accentPalette: WorkbenchAccentPalette
-  @Binding var isInserted: Bool
-  let openWorkbench: () -> Void
-
-  var body: some Scene {
-    MenuBarExtra(
-      String(localized: "RepoPress RSS"),
-      systemImage: "dot.radiowaves.left.and.right",
-      isInserted: RSSMenuBarPeekInsertionBinding.effective(
-        preference: $isInserted,
-        isModuleEnabled: moduleVisibility.rssEnabled
-      )
-    ) {
-      RSSMenuBarPeekView(
-        rssStore: coordinator.rssStore,
-        openWorkbench: openWorkbench,
-        quickCapture: coordinator.store.map { store in
-          { body, isPrivate in
-            store.captureQuickNote(
-              bodyMarkdown: body,
-              isPrivate: isPrivate,
-              selectCreatedDraft: false
-            ) != nil
-          }
-        }
-      )
-      .workbenchTypography()
-      .tint(accentPalette.tint)
-    }
-    .menuBarExtraStyle(.window)
-  }
-}
-
-/// MenuBarExtra may echo its current insertion state while reconciling scenes.
-/// Do not write that unchanged value back to AppStorage: a defaults notification
-/// can invalidate the containing scenes and cause another reconciliation.
-@MainActor
-enum RSSMenuBarPeekInsertionBinding {
-  static func idempotent(_ source: Binding<Bool>) -> Binding<Bool> {
-    effective(preference: source, isModuleEnabled: true)
-  }
-
-  static func effective(
-    preference: Binding<Bool>,
-    isModuleEnabled: Bool
-  ) -> Binding<Bool> {
-    Binding(
-      get: { isModuleEnabled && preference.wrappedValue },
-      set: { requested in
-        guard isModuleEnabled, preference.wrappedValue != requested else { return }
-        preference.wrappedValue = requested
-      })
   }
 }

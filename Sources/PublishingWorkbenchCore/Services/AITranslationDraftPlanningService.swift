@@ -89,10 +89,11 @@ public enum AITranslationDraftPlanningService {
     translatedBodyMarkdown: String,
     translatedSlug: String? = nil,
     destinationDraftID: ArticleDraft.ID = UUID(),
-    plannedAt: Date = Date()
+    plannedAt: Date = Date(),
+    copiesSourceText: Bool = false
   ) throws -> AITranslationDraftPlan {
     let sourceBody = source.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !sourceBody.isEmpty else {
+    guard copiesSourceText || !sourceBody.isEmpty else {
       throw AITranslationDraftPlanningError.sourceBodyIsEmpty
     }
     let language = normalizedLanguageCode(targetLanguageCode)
@@ -103,8 +104,10 @@ public enum AITranslationDraftPlanningService {
     guard !title.isEmpty else {
       throw AITranslationDraftPlanningError.translatedTitleIsEmpty
     }
-    let body = translatedBodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else {
+    let body =
+      copiesSourceText
+      ? source.bodyMarkdown : translatedBodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard copiesSourceText || !body.isEmpty else {
       throw AITranslationDraftPlanningError.translatedBodyIsEmpty
     }
     guard destinationDraftID != source.id else {
@@ -138,6 +141,7 @@ public enum AITranslationDraftPlanningService {
       id: destinationDraftID,
       siteProfileID: source.siteProfileID,
       scope: source.scope,
+      generalDraftFolderName: source.generalDraftFolderName,
       title: title,
       date: source.date,
       articleDateIsTrusted: source.articleDateIsTrusted,
@@ -149,7 +153,9 @@ public enum AITranslationDraftPlanningService {
       draft: true,
       visibility: source.visibility,
       summary: translatedSummary.trimmingCharacters(in: .whitespacesAndNewlines),
-      coverAttachmentID: source.coverAttachmentID,
+      coverAttachmentID: source.coverAttachmentID.flatMap { id in
+        source.attachments.contains { $0.id == id } ? id : nil
+      },
       bodyMarkdown: body,
       attachments: source.attachments,
       status: .draft,
@@ -303,6 +309,7 @@ public enum AITranslationDraftPlanningService {
       guard draft.siteProfileID == source.siteProfileID else { return false }
       return profile.markdownPath(for: draft).normalizedRelativePath().lowercased() == path
         || draft.repositoryPath?.normalizedRelativePath().lowercased() == path
+        || draft.repositoryBinding?.repositoryPath.normalizedRelativePath().lowercased() == path
     }) {
       return .destinationPathExists
     }

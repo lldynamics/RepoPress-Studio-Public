@@ -1,8 +1,7 @@
 import Foundation
+import PublishingCoreSupport
 import PublishingDomainContracts
 import XCTest
-
-@testable import PublishingWorkbenchCore
 
 final class VideoFileSupportTests: XCTestCase {
   func testRecognizesSupportedVideoFormatsWithoutChangingSelectionOrder() {

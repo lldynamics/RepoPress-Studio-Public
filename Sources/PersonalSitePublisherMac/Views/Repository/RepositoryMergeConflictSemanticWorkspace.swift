@@ -111,7 +111,7 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
       }
       sourceBlock("共同基线", text: conflict.base, color: WorkbenchTheme.secondaryText)
       sourceBlock("我的修改", text: conflict.local, color: WorkbenchTheme.info)
-      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.success)
+      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.brand)
       HStack(spacing: 8) {
         fieldChoiceButton("使用我的字段", choice: .local, conflict: conflict)
         fieldChoiceButton("使用远端字段", choice: .remote, conflict: conflict)
@@ -148,7 +148,7 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
       }
       sourceBlock("共同基线", text: conflict.base, color: WorkbenchTheme.secondaryText)
       sourceBlock("我的修改", text: conflict.local, color: WorkbenchTheme.info)
-      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.success)
+      sourceBlock("远端版本", text: conflict.remote, color: WorkbenchTheme.brand)
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) { bodyChoiceButtons(conflict) }
         VStack(spacing: 8) { bodyChoiceButtons(conflict) }
@@ -218,19 +218,31 @@ struct RepositoryMergeConflictSemanticWorkspace: View {
   }
 
   private func sourceBlock(_ title: LocalizedStringKey, text: String?, color: Color) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
+    let resolved = text ?? String(localized: "（此版本没有该内容）")
+    let needsScroll = resolved.utf8.filter { $0 == 0x0A }.count >= 7 || resolved.count > 420
+    return VStack(alignment: .leading, spacing: 3) {
       Text(title).font(.workbenchMetadata.weight(.semibold)).foregroundStyle(color)
-      ScrollView(.vertical) {
-        Text(verbatim: text ?? "（此版本没有该内容）")
-          .font(.workbenchMetadata.monospaced())
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-          .padding(WorkbenchSpacing.control)
+      Group {
+        if needsScroll {
+          ScrollView(.vertical) {
+            sourceBlockText(resolved)
+          }
+          .frame(minHeight: 60, maxHeight: 160)
+        } else {
+          sourceBlockText(resolved)
+        }
       }
-      .frame(minHeight: 40, maxHeight: 140)
       .background(
         color.opacity(0.07), in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
     }
+  }
+
+  private func sourceBlockText(_ content: String) -> some View {
+    Text(verbatim: content)
+      .font(.workbenchMetadata.monospaced())
+      .textSelection(.enabled)
+      .frame(maxWidth: .infinity, alignment: .topLeading)
+      .padding(WorkbenchSpacing.control)
   }
 
   private func selectionStatus(_ resolved: Bool) -> some View {

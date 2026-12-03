@@ -2,6 +2,10 @@ import Foundation
 import PublishingDomainContracts
 
 extension SiteProfile {
+  static var repositoryPathCalendar: Calendar {
+    Calendar(identifier: .gregorian)
+  }
+
   public func markdownPath(for draft: ArticleDraft) -> String {
     let publicPath: String
     if let path = preservedJinfangSourcePath(for: draft) {
@@ -282,7 +286,7 @@ extension SiteProfile {
     sourceSlug: String? = nil
   ) -> String {
     let date = draft?.date ?? Date()
-    let calendar = Calendar(identifier: .gregorian)
+    let calendar = Self.repositoryPathCalendar
     let year = String(calendar.component(.year, from: date))
     let month = String(format: "%02d", calendar.component(.month, from: date))
     let day = String(format: "%02d", calendar.component(.day, from: date))

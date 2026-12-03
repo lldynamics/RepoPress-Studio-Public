@@ -1,3 +1,5 @@
+import AVFAudio
+import CoreMedia
 import Foundation
 @preconcurrency import Speech
 import os
@@ -76,6 +78,14 @@ enum RSSPodcastTranscriptionService {
       throw RSSPodcastTranscriptionError.permissionDenied
     }
 
+    if #available(macOS 26, *), SpeechTranscriber.isAvailable,
+      let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale),
+      await SpeechTranscriber.installedLocales.contains(supported)
+    {
+      return try await transcribeInstalledModel(
+        fileURL, episodeTitle: episodeTitle, locale: supported)
+    }
+
     guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
       throw RSSPodcastTranscriptionError.recognizerUnavailable
     }
@@ -147,6 +157,45 @@ enum RSSPodcastTranscriptionService {
         return state.task
       }
       toCancel?.cancel()
+    }
+  }
+
+  @available(macOS 26, *)
+  private static func transcribeInstalledModel(
+    _ file: URL, episodeTitle: String, locale: Locale
+  ) async throws -> RSSPodcastTranscriptResult {
+    let module = SpeechTranscriber(
+      locale: locale, transcriptionOptions: [], reportingOptions: [],
+      attributeOptions: [.audioTimeRange])
+    let analyzer = SpeechAnalyzer(modules: [module])
+    return try await withTaskCancellationHandler {
+      do {
+        try Task.checkCancellation()
+        let audio = try AVAudioFile(forReading: file)
+        try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+        var segments: [RSSPodcastTranscriptSegment] = []
+        for try await result in module.results {
+          try Task.checkCancellation()
+          let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+          if !text.isEmpty {
+            segments.append(
+              .init(
+                startSeconds: result.range.start.seconds,
+                durationSeconds: result.range.duration.seconds, text: text))
+          }
+        }
+        try Task.checkCancellation()
+        guard !segments.isEmpty else { throw RSSPodcastTranscriptionError.recognizerUnavailable }
+        return RSSPodcastTranscriptResult(
+          episodeTitle: episodeTitle, localeIdentifier: locale.identifier,
+          segments: segments, fullText: segments.map(\.text).joined(separator: "\n"))
+      } catch {
+        try Task.checkCancellation()
+        if let issue = error as? RSSPodcastTranscriptionError { throw issue }
+        throw RSSPodcastTranscriptionError.transcriptionFailed(error.localizedDescription)
+      }
+    } onCancel: {
+      Task { await analyzer.cancelAndFinishNow() }
     }
   }
 

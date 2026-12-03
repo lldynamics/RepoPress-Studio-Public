@@ -64,6 +64,7 @@ public struct KnowledgeLibraryBackupPreview: Identifiable, Hashable, Sendable {
   public var chunkCount: Int
   public var totalByteCount: Int64
   public var sampleTitles: [String]
+  public let manifestSHA256: String?
 
   public init(
     backupURL: URL,
@@ -75,7 +76,8 @@ public struct KnowledgeLibraryBackupPreview: Identifiable, Hashable, Sendable {
     revisionCount: Int,
     chunkCount: Int,
     totalByteCount: Int64,
-    sampleTitles: [String]
+    sampleTitles: [String],
+    manifestSHA256: String? = nil
   ) {
     self.backupURL = backupURL
     self.createdAt = createdAt
@@ -87,6 +89,7 @@ public struct KnowledgeLibraryBackupPreview: Identifiable, Hashable, Sendable {
     self.chunkCount = chunkCount
     self.totalByteCount = totalByteCount
     self.sampleTitles = sampleTitles
+    self.manifestSHA256 = manifestSHA256
   }
 }
 

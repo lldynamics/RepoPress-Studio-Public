@@ -235,7 +235,7 @@ private actor MaintenanceReportInvocationTracker {
 
   func perform(title: String) async throws {
     startedTitles.insert(title)
-    startWaiters.removeValue(forKey: title)?.forEach { $0.resume() }
+    for waiter in startWaiters.removeValue(forKey: title) ?? [] { waiter.resume() }
     do {
       if title == "First" {
         try await Task.sleep(for: .seconds(10))

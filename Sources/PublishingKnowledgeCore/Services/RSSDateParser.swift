@@ -55,11 +55,15 @@ public enum RSSDateParser {
   public static func parseDurationSeconds(_ value: String) -> TimeInterval? {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
-    if let directSeconds = TimeInterval(trimmed), directSeconds > 0 {
+    if let directSeconds = TimeInterval(trimmed), directSeconds.isFinite, directSeconds > 0 {
       return directSeconds
     }
-    let parts = trimmed.split(separator: ":").compactMap { Double($0) }
-    guard !parts.isEmpty, parts.allSatisfy({ $0 >= 0 }) else { return nil }
+    let rawParts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+    let parts = rawParts.compactMap { Double($0) }
+    guard !parts.isEmpty,
+      parts.count == rawParts.count,
+      parts.allSatisfy({ $0.isFinite && $0 >= 0 })
+    else { return nil }
     let total: TimeInterval
     switch parts.count {
     case 2:
@@ -69,6 +73,6 @@ public enum RSSDateParser {
     default:
       return nil
     }
-    return total > 0 ? total : nil
+    return total.isFinite && total > 0 ? total : nil
   }
 }

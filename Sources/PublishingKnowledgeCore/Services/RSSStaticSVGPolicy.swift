@@ -14,15 +14,29 @@ package enum RSSStaticSVGPolicy {
     let parser = XMLParser(data: data)
     parser.shouldResolveExternalEntities = false
     parser.delegate = delegate
-    return parser.parse() && delegate.valid && delegate.seenRoot
+    return parser.parse() && delegate.valid && delegate.seenRoot && !delegate.hasChainedUse
   }
 }
 
 private final class StaticSVGDelegate: NSObject, XMLParserDelegate {
+  private static let maximumUseElementCount = 32
+
   var valid = true
   var seenRoot = false
   private var depth = 0
   private var count = 0
+  private var useCount = 0
+  private var useDepth = 0
+  private var idStack: [String?] = []
+  private var elementNamesByID: [String: String] = [:]
+  private var idsContainingUse: Set<String> = []
+  private var useTargets: [String] = []
+
+  var hasChainedUse: Bool {
+    useTargets.contains { targetID in
+      idsContainingUse.contains(targetID) || elementNamesByID[targetID] == "use"
+    }
+  }
   private let elements: Set<String> = [
     "svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
     "text", "tspan", "title", "desc", "linearGradient", "radialGradient", "stop", "clipPath",
@@ -54,6 +68,22 @@ private final class StaticSVGDelegate: NSObject, XMLParserDelegate {
       reject(parser)
       return
     }
+    let elementID = values["id"]
+    if let elementID {
+      elementNamesByID[elementID] = name
+    }
+    idStack.append(elementID)
+    if name == "use" {
+      useCount += 1
+      useDepth += 1
+      guard useDepth == 1, useCount <= Self.maximumUseElementCount else {
+        reject(parser)
+        return
+      }
+      for ancestorID in idStack.compactMap({ $0 }) {
+        idsContainingUse.insert(ancestorID)
+      }
+    }
     seenRoot = true
     for (key, value) in values {
       if key == "xmlns", value == "http://www.w3.org/2000/svg" { continue }
@@ -63,6 +93,9 @@ private final class StaticSVGDelegate: NSObject, XMLParserDelegate {
         guard fragment(value) else {
           reject(parser)
           return
+        }
+        if name == "use" {
+          useTargets.append(String(value.dropFirst()))
         }
         continue
       }
@@ -74,8 +107,16 @@ private final class StaticSVGDelegate: NSObject, XMLParserDelegate {
   }
 
   func parser(
-    _ parser: XMLParser, didEndElement: String, namespaceURI: String?, qualifiedName: String?
-  ) { depth -= 1 }
+    _ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?
+  ) {
+    depth -= 1
+    if name == "use" {
+      useDepth -= 1
+    }
+    if !idStack.isEmpty {
+      idStack.removeLast()
+    }
+  }
 
   func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget: String, data: String?) {
     reject(parser)

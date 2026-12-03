@@ -9,20 +9,24 @@ final class WorkbenchCoordinationScopeTests: XCTestCase {
     let store = fixture.store
     let repository = store.repositoryStore
     let result: Int? = await repository.withRepositorySafeSyncOperation(
-      store: store, unavailable: { nil }
-    ) { context in
-      XCTAssertTrue(store.isLocalRepositoryMutationRunning)
-      XCTAssertTrue(repository.repositorySafeSyncOperationIsCurrent(context, store: store))
-      let nested: Int? = await repository.withRepositorySafeSyncOperation(
-        store: store, unavailable: { nil }
-      ) { _ in
-        XCTFail("A concurrent mutation must not enter")
-        return 1
+      store: store,
+      unavailable: { nil },
+      perform: { context in
+        XCTAssertTrue(store.isLocalRepositoryMutationRunning)
+        XCTAssertTrue(repository.repositorySafeSyncOperationIsCurrent(context, store: store))
+        let nested: Int? = await repository.withRepositorySafeSyncOperation(
+          store: store,
+          unavailable: { nil },
+          perform: { _ in
+            XCTFail("A concurrent mutation must not enter")
+            return 1
+          }
+        )
+        XCTAssertNil(nested)
+        XCTAssertTrue(store.isLocalRepositoryMutationRunning)
+        return nil
       }
-      XCTAssertNil(nested)
-      XCTAssertTrue(store.isLocalRepositoryMutationRunning)
-      return nil
-    }
+    )
     XCTAssertNil(result)
     XCTAssertFalse(store.isLocalRepositoryMutationRunning)
     XCTAssertFalse(repository.isLocalRepositoryBranchOperationRunning)
@@ -34,16 +38,20 @@ final class WorkbenchCoordinationScopeTests: XCTestCase {
     let store = fixture.store
     do {
       let _: Bool = try await store.repositoryStore.withRepositorySafeSyncOperation(
-        store: store, unavailable: { false }
-      ) { _ in
-        throw Failure.expected
-      }
+        store: store,
+        unavailable: { false },
+        perform: { _ in
+          throw Failure.expected
+        }
+      )
       XCTFail("Expected the operation error")
     } catch Failure.expected {}
     XCTAssertFalse(store.isLocalRepositoryMutationRunning)
     let result = await store.repositoryStore.withRepositorySafeSyncOperation(
-      store: store, unavailable: { false }
-    ) { _ in true }
+      store: store,
+      unavailable: { false },
+      perform: { _ in true }
+    )
     XCTAssertTrue(result)
     XCTAssertFalse(store.isLocalRepositoryMutationRunning)
   }

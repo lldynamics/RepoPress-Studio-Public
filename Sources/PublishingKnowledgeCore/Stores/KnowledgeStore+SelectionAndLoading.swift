@@ -88,14 +88,19 @@ extension KnowledgeStore {
   /// is cancelled. Detached here is deliberate: ordinary user-triggered
   /// reloads remain cooperatively cancellable, while this repair read neither
   /// inherits cancellation nor re-enters the mutation tail.
-  func reloadAfterAcceptedMutation(selecting preferredDocumentID: UUID? = nil) async {
+  func reloadAfterAcceptedMutation(
+    selecting preferredDocumentID: UUID? = nil, selectFirstWhenEmpty: Bool = true
+  ) async {
     let reloadTask = Task.detached { [weak self] in
-      await self?.performReload(selecting: preferredDocumentID)
+      await self?.performReload(
+        selecting: preferredDocumentID, selectFirstWhenEmpty: selectFirstWhenEmpty)
     }
     await reloadTask.value
   }
 
-  func performReload(selecting preferredDocumentID: UUID? = nil) async {
+  func performReload(
+    selecting preferredDocumentID: UUID? = nil, selectFirstWhenEmpty: Bool = true
+  ) async {
     let busyOperationID = beginBusyOperation()
     defer { finishBusyOperation(busyOperationID) }
     while true {
@@ -147,7 +152,7 @@ extension KnowledgeStore {
           if let nextSelection, visibleDocuments.contains(where: { $0.id == nextSelection }) {
             selectDocument(nextSelection)
           } else {
-            selectDocument(visibleDocuments.first?.id)
+            selectDocument(selectFirstWhenEmpty ? visibleDocuments.first?.id : nil)
           }
         }
         return

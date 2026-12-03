@@ -157,4 +157,47 @@ final class LocalSemanticEmbeddingProvidersTests: XCTestCase {
     XCTAssertTrue(
       vectors.contains(where: { $0.modelIdentifier == "local-loopback-nomic-embed-text" }))
   }
+
+  func testCoreMLProviderParsesCRLFAndCRVocabularies() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("coreml-crlf-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      do {
+        try FileManager.default.removeItem(at: tempDir)
+      } catch {}
+    }
+
+    let crlfVocabURL = tempDir.appendingPathComponent("vocab-crlf.txt")
+    try "[PAD]\r\n[UNK]\r\n[CLS]\r\n[SEP]\r\nsite\r\n##s\r\n".write(
+      to: crlfVocabURL,
+      atomically: true,
+      encoding: .utf8
+    )
+    let crlfProvider = CoreMLTextEmbeddingProvider(
+      modelDirectoryURL: tempDir.appendingPathComponent("missing.mlmodelc", isDirectory: true),
+      dimension: 384,
+      maximumSequenceLength: 16,
+      vocabularyFileURL: crlfVocabURL
+    )
+    let crlfTokens = crlfProvider.tokenize("sites")
+    XCTAssertEqual(Array(crlfTokens.inputIDs.prefix(4)), [2, 4, 5, 3])
+    XCTAssertEqual(Array(crlfTokens.attentionMask.prefix(5)), [1, 1, 1, 1, 0])
+
+    let crVocabURL = tempDir.appendingPathComponent("vocab-cr.txt")
+    try "[PAD]\r[UNK]\r[CLS]\r[SEP]\rrepopress\r".write(
+      to: crVocabURL,
+      atomically: true,
+      encoding: .utf8
+    )
+    let crProvider = CoreMLTextEmbeddingProvider(
+      modelDirectoryURL: tempDir.appendingPathComponent("missing.mlmodelc", isDirectory: true),
+      dimension: 384,
+      maximumSequenceLength: 16,
+      vocabularyFileURL: crVocabURL
+    )
+    let crTokens = crProvider.tokenize("repopress")
+    XCTAssertEqual(Array(crTokens.inputIDs.prefix(3)), [2, 4, 3])
+    XCTAssertEqual(Array(crTokens.attentionMask.prefix(4)), [1, 1, 1, 0])
+  }
 }

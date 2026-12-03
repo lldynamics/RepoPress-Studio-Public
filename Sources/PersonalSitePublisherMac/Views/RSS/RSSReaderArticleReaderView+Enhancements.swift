@@ -324,3 +324,32 @@ private struct RSSReaderPodcastObserver: View {
     }
   }
 }
+
+extension RSSArticleReader {
+  func localizedTranslationTargetName(
+    _ target: RSSArticleTranslationTarget
+  ) -> String {
+    switch target.languageCode {
+    case RSSArticleTranslationTarget.simplifiedChinese.languageCode:
+      return String(localized: "简体中文")
+    case RSSArticleTranslationTarget.traditionalChinese.languageCode:
+      return String(localized: "繁体中文")
+    case RSSArticleTranslationTarget.english.languageCode:
+      return String(localized: "English")
+    case RSSArticleTranslationTarget.japanese.languageCode:
+      return String(localized: "日语")
+    case RSSArticleTranslationTarget.korean.languageCode:
+      return String(localized: "韩语")
+    case RSSArticleTranslationTarget.spanish.languageCode:
+      return String(localized: "西班牙语")
+    case RSSArticleTranslationTarget.french.languageCode:
+      return String(localized: "法语")
+    case RSSArticleTranslationTarget.german.languageCode:
+      return String(localized: "德语")
+    default:
+      let prefix = "custom:"
+      guard target.languageCode.hasPrefix(prefix) else { return target.languageCode }
+      return String(target.languageCode.dropFirst(prefix.count))
+    }
+  }
+}

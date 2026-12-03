@@ -1155,14 +1155,16 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
     )
   }
 
-  func testNewEPUBImportIsRejectedAndFolderImportSkipsEPUBWhileImportingMarkdown() async throws {
-    let rootURL = temporaryDirectory(named: "knowledge-epub-retired-import")
+  func testEPUBImportAcceptsValidBookAndFolderImportSkipsMalformedBook() async throws {
+    let rootURL = temporaryDirectory(named: "knowledge-epub-import")
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let importFolderURL = rootURL.appendingPathComponent("mixed-import", isDirectory: true)
     try FileManager.default.createDirectory(at: importFolderURL, withIntermediateDirectories: true)
     let epubURL = importFolderURL.appendingPathComponent("new-book.epub")
+    let malformedURL = importFolderURL.appendingPathComponent("malformed.epub")
     let markdownURL = importFolderURL.appendingPathComponent("notes.md")
-    try Data([0x50, 0x4B, 0x03, 0x04]).write(to: epubURL)
+    try writeEPUBFixture(to: epubURL, under: rootURL)
+    try Data([0x50, 0x4B, 0x03, 0x04]).write(to: malformedURL)
     try "# 可导入的 Markdown\n\n混合文件夹仍应保留这条资料。".write(
       to: markdownURL,
       atomically: true,
@@ -1170,27 +1172,103 @@ final class KnowledgeLibraryServiceTests: XCTestCase {
     )
 
     let service = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("store"))
+    let bookPreview = try await service.makeImportPreview(sourceURL: epubURL)
+    let book = try XCTUnwrap(bookPreview.candidates.first)
+    XCTAssertEqual(bookPreview.candidates.count, 1)
+    XCTAssertEqual(book.kind, .book)
+    XCTAssertEqual(book.title, "Field Notes")
+    XCTAssertTrue(book.normalizedText.contains("Preserve the recovered chapter."))
     do {
-      _ = try await service.makeImportPreview(sourceURL: epubURL)
-      XCTFail("新 EPUB 文件不应再生成导入预览")
+      _ = try await service.makeImportPreview(sourceURL: malformedURL)
+      XCTFail("Malformed EPUB must be rejected")
     } catch let error as KnowledgeLibraryError {
-      guard case .unsupportedSource(let sourceName) = error else {
-        return XCTFail("应拒绝 EPUB 格式，实际错误：\(error)")
+      guard case .unreadableSource = error else {
+        return XCTFail("Expected unreadable archive, received \(error)")
       }
-      XCTAssertEqual(sourceName, "new-book.epub")
     }
 
     let preview = try await service.makeImportPreview(sourceURL: importFolderURL)
-    XCTAssertEqual(preview.candidates.count, 1)
-    XCTAssertEqual(preview.candidates.first?.sourceName, "notes.md")
-    XCTAssertEqual(preview.candidates.first?.kind, .markdown)
-    XCTAssertFalse(preview.candidates.contains { $0.sourceName == "new-book.epub" })
+    XCTAssertEqual(Set(preview.candidates.map(\.sourceName)), ["new-book.epub", "notes.md"])
+    XCTAssertEqual(preview.candidates.count, 2)
+    XCTAssertEqual(preview.warnings.count, 1)
 
     let result = try await service.commit(preview)
-    XCTAssertEqual(result.insertedCount, 1)
+    XCTAssertEqual(result.insertedCount, 2)
+    let documents = try service.documents()
+    let importedMarkdown = try XCTUnwrap(documents.first { $0.kind == .markdown })
+    let importedBook = try XCTUnwrap(documents.first { $0.kind == .book })
     XCTAssertTrue(
-      try service.normalizedText(documentID: try XCTUnwrap(result.documentIDs.first))
+      try service.normalizedText(documentID: importedMarkdown.id)
         .contains("混合文件夹仍应保留这条资料。"))
+    XCTAssertTrue(
+      try service.normalizedText(documentID: importedBook.id)
+        .contains("Preserve the recovered chapter."))
+  }
+
+  private func writeEPUBFixture(to destination: URL, under root: URL) throws {
+    let staging = root.appendingPathComponent("epub-fixture", isDirectory: true)
+    let contents = [
+      ("mimetype", "application/epub+zip"),
+      (
+        "META-INF/container.xml",
+        """
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles>
+            <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+          </rootfiles>
+        </container>
+        """
+      ),
+      (
+        "EPUB/package.opf",
+        """
+        <package version="3.0" unique-identifier="book" xmlns="http://www.idpf.org/2007/opf">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="book">urn:uuid:36b936e7-484f-4138-9b7f-0b9c7b62077f</dc:identifier>
+            <dc:title>Field Notes</dc:title>
+            <dc:language>en</dc:language>
+            <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+          </metadata>
+          <manifest>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine><itemref idref="chapter"/></spine>
+        </package>
+        """
+      ),
+      (
+        "EPUB/nav.xhtml",
+        """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+          <head><title>Contents</title></head>
+          <body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">Recovery</a></li></ol></nav></body>
+        </html>
+        """
+      ),
+      (
+        "EPUB/chapter.xhtml",
+        """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title>Recovery</title></head>
+          <body><h1>Recovery</h1><p>Preserve the recovered chapter.</p></body>
+        </html>
+        """
+      ),
+    ]
+    for (path, text) in contents {
+      let file = staging.appendingPathComponent(path)
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: file)
+    }
+    let zip = Process()
+    zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+    zip.currentDirectoryURL = staging
+    zip.arguments = ["-q", "-0", "-X", destination.path] + contents.map { $0.0 }
+    try zip.run()
+    zip.waitUntilExit()
+    XCTAssertEqual(zip.terminationStatus, 0)
   }
 
   func testHistoricalEPUBBookRemainsReadableSearchableAndRestorable() async throws {

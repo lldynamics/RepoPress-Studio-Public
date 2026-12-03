@@ -33,12 +33,6 @@ struct KnowledgeDocumentThumbnailLayoutTests {
     let renderer = ImageRenderer(content: content)
     renderer.scale = 1
     let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-    if let output = ProcessInfo.processInfo.environment["REPOPRESS_UI_SNAPSHOT_DIRECTORY"] {
-      let data = try #require(bitmap.representation(using: .png, properties: [:]))
-      try data.write(
-        to: URL(fileURLWithPath: output).appendingPathComponent(
-          "thumbnail-\(Int(size.width))-\(Int(size.height)).png"))
-    }
     #expect(bitmap.pixelsWide == 120)
     #expect(bitmap.pixelsHigh == 120)
     var redPixelCount = 0

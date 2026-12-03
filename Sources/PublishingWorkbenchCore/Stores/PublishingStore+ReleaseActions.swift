@@ -224,7 +224,7 @@ extension PublishingStore {
   ) async -> RemoteRepositoryPublishResult? {
     guard !blockPublishingIfGeneralDraftSelected(store: store) else { return nil }
 
-    guard let package = publishPackageForSelectedDraft(store: store) else {
+    guard let package = publishPackage(for: store.selectedDraftID, store: store) else {
       setPublishingActionMessage(CoreL10n.text("没有可线上发布的文章。"), status: .warning)
       return nil
     }
@@ -270,7 +270,7 @@ extension PublishingStore {
     func reviewedContentIsCurrent() -> Bool {
       guard let expectedReview else { return true }
       guard store.selectedDraftID == expectedReview.draftID,
-        let currentPackage = publishPackageForSelectedDraft(store: store)
+        let currentPackage = publishPackage(for: store.selectedDraftID, store: store)
       else { return false }
       let currentProfile = store.profile(for: currentPackage)
       let currentPreview = remoteRepositoryPublishPreview(

@@ -32,6 +32,9 @@ struct OperationLogView: View {
 
     return VStack(spacing: 0) {
       activityToolbar
+      if filters.hasActiveFilters {
+        activeFiltersBar(resultCount: filteredEntries.count)
+      }
       Divider()
       HSplitView {
         operationList(entries: filteredEntries, sections: filtered.sections)
@@ -80,17 +83,96 @@ struct OperationLogView: View {
 
   private var activityToolbar: some View {
     HStack(spacing: 10) {
-      Image(systemName: "magnifyingglass")
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
-      TextField("搜索活动记录", text: $filters.searchText)
-        .textFieldStyle(.roundedBorder)
-        .accessibilityLabel("搜索活动记录")
-        .accessibilityIdentifier("operation-log-search")
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+          .accessibilityHidden(true)
+        TextField("搜索活动记录", text: $filters.searchText)
+          .textFieldStyle(.plain)
+          .accessibilityLabel("搜索活动记录")
+          .accessibilityIdentifier("operation-log-search")
+        if !filters.searchText.isEmpty {
+          Button {
+            filters.searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .help("清空搜索词")
+          .accessibilityLabel("清空搜索词")
+          .accessibilityIdentifier("operation-log-search-clear")
+        }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.icon)
+      .background(
+        WorkbenchBackgroundStyle.control,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
       filterToolbar
     }
     .padding(.horizontal, WorkbenchSpacing.card)
     .padding(.vertical, WorkbenchSpacing.control)
+  }
+
+  private func activeFiltersBar(resultCount: Int) -> some View {
+    let countText = resultCount.formatted()
+    return WorkbenchFlowLayout(spacing: WorkbenchSpacing.tight, lineSpacing: WorkbenchSpacing.tight)
+    {
+      Text("共 \(countText) 条记录")
+        .font(.workbenchMetadata)
+        .foregroundStyle(.workbenchSecondary)
+        .fixedSize()
+
+      if let category = filters.category {
+        activeFilterChip(category.title) { filters.category = nil }
+      }
+      if let outcome = filters.outcome {
+        activeFilterChip(outcome.title) { filters.outcome = nil }
+      }
+      if let profileID = filters.profileID,
+        let profile = siteProfiles.first(where: { $0.id == profileID })
+      {
+        activeFilterChip(profile.name) { filters.profileID = nil }
+      }
+      if filters.timeRange != .all {
+        activeFilterChip(filters.timeRange.title) { filters.timeRange = .all }
+      }
+
+      Button("重置筛选") {
+        filters.reset()
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .font(.workbenchMetadata)
+      .fixedSize()
+      .accessibilityIdentifier("operation-log-reset-filters")
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, WorkbenchSpacing.card)
+    .padding(.bottom, WorkbenchSpacing.control)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("operation-log-active-filters")
+  }
+
+  private func activeFilterChip(_ label: String, onRemove: @escaping () -> Void) -> some View {
+    Button(action: onRemove) {
+      HStack(spacing: WorkbenchSpacing.tight) {
+        Text(verbatim: label)
+        Image(systemName: "xmark")
+          .font(.workbenchMetadata)
+          .accessibilityHidden(true)
+      }
+      .font(.workbenchMetadata)
+      .padding(.horizontal, WorkbenchSpacing.icon)
+      .padding(.vertical, WorkbenchSpacing.tight)
+      .background(
+        WorkbenchBackgroundStyle.control,
+        in: Capsule()
+      )
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+    .accessibilityLabel("移除筛选条件 \(label)")
   }
 
   private func operationList(
@@ -99,12 +181,29 @@ struct OperationLogView: View {
   ) -> some View {
     Group {
       if entries.isEmpty {
-        ContentUnavailableView {
-          Label("没有匹配的活动记录", systemImage: "line.3.horizontal.decrease.circle")
-        } description: {
-          Text("尝试调整搜索词或筛选条件。")
+        if allEntries.isEmpty && !filters.hasActiveFilters {
+          EmptyStateView(
+            title: "暂无活动记录",
+            message: "执行仓库检查、同步、发布或 AI 任务后，安全摘要会记录在这里。",
+            systemImage: "clock"
+          )
+        } else {
+          VStack(spacing: WorkbenchSpacing.control) {
+            EmptyStateView(
+              title: "没有匹配的活动记录",
+              message: "尝试调整搜索词或筛选条件。",
+              systemImage: "line.3.horizontal.decrease.circle"
+            )
+            if filters.hasActiveFilters && !allEntries.isEmpty {
+              Button("重置筛选") {
+                filters.reset()
+              }
+              .buttonStyle(.bordered)
+              .accessibilityIdentifier("operation-log-empty-reset-filters")
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         List(selection: $selectionID) {
           ForEach(sections) { section in
@@ -126,11 +225,11 @@ struct OperationLogView: View {
     if let selected = entries.first(where: { $0.id == selectionID }) {
       OperationLogDetailView(entry: selected, openSyncWorkspace: openSyncWorkspace)
     } else {
-      ContentUnavailableView {
-        Label("未选择活动记录", systemImage: "list.bullet.rectangle")
-      } description: {
-        Text("从左侧选择一条记录以查看安全摘要。")
-      }
+      EmptyStateView(
+        title: "未选择活动记录",
+        message: "从左侧选择一条记录以查看安全摘要。",
+        systemImage: "list.bullet.rectangle"
+      )
     }
   }
 

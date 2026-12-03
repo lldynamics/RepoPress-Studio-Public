@@ -8,7 +8,7 @@ public final class ImageWorkbenchStore: ObservableObject {
   private let imageWorkbenchService: SiteImageWorkbenchService
   private let persistence: WorkbenchPersistence
   private let batchProcessor: ImageBatchProcessingActor
-  private var imageBatchTask: Task<Void, Never>?
+  private(set) var imageBatchTask: Task<Void, Never>?
   private var imageBatchCancellationToken: ImageProcessingCancellationToken?
   private var imageBatchOperationID: UUID?
   private var imageBatchDraftBaselines: [UUID: DraftOperationBaseline] = [:]
@@ -896,29 +896,8 @@ public final class ImageWorkbenchStore: ObservableObject {
       return
     }
 
-    let filename = URL(fileURLWithPath: location.repositoryPath).lastPathComponent
-    let sourceURL = URL(fileURLWithPath: location.absoluteFilePath)
-    let assetRoot = profile.assetRoot.normalizedRelativePath()
-    let publicPath: String
-    if location.repositoryPath.hasPrefix(assetRoot + "/") {
-      publicPath = "/" + String(location.repositoryPath.dropFirst(assetRoot.count + 1))
-    } else {
-      publicPath = profile.publicImagePath(filename: filename, draft: draft)
-    }
-    let altText = URL(fileURLWithPath: filename)
-      .deletingPathExtension()
-      .lastPathComponent
-      .replacingOccurrences(of: "-", with: " ")
-      .replacingOccurrences(of: "_", with: " ")
-      .trimmedForPublishing
-    let attachment = DraftAttachment(
-      originalFilename: filename,
-      relativePublishPath: publicPath,
-      repositoryPath: location.repositoryPath,
-      altText: altText,
-      byteSize: location.byteSize,
-      sourceFilePath: sourceURL.path
-    )
+    let attachment = RepositoryImageInventoryService.repositoryAttachment(
+      location: location, profile: profile, draft: draft)
     draft.attachments.append(attachment)
     draft.updatedAt = Date()
     updateDraft(draft)

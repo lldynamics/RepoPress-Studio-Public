@@ -104,10 +104,24 @@ struct PublishChecklistView: View {
 
   private var header: some View {
     let title = currentDraft?.title ?? store.activeProfile.name
-    return HStack(spacing: WorkbenchSpacing.tight) {
-      Text(title)
-        .font(.workbenchBody.weight(.medium))
-        .workbenchTruncatedTitle(title)
+    let targetPath: String? = {
+      guard let draft = currentDraft, !draft.isGeneralDraft else { return nil }
+      return store.profile(for: draft).markdownPath(for: draft)
+    }()
+    return HStack(alignment: .top, spacing: WorkbenchSpacing.tight) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+          .font(.workbenchBody.weight(.medium))
+          .workbenchTruncatedTitle(title)
+        if let targetPath, !targetPath.isEmpty {
+          Text(targetPath)
+            .font(.workbenchMetadata.monospaced())
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(targetPath)
+        }
+      }
       Spacer(minLength: WorkbenchSpacing.tight)
       Button {
         guard let draft = currentDraft else { return }
@@ -161,9 +175,18 @@ struct PublishChecklistView: View {
         isReady: !readiness.isAwaitingPreflight && !readiness.isLoading
           && isRepositoryConfigured)
     }
-    Button("审阅失效内链") { reviewingBrokenLinks = true }
+    HStack {
+      Button {
+        reviewingBrokenLinks = true
+      } label: {
+        Label("审阅失效内链", systemImage: "link.badge.plus")
+      }
+      .controlSize(.small)
+      .buttonStyle(.bordered)
       .disabled(!isActive)
       .accessibilityIdentifier("publish-checklist-broken-link-review")
+      Spacer(minLength: 0)
+    }
     PublishDrawerReadinessChecklist(
       presentation: readiness, selectedIssueID: $selectedIssueID,
       onNavigate: onNavigateIssue.map { callback in

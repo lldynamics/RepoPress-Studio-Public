@@ -4,6 +4,27 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatCompletionResponsesTests: XCTestCase {
+  func testAnthropicHistoryStartsWithUserAndMergesAssistantTextBeforeToolUse() {
+    var history: [AnthropicMessage] = [
+      .init(role: "assistant", content: [.text("Omitted opening question")]),
+      .init(role: "user", content: [.text("Read the summary")]),
+    ]
+    stripLeadingAssistantMessages(from: &history)
+    XCTAssertEqual(history.map(\.role), ["user"])
+
+    appendOrMergeAnthropicMessage(
+      role: "assistant",
+      blocks: [.text(""), .toolUse(id: "call-1", name: "read", input: .object([:]))],
+      into: &history)
+    appendOrMergeAnthropicMessage(
+      role: "assistant", blocks: [.text("Reading the reference.")], into: &history)
+    XCTAssertEqual(history.map(\.role), ["user", "assistant"])
+    let assistant = history.last?.content
+    XCTAssertEqual(assistant?.map(\.type), ["text", "tool_use"])
+    XCTAssertEqual(assistant?.first?.text, "Reading the reference.")
+    XCTAssertEqual(assistant?.last?.id, "call-1")
+  }
+
   func testResponseContentDecodesSupportedShapesAndRejectsInvalidObject() throws {
     let decoder = JSONDecoder()
 
@@ -231,5 +252,82 @@ final class AIChatCompletionResponsesTests: XCTestCase {
     XCTAssertEqual(stringError.error?.displayMessage, "busy")
     XCTAssertEqual(objectError.error?.displayMessage, "provider busy")
     XCTAssertEqual(codeOnlyError.error?.displayMessage, "rate_limit")
+  }
+
+  func testRawNDJSONStreamUpdatesResetEventByteCountAcrossLines() async throws {
+    let chunk = String(repeating: "a", count: 1_200_000)
+    let line1 = #"{"choices":[{"delta":{"content":"\#(chunk)"}}]}"#
+    let line2 = #"{"choices":[{"delta":{"content":"\#(chunk)"}}]}"#
+    XCTAssertGreaterThan(
+      line1.utf8.count + line2.utf8.count,
+      AIChatCompletionClient.maximumSSEEventByteCount
+    )
+
+    let stream = AsyncThrowingStream<String, Error> { continuation in
+      continuation.yield(line1)
+      continuation.yield(line2)
+      continuation.yield("[DONE]")
+      continuation.finish()
+    }
+
+    let updates = try await collectStreamUpdates(
+      AIChatCompletionClient().streamUpdates(from: stream, sensitiveValues: [])
+    )
+    XCTAssertEqual(updates.count, 3)
+    XCTAssertEqual(updates[0].contentDelta, chunk)
+    XCTAssertEqual(updates[1].contentDelta, chunk)
+    XCTAssertTrue(updates[2].isFinished)
+  }
+
+  func testAnthropicContentBlockStartToolUsePreservesInputWithoutInputJSONDelta() async throws {
+    let startEvent =
+      #"data: {"type":"content_block_start","index":0,"content_block":"#
+      + #"{"type":"tool_use","id":"toolu_1","name":"draft.read","input":{"path":"post.md"}}}"#
+    let deltaEvent =
+      #"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"#
+      + #""usage":{"output_tokens":5}}"#
+    let events = [
+      #"data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+      "",
+      startEvent,
+      "",
+      #"data: {"type":"content_block_stop","index":0}"#,
+      "",
+      deltaEvent,
+      "",
+      #"data: {"type":"message_stop"}"#,
+      "",
+    ]
+    let stream = AsyncThrowingStream<String, Error> { continuation in
+      for line in events {
+        continuation.yield(line)
+      }
+      continuation.finish()
+    }
+
+    let updates = try await collectStreamUpdates(
+      AIChatCompletionClient().streamUpdates(
+        from: stream,
+        sensitiveValues: [],
+        requiresAnthropicMessageStop: true
+      )
+    )
+    let expectedCall = AIToolCall(
+      id: "toolu_1",
+      function: AIToolFunctionCall(name: "draft.read", arguments: #"{"path":"post.md"}"#)
+    )
+    XCTAssertEqual(updates.last?.isFinished, true)
+    XCTAssertEqual(updates.first(where: { $0.finishReason != nil })?.finishReason, .toolCalls)
+    XCTAssertEqual(updates.last?.toolCalls, [expectedCall])
+  }
+
+  private func collectStreamUpdates(
+    _ stream: AsyncThrowingStream<AIChatStreamUpdate, Error>
+  ) async throws -> [AIChatStreamUpdate] {
+    var updates: [AIChatStreamUpdate] = []
+    for try await update in stream {
+      updates.append(update)
+    }
+    return updates
   }
 }

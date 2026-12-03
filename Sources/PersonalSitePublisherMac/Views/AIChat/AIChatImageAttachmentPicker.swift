@@ -11,19 +11,35 @@ struct AIChatImageAttachmentPicker: View {
   let onClear: () -> Void
   @State private var isPresented = false
 
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+
   var body: some View {
     Button {
       isPresented = true
     } label: {
-      Label(
-        selectedIDs.isEmpty
-          ? String(localized: "添加图片")
-          : String(localized: "图片 \(selectedIDs.count)"),
-        systemImage: "paperclip"
-      )
+      HStack(spacing: WorkbenchSpacing.tight) {
+        Image(systemName: "paperclip")
+        if !selectedIDs.isEmpty {
+          Text("\(selectedIDs.count)")
+            .font(.workbenchMetadata.monospacedDigit().weight(.semibold))
+            .foregroundStyle(workbenchAccentColor)
+            .padding(.horizontal, WorkbenchSpacing.tight)
+            .background(
+              workbenchAccentColor.opacity(WorkbenchOpacity.accentBackground),
+              in: Capsule()
+            )
+        }
+      }
+      .frame(minWidth: 24, minHeight: 24)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
     .fixedSize()
+    .accessibilityLabel(
+      selectedIDs.isEmpty
+        ? String(localized: "添加图片")
+        : String(localized: "图片 \(selectedIDs.count)")
+    )
     .accessibilityIdentifier("ai-chat-image-attachment-picker")
     .popover(isPresented: $isPresented, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: 10) {
@@ -48,6 +64,9 @@ struct AIChatImageAttachmentPicker: View {
                 ) {
                   VStack(alignment: .leading, spacing: 2) {
                     Text(attachment.originalFilename)
+                      .lineLimit(1)
+                      .truncationMode(.middle)
+                      .help(attachment.originalFilename)
                     if let knownFailureReason {
                       Text(knownFailureReason)
                         .font(.workbenchMetadata)

@@ -1,4 +1,10 @@
+import CryptoKit
 import Foundation
+import PublishingCoreSupport
+
+#if canImport(Darwin)
+  import Darwin
+#endif
 
 extension LocalPublishPreviewService {
   static let maximumTransactionByteCount = 1_048_576
@@ -94,7 +100,58 @@ extension LocalPublishPreviewService {
   }
 
   func localPublishTransactionURL(for rootURL: URL) -> URL {
-    rootURL.standardizedFileURL.appendingPathComponent(Self.transactionFileName)
+    let canonicalPath = rootURL.standardizedFileURL.resolvingSymlinksInPath().path
+    let journalName =
+      SHA256.hash(data: Data(canonicalPath.utf8))
+      .map { String(format: "%02x", $0) }.joined() + ".json"
+    return transactionStateDirectory.appendingPathComponent(journalName)
+  }
+
+  func validateLocalPublishTransactionDirectory(for rootURL: URL, create: Bool) throws {
+    let state = transactionStateDirectory
+    let canonicalState = state.resolvingSymlinksInPath()
+    let root = rootURL.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+    let statePath = canonicalState.path.lowercased()
+    let rootPrefix = root.hasSuffix("/") ? root : root + "/"
+    guard root != statePath, !statePath.hasPrefix(rootPrefix),
+      !root.hasPrefix(statePath + "/"), !isSymbolicLink(state)
+    else {
+      throw LocalPublishPreviewError.recoveryFailed("本地发布事务目录不安全：\(state.path)")
+    }
+    if create, try localPublishItemTypeIfPresent(state) == nil {
+      try fileManager.createDirectory(
+        at: state, withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700]
+      )
+    }
+    guard try localPublishItemTypeIfPresent(state) != nil else { return }
+    let attributes = try fileManager.attributesOfItem(atPath: state.path)
+    guard attributes[.type] as? FileAttributeType == .typeDirectory,
+      (attributes[.posixPermissions] as? NSNumber).map({ $0.intValue & 0o077 == 0 }) == true
+    else {
+      throw LocalPublishPreviewError.recoveryFailed("本地发布事务目录权限不安全：\(state.path)")
+    }
+    #if canImport(Darwin)
+      guard (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid() else {
+        throw LocalPublishPreviewError.recoveryFailed("本地发布事务目录所有者不匹配：\(state.path)")
+      }
+    #endif
+  }
+
+  private func interruptedTransactionURL(at rootURL: URL) throws -> URL? {
+    try validateLocalPublishTransactionDirectory(for: rootURL, create: false)
+    let transactionURL = localPublishTransactionURL(for: rootURL)
+    guard !isSymbolicLink(transactionURL) else {
+      throw LocalPublishPreviewError.recoveryFailed("事务日志不能是符号链接")
+    }
+    if fileManager.fileExists(atPath: transactionURL.path) { return transactionURL }
+
+    let formerJournal = rootURL.standardizedFileURL.appendingPathComponent(Self.transactionFileName)
+    if isSymbolicLink(formerJournal) || fileManager.fileExists(atPath: formerJournal.path) {
+      throw LocalPublishPreviewError.recoveryFailed(
+        "仓库内有旧版事务日志，请先备份并人工核对：\(formerJournal.path)")
+    }
+    return nil
   }
 
   /// A local publish package may write site content, but it must never write
@@ -143,12 +200,8 @@ extension LocalPublishPreviewService {
     beforeDestinationIsolation: ((URL) throws -> Void)? = nil,
     afterDestinationIsolation: ((URL) throws -> Void)? = nil
   ) throws {
-    let transactionURL = localPublishTransactionURL(for: rootURL)
     do {
-      guard !isSymbolicLink(transactionURL) else {
-        throw LocalPublishPreviewError.recoveryFailed("事务日志不能是符号链接")
-      }
-      guard fileManager.fileExists(atPath: transactionURL.path) else { return }
+      guard let transactionURL = try interruptedTransactionURL(at: rootURL) else { return }
       let data = try BoundedFileReader.data(
         at: transactionURL,
         maximumByteCount: Self.maximumTransactionByteCount
@@ -357,13 +410,8 @@ extension LocalPublishPreviewService {
   /// Reports persisted recovery state without mutating the repository. The
   /// next write remains responsible for performing the actual recovery.
   func interruptedTransactionIssue(at rootURL: URL) -> PreflightIssue? {
-    let transactionURL = localPublishTransactionURL(for: rootURL)
-    guard fileManager.fileExists(atPath: transactionURL.path) else { return nil }
-
     do {
-      guard !isSymbolicLink(transactionURL) else {
-        throw LocalPublishPreviewError.recoveryFailed("事务日志不能是符号链接")
-      }
+      guard let transactionURL = try interruptedTransactionURL(at: rootURL) else { return nil }
       let data = try BoundedFileReader.data(
         at: transactionURL,
         maximumByteCount: Self.maximumTransactionByteCount

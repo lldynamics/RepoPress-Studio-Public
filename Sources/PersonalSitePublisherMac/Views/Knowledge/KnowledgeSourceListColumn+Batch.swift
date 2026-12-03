@@ -3,15 +3,17 @@ import SwiftUI
 
 extension KnowledgeSourceListColumn {
   var batchActionBar: some View {
-    HStack(spacing: 6) {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.icon, lineSpacing: WorkbenchSpacing.tight) {
       Text("已选 \(selectedDocumentIDs.count) 条")
         .font(.workbenchMetadata.weight(.semibold))
         .monospacedDigit()
-      Spacer(minLength: 4)
+        .fixedSize()
+
       Button("完成") {
         exitBatchSelection()
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .font(.workbenchMetadata)
       .help("退出批量选择（Esc）")
       .accessibilityLabel("完成批量选择")
 
@@ -33,7 +35,12 @@ extension KnowledgeSourceListColumn {
         }
       } label: {
         Image(systemName: "folder")
+          .frame(width: 24, height: 24)
+          .contentShape(Rectangle())
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
       .help("批量移动")
       .accessibilityLabel("批量移动所选资料")
 
@@ -42,6 +49,8 @@ extension KnowledgeSourceListColumn {
         isBatchTagEditorPresented = true
       } label: {
         Image(systemName: "tag")
+          .frame(width: 24, height: 24)
+          .contentShape(Rectangle())
       }
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .help("批量添加标签")
@@ -67,7 +76,12 @@ extension KnowledgeSourceListColumn {
         }
       } label: {
         Image(systemName: "slider.horizontal.3")
+          .frame(width: 24, height: 24)
+          .contentShape(Rectangle())
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
       .help("批量设置资料权限")
       .accessibilityLabel("批量设置资料权限")
 
@@ -91,7 +105,12 @@ extension KnowledgeSourceListColumn {
         }
       } label: {
         Image(systemName: "ellipsis.circle")
+          .frame(width: 24, height: 24)
+          .contentShape(Rectangle())
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
       .help("更多批量操作")
       .accessibilityLabel("更多批量操作")
 
@@ -99,6 +118,9 @@ extension KnowledgeSourceListColumn {
         isBatchRecycleConfirmationPresented = true
       } label: {
         Image(systemName: "trash")
+          .foregroundStyle(WorkbenchTheme.risk)
+          .frame(width: 24, height: 24)
+          .contentShape(Rectangle())
       }
       .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
       .help("移到回收站")
@@ -106,6 +128,7 @@ extension KnowledgeSourceListColumn {
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .padding(.vertical, WorkbenchSpacing.control)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(workbenchAccentColor.opacity(0.06))
     .accessibilityElement(children: .contain)
     .accessibilityLabel("批量操作，已选择 \(selectedDocumentIDs.count) 条资料")

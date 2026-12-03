@@ -481,6 +481,14 @@ def packaged_artifact_metadata(
     configured = configured_build_identity()
     packaged_version = str(info.get("CFBundleShortVersionString", "")).strip() or None
     packaged_build = str(info.get("CFBundleVersion", "")).strip() or None
+    revision = info.get("PersonalSitePublisherSourceRevision")
+    source_commit = (
+        revision
+        if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision)
+        else None
+    )
+    source_state = info.get("PersonalSitePublisherSourceState")
+    source_dirty = True if source_state == "dirty" else False if source_state == "clean" else None
     identity = {
         "bundleName": str(info.get("CFBundleName", "")).strip() or None,
         "displayName": str(info.get("CFBundleDisplayName", "")).strip() or None,
@@ -495,8 +503,8 @@ def packaged_artifact_metadata(
         "configuredBuildNumber": configured["buildNumber"],
         "versionMatchesConfiguration": packaged_version == configured["marketingVersion"],
         "buildMatchesConfiguration": packaged_build == configured["buildNumber"],
-        "sourceCommit": repository.get("commit"),
-        "sourceDirty": repository.get("isDirty"),
+        "sourceCommit": source_commit,
+        "sourceDirty": source_dirty,
     }
     identity_matches = (
         app_bundle.name == f"{APP_BUNDLE_NAME}.app"
@@ -507,7 +515,18 @@ def packaged_artifact_metadata(
         and identity["versionMatchesConfiguration"] is True
         and identity["buildMatchesConfiguration"] is True
     )
-    if not identity_matches:
+    source_matches = strict_profile != "direct" or (
+        source_commit is not None
+        and source_commit == repository.get("commit")
+        and source_dirty is False
+        and repository.get("isDirty") is False
+    )
+    if not identity_matches or not source_matches:
+        error = (
+            "app bundle identity does not match the configured release identity"
+            if not identity_matches
+            else "signed app source identity does not match the clean checkout under verification"
+        )
         return {
             "status": "identity_mismatch",
             "appBundle": evidence_path(app_bundle),
@@ -518,7 +537,7 @@ def packaged_artifact_metadata(
             "identity": identity,
             "codeSignature": codesign_metadata(app_bundle),
             "content": None,
-            "error": "app bundle identity does not match the configured release identity",
+            "error": error,
         }
     try:
         entries, tree_sha256, total_size = bundle_entries(app_bundle)

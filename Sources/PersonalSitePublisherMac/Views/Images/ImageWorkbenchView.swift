@@ -158,13 +158,14 @@ struct ImageWorkbenchView: View {
   }
 
   private var headerActions: some View {
-    HStack(spacing: 8) {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight) {
       Button {
         openRepositoryImageDirectory()
       } label: {
         Label("打开图片目录", systemImage: "folder")
       }
       .buttonStyle(.bordered)
+      .fixedSize()
       .disabled(session.inventory == nil)
       .accessibilityIdentifier("image-workbench-open-folder")
 
@@ -179,6 +180,7 @@ struct ImageWorkbenchView: View {
         )
       }
       .buttonStyle(.bordered)
+      .fixedSize()
       .accessibilityIdentifier("image-workbench-open-writing")
 
       if stage == .overview {
@@ -189,6 +191,7 @@ struct ImageWorkbenchView: View {
           Label("资源管理", systemImage: "archivebox")
         }
         .buttonStyle(.bordered)
+        .fixedSize()
         .accessibilityLabel("打开资源管理大总管")
         .accessibilityIdentifier("image-workbench-open-asset-manager")
       }
@@ -197,12 +200,12 @@ struct ImageWorkbenchView: View {
         Label("重新扫描", systemImage: "arrow.clockwise")
       }
       .workbenchProminentActionStyle()
+      .fixedSize()
       .disabled(imageWorkbench.isSiteSummaryLoading || session.isLoading)
       .accessibilityLabel("重新扫描文章图片和仓库图片")
       .accessibilityIdentifier("image-workbench-refresh")
     }
     .controlSize(.regular)
-    .fixedSize(horizontal: true, vertical: false)
   }
 
   @ViewBuilder

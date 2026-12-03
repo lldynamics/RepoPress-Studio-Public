@@ -209,4 +209,26 @@ struct ImportedFrontMatterTests {
     #expect(original.strings(for: "authors") == ["First: Quoted"])
     #expect(original.strings(for: "tags") == ["Swift"])
   }
+
+  @Test func fullWidthIdeographicSpacePreservesQuotesOnReplacement() throws {
+    let tomlSource = "+++\n\u{3000}title =\u{3000}\"Original\"\n+++"
+    let tomlFrontMatter = try #require(ImportedFrontMatter.split(tomlSource).frontMatter)
+    #expect(tomlFrontMatter.string(for: "title") == "Original")
+    #expect(
+      try tomlFrontMatter.replacing(["title": "\"Changed\""])
+        == "+++\n\u{3000}title =\u{3000}\"Changed\"\n+++"
+    )
+
+    let yamlSource =
+      "---\ntitle:\u{3000}\"Original\"\ntaxonomies:\n\u{3000}tags:\u{3000}[\"Swift\"]\n---"
+    let yamlFrontMatter = try #require(ImportedFrontMatter.split(yamlSource).frontMatter)
+    #expect(yamlFrontMatter.string(for: "title") == "Original")
+    #expect(yamlFrontMatter.strings(for: "taxonomies.tags") == ["Swift"])
+    #expect(
+      try yamlFrontMatter.replacing([
+        "title": "\"Changed\"",
+        "taxonomies.tags": "[\"ObjC\"]",
+      ]) == "---\ntitle:\u{3000}\"Changed\"\ntaxonomies:\n\u{3000}tags:\u{3000}[\"ObjC\"]\n---"
+    )
+  }
 }

@@ -109,6 +109,7 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
     var lastReloadToken: UInt64?
     var previewURL: URL?
     private var wasServerReachable = false
+    private var consecutiveProcessTerminationCount = 0
     let onNavigationError: (String?) -> Void
 
     init(previewURL: URL, onNavigationError: @escaping (String?) -> Void) {
@@ -128,6 +129,7 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
         lastLoadedURL = nil
         lastReloadToken = nil
         wasServerReachable = false
+        consecutiveProcessTerminationCount = 0
       }
       let reloadRequested = lastReloadToken.map { $0 != reloadToken } ?? false
       let becameReachable = isServerReachable && !wasServerReachable
@@ -154,8 +156,11 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
       decidePolicyFor navigationAction: WKNavigationAction,
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
+      let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
       guard let destination = navigationAction.request.url else {
-        onNavigationError("预览页面返回了无效链接。")
+        if isMainFrame {
+          onNavigationError("预览页面返回了无效链接。")
+        }
         decisionHandler(.cancel)
         return
       }
@@ -171,7 +176,7 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
         _ = ExternalURLOpener.open(destination) { [weak self] message in
           self?.onNavigationError(message)
         }
-      } else {
+      } else if isMainFrame {
         onNavigationError("预览页面尝试跳转到非本地地址，已阻止该跳转。")
       }
       decisionHandler(.cancel)
@@ -196,7 +201,29 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       guard previewURL != nil else { return }
+      consecutiveProcessTerminationCount = 0
       onNavigationError(nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      guard let previewURL else { return }
+      guard consecutiveProcessTerminationCount < 2 else {
+        onNavigationError(WKError(.webContentProcessTerminated).localizedDescription)
+        return
+      }
+      consecutiveProcessTerminationCount += 1
+      let targetURL: URL
+      if let currentURL = webView.url,
+        currentURL.scheme?.lowercased() != "about",
+        LocalSitePreviewNavigationPolicy.isAllowedNavigationURL(currentURL, matching: previewURL)
+      {
+        targetURL = currentURL
+      } else {
+        targetURL = previewURL
+      }
+      lastLoadedURL = targetURL
+      onNavigationError(nil)
+      webView.load(URLRequest(url: targetURL))
     }
 
     func reportNavigationFailure(_ error: Error) {
@@ -213,6 +240,7 @@ struct LocalSitePreviewWebView: NSViewRepresentable {
       lastReloadToken = nil
       previewURL = nil
       wasServerReachable = false
+      consecutiveProcessTerminationCount = 0
     }
   }
 

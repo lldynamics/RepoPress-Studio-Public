@@ -14,7 +14,8 @@ extension LocalRepositoryService {
     // and rewrite generate file events that can schedule another scan.
     let result = gitCommandRunner.run(
       ["--no-optional-locks", "status", "--porcelain=v1", "--branch", "-z"],
-      rootURL: rootURL
+      rootURL: rootURL,
+      preserveStandardOutputWhitespace: true
     )
     guard result.terminationStatus == 0 else {
       return RepositoryGitStatus(branchStatus: nil, changedFiles: [], remoteChangedFiles: [])
@@ -119,7 +120,13 @@ extension LocalRepositoryService {
       else {
         continue
       }
-      guard let content = runGitOutput(plan.contentArguments, rootURL: rootURL) else {
+      guard
+        let content = runGitOutput(
+          plan.contentArguments,
+          rootURL: rootURL,
+          preserveStandardOutputWhitespace: true
+        )
+      else {
         continue
       }
       guard !cancellationCheck() else {

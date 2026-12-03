@@ -14,8 +14,16 @@ struct LocalSitePreviewWindowScene: Scene {
       Group {
         if let store = coordinator.store {
           LocalSitePreviewWindowContent(store: store)
+        } else if coordinator.phase == .needsDataRoot {
+          EmptyStateView(
+            title: "请先完成工作区设置",
+            message: "在主窗口选择或新建数据文件夹后，即可开启本地站点预览。",
+            systemImage: "safari"
+          )
+        } else if case .preparing(let message) = coordinator.phase {
+          WorkbenchDataRootProgressView(message: message)
         } else {
-          ProgressView()
+          WorkbenchDataRootProgressView(message: String(localized: "正在准备本地站点预览…"))
         }
       }
       .workbenchTypography()

@@ -188,7 +188,8 @@ extension PublishingStore {
   public func applyContentMigrationAsync(
     _ plan: ContentMigrationPlan,
     selectedDraftIDs: Set<UUID>,
-    store: WorkbenchStore
+    store: WorkbenchStore, selectImported: Bool = true,
+    beforeWrite: (@MainActor () throws -> Void)? = nil
   ) async throws -> LocalContentImportMergeSummary {
     guard plan.profileID == store.activeProfileID,
       plan.profileConfiguration
@@ -200,17 +201,18 @@ extension PublishingStore {
     // Cancellation is the user's promise that dismissing the assistant will
     // not begin the final mutation after background review has finished.
     try Task.checkCancellation()
+    try beforeWrite?()
     return try applyReviewedContentMigration(
       refreshed,
       selectedDraftIDs: selectedDraftIDs,
-      store: store
+      store: store, selectImported: selectImported
     )
   }
 
   private func applyReviewedContentMigration(
     _ refreshed: ContentMigrationPlan,
     selectedDraftIDs: Set<UUID>,
-    store: WorkbenchStore
+    store: WorkbenchStore, selectImported: Bool
   ) throws -> LocalContentImportMergeSummary {
     guard refreshed.profileID == store.activeProfileID,
       refreshed.profileConfiguration
@@ -280,7 +282,7 @@ extension PublishingStore {
       expectedBaselinesByRepositoryPath: expectedBaselines,
       store: store
     )
-    if let firstImported = importItems.first?.importedDraft,
+    if selectImported, let firstImported = importItems.first?.importedDraft,
       let imported = drafts.first(where: {
         $0.siteProfileID == firstImported.siteProfileID
           && $0.repositoryPath == firstImported.repositoryPath
@@ -288,7 +290,7 @@ extension PublishingStore {
     {
       selectedDraftID = imported.id
     }
-    selectedSection = .writing
+    if selectImported { selectedSection = .writing }
     setPublishActionMessage(
       "已导入 \(summary.insertedCount) 篇、更新 \(summary.updatedCount) 篇；已生成 \(refreshed.imageMappings.count) 条图片路径映射和 \(refreshed.redirects.count) 条重定向候选。",
       status: .success

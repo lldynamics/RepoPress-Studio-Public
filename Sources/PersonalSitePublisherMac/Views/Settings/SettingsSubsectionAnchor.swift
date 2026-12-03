@@ -48,6 +48,8 @@ extension View {
 /// Stable targets for individual controls. Keep these separate from subsection
 /// IDs so existing sidebar routes and deep links retain their meaning.
 enum SettingsControl: String, CaseIterable, Sendable {
+  case studioMenuBarVisible
+  case menuOnlyAtLaunch
   case appearanceMode
   case accentColor
   case interfaceTextScale
@@ -62,6 +64,8 @@ enum SettingsControl: String, CaseIterable, Sendable {
   case editorLiveBlockPreviews
   case editorRealtimeAnalysis
   case rssBackgroundRefresh
+  case rssMarkReadAtEnd
+  case rssPrivateNetwork
   case rssAutomaticPruning
   case privacyMasking
 
@@ -69,6 +73,8 @@ enum SettingsControl: String, CaseIterable, Sendable {
 
   var subsection: SettingsSubsection {
     switch self {
+    case .studioMenuBarVisible, .menuOnlyAtLaunch:
+      return .appearanceBehavior
     case .appearanceMode, .accentColor, .interfaceTextScale, .interfaceDensity:
       return .appearanceTheme
     case .editorBodyFont, .editorFontSize, .editorLineSpacing, .editorBodyWidth:
@@ -78,6 +84,8 @@ enum SettingsControl: String, CaseIterable, Sendable {
     case .editorLiveBlockPreviews, .editorRealtimeAnalysis:
       return .editorAutomation
     case .rssBackgroundRefresh: return .rssRefresh
+    case .rssMarkReadAtEnd: return .rssReading
+    case .rssPrivateNetwork: return .rssOfflineNetwork
     case .rssAutomaticPruning: return .rssCleanup
     case .privacyMasking: return .privacyMasking
     }

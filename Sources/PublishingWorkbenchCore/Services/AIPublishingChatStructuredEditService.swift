@@ -114,30 +114,63 @@ public enum AIPublishingChatStructuredEditService {
     do {
       let sourceDraft = request.unredactedBaselineDraft ?? request.draft
       let sourceSelection = request.unredactedEditorSelection ?? request.editorSelection
+      let redactionState = request.outboundRedactionState
       let parsed: AIStructuredEditDocument
       switch kind {
       case .proofreadArticle:
-        parsed = try AIStructuredEditParser.parse(
+        let rawDocument = try AIStructuredEditParser.parse(
           message.content,
-          sourceBody: sourceDraft.bodyMarkdown
+          sourceBody: request.draft.bodyMarkdown
         )
-      case .polishSelection:
-        guard
-          let selection = sourceSelection,
-          let sourceRange = selection.validatedRange(in: sourceDraft)
-        else {
-          prepared.content = "当前选区已经变化，结构化润色结果未采用，请重新选择后再试。"
-          return prepared
+        if let redactionState, request.unredactedBaselineDraft != nil {
+          parsed = try rehydratedStructuredDocument(
+            rawDocument,
+            redactionState: redactionState,
+            originalBody: sourceDraft.bodyMarkdown
+          )
+        } else {
+          parsed = rawDocument
+          if sourceDraft.bodyMarkdown != request.draft.bodyMarkdown {
+            try AIStructuredEditValidator.validate(parsed, against: sourceDraft.bodyMarkdown)
+          }
         }
-        let selectionDocument = try AIStructuredEditParser.parse(
-          message.content,
-          sourceBody: selection.selectedText
-        )
-        parsed = shiftedDocument(selectionDocument, by: sourceRange.location)
-        try AIStructuredEditValidator.validate(
-          parsed,
-          against: sourceDraft.bodyMarkdown
-        )
+      case .polishSelection:
+        if let redactionState, request.unredactedBaselineDraft != nil {
+          guard let redactedSelection = request.editorSelection,
+            let redactedRange = redactedSelection.validatedRange(in: request.draft)
+          else {
+            prepared.content = "当前选区已经变化，结构化润色结果未采用，请重新选择后再试。"
+            return prepared
+          }
+          let selectionDocument = try AIStructuredEditParser.parse(
+            message.content,
+            sourceBody: redactedSelection.selectedText
+          )
+          let shifted = shiftedDocument(selectionDocument, by: redactedRange.location)
+          parsed = try rehydratedStructuredDocument(
+            shifted,
+            redactionState: redactionState,
+            originalBody: sourceDraft.bodyMarkdown
+          )
+        } else {
+          guard
+            let selection = sourceSelection,
+            let sourceRange = selection.validatedRange(in: sourceDraft)
+          else {
+            prepared.content = "当前选区已经变化，结构化润色结果未采用，请重新选择后再试。"
+            return prepared
+          }
+          let selectionBody = request.editorSelection?.selectedText ?? selection.selectedText
+          let selectionDocument = try AIStructuredEditParser.parse(
+            message.content,
+            sourceBody: selectionBody
+          )
+          parsed = shiftedDocument(selectionDocument, by: sourceRange.location)
+          try AIStructuredEditValidator.validate(
+            parsed,
+            against: sourceDraft.bodyMarkdown
+          )
+        }
       default:
         return nil
       }
@@ -145,7 +178,8 @@ public enum AIPublishingChatStructuredEditService {
       if parsed.changes.contains(where: {
         AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
           $0.replacementText,
-          relativeTo: $0.originalText
+          relativeTo: $0.originalText,
+          redactionMap: redactionState?.map
         )
       }) {
         prepared.structuredEditPayload = nil
@@ -169,6 +203,43 @@ public enum AIPublishingChatStructuredEditService {
       prepared.content =
         "AI 返回的结构化修改未通过安全校验，软件没有生成可应用修改：\(error.localizedDescription)"
       return prepared
+    }
+  }
+
+  private static func rehydratedStructuredDocument(
+    _ document: AIStructuredEditDocument,
+    redactionState: AIOutboundRedactionState,
+    originalBody: String
+  ) throws -> AIStructuredEditDocument {
+    let rehydratedChanges: [AIStructuredEditProposal] = try document.changes.map { proposal in
+      guard
+        let originalRange = redactionState.mapRedactedBodyRangeToOriginal(proposal.range.nsRange)
+      else {
+        throw StructuredEditRedactionError.invalidMappedRange
+      }
+      return AIStructuredEditProposal(
+        id: proposal.id,
+        range: AIStructuredEditSourceRange(originalRange),
+        originalText: redactionState.map.rehydrate(proposal.originalText),
+        replacementText: redactionState.map.rehydrate(proposal.replacementText),
+        reason: proposal.reason,
+        category: proposal.category,
+        confidence: proposal.confidence
+      )
+    }
+    let mapped = AIStructuredEditDocument(
+      schemaVersion: document.schemaVersion,
+      changes: rehydratedChanges
+    )
+    try AIStructuredEditValidator.validate(mapped, against: originalBody)
+    return mapped
+  }
+
+  private enum StructuredEditRedactionError: LocalizedError {
+    case invalidMappedRange
+
+    var errorDescription: String? {
+      CoreL10n.text("结构化修改范围落入脱敏占位符内部，无法还原原文。")
     }
   }
 

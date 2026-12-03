@@ -3,6 +3,51 @@ import PublishingCoreSupport
 
 @MainActor
 extension KnowledgeStore {
+  public func makeWebImportPreview(url: URL) async throws -> KnowledgeImportPreview {
+    statusMessage = "正在读取网页…"
+    do {
+      let preview = try await service.makeWebImportPreview(url: url)
+      statusMessage = "网页预览已生成。"
+      return preview
+    } catch {
+      lastError = error.localizedDescription
+      statusMessage = "网页读取失败：\(error.localizedDescription)"
+      throw error
+    }
+  }
+
+  public func makeRSSImportPreview(article: RSSArticle) async throws -> KnowledgeImportPreview {
+    statusMessage = CoreL10n.text("正在读取本机 RSS 缓存…")
+    do {
+      let preview = try await service.makeRSSImportPreview(article: article)
+      statusMessage = CoreL10n.text("RSS 缓存预览已生成。")
+      return preview
+    } catch {
+      lastError = error.localizedDescription
+      statusMessage = CoreL10n.format("RSS 缓存读取失败：%@", error.localizedDescription)
+      throw error
+    }
+  }
+
+  public func commit(
+    _ preview: KnowledgeImportPreview,
+    destination: KnowledgeImportDestination = .preserveExisting
+  ) async throws -> KnowledgeImportResult {
+    try await commit(preview, destination: destination, sharedIdentity: nil)
+  }
+
+  public func commitReviewedImport(
+    _ preview: KnowledgeImportPreview, beforeWrite: @escaping @MainActor () throws -> Void
+  ) async throws -> KnowledgeImportResult {
+    let result = try await performQueuedKnowledgeMutation { [service] in
+      try beforeWrite()
+      return try await service.commit(preview, destination: .preserveExisting, sharedIdentity: nil)
+    }
+    await reloadAfterAcceptedMutation()
+    recordKnowledgeImportEvent(outcome: knowledgeImportOutcome(for: result), result: result)
+    return result
+  }
+
   func commit(
     _ preview: KnowledgeImportPreview,
     destination: KnowledgeImportDestination,

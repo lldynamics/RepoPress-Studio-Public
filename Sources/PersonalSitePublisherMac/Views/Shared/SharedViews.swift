@@ -603,15 +603,16 @@ struct GuidedEmptyStateView: View {
         VStack(spacing: 10) {
           ForEach(actions) { item in
             let isHovered = hoveredActionID == item.id
-
-            Button {
-              item.action()
-            } label: {
+            Button(action: item.action) {
               actionCard(for: item, isHovered: isHovered)
             }
             .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.panel))
             .onHover { hovering in
-              hoveredActionID = hovering ? item.id : nil
+              if hovering {
+                hoveredActionID = item.id
+              } else if hoveredActionID == item.id {
+                hoveredActionID = nil
+              }
             }
           }
         }
@@ -628,7 +629,6 @@ struct GuidedEmptyStateView: View {
         .font(.system(size: WorkbenchIconSize.prominent, weight: .medium))
         .foregroundStyle(.workbenchSecondary)
         .frame(width: 28, height: 28)
-
       VStack(alignment: .leading, spacing: 2) {
         Text(item.title)
           .font(.workbenchBody.weight(.semibold))
@@ -637,9 +637,7 @@ struct GuidedEmptyStateView: View {
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
       }
-
       Spacer()
-
       Image(systemName: "chevron.right")
         .font(.workbenchMetadata.weight(.semibold))
         .foregroundStyle(isHovered ? Color.primary : WorkbenchTheme.secondaryText)

@@ -38,8 +38,11 @@ PUBLISHING_CORE_SOURCE_ROOTS = tuple(
 SCREENSHOT_SUPPORT_SOURCE_ROOT = CORE_SOURCE_ROOT / "DebugSupport"
 UI_SOURCE_ROOTS = (SOURCE_ROOT, SCREENSHOT_SUPPORT_SOURCE_ROOT)
 CORE_RESOURCE_ROOT = ROOT / "Sources" / "PublishingCoreSupport" / "Resources"
-WORKSPACE_MODELS_PATH = ROOT / "Sources" / "PublishingWorkbenchCore" / "Models" / "WorkspaceModels.swift"
+WORKSPACE_MODELS_PATH = ROOT / "Sources" / "PublishingDomainContracts" / "WorkspaceRouteContracts.swift"
 CATALOG_PATH = SOURCE_ROOT / "Resources" / "Localizable.xcstrings"
+_DEFAULT_SOURCE_ROOT = SOURCE_ROOT
+BROWSER_CATALOG_PATH = SOURCE_ROOT / "Resources" / "workbench-en.json"
+_DEFAULT_BROWSER_CATALOG_PATH = BROWSER_CATALOG_PATH
 SHORTCUT_SOURCE_ROOT = ROOT / "ShortcutExtension"
 SHORTCUT_CATALOG_PATHS = {
     table: SHORTCUT_SOURCE_ROOT / f"{table}.xcstrings"
@@ -1739,6 +1742,128 @@ def catalog_entry(chinese_value: str, english_value: str | dict[str, str]) -> di
     }
 
 
+_BROWSER_WORKBENCH_UI_PATTERN = re.compile(
+    r"""(?<![A-Za-z0-9_$.])ui\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\\n])*)\1"""
+)
+_JS_ESCAPE_MAP = {
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "/": "/",
+}
+
+
+def resolve_browser_catalog_path() -> Path:
+    if BROWSER_CATALOG_PATH != _DEFAULT_BROWSER_CATALOG_PATH:
+        return BROWSER_CATALOG_PATH
+    if SOURCE_ROOT != _DEFAULT_SOURCE_ROOT:
+        return SOURCE_ROOT / "Resources" / "workbench-en.json"
+    return BROWSER_CATALOG_PATH
+
+
+def _strip_js_comments(source: str) -> str:
+    """Replace JS line and block comments with spaces while preserving string literals."""
+    result = list(source)
+    index = 0
+    length = len(source)
+    while index < length:
+        character = source[index]
+        if character in ('"', "'", "`"):
+            quote = character
+            index += 1
+            while index < length:
+                current = source[index]
+                if current == "\\":
+                    index += 2
+                    continue
+                if quote != "`" and current == "\n":
+                    index += 1
+                    break
+                if current == quote:
+                    index += 1
+                    break
+                index += 1
+            continue
+        if source.startswith("//", index):
+            end = source.find("\n", index)
+            end = length if end < 0 else end
+            result[index:end] = [" "] * (end - index)
+            index = end
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            end = length if end < 0 else end + 2
+            result[index:end] = ["\n" if c == "\n" else " " for c in source[index:end]]
+            index = end
+            continue
+        index += 1
+    return "".join(result)
+
+
+def _decode_js_string_literal(raw: str) -> str:
+    result: list[str] = []
+    index = 0
+    length = len(raw)
+    while index < length:
+        character = raw[index]
+        if character != "\\" or index + 1 >= length:
+            result.append(character)
+            index += 1
+            continue
+        nxt = raw[index + 1]
+        if nxt in _JS_ESCAPE_MAP:
+            result.append(_JS_ESCAPE_MAP[nxt])
+            index += 2
+        elif nxt == "x" and index + 3 < length:
+            hex_digits = raw[index + 2:index + 4]
+            if all(ch in "0123456789abcdefABCDEF" for ch in hex_digits):
+                result.append(chr(int(hex_digits, 16)))
+                index += 4
+                continue
+            result.append(nxt)
+            index += 2
+        elif nxt == "u" and index + 2 < length:
+            if raw[index + 2] == "{":
+                end = raw.find("}", index + 3)
+                if end > index + 3 and all(ch in "0123456789abcdefABCDEF" for ch in raw[index + 3:end]):
+                    result.append(chr(int(raw[index + 3:end], 16)))
+                    index = end + 1
+                    continue
+            elif index + 5 < length:
+                hex_digits = raw[index + 2:index + 6]
+                if all(ch in "0123456789abcdefABCDEF" for ch in hex_digits):
+                    result.append(chr(int(hex_digits, 16)))
+                    index += 6
+                    continue
+            result.append(nxt)
+            index += 2
+        else:
+            result.append(nxt)
+            index += 2
+    return "".join(result)
+
+
+def extract_browser_workbench_keys(resources_dir: Path) -> set[str]:
+    """Extract literal ui(...) localization keys from browser workbench JS files."""
+    if not resources_dir.is_dir():
+        return set()
+    keys: set[str] = set()
+    for path in sorted(resources_dir.glob("workbench*.js")):
+        if not path.is_file():
+            continue
+        stripped = _strip_js_comments(path.read_text(encoding="utf-8"))
+        for match in _BROWSER_WORKBENCH_UI_PATTERN.finditer(stripped):
+            value = _decode_js_string_literal(match.group(2))
+            if value:
+                keys.add(value)
+    return keys
+
+
 def localization_input_hashes() -> dict[str, str]:
     paths = set((ROOT / "Sources").rglob("*.swift"))
     paths.update(SHORTCUT_SOURCE_ROOT.rglob("*.swift"))
@@ -1749,6 +1874,11 @@ def localization_input_hashes() -> dict[str, str]:
     paths.update((ROOT / "script").glob("ui_*translations*.json"))
     paths.update((CATALOG_PATH, SHARE_CATALOG_PATH, *SHORTCUT_CATALOG_PATHS.values(), DYNAMIC_KEYS_PATH,
                   ROOT / "Package.swift", ROOT / "Package.resolved"))
+    browser_path = resolve_browser_catalog_path()
+    if browser_path.exists():
+        paths.add(browser_path)
+    if browser_path.parent.is_dir():
+        paths.update(browser_path.parent.glob("workbench*.js"))
     return {
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(paths) if path.is_file()
@@ -1922,6 +2052,8 @@ def main() -> int:
     work_directory = (
         create_retained_run_directory(arguments.keep_work_directory) if arguments.sandboxed else None
     )
+    browser_path = resolve_browser_catalog_path()
+    browser_has_catalog = browser_path.exists()
     initial_hashes = localization_input_hashes() if work_directory is not None else None
     catalog_paths = {"app": CATALOG_PATH, "share": SHARE_CATALOG_PATH,
                      **{f"shortcut-{table}": path for table, path in SHORTCUT_CATALOG_PATHS.items()}}
@@ -1929,6 +2061,7 @@ def main() -> int:
         {tag: path.read_bytes() for tag, path in catalog_paths.items()}
         if work_directory is not None else {}
     )
+    initial_browser = browser_path.read_bytes() if (work_directory is not None and browser_has_catalog) else None
     initial_master = TRANSLATION_PATH.read_bytes() if arguments.expected_pruned_key else None
     if work_directory is not None:
         (work_directory / "input-hashes.json").write_text(
@@ -1981,7 +2114,26 @@ def main() -> int:
     shortcut_keys = shortcut_reviewed_keys(shortcut_localizable, shortcut_phrases)
     share_extracted = extract_share_localizations()
     share_catalog = json.loads(SHARE_CATALOG_PATH.read_text(encoding="utf-8"))
-    reviewed_translation_keys = set(extracted) | set(core_extracted) | shortcut_keys | set(share_extracted)
+    browser_strings = json.loads(browser_path.read_text(encoding="utf-8")) if browser_has_catalog else {}
+    extracted_browser_keys = extract_browser_workbench_keys(browser_path.parent)
+    browser_master = load_reviewed_translations() if (browser_has_catalog or extracted_browser_keys) else {}
+    browser_values: dict[str, str] = {}
+    browser_failures: list[str] = []
+    for key in sorted(set(browser_strings) | extracted_browser_keys):
+        entry = browser_master.get(key)
+        english = entry if isinstance(entry, str) else entry.get("en") if isinstance(entry, dict) else None
+        if not isinstance(english, str) or not english.strip():
+            browser_failures.append(f"{key}: missing reviewed English translation for browser workbench")
+        else:
+            browser_values[key] = english
+    reviewed_translation_keys = (
+        set(browser_strings)
+        | extracted_browser_keys
+        | set(extracted)
+        | set(core_extracted)
+        | shortcut_keys
+        | set(share_extracted)
+    )
     if work_directory is not None and localization_input_hashes() != initial_hashes:
         raise RuntimeError(f"localization inputs changed during extraction; retained evidence: {work_directory}")
 
@@ -2000,7 +2152,13 @@ def main() -> int:
             f"{key}: unregistered CJK UI key"
             for key in unregistered_cjk_keys
         ]
-        failures += validate(catalog, registered_or_non_cjk, model_keys) + core_failures
+        failures += validate(catalog, registered_or_non_cjk, model_keys) + core_failures + browser_failures
+        if browser_has_catalog and browser_values != browser_strings:
+            for key in sorted(browser_values):
+                if key not in browser_strings:
+                    failures.append(f"{key}: missing browser workbench English entry")
+                elif browser_strings[key] != browser_values[key]:
+                    failures.append(f"{key}: browser workbench English translation differs from reviewed dictionary")
         failures += reviewed_translation_drift(
             catalog, registered_or_non_cjk, translations
         )
@@ -2043,7 +2201,8 @@ def main() -> int:
         removed_catalog_keys += prune_catalog(synchronized_shortcuts["AppShortcuts"], set(shortcut_phrases))
         removed_catalog_keys += prune_catalog(synchronized_share, set(share_extracted))
         pruned_translation_files, removed_translation_keys = pruned_reviewed_translation_files(
-            set(extracted) | shortcut_keys | set(share_extracted), set(core_extracted)
+            set(browser_strings) | extracted_browser_keys | set(extracted) | shortcut_keys | set(share_extracted),
+            set(core_extracted),
         )
     targeted_master = None
     if arguments.expected_pruned_key:
@@ -2051,12 +2210,13 @@ def main() -> int:
             synchronized, load_reviewed_translation_file(TRANSLATION_PATH),
             set(arguments.expected_pruned_key), reviewed_translation_keys,
         )
-    failures = validate(synchronized, extracted, model_keys) + core_failures
+    failures = validate(synchronized, extracted, model_keys) + core_failures + browser_failures
     failures += validate_shortcut_catalogs(
         synchronized_shortcuts, shortcut_localizable, shortcut_phrases, reject_stale=arguments.prune_stale)
     failures += validate_share_catalog(synchronized_share, share_extracted)
     if failures:
         raise RuntimeError("; ".join(failures))
+    browser_changed = browser_has_catalog and browser_values != browser_strings
     if work_directory is not None:
         generated = {"app": synchronized, "share": synchronized_share,
                      **{f"shortcut-{table}": value for table, value in synchronized_shortcuts.items()}}
@@ -2077,6 +2237,15 @@ def main() -> int:
             ).encode("utf-8")
             (pending / "master-translations.json").write_bytes(serialized["master-translations"])
             proposal["master-translations"] = sorted(set(json.loads(initial_master)) - set(targeted_master))
+        browser_bytes = b""
+        if browser_changed:
+            browser_bytes = (json.dumps(browser_values, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+            (pending / "browser.json").write_bytes(browser_bytes)
+            old_browser = json.loads(initial_browser)
+            proposal["browser"] = sorted(
+                key for key in set(old_browser) | set(browser_values)
+                if old_browser.get(key) != browser_values.get(key)
+            )
         (work_directory / "proposed-changes.json").write_text(
             json.dumps(proposal, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
@@ -2091,6 +2260,13 @@ def main() -> int:
                 {tag: json.loads(value) for tag, value in initial_catalogs.items()},
                 generated, set(arguments.expected_key),
             )
+        if browser_changed:
+            unexpected_browser = sorted(set(proposal["browser"]) - set(arguments.expected_key))
+            if unexpected_browser:
+                raise RuntimeError(
+                    "unexpected browser catalog key changes; retained proposal was not published: "
+                    + ", ".join(unexpected_browser)
+                )
         if localization_input_hashes() != initial_hashes:
             raise RuntimeError(f"localization inputs changed before publication; retained evidence: {work_directory}")
         files = {f"{tag}.xcstrings": (path, initial_catalogs[tag],
@@ -2103,6 +2279,8 @@ def main() -> int:
                 (initial_master if targeted_master == json.loads(initial_master)
                  else serialized["master-translations"])
             )
+        if browser_changed:
+            files["browser.json"] = (browser_path, initial_browser, browser_bytes)
         written = publish_retained_files(files, work_directory, initial_hashes)
         print(f"localization catalog: sandboxed synchronization wrote {len(written)} file(s); retained evidence: {work_directory}")
         return 0
@@ -2113,6 +2291,8 @@ def main() -> int:
     for table, path in SHORTCUT_CATALOG_PATHS.items():
         write_json_atomically(path, synchronized_shortcuts[table])
     write_json_atomically(SHARE_CATALOG_PATH, synchronized_share)
+    if browser_changed:
+        write_json_atomically(browser_path, browser_values)
     for path, entries in pruned_translation_files.items():
         path.write_text(
             json.dumps(entries, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

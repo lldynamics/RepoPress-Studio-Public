@@ -13,6 +13,30 @@ enum KnowledgeNoteWriteMode {
 }
 
 extension KnowledgeLibraryService {
+  package func noteDocumentIDs(includeArchived: Bool) throws -> [UUID] {
+    try database().noteDocumentIDs(includeArchived: includeArchived)
+  }
+
+  package func noteForExternalRead(
+    documentID: UUID, includeText: Bool, excludesPrivateNotes: Bool, includeAttachments: Bool = true
+  ) throws -> (note: KnowledgeNote, attachments: [KnowledgeStoredNoteAttachment])? {
+    guard let document = try database().document(id: documentID), document.kind == .note,
+      !excludesPrivateNotes || !document.tags.contains(where: { $0.lowercased() == "private" })
+    else { return nil }
+    let note = KnowledgeNote(
+      id: document.id,
+      title: document.title,
+      tags: document.tags,
+      createdAt: document.importedAt,
+      updatedAt: document.updatedAt,
+      isArchived: try database().noteIsArchived(documentID: documentID),
+      sourceURL: document.sourceURL,
+      markdown: includeText ? try normalizedText(documentID: documentID) : ""
+    )
+    let attachments = includeAttachments ? try database().noteAttachments(documentID: documentID) : []
+    return (note, attachments)
+  }
+
   /// Lists native user notes. Imported webpages, PDFs and annotations are not
   /// returned here, even though they share the knowledge-library database.
   public func notes(includeArchived: Bool = true) throws -> [KnowledgeNote] {
@@ -273,7 +297,9 @@ extension KnowledgeLibraryService {
     _ notes: [KnowledgeNote], mode: KnowledgeNoteWriteMode
   ) throws -> [KnowledgeNote] {
     guard !notes.isEmpty else { return [] }
+    var requiresLiveDocument = false
     if case .localEdit(let expectedContentRevision?) = mode {
+      requiresLiveDocument = true
       guard notes.count == 1,
         let current = try self.note(documentID: notes[0].id),
         noteSignature(current).contentHash == expectedContentRevision
@@ -302,7 +328,8 @@ extension KnowledgeLibraryService {
     do {
       try stageImportArtifacts(artifacts, at: stagingRootURL)
       installedArtifacts = try installImportArtifacts(artifacts, from: stagingRootURL)
-      let staleReferences = try database().commitNotes(plans.map(\.record))
+      let staleReferences = try database().commitNotes(
+        plans.map(\.record), requiresLiveDocument: requiresLiveDocument)
       didCommitDatabase = true
       // Cleanup is best effort. The database now refers to installed files, so
       // a cleanup failure must leave those files in place for a later retry.

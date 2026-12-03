@@ -747,7 +747,7 @@ public struct RepositorySafeSyncService: Sendable {
   }
 
   private func isSHA(_ value: String) -> Bool {
-    value.count == 40 && value.allSatisfy { $0.isHexDigit }
+    [40, 64].contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
   }
 
   private func output(_ arguments: [String], root: URL) throws -> String {

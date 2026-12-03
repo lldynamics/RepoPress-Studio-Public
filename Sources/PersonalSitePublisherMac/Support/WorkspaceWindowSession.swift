@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 /// Window-owned navigation state for the main `WindowGroup` scene.

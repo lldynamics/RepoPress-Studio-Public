@@ -22,7 +22,7 @@ public struct RepositoryRebaseSyncService: Sendable {
     let mode: String
     let blobOID: String
   }
-  private let git: GitCommandRunner
+  let git: GitCommandRunner
   private let recoveryRecorder: (@Sendable (RepositoryRebaseRecoveryContext) throws -> Void)?
   public init(
     gitCommandRunner: GitCommandRunner = GitCommandRunner(timeout: 120),
@@ -80,6 +80,8 @@ public struct RepositoryRebaseSyncService: Sendable {
         .trimmedForPublishing == snapshot.remoteHeadSHA
     else { throw RepositoryRebaseSyncError.snapshotDrift }
 
+    try requireNoIgnoredFileCollisions(
+      local: snapshot.localHeadSHA, remote: snapshot.remoteHeadSHA, root: root)
     let hasLocalChanges = !snapshot.localChanges.isEmpty
     let stashSHA = try hasLocalChanges ? createVerifiedStash(snapshot: snapshot, root: root) : nil
     func recovery(_ phase: RepositoryRebaseRecoveryContext.Phase)
@@ -153,7 +155,15 @@ public struct RepositoryRebaseSyncService: Sendable {
       try recordRecovery(restoreInProgressRecovery)
       let restoreArguments = ["stash", "apply", "--index", stashSHA]
       let restore = git.run(restoreArguments, rootURL: root)
-      guard restore.terminationStatus == 0, !restore.didTimeOut, !restore.wasOutputTruncated else {
+      if restore.didTimeOut || restore.wasOutputTruncated {
+        let incompleteRecovery = restoreInProgressRecovery.changingPhase(to: .incomplete)
+        try recordRecovery(incompleteRecovery)
+        throw RepositoryRebaseSyncError.partial(
+          recovery: incompleteRecovery,
+          message: diagnostic(for: restore, arguments: restoreArguments)
+        )
+      }
+      guard restore.terminationStatus == 0 else {
         let conflicts: [String]
         do {
           conflicts = try unmergedPaths(root: root)
@@ -232,12 +242,22 @@ public struct RepositoryRebaseSyncService: Sendable {
     guard try stashCommitExists(recovery.stashCommitSHA, root: root) else {
       throw RepositoryRebaseSyncError.recoveryStashUnavailable(recovery)
     }
+    let preRestoreStatus = try output(
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      root: root,
+      preserveWhitespace: true
+    )
+    guard preRestoreStatus.isEmpty else {
+      throw RepositoryRebaseSyncError.invalidRecoveryContext(
+        "恢复 stash 前工作区与暂存区必须保持干净。"
+      )
+    }
 
     let restoreInProgressRecovery = recovery.changingPhase(to: .stashRestoreInProgress)
     try recordRecovery(restoreInProgressRecovery)
     var arguments = ["stash", "apply", "--index", recovery.stashCommitSHA]
     var restore = git.run(arguments, rootURL: root)
-    if !(restore.terminationStatus == 0 && !restore.didTimeOut && !restore.wasOutputTruncated) {
+    if restore.terminationStatus != 0 && !restore.didTimeOut && !restore.wasOutputTruncated {
       let hasNoUnmerged: Bool
       do {
         hasNoUnmerged = try unmergedPaths(root: root).isEmpty
@@ -249,7 +269,15 @@ public struct RepositoryRebaseSyncService: Sendable {
         restore = git.run(arguments, rootURL: root)
       }
     }
-    guard restore.terminationStatus == 0, !restore.didTimeOut, !restore.wasOutputTruncated else {
+    if restore.didTimeOut || restore.wasOutputTruncated {
+      let incompleteRecovery = restoreInProgressRecovery.changingPhase(to: .incomplete)
+      try recordRecovery(incompleteRecovery)
+      throw RepositoryRebaseSyncError.partial(
+        recovery: incompleteRecovery,
+        message: diagnostic(for: restore, arguments: arguments)
+      )
+    }
+    guard restore.terminationStatus == 0 else {
       let paths: [String]
       do { paths = try unmergedPaths(root: root) } catch {
         let recovery = restoreInProgressRecovery.changingPhase(to: .incomplete)
@@ -441,6 +469,32 @@ public struct RepositoryRebaseSyncService: Sendable {
         recovery: context,
         message: "无法持久化变基恢复记录，已停止后续 Git 操作：\(error.localizedDescription)"
       )
+    }
+  }
+
+  private func requireNoIgnoredFileCollisions(local: String, remote: String, root: URL) throws {
+    let base = try output(["merge-base", local, remote], root: root).trimmedForPublishing
+    guard isSHA(base) else { throw RepositoryRebaseSyncError.snapshotDrift }
+    let added = try output(
+      ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AT", base, remote, "--"],
+      root: root, preserveWhitespace: true
+    ).split(separator: "\0").map(String.init)
+    guard !added.isEmpty else { return }
+    let ignored = try output(
+      ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+      root: root, preserveWhitespace: true
+    ).split(separator: "\0").map(String.init)
+    let incoming = Set(added)
+    func parentPaths(_ path: String) -> [String] {
+      path.indices.filter { path[$0] == "/" }.map { String(path[..<$0]) }
+    }
+    let incomingParents = Set(added.flatMap(parentPaths))
+    let collisions = ignored.filter { path in
+      incoming.contains(path) || incomingParents.contains(path)
+        || parentPaths(path).contains(where: incoming.contains)
+    }
+    guard collisions.isEmpty else {
+      throw RepositoryRebaseSyncError.unsupportedLocalChanges(collisions.sorted())
     }
   }
 
@@ -812,35 +866,5 @@ public struct RepositoryRebaseSyncService: Sendable {
       changes.map(\.id).joined(separator: "\u{1E}"),
     ]
     return Data(pieces.joined(separator: "\u{1D}").utf8).base64EncodedString()
-  }
-
-  private func isSHA(_ value: String) -> Bool {
-    value.count == 40 && value.allSatisfy { $0.isHexDigit }
-  }
-
-  private func diagnostic(for result: GitCommandResult, arguments: [String]) -> String {
-    var message = result.output.trimmedForPublishing
-    if result.didTimeOut { message = "Git 命令超时。 " + message }
-    if result.wasOutputTruncated { message = "Git 输出超过安全上限。 " + message }
-    return "\(GitCommandRunner.redactedCommandDescription(arguments)): \(message)"
-  }
-
-  private func output(
-    _ arguments: [String],
-    root: URL,
-    preserveWhitespace: Bool = false
-  ) throws -> String {
-    let result = git.run(
-      arguments,
-      rootURL: root,
-      preserveStandardOutputWhitespace: preserveWhitespace
-    )
-    guard result.terminationStatus == 0, !result.didTimeOut, !result.wasOutputTruncated else {
-      throw RepositoryRebaseSyncError.gitFailed(
-        command: GitCommandRunner.redactedCommandDescription(arguments),
-        output: result.output
-      )
-    }
-    return result.standardOutput
   }
 }

@@ -59,7 +59,7 @@ extension MacMarkdownTextView.Coordinator {
     isWritingToolsSessionActive = true
     if !ghostText.isEmpty {
       updateGhostText("", in: textView)
-      onGhostTextDismissed()
+      onGhostTextDismissed?()
     }
   }
 
@@ -176,11 +176,13 @@ extension MacMarkdownTextView.Coordinator {
     in textView: NSTextView,
     pasteboard: any MarkdownPasteboardSource
   ) -> Bool {
-    guard textView.selectedRange().location >= bodyUTF16Offset else { return false }
+    guard !textView.hasMarkedText(), textView.selectedRange().location >= bodyUTF16Offset else {
+      return false
+    }
     let imageURLs = MarkdownPasteboardReader.imageFileURLs(from: pasteboard)
     if !imageURLs.isEmpty {
       updateSelectionBinding(from: textView.selectedRange())
-      onDroppedFiles(imageURLs)
+      onDroppedFiles?(imageURLs)
       return true
     }
 
@@ -188,9 +190,9 @@ extension MacMarkdownTextView.Coordinator {
       do {
         let imageURL = try pastedImageFileStore.storePNG(pngData)
         updateSelectionBinding(from: textView.selectedRange())
-        onDroppedFiles([imageURL])
+        onDroppedFiles?([imageURL])
       } catch {
-        onPasteMessage("粘贴图片失败：\(error.localizedDescription)")
+        onPasteMessage?("粘贴图片失败：\(error.localizedDescription)")
         NSSound.beep()
       }
       return true
@@ -224,11 +226,11 @@ extension MacMarkdownTextView.Coordinator {
     {
       apply(edit, in: textView)
       if conversion.removedTrackingParameterCount > 0 {
-        onPasteMessage(
+        onPasteMessage?(
           "已将富文本转换为 Markdown，并移除 \(conversion.removedTrackingParameterCount) 个跟踪参数。"
         )
       } else {
-        onPasteMessage("已将富文本转换为 Markdown。")
+        onPasteMessage?("已将富文本转换为 Markdown。")
       }
       return true
     }
@@ -242,7 +244,7 @@ extension MacMarkdownTextView.Coordinator {
       )
     {
       apply(tableEdit, in: textView)
-      onPasteMessage("已将表格数据转换为 Markdown 表格。")
+      onPasteMessage?("已将表格数据转换为 Markdown 表格。")
       return true
     }
 
@@ -253,6 +255,7 @@ extension MacMarkdownTextView.Coordinator {
     _ command: MarkdownFormattingCommand,
     in textView: NSTextView
   ) -> Bool {
+    guard !textView.hasMarkedText() else { return false }
     guard textView.selectedRange().location >= bodyUTF16Offset else {
       NSSound.beep()
       return true
@@ -274,6 +277,7 @@ extension MacMarkdownTextView.Coordinator {
     _ command: MarkdownLineEditingCommand,
     in textView: NSTextView
   ) -> Bool {
+    guard !textView.hasMarkedText() else { return false }
     guard textView.selectedRange().location >= bodyUTF16Offset else {
       NSSound.beep()
       return true
@@ -302,7 +306,9 @@ extension MacMarkdownTextView.Coordinator {
   }
 
   func tableContext(in textView: NSTextView) -> MarkdownTableEditingContext? {
-    guard textView.selectedRange().location >= bodyUTF16Offset else { return nil }
+    guard !textView.hasMarkedText(), textView.selectedRange().location >= bodyUTF16Offset else {
+      return nil
+    }
     return tableEditingService.context(
       in: textView.string,
       selectedRange: textView.selectedRange()
@@ -313,7 +319,9 @@ extension MacMarkdownTextView.Coordinator {
     _ command: MarkdownTableEditingCommand,
     in textView: NSTextView
   ) -> Bool {
-    guard textView.selectedRange().location >= bodyUTF16Offset else { return false }
+    guard !textView.hasMarkedText(), textView.selectedRange().location >= bodyUTF16Offset else {
+      return false
+    }
     guard
       let edit = tableEditingService.edit(
         in: textView.string,
@@ -328,6 +336,7 @@ extension MacMarkdownTextView.Coordinator {
   }
 
   private func apply(_ edit: MarkdownSmartEdit, in textView: NSTextView) {
+    guard !textView.hasMarkedText() else { return }
     if edit.changesText {
       textView.insertText(edit.replacement, replacementRange: edit.replacedRange)
     }
@@ -340,7 +349,7 @@ extension MacMarkdownTextView.Coordinator {
   /// the replacement against the live text and owns its undo/selection.
   func applySlashCommand(_ snippet: String, in textView: NSTextView) -> Bool {
     let selection = textView.selectedRange()
-    guard allowsLiveBodyChanges, !isShowingReadOnlyPresentation,
+    guard !textView.hasMarkedText(), allowsLiveBodyChanges, !isShowingReadOnlyPresentation,
       selection.length == 0, selection.location >= bodyUTF16Offset,
       let range = MarkdownSlashCommandText.replacementRange(
         in: bodyMarkdown,
@@ -362,7 +371,7 @@ extension MacMarkdownTextView.Coordinator {
     _ candidate: MarkdownCompletionCandidate,
     in textView: NSTextView
   ) -> Bool {
-    guard allowsLiveBodyChanges, !isShowingReadOnlyPresentation,
+    guard !textView.hasMarkedText(), allowsLiveBodyChanges, !isShowingReadOnlyPresentation,
       textView.selectedRange().location >= bodyUTF16Offset,
       let edit = MarkdownCursorCompletionService().edit(applying: candidate, in: bodyMarkdown)
     else { return false }
@@ -440,7 +449,7 @@ extension MacMarkdownTextView.Coordinator {
       // here as well would duplicate completion text.
       ghostText = ""
       ghostTextOverlayView?.ghostText = ""
-      onGhostTextAccepted(acceptedText)
+      onGhostTextAccepted?(acceptedText)
       return true
     }
     if commandSelector == #selector(NSResponder.cancelOperation(_:)),
@@ -451,7 +460,7 @@ extension MacMarkdownTextView.Coordinator {
     {
       ghostText = ""
       ghostTextOverlayView?.ghostText = ""
-      onGhostTextDismissed()
+      onGhostTextDismissed?()
       return true
     }
     guard textView.selectedRange().location >= bodyUTF16Offset else {

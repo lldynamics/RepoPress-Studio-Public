@@ -157,7 +157,9 @@ struct SettingsAITabFactory {
         },
         discardWritingStylePreview: {
           context.store.discardAIWritingStyleProfilePreview()
-        }
+        },
+        siteProfiles: context.store.publishingProfiles.map { (id: $0.id, name: $0.name) },
+        selectSite: { context.store.selectProfile($0) }
       )
       AIUsageSummarySection(
         conversations: context.store.aiConversations,

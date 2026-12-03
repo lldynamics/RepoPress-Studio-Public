@@ -207,6 +207,24 @@ final class PublishingPreviewCoreModuleTests: XCTestCase {
     XCTAssertFalse(store.isAuthorized(identity))
   }
 
+  func testVitePressTrustFingerprintRejectsARegularFileInPlaceOfItsConfigDirectory() throws {
+    let root = try makeTemporaryDirectory(prefix: "preview-fingerprint-directory")
+    defer { removeTemporaryDirectory(root) }
+    let invalidConfig = root.appendingPathComponent(".vitepress")
+    let contents = Data("A regular file, not a configuration directory".utf8)
+    try contents.write(to: invalidConfig)
+
+    XCTAssertThrowsError(
+      try LocalSitePreviewExecutionFingerprint.makeIdentity(
+        profileID: UUID(), rootPath: root.path, siteKind: .vitePress,
+        executablePath: "/usr/bin/env", arguments: ["npm", "run", "docs:dev"],
+        command: "npm run docs:dev")
+    ) {
+      XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadNoPermission)
+    }
+    XCTAssertEqual(try Data(contentsOf: invalidConfig), contents)
+  }
+
   func testPageReadinessRejectsNonNumericLoopbackWithoutProbing() async throws {
     let recorder = ProbeCallRecorder()
     let service = LocalSitePreviewPageReadinessService { request in
@@ -259,6 +277,86 @@ final class PublishingPreviewCoreModuleTests: XCTestCase {
       command: "node engine/dev.mjs"
     )
     XCTAssertTrue(jinfangID.manifestRelativePaths.contains("engine/dev.mjs"))
+  }
+
+  func testTrustStoreAndFingerprintCoverConfigExtensionsTsconfigAndVitePress() throws {
+    let rootURL = try makeTemporaryDirectory(prefix: "preview-vitepress-configs")
+    defer { removeTemporaryDirectory(rootURL) }
+    let vitePressDir = rootURL.appendingPathComponent(".vitepress", isDirectory: true)
+    try FileManager.default.createDirectory(at: vitePressDir, withIntermediateDirectories: true)
+
+    try Data("{\"name\":\"site\"}\n".utf8).write(to: rootURL.appendingPathComponent("package.json"))
+    let tsconfigURL = rootURL.appendingPathComponent("tsconfig.json")
+    try Data("{\"compilerOptions\":{}}\n".utf8).write(to: tsconfigURL)
+    let vitePressConfigURL = vitePressDir.appendingPathComponent("config.mts")
+    try Data("export default { title: 'Initial' }\n".utf8).write(to: vitePressConfigURL)
+    try Data("module.exports = {}\n".utf8).write(
+      to: rootURL.appendingPathComponent("astro.config.cjs"))
+    try Data("export default {}\n".utf8).write(
+      to: rootURL.appendingPathComponent("astro.config.mts"))
+    try Data("export default {}\n".utf8).write(
+      to: rootURL.appendingPathComponent("astro.config.cts"))
+
+    let profileID = UUID()
+    let astroID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "dev"],
+      command: "npm run dev"
+    )
+    for expected in [
+      "tsconfig.json", "astro.config.cjs", "astro.config.mts", "astro.config.cts",
+    ] {
+      XCTAssertTrue(astroID.manifestRelativePaths.contains(expected), expected)
+    }
+
+    let vitePressID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .vitePress,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "docs:dev"],
+      command: "npm run docs:dev"
+    )
+    XCTAssertTrue(vitePressID.manifestRelativePaths.contains("tsconfig.json"))
+    XCTAssertTrue(vitePressID.manifestRelativePaths.contains(".vitepress/config.mts"))
+
+    let store = LocalSitePreviewTrustStore(
+      fileURL: rootURL.appendingPathComponent("trust/local-site-preview-trust.json"),
+      maximumRecordCount: 4
+    )
+    try store.authorize(vitePressID)
+    XCTAssertTrue(store.isAuthorized(vitePressID))
+
+    try Data("export default { title: 'Changed' }\n".utf8).write(
+      to: vitePressConfigURL, options: .atomic)
+    let updatedVitePressID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .vitePress,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "docs:dev"],
+      command: "npm run docs:dev"
+    )
+    XCTAssertNotEqual(vitePressID.manifestDigest, updatedVitePressID.manifestDigest)
+    XCTAssertFalse(store.isAuthorized(updatedVitePressID))
+
+    try store.authorize(astroID)
+    XCTAssertTrue(store.isAuthorized(astroID))
+    try Data("{\"compilerOptions\":{\"strict\":true}}\n".utf8).write(
+      to: tsconfigURL, options: .atomic)
+    let updatedAstroID = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .astro,
+      executablePath: "/usr/bin/env",
+      arguments: ["npm", "run", "dev"],
+      command: "npm run dev"
+    )
+    XCTAssertNotEqual(astroID.manifestDigest, updatedAstroID.manifestDigest)
+    XCTAssertFalse(store.isAuthorized(updatedAstroID))
   }
 
   private func makeTemporaryDirectory(prefix: String) throws -> URL {

@@ -142,7 +142,10 @@ struct AIChatAutomationPlanCard: View {
       if let step = externalConfirmationStep,
         let descriptor = WorkbenchAutomationRegistry.descriptor(for: step.command)
       {
-        Button(descriptor.title, role: .destructive) {
+        Button(
+          descriptor.title,
+          role: descriptor.risk == .externalEffect ? .destructive : nil
+        ) {
           externalConfirmationStep = nil
           guard !isBusy, let conversationID else { return }
           actions.executeAutomationStep(conversationID, message.id, step.id)
@@ -172,11 +175,47 @@ struct AIChatAutomationPlanCard: View {
   private func automationStepRow(index: Int, step: WorkbenchAutomationStep) -> some View {
     let descriptor = WorkbenchAutomationRegistry.descriptor(for: step.command)
     let isRunning = step.status == .running
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .top, spacing: 9) {
+        automationStepLeading(index: index, step: step, descriptor: descriptor)
+        Spacer(minLength: 8)
+        automationStepConfirmButton(step: step, descriptor: descriptor)
+      }
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        automationStepLeading(index: index, step: step, descriptor: descriptor)
+        HStack {
+          Spacer(minLength: 0)
+          automationStepConfirmButton(step: step, descriptor: descriptor)
+        }
+      }
+    }
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .padding(.vertical, WorkbenchSpacing.control)
+    .background(
+      isRunning
+        ? WorkbenchTheme.progress.opacity(0.08)
+        : Color.clear,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        .stroke(
+          isRunning ? WorkbenchTheme.progress.opacity(0.28) : Color.clear,
+          lineWidth: 1
+        )
+    )
+  }
+
+  private func automationStepLeading(
+    index: Int,
+    step: WorkbenchAutomationStep,
+    descriptor: WorkbenchAutomationCommandDescriptor?
+  ) -> some View {
     HStack(alignment: .top, spacing: 9) {
       AutomationStepStatusIndicator(status: step.status)
 
       VStack(alignment: .leading, spacing: 3) {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        WorkbenchFlowLayout(spacing: 6, lineSpacing: 4) {
           Text("\(index + 1). \(descriptor?.title ?? step.command.rawValue)")
             .font(.workbenchBody.weight(.medium))
           if let descriptor {
@@ -198,34 +237,24 @@ struct AIChatAutomationPlanCard: View {
           publishAuthorizationScope(authorization)
         }
       }
-
-      Spacer(minLength: 8)
-
-      if shouldOfferConfirmation(for: step), let descriptor {
-        Button {
-          handleConfirmation(for: step, risk: descriptor.risk)
-        } label: {
-          Text(confirmationButtonTitle(for: step, risk: descriptor.risk))
-        }
-        .controlSize(.small)
-        .disabled(isBusy || conversationID == nil)
-      }
     }
-    .padding(.horizontal, WorkbenchSpacing.control)
-    .padding(.vertical, WorkbenchSpacing.control)
-    .background(
-      isRunning
-        ? WorkbenchTheme.progress.opacity(0.08)
-        : Color.clear,
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .stroke(
-          isRunning ? WorkbenchTheme.progress.opacity(0.28) : Color.clear,
-          lineWidth: 1
-        )
-    )
+  }
+
+  @ViewBuilder
+  private func automationStepConfirmButton(
+    step: WorkbenchAutomationStep,
+    descriptor: WorkbenchAutomationCommandDescriptor?
+  ) -> some View {
+    if shouldOfferConfirmation(for: step), let descriptor {
+      Button {
+        handleConfirmation(for: step, risk: descriptor.risk)
+      } label: {
+        Text(confirmationButtonTitle(for: step, risk: descriptor.risk))
+      }
+      .controlSize(.small)
+      .fixedSize()
+      .disabled(isBusy || conversationID == nil)
+    }
   }
 
   private func handleConfirmation(

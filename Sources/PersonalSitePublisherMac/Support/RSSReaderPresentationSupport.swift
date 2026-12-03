@@ -17,14 +17,7 @@ enum RSSArticleSortOrder: String, CaseIterable, Identifiable {
   }
 }
 
-enum RSSArticleDateRange: String, CaseIterable, Identifiable {
-  case all
-  case today
-  case lastSevenDays
-  case lastThirtyDays
-
-  var id: String { rawValue }
-
+extension RSSArticleDateRange {
   var title: String {
     switch self {
     case .all: String(localized: "不限日期")
@@ -82,28 +75,10 @@ enum RSSArticlePresentationSupport {
     now: Date = Date(),
     calendar: Calendar = .current
   ) -> [RSSArticleHeader] {
-    let filtered =
-      articles
-      .filter { article in
-        guard let sourceID else { return true }
-        return article.feedID == sourceID
-      }
-      .filter { article in
-        guard let author else { return true }
-        return article.author?.localizedCaseInsensitiveCompare(author) == .orderedSame
-      }
-      .filter { article in
-        guard let tag else { return true }
-        return article.tags.contains { $0.localizedCaseInsensitiveCompare(tag) == .orderedSame }
-      }
-      .filter { article in
-        includes(
-          article.publishedAt ?? article.fetchedAt,
-          in: dateRange,
-          now: now,
-          calendar: calendar
-        )
-      }
+    let filtered = articles.filter {
+      (sourceID == nil || $0.feedID == sourceID)
+        && $0.matches(author: author, tag: tag, dateRange: dateRange, now: now, calendar: calendar)
+    }
     // RSSReaderStore already supplies newest-first order. Preserve it for the
     // default view instead of sorting the full local archive a second time.
     guard sortOrder != .newest else { return filtered }
@@ -129,21 +104,9 @@ enum RSSArticlePresentationSupport {
     for (index, article) in articles.enumerated() {
       if index.isMultiple(of: 128) { try Task.checkCancellation() }
       if let sourceID, article.feedID != sourceID { continue }
-      if let author, article.author?.localizedCaseInsensitiveCompare(author) != .orderedSame {
-        continue
-      }
-      if let tag,
-        !article.tags.contains(where: { $0.localizedCaseInsensitiveCompare(tag) == .orderedSame })
-      {
-        continue
-      }
       guard
-        includes(
-          article.publishedAt ?? article.fetchedAt,
-          in: dateRange,
-          now: now,
-          calendar: calendar
-        )
+        article.matches(
+          author: author, tag: tag, dateRange: dateRange, now: now, calendar: calendar)
       else { continue }
       filtered.append(article)
     }
@@ -259,27 +222,6 @@ enum RSSArticlePresentationSupport {
       components.append(String(localized: "需要修改地址或访问条件"))
     }
     return components.joined(separator: "，")
-  }
-
-  private static func includes(
-    _ date: Date,
-    in range: RSSArticleDateRange,
-    now: Date,
-    calendar: Calendar
-  ) -> Bool {
-    switch range {
-    case .all:
-      return true
-    case .today:
-      return calendar.isDate(date, inSameDayAs: now)
-    case .lastSevenDays:
-      let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)) ?? now
-      return date >= start && date <= now
-    case .lastThirtyDays:
-      let start =
-        calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now)) ?? now
-      return date >= start && date <= now
-    }
   }
 
   private static func precedes(

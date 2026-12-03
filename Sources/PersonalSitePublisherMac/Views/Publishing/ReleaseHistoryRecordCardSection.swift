@@ -171,9 +171,7 @@ extension ReleaseHistoryDetailView {
           }
         }
         .padding(WorkbenchSpacing.card)
-        .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+        .workbenchSubtleBorderedCard(cornerRadius: WorkbenchCornerRadius.card)
       }
 
       if !recoveryPackage.nextActions.isEmpty {
@@ -195,9 +193,7 @@ extension ReleaseHistoryDetailView {
           }
         }
         .padding(WorkbenchSpacing.card)
-        .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+        .workbenchSubtleBorderedCard(cornerRadius: WorkbenchCornerRadius.card)
       }
       if let rollbackDraft = entry.rollbackDraft {
         VStack(alignment: .leading, spacing: 8) {
@@ -247,14 +243,18 @@ extension ReleaseHistoryDetailView {
             }
             .padding(WorkbenchSpacing.control)
             .background(
-              WorkbenchBackgroundStyle.card,
+              WorkbenchBackgroundStyle.control,
               in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
           }
         }
         .padding(WorkbenchSpacing.card)
         .background(
-          WorkbenchBackgroundStyle.card,
-          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card))
+          WorkbenchBackgroundStyle.subtle,
+          in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card).strokeBorder(
+            WorkbenchBorderStyle.hairline))
       }
       releaseRecordActions(entry)
     }
@@ -410,7 +410,8 @@ extension ReleaseHistoryDetailView {
       drafts: store.drafts,
       batchPlan: store.batchPublishPlan
     )
-    let reviewFailureHelp = !record.batchItems.isEmpty && !canReviewFailure
+    let reviewFailureHelp =
+      !record.batchItems.isEmpty && !canReviewFailure
       ? String(localized: "批量发布范围已变化，请先在发布面板核对批次。")
       : String(localized: "重新核对发布范围和目标分支；不会自动重试发布。")
 
@@ -426,25 +427,13 @@ extension ReleaseHistoryDetailView {
           } label: {
             releaseRecordActionLabel("重新审阅发布…", systemImage: "doc.text.magnifyingglass")
           }
-          .disabled(
-            store.isRemoteRepositoryPublishing || !canReviewFailure
-          )
+          .disabled(store.isRemoteRepositoryPublishing || !canReviewFailure)
           .help(reviewFailureHelp)
           .accessibilityIdentifier("release-record-\(record.id)-review-again")
         }
 
         Button {
-          copyRecoveryPackage(entry.recoveryPackage)
-        } label: {
-          releaseRecordActionLabel("复制恢复包", systemImage: "shippingbox")
-        }
-        .accessibilityLabel("复制发布恢复包")
-        .accessibilityIdentifier("release-record-\(record.id)-copy-recovery")
-
-        Button {
-          Task {
-            await store.refreshDeploymentStatus(for: record)
-          }
+          Task { await store.refreshDeploymentStatus(for: record) }
         } label: {
           releaseRecordActionLabel("检查部署", systemImage: "checkmark.icloud")
         }
@@ -452,13 +441,9 @@ extension ReleaseHistoryDetailView {
         .accessibilityLabel("检查部署状态")
         .accessibilityIdentifier("release-record-\(record.id)-check-deployment")
 
-        if record.kind == .remoteReviewRequest,
-          record.reviewStatus?.state != .merged
-        {
+        if record.kind == .remoteReviewRequest, record.reviewStatus?.state != .merged {
           Button {
-            Task {
-              await store.refreshRemoteReviewStatus(for: record)
-            }
+            Task { await store.refreshRemoteReviewStatus(for: record) }
           } label: {
             releaseRecordActionLabel("检查 PR/MR", systemImage: "arrow.triangle.pull")
           }
@@ -477,28 +462,6 @@ extension ReleaseHistoryDetailView {
           .accessibilityIdentifier("release-record-\(record.id)-accept-review-head")
         }
 
-        Button {
-          Task {
-            await store.sendReleaseRecoveryPackageToAI(for: entry)
-          }
-        } label: {
-          releaseRecordActionLabel("AI 修复", systemImage: "sparkles")
-        }
-        .disabled(record.draftID == nil || store.ai.isChatRunning)
-        .accessibilityIdentifier("release-record-\(record.id)-send-to-ai")
-
-        if let commitSHA = record.deploymentCommitSHA ?? record.commitSHA {
-          Button {
-            copy(commitSHA, message: String(localized: "已复制 commit SHA。"))
-          } label: {
-            releaseRecordActionLabel(
-              record.deploymentCommitSHA == nil ? "复制 Commit" : "复制部署 Commit",
-              systemImage: "number"
-            )
-          }
-          .accessibilityIdentifier("release-record-\(record.id)-copy-commit")
-        }
-
         if canResumeRemoteReview(record) {
           Button {
             pendingDangerousReleaseAction = .resumeReview(record)
@@ -507,15 +470,6 @@ extension ReleaseHistoryDetailView {
           }
           .disabled(store.isRemoteRepositoryPublishing)
           .accessibilityIdentifier("release-record-\(record.id)-resume-review")
-        }
-
-        if let reviewURL = record.reviewURL {
-          Button {
-            copy(reviewURL, message: String(localized: "已复制 PR/MR 链接。"))
-          } label: {
-            releaseRecordActionLabel("复制 PR/MR", systemImage: "doc.on.doc")
-          }
-          .accessibilityIdentifier("release-record-\(record.id)-copy-review")
         }
 
         if let url = record.reviewWebURL {
@@ -527,64 +481,108 @@ extension ReleaseHistoryDetailView {
           .accessibilityIdentifier("release-record-\(record.id)-open-review")
         }
 
-        if let rollbackDraft {
+        Button {
+          Task { await store.sendReleaseRecoveryPackageToAI(for: entry) }
+        } label: {
+          releaseRecordActionLabel("AI 修复", systemImage: "sparkles")
+        }
+        .disabled(record.draftID == nil || store.ai.isChatRunning)
+        .accessibilityIdentifier("release-record-\(record.id)-send-to-ai")
+
+        Menu {
           Button {
-            copyRollbackDraft(rollbackDraft)
+            copyRecoveryPackage(entry.recoveryPackage)
           } label: {
-            releaseRecordActionLabel("复制回滚计划", systemImage: "arrow.uturn.backward")
+            releaseRecordActionLabel("复制恢复包", systemImage: "shippingbox")
           }
-          .accessibilityIdentifier("release-record-\(record.id)-copy-rollback")
+          .accessibilityLabel("复制发布恢复包")
+          .accessibilityIdentifier("release-record-\(record.id)-copy-recovery")
 
-          if rollbackDraft.reviewTitle != nil || rollbackDraft.reviewBody != nil {
+          if let commitSHA = record.deploymentCommitSHA ?? record.commitSHA {
             Button {
-              copyRollbackReviewDraft(rollbackDraft)
+              copy(commitSHA, message: String(localized: "已复制 commit SHA。"))
             } label: {
-              releaseRecordActionLabel("复制回滚 PR/MR", systemImage: "arrow.triangle.pull")
+              releaseRecordActionLabel(
+                record.deploymentCommitSHA == nil ? "复制 Commit" : "复制部署 Commit",
+                systemImage: "number"
+              )
             }
-            .accessibilityIdentifier("release-record-\(record.id)-copy-rollback-review")
+            .accessibilityIdentifier("release-record-\(record.id)-copy-commit")
           }
 
-          if let reviewURL = rollbackDraft.reviewURL.flatMap(URL.init(string:)) {
+          if let reviewURL = record.reviewURL {
             Button {
-              ExternalURLOpener.open(reviewURL)
+              copy(reviewURL, message: String(localized: "已复制 PR/MR 链接。"))
             } label: {
-              releaseRecordActionLabel("打开回滚 PR/MR", systemImage: "arrow.triangle.pull")
+              releaseRecordActionLabel("复制 PR/MR", systemImage: "doc.on.doc")
             }
-            .accessibilityIdentifier("release-record-\(record.id)-open-rollback-review")
+            .accessibilityIdentifier("release-record-\(record.id)-copy-review")
           }
 
-          if let remoteURL = rollbackDraft.remoteURL.flatMap(URL.init(string:)) {
+          if let rollbackDraft {
+            Divider()
             Button {
-              ExternalURLOpener.open(remoteURL)
+              copyRollbackDraft(rollbackDraft)
             } label: {
-              releaseRecordActionLabel("打开远端回滚", systemImage: "arrow.up.right.square")
+              releaseRecordActionLabel("复制回滚计划", systemImage: "arrow.uturn.backward")
             }
-            .accessibilityIdentifier("release-record-\(record.id)-open-remote-rollback")
-          }
-        }
+            .accessibilityIdentifier("release-record-\(record.id)-copy-rollback")
 
-        if canWithdrawRemoteReview(record) {
-          Button(role: .destructive) {
-            pendingDangerousReleaseAction = .withdrawReview(record)
-          } label: {
-            releaseRecordActionLabel(
-              "撤回线上 Review", systemImage: "arrow.down.forward.and.arrow.up.backward.circle")
-          }
-          .disabled(store.isRemoteRepositoryPublishing)
-          .tint(WorkbenchTheme.risk)
-          .accessibilityIdentifier("release-record-\(record.id)-withdraw-review")
-        }
+            if rollbackDraft.reviewTitle != nil || rollbackDraft.reviewBody != nil {
+              Button {
+                copyRollbackReviewDraft(rollbackDraft)
+              } label: {
+                releaseRecordActionLabel("复制回滚 PR/MR", systemImage: "arrow.triangle.pull")
+              }
+              .accessibilityIdentifier("release-record-\(record.id)-copy-rollback-review")
+            }
 
-        if canRollbackRemoteRelease(record) {
-          Button(role: .destructive) {
-            pendingDangerousReleaseAction = .rollbackRemote(record)
-          } label: {
-            releaseRecordActionLabel("执行线上回滚", systemImage: "arrow.uturn.backward.circle")
+            if let reviewURL = rollbackDraft.reviewURL.flatMap(URL.init(string:)) {
+              Button {
+                ExternalURLOpener.open(reviewURL)
+              } label: {
+                releaseRecordActionLabel("打开回滚 PR/MR", systemImage: "arrow.triangle.pull")
+              }
+              .accessibilityIdentifier("release-record-\(record.id)-open-rollback-review")
+            }
+
+            if let remoteURL = rollbackDraft.remoteURL.flatMap(URL.init(string:)) {
+              Button {
+                ExternalURLOpener.open(remoteURL)
+              } label: {
+                releaseRecordActionLabel("打开远端回滚", systemImage: "arrow.up.right.square")
+              }
+              .accessibilityIdentifier("release-record-\(record.id)-open-remote-rollback")
+            }
           }
-          .disabled(store.isRemoteRepositoryPublishing)
-          .tint(WorkbenchTheme.risk)
-          .accessibilityIdentifier("release-record-\(record.id)-rollback-remote")
+
+          if canWithdrawRemoteReview(record) || canRollbackRemoteRelease(record) {
+            Divider()
+            if canWithdrawRemoteReview(record) {
+              Button(role: .destructive) {
+                pendingDangerousReleaseAction = .withdrawReview(record)
+              } label: {
+                releaseRecordActionLabel(
+                  "撤回线上 Review", systemImage: "arrow.down.forward.and.arrow.up.backward.circle")
+              }
+              .disabled(store.isRemoteRepositoryPublishing)
+              .accessibilityIdentifier("release-record-\(record.id)-withdraw-review")
+            }
+            if canRollbackRemoteRelease(record) {
+              Button(role: .destructive) {
+                pendingDangerousReleaseAction = .rollbackRemote(record)
+              } label: {
+                releaseRecordActionLabel("执行线上回滚", systemImage: "arrow.uturn.backward.circle")
+              }
+              .disabled(store.isRemoteRepositoryPublishing)
+              .accessibilityIdentifier("release-record-\(record.id)-rollback-remote")
+            }
+          }
+        } label: {
+          releaseRecordActionLabel("更多操作", systemImage: "ellipsis.circle")
         }
+        .fixedSize()
+        .accessibilityIdentifier("release-record-\(record.id)-more-actions")
       }
       .buttonStyle(.bordered)
       .controlSize(.small)
@@ -624,22 +622,15 @@ extension ReleaseHistoryDetailView {
   }
 
   func canRollbackRemoteRelease(_ record: ReleaseRecord) -> Bool {
-    switch record.kind {
-    case .remoteDirectCommit, .remotePublishFailure:
-      return record.commitSHA?.trimmedForPublishing.nilIfEmpty != nil
-    case .localWrite, .batchLocalWrite, .directCommit, .reviewBranch, .remotePreviewBranch,
-      .remoteReviewRequest, .remoteRollback, .remoteReviewWithdrawal:
+    guard record.kind == .remoteDirectCommit || record.kind == .remotePublishFailure else {
       return false
     }
+    return record.commitSHA?.trimmedForPublishing.nilIfEmpty != nil
   }
+
   func canWithdrawRemoteReview(_ record: ReleaseRecord) -> Bool {
-    switch record.kind {
-    case .remoteReviewRequest:
-      return record.reviewStatus?.state != .merged
-        && record.reviewURL?.trimmedForPublishing.nilIfEmpty != nil
-    case .localWrite, .batchLocalWrite, .directCommit, .reviewBranch, .remoteDirectCommit,
-      .remotePreviewBranch, .remotePublishFailure, .remoteRollback, .remoteReviewWithdrawal:
-      return false
-    }
+    guard record.kind == .remoteReviewRequest else { return false }
+    return record.reviewStatus?.state != .merged
+      && record.reviewURL?.trimmedForPublishing.nilIfEmpty != nil
   }
 }

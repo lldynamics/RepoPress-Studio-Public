@@ -102,7 +102,7 @@ final class WorkspaceBackupServiceTests: XCTestCase {
       try FileManager.default.contentsOfDirectory(
         atPath: persistenceURL.deletingLastPathComponent().path
       )
-      .contains { $0.hasPrefix(".WorkspaceBackupCategoryStage-") })
+      .contains { $0.hasPrefix(".selective-restore-") })
 
     let refreshed = try await store.workspaceBackupSelectiveRestorePreview(from: package)
     _ = try await store.prepareSelectiveWorkspaceBackupRestore(
@@ -144,6 +144,45 @@ final class WorkspaceBackupServiceTests: XCTestCase {
         currentApplicationVersion: "1.0", expectedManifest: reviewed.manifest)
     ) { XCTAssertEqual($0 as? WorkspaceBackupError, .previewChanged) }
     XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+  }
+
+  @MainActor
+  func testConcurrentSelectiveRestoreKeepsExactlyOneReviewedPackage() async throws {
+    let root = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "ConcurrentSelectiveRestore")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let persistence = WorkbenchPersistence(
+      fileURL: root.appendingPathComponent("Live/workbench.json"))
+    let store = WorkbenchStore(
+      persistence: persistence, keychainTokenStore: .inMemoryAI(),
+      repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
+    let service = WorkspaceBackupService()
+    func preview(named title: String) async throws -> WorkspaceBackupSelectiveRestorePreview {
+      let profile = store.activeProfile
+      let backup = root.appendingPathComponent("\(title).psworkspacebackup")
+      let snapshot = WorkbenchSnapshot(
+        profiles: [profile], activeProfileID: profile.id,
+        drafts: [ArticleDraft(siteProfileID: profile.id, title: title, slug: title)],
+        releaseRecords: [])
+      _ = try service.createBackup(
+        at: backup, snapshot: snapshot, knowledgeRootURL: root.appendingPathComponent("Knowledge"),
+        applicationVersion: "test", selectedCategories: [.workbench])
+      return try await store.workspaceBackupSelectiveRestorePreview(from: backup)
+    }
+    let first = try await preview(named: "first")
+    let second = try await preview(named: "second")
+    XCTAssertEqual(
+      store.dataManagement.workspaceRestoreDirectory.path,
+      persistence.fileURL.deletingLastPathComponent().path)
+    async let a = try? store.prepareSelectiveWorkspaceBackupRestore(
+      preview: first, categories: [.workbench])
+    async let b = try? store.prepareSelectiveWorkspaceBackupRestore(
+      preview: second, categories: [.workbench])
+    let successes = await [a, b].compactMap { $0 }
+    XCTAssertEqual(successes.count, 1)
+    let winner = try XCTUnwrap(successes.first)
+    let pending = WorkspaceBackupService.pendingRestoreURL(for: persistence.fileURL)
+    XCTAssertEqual(
+      try service.inspectSelectiveRestore(at: pending).manifest.files, winner.manifest.files)
   }
 
   func testKnowledgeRestoreResetsSyncBaselineBeforeRemoteFetch() async throws {
@@ -247,6 +286,9 @@ final class WorkspaceBackupServiceTests: XCTestCase {
     XCTAssertEqual(created.formatVersion, 4)
     XCTAssertEqual(inspected.availableCategories, [.workbench])
     XCTAssertEqual(inspected.categorySummaries.map(\.category), [.workbench])
+    XCTAssertNil(inspected.backupPreview.knowledgeDocumentCount)
+    XCTAssertNil(inspected.backupPreview.rssFeedCount)
+    XCTAssertNil(inspected.backupPreview.rssArticleCount)
 
     let stagedURL = rootURL.appendingPathComponent("staged.psworkspacebackup")
     let staged = try service.stageSelectiveRestore(
@@ -509,7 +551,7 @@ final class WorkspaceBackupServiceTests: XCTestCase {
     )
     defer { try? FileManager.default.removeItem(at: rootURL) }
     let knowledgeRootURL = rootURL.appendingPathComponent("KnowledgeLibrary")
-    try initializeEmptyKnowledgeSource(at: knowledgeRootURL)
+    _ = try WorkbenchDataRootManifestStore().initializeNewRoot(at: rootURL, appVersion: "test")
     let persistence = WorkbenchPersistence(
       fileURL: rootURL.appendingPathComponent("workbench.json")
     )
@@ -1157,6 +1199,10 @@ final class WorkspaceBackupServiceTests: XCTestCase {
     }
 
     XCTAssertEqual(created.formatVersion, 2)
+    let inspected = try service.inspectSelectiveRestore(at: archiveURL).backupPreview
+    XCTAssertEqual(inspected.knowledgeDocumentCount, 0)
+    XCTAssertEqual(inspected.rssFeedCount, 1)
+    XCTAssertEqual(inspected.rssArticleCount, 1)
     let rssComponent = try XCTUnwrap(
       created.components.first { $0.component == .rssReader }
     )
@@ -3168,12 +3214,12 @@ final class WorkspaceBackupValidationBudgetTests: XCTestCase {
         atPath: WorkspaceBackupService.pendingRestoreURL(for: persistence).path))
   }
 
-  func testHashBudgetChargesHardLinksSeparately() throws {
+  func testHashBudgetChargesIdenticalPayloadsSeparately() throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
     let first = try fixture.writePayload(Data("data".utf8))
     let secondPath = "attachments/alias.bin"
-    try FileManager.default.linkItem(
+    try FileManager.default.copyItem(
       at: fixture.package.appendingPathComponent(first.relativePath),
       to: fixture.package.appendingPathComponent(secondPath))
     var second = first
@@ -3194,6 +3240,32 @@ final class WorkspaceBackupValidationBudgetTests: XCTestCase {
     ) { error in
       XCTAssertEqual(error as? WorkspaceBackupError, .backupTooLarge(maximumByteCount: 8))
     }
+  }
+
+  func testUnsupportedLinkedPayloadIsDistinguishedFromMissingPayload() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let record = try fixture.writePayload(Data("data".utf8))
+    let file = fixture.package.appendingPathComponent(record.relativePath)
+    try FileManager.default.linkItem(
+      at: file, to: fixture.package.appendingPathComponent("other.bin"))
+    let fs = try WorkspaceRestoreFileSystem(rootURL: fixture.package)
+    let service = WorkspaceBackupService()
+    var remaining: Int64 = 4
+    XCTAssertThrowsError(
+      try service.validateBackupPayload(
+        record, under: fixture.package, fileSystem: fs, remainingByteCount: &remaining)
+    ) {
+      XCTAssertEqual($0 as? WorkspaceBackupError, .invalidPath(record.relativePath))
+    }
+    try FileManager.default.removeItem(at: file)
+    XCTAssertThrowsError(
+      try service.validateBackupPayload(
+        record, under: fixture.package, fileSystem: fs, remainingByteCount: &remaining)
+    ) {
+      XCTAssertEqual($0 as? WorkspaceBackupError, .missingFile(record.relativePath))
+    }
+    XCTAssertEqual(remaining, 4)
   }
 
   func testGrowingPayloadStopsAtDeclaredSizeAfterDescriptorInspection() throws {

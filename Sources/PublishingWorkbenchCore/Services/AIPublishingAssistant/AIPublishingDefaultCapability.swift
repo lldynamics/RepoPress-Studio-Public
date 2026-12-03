@@ -1,4 +1,5 @@
 import Foundation
+import PublishingAICore
 
 /// The small, stable set of AI choices shown at primary entry points.
 ///
@@ -74,4 +75,37 @@ public enum AIPublishingDefaultCapability: String, CaseIterable, Identifiable, S
 
   public static let defaultActionKinds = allCases.flatMap(\.actionKinds)
   public static let defaultQuickPrompts = allCases.flatMap(\.quickPrompts)
+}
+
+extension AIPublishingQuickPrompt {
+  public static let primaryPrompts = AIPublishingDefaultCapability.defaultQuickPrompts
+
+  public static let writingDashboardPrompts = primaryPrompts
+
+  public static let morePrompts: [AIPublishingQuickPrompt] = {
+    let defaults = Set(AIPublishingDefaultCapability.defaultQuickPrompts)
+    return allCases.filter { !defaults.contains($0) }
+  }()
+
+  public static let inspectorPrompts: [AIPublishingQuickPrompt] = primaryPrompts
+
+  public static var featuredCapabilitySections: [AIPublishingQuickPromptSection] {
+    sections(for: primaryPrompts)
+  }
+
+  public static var capabilitySections: [AIPublishingQuickPromptSection] {
+    sections(for: allCases)
+  }
+
+  private static func sections(
+    for prompts: [AIPublishingQuickPrompt]
+  ) -> [AIPublishingQuickPromptSection] {
+    AIPublishingQuickPromptGroup.allCases.compactMap { group in
+      let groupedPrompts = prompts.filter { $0.group == group }
+      guard !groupedPrompts.isEmpty else {
+        return nil
+      }
+      return AIPublishingQuickPromptSection(group: group, prompts: groupedPrompts)
+    }
+  }
 }

@@ -25,7 +25,16 @@ struct MarkdownBatchFindReplacePanel: View {
   @State private var isApplyingWrites = false
   @State private var appliedWriteCount = 0
   @State private var totalWriteCount = 0
+  @State private var previewFilterText = ""
+  @State private var applicableOnly = false
   @FocusState private var isQueryFocused: Bool
+
+  private var regexErrorMessage: String? {
+    MarkdownBatchReplaceHelper.regexValidationMessage(
+      query: query,
+      usesRegularExpression: usesRegularExpression
+    )
+  }
 
   private let planningService = MarkdownBatchFindReplacePlanningService()
   init(store: WorkbenchStore, siteProfileID: UUID?) {
@@ -64,17 +73,27 @@ struct MarkdownBatchFindReplacePanel: View {
   }
 
   private var controls: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 10) {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.control) {
         TextField("查找正文", text: $query)
           .textFieldStyle(.roundedBorder)
           .focused($isQueryFocused)
           .accessibilityLabel("查找正文")
           .accessibilityIdentifier("markdown-batch-find-query")
           .disabled(isBusy)
-        Image(systemName: "arrow.right")
-          .foregroundStyle(.workbenchSecondary)
-          .accessibilityHidden(true)
+        Button {
+          let currentQuery = query
+          query = replacement
+          replacement = currentQuery
+        } label: {
+          Image(systemName: "arrow.left.arrow.right")
+        }
+        .buttonStyle(.borderless)
+        .disabled(isBusy || (query.isEmpty && replacement.isEmpty))
+        .help("互换查找与替换内容")
+        .accessibilityLabel("互换查找与替换内容")
+        .accessibilityIdentifier("markdown-batch-swap-fields")
+
         TextField("替换为", text: $replacement)
           .textFieldStyle(.roundedBorder)
           .accessibilityLabel("替换正文")
@@ -88,9 +107,16 @@ struct MarkdownBatchFindReplacePanel: View {
         } else {
           Button("生成预览", action: generatePreview)
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(query.isEmpty || isApplyingWrites)
+            .disabled(query.isEmpty || regexErrorMessage != nil || isApplyingWrites)
             .accessibilityIdentifier("markdown-batch-preview-button")
         }
+      }
+
+      if let regexErrorMessage {
+        Label(regexErrorMessage, systemImage: "exclamationmark.triangle")
+          .font(.workbenchMetadata)
+          .foregroundStyle(WorkbenchTheme.risk)
+          .accessibilityIdentifier("markdown-batch-regex-error")
       }
 
       HStack(spacing: 14) {
@@ -144,37 +170,56 @@ struct MarkdownBatchFindReplacePanel: View {
   private var previewContent: some View {
     if let plan {
       if plan.previews.isEmpty {
-        ContentUnavailableView(
-          "没有可检查的文章",
-          systemImage: "doc.text.magnifyingglass",
-          description: Text("当前范围内没有站点文章。")
-        )
+        EmptyStateView(
+          title: "没有可检查的文章", message: "当前范围内没有站点文章。",
+          systemImage: "doc.text.magnifyingglass", density: .compactPane)
       } else {
-        List {
-          Section {
-            ForEach(plan.previews, id: \.documentID) { preview in
-              previewRow(preview)
+        let visiblePreviews = MarkdownBatchReplaceHelper.filteredPreviews(
+          plan.previews,
+          searchText: previewFilterText,
+          applicableOnly: applicableOnly
+        )
+        VStack(spacing: 0) {
+          if plan.previews.count > 2 {
+            HStack(spacing: WorkbenchSpacing.control) {
+              TextField("筛选预览文章标题", text: $previewFilterText)
+                .textFieldStyle(.roundedBorder)
+                .font(.workbenchMetadata)
+                .accessibilityLabel("筛选预览文章标题")
+                .accessibilityIdentifier("markdown-batch-preview-filter")
+              Toggle("仅看可替换", isOn: $applicableOnly)
+                .toggleStyle(.checkbox)
+                .font(.workbenchMetadata)
+                .accessibilityIdentifier("markdown-batch-applicable-only")
             }
-          } header: {
-            HStack {
-              Text("\(plan.applicablePreviews.count) 篇可替换，共 \(plan.totalMatchCount) 处")
-              Spacer()
-              Button(selectedAllApplicable ? "取消全选" : "选择全部") {
-                toggleAllApplicable()
+            .padding(.horizontal, WorkbenchSpacing.content)
+            .padding(.vertical, WorkbenchSpacing.icon)
+          }
+
+          List {
+            Section {
+              ForEach(visiblePreviews, id: \.documentID) { preview in
+                previewRow(preview)
               }
-              .buttonStyle(.borderless)
-              .disabled(plan.applicablePreviews.isEmpty)
+            } header: {
+              HStack {
+                Text("\(plan.applicablePreviews.count) 篇可替换，共 \(plan.totalMatchCount) 处")
+                Spacer()
+                Button(selectedAllApplicable ? "取消全选" : "选择全部") {
+                  toggleAllApplicable()
+                }
+                .buttonStyle(.borderless)
+                .disabled(plan.applicablePreviews.isEmpty)
+              }
             }
           }
+          .listStyle(.inset)
         }
-        .listStyle(.inset)
       }
     } else {
-      ContentUnavailableView {
-        Label("先生成替换预览", systemImage: "doc.text.magnifyingglass")
-      } description: {
-        Text("正文不会立即修改。预览会记录每篇文章的内容快照，执行前再次检查冲突。")
-      }
+      EmptyStateView(
+        title: "先生成替换预览", message: "正文不会立即修改。预览会记录每篇文章的内容快照，执行前再次检查冲突。",
+        systemImage: "doc.text.magnifyingglass", density: .compactPane)
     }
   }
 
@@ -326,7 +371,7 @@ struct MarkdownBatchFindReplacePanel: View {
     isFailure = false
     planningTask = Task { @MainActor in
       do {
-        let generated = try await Self.planInBackground(
+        let generated = try await MarkdownBatchReplaceHelper.planInBackground(
           documents: documents,
           query: requestedQuery,
           replacement: requestedReplacement,
@@ -397,7 +442,7 @@ struct MarkdownBatchFindReplacePanel: View {
     isFailure = false
     planningTask = Task { @MainActor in
       do {
-        let revalidated = try await Self.planInBackground(
+        let revalidated = try await MarkdownBatchReplaceHelper.planInBackground(
           documents: selectedDocuments,
           query: previewPlan.query,
           replacement: previewPlan.replacement,
@@ -504,29 +549,6 @@ struct MarkdownBatchFindReplacePanel: View {
     return true
   }
 
-  private static func planInBackground(
-    documents: [MarkdownBatchReplaceDocument],
-    query: String,
-    replacement: String,
-    options: MarkdownFindOptions,
-    expectedOriginals: [MarkdownBatchReplaceOriginalSnapshot] = []
-  ) async throws -> MarkdownBatchReplacePlan {
-    let worker = Task.detached(priority: .userInitiated) {
-      try MarkdownBatchFindReplacePlanningService().plan(
-        documents: documents,
-        query: query,
-        replacement: replacement,
-        options: options,
-        expectedOriginals: expectedOriginals
-      )
-    }
-    return try await withTaskCancellationHandler {
-      try await worker.value
-    } onCancel: {
-      worker.cancel()
-    }
-  }
-
   @MainActor
   private func restoreImmediately<S: Sequence>(_ previews: S)
   where S.Element == MarkdownBatchReplacePreview {
@@ -582,41 +604,5 @@ struct MarkdownBatchFindReplacePanel: View {
     generatePreview()
     message = "上次批量替换已安全回滚，并已重新生成预览。"
     isFailure = false
-  }
-}
-
-struct MarkdownBatchReplacePreviewPresentation: Equatable {
-  let statusText: String
-  let sourceExcerpt: String?
-
-  init(preview: MarkdownBatchReplacePreview) {
-    switch preview.status {
-    case .ready:
-      statusText = "\(preview.matchCount) 处匹配"
-    case .noMatches:
-      statusText = "无匹配"
-    case .noChange:
-      statusText = "替换后无变化"
-    case .conflict(.duplicateDocumentIdentifier):
-      statusText = "文章标识重复"
-    case .conflict(.duplicateBaselineSnapshot):
-      statusText = "预览快照重复"
-    case .conflict(.sourceChangedSincePreview):
-      statusText = "正文已变化"
-    }
-
-    guard let firstRange = preview.matchRanges.first else {
-      sourceExcerpt = nil
-      return
-    }
-    let source = preview.originalSnapshot.markdown as NSString
-    guard firstRange.location >= 0, NSMaxRange(firstRange) <= source.length else {
-      sourceExcerpt = nil
-      return
-    }
-    let surrounding = source.paragraphRange(for: firstRange)
-    let raw = source.substring(with: surrounding)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    sourceExcerpt = raw.count > 180 ? "\(raw.prefix(177))…" : raw
   }
 }

@@ -25,7 +25,10 @@ public struct RepositoryEndpoint: Hashable, Sendable {
       url.user == nil,
       url.password == nil,
       url.query == nil,
-      url.fragment == nil
+      url.fragment == nil,
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      Self.isValidPercentEncodedPath(components.percentEncodedPath),
+      !Self.hasDotPathSegment(components.percentEncodedPath)
     else {
       throw RepositoryEndpointError.invalidURL
     }
@@ -46,7 +49,9 @@ public struct RepositoryEndpoint: Hashable, Sendable {
       + [basePath, requestPath]
       .filter { !$0.isEmpty }
       .joined(separator: "/")
-    guard Self.isValidPercentEncodedPath(encodedPath) else {
+    guard Self.isValidPercentEncodedPath(encodedPath),
+      !Self.hasDotPathSegment(encodedPath)
+    else {
       throw RepositoryEndpointError.invalidURL
     }
     components.percentEncodedPath = encodedPath
@@ -77,11 +82,61 @@ public struct RepositoryEndpoint: Hashable, Sendable {
     return true
   }
 
-  private static func isHexDigit(_ byte: UInt8) -> Bool {
-    switch byte {
-    case 48...57, 65...70, 97...102: true
-    default: false
+  private static func hasDotPathSegment(_ path: String) -> Bool {
+    var dotCount = 0
+    var hasOtherBytes = false
+    var bytes = path.utf8.makeIterator()
+    while let byte = bytes.next() {
+      if byte == 47 {
+        if !hasOtherBytes && (dotCount == 1 || dotCount == 2) {
+          return true
+        }
+        dotCount = 0
+        hasOtherBytes = false
+      } else if byte == 37 {
+        guard let high = bytes.next(), let low = bytes.next(),
+          let decoded = decodedHexByte(high: high, low: low)
+        else {
+          return true
+        }
+        if decoded == 47 {
+          if !hasOtherBytes && (dotCount == 1 || dotCount == 2) {
+            return true
+          }
+          dotCount = 0
+          hasOtherBytes = false
+        } else if decoded == 46 {
+          dotCount += 1
+        } else {
+          hasOtherBytes = true
+        }
+      } else if byte == 46 {
+        dotCount += 1
+      } else {
+        hasOtherBytes = true
+      }
     }
+    return !hasOtherBytes && (dotCount == 1 || dotCount == 2)
+  }
+
+  private static func decodedHexByte(high: UInt8, low: UInt8) -> UInt8? {
+    guard let highNibble = hexNibble(high), let lowNibble = hexNibble(low) else {
+      return nil
+    }
+    return (highNibble << 4) | lowNibble
+  }
+
+  private static func hexNibble(_ byte: UInt8) -> UInt8? {
+    switch byte {
+    case 48...57: byte - 48
+    case 65...70: byte - 55
+    case 97...102: byte - 87
+    default: nil
+    }
+  }
+
+  private static func isHexDigit(_ byte: UInt8) -> Bool {
+    hexNibble(byte) != nil
   }
 }
 

@@ -362,33 +362,12 @@ public struct MarkdownFormattingService: Sendable {
 
   private func containsFenceDelimiter(_ block: NSString) -> Bool {
     lineSegments(in: block).contains { line in
-      let trimmed = line.content.trimmingCharacters(in: .whitespaces)
-      return trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+      MarkdownCodeRangeScanner.isOpeningFenceLine(line.content)
     }
   }
 
   private func isInsideFencedCodeBlock(_ source: NSString, before location: Int) -> Bool {
-    guard location > 0 else { return false }
-    let prefix = source.substring(to: min(location, source.length))
-    var activeFence: Character?
-    prefix.enumerateLines { line, _ in
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      let fence: Character?
-      if trimmed.hasPrefix("```") {
-        fence = "`"
-      } else if trimmed.hasPrefix("~~~") {
-        fence = "~"
-      } else {
-        fence = nil
-      }
-      guard let fence else { return }
-      if activeFence == fence {
-        activeFence = nil
-      } else if activeFence == nil {
-        activeFence = fence
-      }
-    }
-    return activeFence != nil
+    MarkdownCodeRangeScanner.isInsideFencedCodeBlock(source, before: location)
   }
 
   private func clamped(_ range: NSRange, length: Int) -> NSRange? {

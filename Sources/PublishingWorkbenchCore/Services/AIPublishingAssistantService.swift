@@ -106,11 +106,13 @@ public struct AIPublishingAssistantService: Sendable {
   }
 
   public func reply(
-    to request: AIPublishingChatRequest,
+    to rawRequest: AIPublishingChatRequest,
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatMessage {
-    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+    let privacy = AIOutboundPayloadPrivacyService()
+    let request = redactingForProtectedEditIfNeeded(rawRequest, privacyService: privacy)
+    let taskConfig = privacy.sanitizedProviderConfig(
       try chatTaskConfig(for: request, config: config, apiKey: apiKey))
     let prepared = try await prepareDirectArticleChatRequest(
       request, config: taskConfig, apiKey: apiKey, mode: .nonStreaming)
@@ -128,11 +130,13 @@ public struct AIPublishingAssistantService: Sendable {
   }
 
   public func streamReply(
-    to request: AIPublishingChatRequest,
+    to rawRequest: AIPublishingChatRequest,
     config: AIProviderConfig,
     apiKey: String?
   ) async throws -> AIPublishingChatReplyStream {
-    let taskConfig = AIOutboundPayloadPrivacyService().sanitizedProviderConfig(
+    let privacy = AIOutboundPayloadPrivacyService()
+    let request = redactingForProtectedEditIfNeeded(rawRequest, privacyService: privacy)
+    let taskConfig = privacy.sanitizedProviderConfig(
       try chatTaskConfig(for: request, config: config, apiKey: apiKey))
     let prepared = try await prepareDirectArticleChatRequest(
       request, config: taskConfig, apiKey: apiKey, mode: .streaming)

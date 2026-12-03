@@ -150,8 +150,16 @@ extension LocalRepositoryService {
     )
   }
 
-  func runGitOutput(_ arguments: [String], rootURL: URL) -> String? {
-    let result = gitCommandRunner.run(arguments, rootURL: rootURL)
+  func runGitOutput(
+    _ arguments: [String],
+    rootURL: URL,
+    preserveStandardOutputWhitespace: Bool = false
+  ) -> String? {
+    let result = gitCommandRunner.run(
+      arguments,
+      rootURL: rootURL,
+      preserveStandardOutputWhitespace: preserveStandardOutputWhitespace
+    )
     guard result.terminationStatus == 0 else {
       return nil
     }

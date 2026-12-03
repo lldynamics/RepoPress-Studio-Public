@@ -8,6 +8,7 @@ extension MacMarkdownComposerView {
   var splitPreviewTheme: MarkdownSplitPreviewTheme {
     MarkdownSplitPreviewTheme(
       isDark: colorScheme == .dark,
+      isHighContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
       usesWarmPaper: isWarmPaperBackgroundEnabled,
       fontSize: editorFontSize,
       lineSpacing: editorLineSpacing,

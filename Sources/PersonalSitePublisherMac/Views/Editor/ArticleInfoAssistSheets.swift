@@ -1,5 +1,17 @@
 import SwiftUI
 
+enum ArticleInfoFieldSelectionHelper {
+  static func missingFieldIDs(in fields: [ArticleInfoFieldOption]) -> Set<String> {
+    Set(
+      fields.compactMap { option in
+        let text = option.value.joined(separator: ", ").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        return text.isEmpty ? option.id : nil
+      }
+    )
+  }
+}
+
 struct ArticleInfoFieldPickerSheet: View {
   private static let onDeviceSupportedIDs: Set<String> = ["title", "summary", "tags"]
 
@@ -21,9 +33,32 @@ struct ArticleInfoFieldPickerSheet: View {
   }
 
   var body: some View {
+    let missingIDs = ArticleInfoFieldSelectionHelper.missingFieldIDs(in: picker.fields)
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-      Label("补全文章信息", systemImage: "list.bullet.rectangle")
-        .font(.workbenchHeadline)
+      HStack(spacing: WorkbenchSpacing.control) {
+        Label("补全文章信息", systemImage: "list.bullet.rectangle")
+          .font(.workbenchHeadline)
+        Spacer()
+        Button("仅选空缺") {
+          selected = missingIDs
+        }
+        .buttonStyle(.borderless)
+        .disabled(missingIDs.isEmpty)
+        .accessibilityIdentifier("article-info-select-missing")
+
+        Button("全选") {
+          selected = Set(picker.fields.map(\.id))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("article-info-select-all")
+
+        Button("清空") {
+          selected.removeAll()
+        }
+        .buttonStyle(.borderless)
+        .disabled(selected.isEmpty)
+        .accessibilityIdentifier("article-info-clear-selection")
+      }
       Text("选择要生成建议的字段。生成后可以逐项确认。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
@@ -72,6 +107,8 @@ struct ArticleInfoFieldPickerSheet: View {
     }
     .padding(WorkbenchSpacing.content)
     .frame(minWidth: 460, idealWidth: 520)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("article-info-field-picker")
   }
 
@@ -108,6 +145,7 @@ struct ArticleInfoRequestStatusSheet<Icon: View>: View {
     }
     .padding(WorkbenchSpacing.content)
     .frame(minWidth: 460)
+    .onExitCommand { dismiss() }
   }
 }
 
@@ -186,6 +224,8 @@ struct ArticleInfoResultSheet: View {
       footer
     }
     .frame(minWidth: 640, idealWidth: 760, minHeight: 480, idealHeight: 620)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
     .accessibilityLabel(details.title)
     .accessibilityIdentifier("article-info-result")
   }
@@ -214,6 +254,33 @@ struct ArticleInfoResultSheet: View {
   private var fieldsContent: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        if fields.count > 1 && !didApply {
+          HStack(spacing: WorkbenchSpacing.control) {
+            let selectedCountText = fields.filter(\.isSelected).count.formatted()
+            let totalCountText = fields.count.formatted()
+            Text("已选 \(selectedCountText) / \(totalCountText) 个字段")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+            Spacer()
+            Button("全选") {
+              for index in fields.indices {
+                fields[index].isSelected = true
+              }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("article-info-review-select-all")
+
+            Button("清空") {
+              for index in fields.indices {
+                fields[index].isSelected = false
+              }
+            }
+            .buttonStyle(.borderless)
+            .disabled(fields.allSatisfy { !$0.isSelected })
+            .accessibilityIdentifier("article-info-review-clear-selection")
+          }
+        }
+
         ForEach($fields) { $item in
           ArticleInfoReviewFieldRow(item: $item)
         }
@@ -253,6 +320,7 @@ struct ArticleInfoResultSheet: View {
           Label("应用所选 \(selectedCount) 个字段", systemImage: "checkmark.circle")
         }
         .workbenchProminentActionStyle()
+        .keyboardShortcut(.defaultAction)
         .disabled(selectedCount == 0)
         .accessibilityIdentifier("article-info-apply-selected")
       } else if !hasReview || tab == .rawResponse {
@@ -281,13 +349,45 @@ struct ArticleInfoResultSheet: View {
 
 private struct ArticleInfoReviewFieldRow: View {
   @Binding var item: ArticleInfoReviewField
+  @State private var didCopyValue = false
 
   var body: some View {
+    let joinedSelected = item.selectedValue.joined(separator: ", ").trimmingCharacters(
+      in: .whitespacesAndNewlines)
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-      Toggle(item.title, isOn: $item.isSelected)
-        .font(.workbenchBody.weight(.semibold))
-        .toggleStyle(.checkbox)
-        .accessibilityIdentifier("article-info-review-field-\(item.id)")
+      HStack(spacing: WorkbenchSpacing.control) {
+        Toggle(item.title, isOn: $item.isSelected)
+          .font(.workbenchBody.weight(.semibold))
+          .toggleStyle(.checkbox)
+          .accessibilityIdentifier("article-info-review-field-\(item.id)")
+
+        if item.selectedValue == item.originalValue && !joinedSelected.isEmpty {
+          Text("与原值相同")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
+
+        Spacer()
+
+        if !joinedSelected.isEmpty {
+          Button {
+            ClipboardWriter.copy(
+              joinedSelected,
+              successMessage: String(localized: "已复制建议值。")
+            ) { _ in
+              didCopyValue = true
+            }
+          } label: {
+            Label(
+              didCopyValue ? "已复制" : "复制建议值",
+              systemImage: didCopyValue ? "checkmark" : "doc.on.doc"
+            )
+            .font(.workbenchMetadata)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("article-info-copy-field-\(item.id)")
+        }
+      }
 
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
         valueLabel(String(localized: "生成时原值"))

@@ -88,6 +88,7 @@ final class DraftPreviewBranchPublishTests: XCTestCase {
       response(statusCode: 404, json: #"{"message":"404 Branch Not Found"}"#),
       response(json: #"{"commit":{"id":"main-sha"}}"#),
       response(statusCode: 404, json: #"{"message":"404 File Not Found"}"#),
+      response(json: #"{"commit":{"id":"main-sha"}}"#),
       response(
         json:
           #"{"id":"preview-commit","web_url":"https://gitlab.com/group/site/-/commit/preview-commit"}"#
@@ -106,9 +107,14 @@ final class DraftPreviewBranchPublishTests: XCTestCase {
     XCTAssertNil(result.reviewURL)
 
     let requests = await transport.capturedRequests()
-    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "POST"])
+    XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "GET", "POST"])
     XCTAssertFalse(requests.contains { $0.url?.path.contains("merge_requests") == true })
-    let commitBody = try jsonBody(requests[3])
+    let baseBranchURL = try XCTUnwrap(requests[1].url)
+    XCTAssertEqual(
+      URLComponents(url: baseBranchURL, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+      "/api/v4/projects/group%2Fsite/repository/branches/main")
+    XCTAssertEqual(requests[3].url, baseBranchURL)
+    let commitBody = try jsonBody(try XCTUnwrap(requests.last))
     XCTAssertEqual(commitBody["branch"] as? String, "draft/preview-article")
     XCTAssertEqual(commitBody["start_branch"] as? String, "main")
     XCTAssertNotEqual(commitBody["branch"] as? String, "main")

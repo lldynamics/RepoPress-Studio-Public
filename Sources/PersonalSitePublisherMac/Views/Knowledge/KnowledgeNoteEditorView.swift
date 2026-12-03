@@ -163,11 +163,11 @@ struct KnowledgeNoteEditorView: View {
         Button("重试保存为冲突副本") { persistConflictCopy() }
           .padding(.horizontal, WorkbenchSpacing.content)
       }
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Spacer()
         Button("取消") { requestClose() }
           .disabled(isSaving || isUnprotectedConflict)
           .keyboardShortcut(.cancelAction)
-        Spacer()
         Button {
           save()
         } label: {
@@ -183,7 +183,12 @@ struct KnowledgeNoteEditorView: View {
       }
       .padding(WorkbenchSpacing.content)
     }
-    .frame(minWidth: 680, idealWidth: 820, minHeight: 560, idealHeight: 720)
+    .workbenchSheetSize(.wide)
+    .onExitCommand {
+      if !(isSaving || isUnprotectedConflict) {
+        requestClose()
+      }
+    }
     .accessibilityIdentifier("knowledge-note-editor")
     .focusedSceneValue(
       \.contentSaveCommandAction,

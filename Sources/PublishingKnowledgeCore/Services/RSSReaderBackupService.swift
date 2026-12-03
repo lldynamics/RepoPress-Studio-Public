@@ -94,6 +94,11 @@ public final class RSSReaderBackupService: Sendable {
     self.backupStepHook = backupStepHook
   }
 
+  public static func liveCounts(at url: URL) throws -> (feeds: Int, articles: Int) {
+    let counts = try RSSReaderDatabase(readOnlyFileURL: url).statistics()
+    return (counts.feedCount, counts.articleCount)
+  }
+
   public func createBackup(
     from sourceDatabaseURL: URL,
     at destinationURL: URL
@@ -233,7 +238,7 @@ public final class RSSReaderBackupService: Sendable {
     let databaseSchemaVersion = try scalarInt("PRAGMA user_version;", on: handle)
     let requiredTableNames: [String]
     switch databaseSchemaVersion {
-    case RSSReaderDatabase.currentSchemaVersion:
+    case 8, 9, RSSReaderDatabase.currentSchemaVersion:
       requiredTableNames = Self.requiredTableNames + Self.v8ExtraTableNames
     case 6, 7:
       requiredTableNames = Self.requiredTableNames
@@ -268,6 +273,12 @@ public final class RSSReaderBackupService: Sendable {
     guard requiredTableCount == requiredTableNames.count else {
       throw RSSReaderBackupError.databaseIntegrity(
         CoreL10n.text("备份缺少 RSS 必需数据表")
+      )
+    }
+    if databaseSchemaVersion >= 9 {
+      try validateRequiredHighlightColumns(
+        schemaVersion: databaseSchemaVersion,
+        on: handle
       )
     }
 
@@ -395,9 +406,38 @@ public final class RSSReaderBackupService: Sendable {
     return statement
   }
 
+  private func validateRequiredHighlightColumns(
+    schemaVersion: Int,
+    on handle: OpaquePointer
+  ) throws {
+    var requiredColumns = [
+      "id", "article_id", "text", "note", "tags_json", "color", "created_at", "updated_at",
+    ]
+    if schemaVersion >= RSSReaderDatabase.currentSchemaVersion {
+      requiredColumns += ["source_offset", "source_version"]
+    }
+    let statement = try prepare("PRAGMA table_info(rss_article_highlights);", on: handle)
+    defer { sqlite3_finalize(statement) }
+    var existingColumns: Set<String> = []
+    while sqlite3_step(statement) == SQLITE_ROW {
+      if let name = columnText(statement, 1)?.lowercased() {
+        existingColumns.insert(name)
+      }
+    }
+    for column in requiredColumns where !existingColumns.contains(column) {
+      throw RSSReaderBackupError.databaseIntegrity(
+        CoreL10n.format("备份中的 rss_article_highlights 缺少必需列 %@", column)
+      )
+    }
+  }
+
   private func columnText(_ statement: OpaquePointer?, _ index: Int32) -> String? {
-    guard let value = sqlite3_column_text(statement, index) else { return nil }
-    return String(cString: value)
+    guard sqlite3_column_type(statement, index) != SQLITE_NULL,
+      let value = sqlite3_column_text(statement, index)
+    else { return nil }
+    let byteCount = Int(sqlite3_column_bytes(statement, index))
+    guard byteCount > 0 else { return "" }
+    return String(decoding: UnsafeBufferPointer(start: value, count: byteCount), as: UTF8.self)
   }
 
   private func databaseMessage(_ handle: OpaquePointer) -> String {

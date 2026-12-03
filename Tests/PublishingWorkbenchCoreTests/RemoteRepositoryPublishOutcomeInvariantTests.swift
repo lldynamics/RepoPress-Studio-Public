@@ -87,10 +87,18 @@ final class RemoteRepositoryPublishOutcomeInvariantTests: XCTestCase {
 
   func testReviewRecoveryRejectsInvalidExistingReviewWithoutCreatingDuplicate() async throws {
     for provider in RepositoryProvider.allCases {
-      for reviewURL in invalidReviewURLs(provider: provider).compactMap({ $0 }) {
+      for reviewURL in invalidReviewURLs(provider: provider) {
         try await assertRecoveryRejectsInvalidResult(
           provider: provider, reviewURL: reviewURL, existing: true)
       }
+      for invalidHead in [nil, "", "different-head"] {
+        try await assertRecoveryRejectsInvalidResult(
+          provider: provider, reviewURL: validReviewURL(provider: provider), existing: true,
+          reviewHeadSHA: invalidHead)
+      }
+      try await assertRecoveryRejectsInvalidResult(
+        provider: provider, reviewURL: validReviewURL(provider: provider), existing: true,
+        isOpen: false)
     }
   }
 
@@ -266,13 +274,21 @@ final class RemoteRepositoryPublishOutcomeInvariantTests: XCTestCase {
 
   private func recoveryScenario(
     provider: RepositoryProvider, reviewURL: String?, existing: Bool,
-    commitSHA: String = "recorded-head"
+    commitSHA: String = "recorded-head", reviewHeadSHA: String? = "recorded-head",
+    isOpen: Bool = true
   ) throws -> (
     RemoteRepositoryPublishService, SequencedRemoteRepositoryTransport,
     SiteProfile, RemoteRepositoryReviewRecoveryDraft
   ) {
     let urlKey = provider == .github ? "html_url" : "web_url"
-    let reviewObject: [String: String] = reviewURL.map { [urlKey: $0] } ?? [:]
+    var reviewObject: [String: Any] = reviewURL.map { [urlKey: $0] } ?? [:]
+    reviewObject["state"] = isOpen ? openReviewState(provider: provider) : "closed"
+    if let reviewHeadSHA {
+      switch provider {
+      case .github: reviewObject["head"] = ["sha": reviewHeadSHA]
+      case .gitlab: reviewObject["sha"] = reviewHeadSHA
+      }
+    }
     let reviewJSON = String(
       decoding: try JSONSerialization.data(withJSONObject: reviewObject), as: UTF8.self)
     let headJSON =
@@ -300,10 +316,12 @@ final class RemoteRepositoryPublishOutcomeInvariantTests: XCTestCase {
 
   private func assertRecoveryRejectsInvalidResult(
     provider: RepositoryProvider, reviewURL: String?, existing: Bool,
-    commitSHA: String = "recorded-head", file: StaticString = #filePath, line: UInt = #line
+    commitSHA: String = "recorded-head", reviewHeadSHA: String? = "recorded-head",
+    isOpen: Bool = true, file: StaticString = #filePath, line: UInt = #line
   ) async throws {
     let (service, transport, profile, draft) = try recoveryScenario(
-      provider: provider, reviewURL: reviewURL, existing: existing, commitSHA: commitSHA)
+      provider: provider, reviewURL: reviewURL, existing: existing, commitSHA: commitSHA,
+      reviewHeadSHA: reviewHeadSHA, isOpen: isOpen)
     do {
       _ = try await service.resumeReview(draft: draft, profile: profile, token: "fixture-token")
       XCTFail(
@@ -323,8 +341,13 @@ final class RemoteRepositoryPublishOutcomeInvariantTests: XCTestCase {
       XCTAssertEqual(paths, draft.changedPaths, file: file, line: line)
       XCTAssertEqual(sha, draft.recordedCommitSHA, file: file, line: line)
     }
-    try await assertRecoveryRequests(
-      transport, provider: provider, existing: existing, file: file, line: line)
+    if commitSHA.isEmpty {
+      let requests = await transport.capturedRequests()
+      XCTAssertEqual(requests.map(\.httpMethod), ["GET"], file: file, line: line)
+    } else {
+      try await assertRecoveryRequests(
+        transport, provider: provider, existing: existing, file: file, line: line)
+    }
   }
 
   private func assertRecoveryRequests(
@@ -342,7 +365,12 @@ final class RemoteRepositoryPublishOutcomeInvariantTests: XCTestCase {
     let lookupURL = try XCTUnwrap(requests.dropFirst().first?.url, file: file, line: line)
     let query = URLComponents(url: lookupURL, resolvingAgainstBaseURL: false)?.queryItems
     XCTAssertEqual(
-      query?.first(where: { $0.name == "state" })?.value, "all", file: file, line: line)
+      query?.first(where: { $0.name == "state" })?.value,
+      openReviewState(provider: provider), file: file, line: line)
+  }
+
+  private func openReviewState(provider: RepositoryProvider) -> String {
+    provider == .github ? "open" : "opened"
   }
 
   private func makeResult(

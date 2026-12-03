@@ -1,0 +1,1545 @@
+'use strict';
+
+window.RepoPressWriting = (() => {
+  const ui = key => {
+    if (typeof window.ui === 'function') return window.ui(key);
+    if (window.workbenchBridge && typeof window.workbenchBridge.ui === 'function') {
+      return window.workbenchBridge.ui(key);
+    }
+    return key;
+  };
+
+  const mathMLNS = 'http://www.w3.org/1998/Math/MathML';
+  const allowedTags = new Set('p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong b em i del s hr br table thead tbody tr th td details summary sup sub kbd figure figcaption mark aside'.split(' '));
+  const ignoredTags = new Set('head title script style iframe object embed svg form link meta base template noscript'.split(' '));
+  const allowedHTMLAttrs = new Set(['class', 'role', 'aria-label', 'aria-hidden']);
+  const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']);
+  const mathSkipTags = new Set(['PRE', 'CODE', 'KBD', 'SAMP', 'MATH', 'SCRIPT', 'STYLE', 'TEXTAREA']);
+  const allowedMathTags = new Set('math semantics mrow mi mn mo ms mtext mspace mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mtd mlabeledtr annotation annotation-xml'.split(' '));
+  const allowedMathAttrs = new Set('xmlns display mathvariant mathsize levels scriptlevel displaystyle fence separator stretchy symmetric maxsize minsize largeop movablelimits accent lspace rspace linethickness numalign denomalign bevelled subscriptshift superscriptshift accentunder align rowalign columnalign groupalign columnspan rowspan width height depth lquote rquote encoding notation title class role aria-label aria-hidden'.split(' '));
+  const katexAllowedTags = new Set([...allowedMathTags, 'span']);
+  const katexAllowedAttrs = allowedMathAttrs;
+
+  function copySafeAttrs(src, dest, allowSet) {
+    for (const attr of src.attributes) {
+      const attrName = attr.name.toLowerCase();
+      if (attrName === 'style' || attrName.startsWith('on')) continue;
+      if (allowSet.has(attrName)) dest.setAttribute(attr.name, attr.value);
+    }
+  }
+
+  function sanitizeKaTeXFragment(renderedHtml) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = renderedHtml;
+    const output = document.createDocumentFragment();
+    function cloneSafe(node, target, inMath, depth) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        target.append(node.textContent);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || depth > 120) return;
+      const name = node.localName;
+      if (!katexAllowedTags.has(name)) {
+        for (const child of node.childNodes) cloneSafe(child, target, inMath, depth + 1);
+        return;
+      }
+      const nextInMath = inMath || name === 'math';
+      const el = nextInMath
+        ? document.createElementNS(mathMLNS, name)
+        : document.createElement(name);
+      copySafeAttrs(node, el, katexAllowedAttrs);
+      target.append(el);
+      for (const child of node.childNodes) cloneSafe(child, el, nextInMath, depth + 1);
+    }
+    for (const child of tpl.content.childNodes) cloneSafe(child, output, false, 0);
+    return output;
+  }
+
+  function renderMathNode(expr, displayMode) {
+    try {
+      const html = katex.renderToString(expr, { displayMode, output: 'mathml', throwOnError: false });
+      const frag = sanitizeKaTeXFragment(html);
+      if (displayMode && frag.firstElementChild) {
+        frag.firstElementChild.classList.add('math-display');
+      }
+      return frag;
+    } catch {
+      const span = document.createElement('span');
+      span.className = 'katex-error';
+      span.textContent = displayMode ? '$$' + expr + '$$' : '$' + expr + '$';
+      return span;
+    }
+  }
+
+  function buildMathReplacementFragment(text) {
+    const pattern = /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$(?!\d)/g;
+    let lastIndex = 0;
+    let matched = false;
+    const frag = document.createDocumentFragment();
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const displayExpr = match[1];
+      const inlineExpr = match[2];
+      const displayMode = displayExpr !== undefined;
+      const expr = (displayMode ? displayExpr : inlineExpr).trim();
+      if (!expr) continue;
+      matched = true;
+      if (match.index > lastIndex) {
+        frag.append(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      frag.append(renderMathNode(expr, displayMode));
+      lastIndex = pattern.lastIndex;
+    }
+    if (!matched) return null;
+    if (lastIndex < text.length) {
+      frag.append(document.createTextNode(text.slice(lastIndex)));
+    }
+    return frag;
+  }
+
+  function hasMathSkipAncestor(node) {
+    let cur = node.parentNode;
+    while (cur && cur.nodeType === Node.ELEMENT_NODE) {
+      const tag = cur.nodeName.toUpperCase();
+      if (mathSkipTags.has(tag) || cur.classList?.contains('katex') || cur.classList?.contains('katex-error')) {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function renderMathInFragment(root) {
+    if (typeof katex === 'undefined' || !katex || typeof katex.renderToString !== 'function' || !root) {
+      return;
+    }
+    // Handle multi-line $$...$$ blocks inside a single <p> separated by <br> before inline text nodes.
+    if (typeof root.querySelectorAll === 'function') {
+      for (const p of [...root.querySelectorAll('p')]) {
+        if (!p.textContent || !p.textContent.includes('$$')) continue;
+        const nodes = [...p.childNodes];
+        if (!nodes.every(n => n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && n.localName === 'br'))) {
+          continue;
+        }
+        const combined = nodes.map(n => (n.nodeType === Node.TEXT_NODE ? n.textContent : '\n')).join('');
+        if (!/(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$/.test(combined)) continue;
+        const replaced = buildMathReplacementFragment(combined);
+        if (replaced) p.replaceChildren(replaced);
+      }
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const candidates = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.textContent || !node.textContent.includes('$')) continue;
+      if (hasMathSkipAncestor(node)) continue;
+      candidates.push(node);
+    }
+    for (const node of candidates) {
+      if (!node.parentNode) continue;
+      const frag = buildMathReplacementFragment(node.textContent);
+      if (frag) node.parentNode.replaceChild(frag, node);
+    }
+  }
+
+  function safePreview(html, image, link, includeSourceLines = false) {
+    // Parse in a template's inert owner document. Only newly created allowlisted
+    // elements and text cross into the live page; source attributes never do.
+    const inert = document.createElement('template').content.ownerDocument;
+    const range = inert.createRange();
+    range.selectNodeContents(inert.createElement('div'));
+    const parsed = range.createContextualFragment(html || '');
+    const output = document.createDocumentFragment();
+    function copy(node, target, depth, inMath) {
+      if (node.nodeType === Node.TEXT_NODE) { target.append(node.textContent); return; }
+      if (node.nodeType !== Node.ELEMENT_NODE || depth > 120) return;
+      const name = node.localName;
+      if (ignoredTags.has(name)) return;
+      if (!inMath && name === 'code' && node.classList.contains('language-mermaid') && node.textContent.length <= 16000) {
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.title = 'Mermaid';
+        frame.loading = 'lazy';
+        frame.className = 'mermaid-diagram';
+        frame.src = '/diagram.html#' + encodeURIComponent(node.textContent);
+        target.append(frame);
+        return;
+      }
+      if (!inMath && name === 'img' && typeof image === 'function') { target.append(image(node)); return; }
+      if (!inMath && name === 'a' && typeof link === 'function') { target.append(link(node)); return; }
+      let next = target;
+      let childInMath = inMath;
+      if (name === 'math' || (inMath && allowedMathTags.has(name))) {
+        next = document.createElementNS(mathMLNS, name);
+        copySafeAttrs(node, next, allowedMathAttrs);
+        target.append(next);
+        childInMath = true;
+      } else if (!inMath && name === 'input' && node.getAttribute('type') === 'checkbox' &&
+                 node.hasAttribute('disabled') && target.closest?.('li')) {
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.disabled = true;
+        checkbox.checked = node.hasAttribute('checked');
+        target.append(checkbox);
+        return;
+      } else if (allowedTags.has(name)) {
+        next = document.createElement(name);
+        copySafeAttrs(node, next, allowedHTMLAttrs);
+        if (includeSourceLines && /^[1-9]\d{0,6}$/.test(node.dataset.sourceLine || '')) {
+          next.dataset.sourceLine = node.dataset.sourceLine;
+        }
+        if (name === 'ol' && /^\d{1,9}$/.test(node.getAttribute('start'))) next.start = Number(node.getAttribute('start'));
+        target.append(next);
+        childInMath = false;
+      }
+      for (const child of node.childNodes) copy(child, next, depth + 1, childInMath);
+    }
+    for (const child of parsed.childNodes) copy(child, output, 0, false);
+    renderMathInFragment(output);
+    return output;
+  }
+
+  function isCursorInsideGFMTable(text, cursorPos) {
+    if (typeof text !== 'string' || typeof cursorPos !== 'number' || Number.isNaN(cursorPos) || cursorPos < 0) {
+      return false;
+    }
+    const pos = Math.min(cursorPos, text.length);
+    const lines = text.split('\n');
+    let cursorLine = 0;
+    let offset = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const end = offset + lines[i].length;
+      if (pos <= end) {
+        cursorLine = i;
+        break;
+      }
+      offset = end + 1;
+      cursorLine = i;
+    }
+
+    let fence = null;
+    const fenceLine = new Array(lines.length).fill(false);
+    for (let i = 0; i <= cursorLine; i++) {
+      const m = lines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (m) {
+        const marker = m[1];
+        if (!fence) {
+          fence = marker[0];
+          fenceLine[i] = true;
+        } else if (marker[0] === fence && marker.length >= 3) {
+          fenceLine[i] = true;
+          fence = null;
+        } else {
+          fenceLine[i] = true;
+        }
+      } else if (fence) {
+        fenceLine[i] = true;
+      }
+    }
+    if (fenceLine[cursorLine]) return false;
+
+    const isPipeLine = line => line.trim().length > 0 && line.includes('|');
+    if (!isPipeLine(lines[cursorLine])) return false;
+
+    let blockStart = cursorLine;
+    while (blockStart > 0 && !fenceLine[blockStart - 1] && isPipeLine(lines[blockStart - 1])) {
+      blockStart--;
+    }
+    let blockEnd = cursorLine;
+    while (blockEnd + 1 < lines.length && isPipeLine(lines[blockEnd + 1])) {
+      const m = lines[blockEnd + 1].match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (m) break;
+      blockEnd++;
+    }
+    if (blockEnd <= blockStart) return false;
+    const delimiterRe = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
+    return delimiterRe.test(lines[blockStart + 1].trim());
+  }
+
+  function normalizeFormatKind(kind) {
+    if (kind === 'ul') return 'bullet';
+    if (kind === 'ol') return 'numbered';
+    return kind;
+  }
+
+  function formatLines(rawKind, text, start, end) {
+    const kind = normalizeFormatKind(rawKind);
+    const from = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+    const last = end > start && text[end - 1] === '\n' ? end - 1 : end;
+    const nextBreak = text.indexOf('\n', last);
+    const to = nextBreak < 0 ? text.length : nextBreak;
+    const heading = /^h[1-6]$/.test(kind);
+    const prefixPattern = heading ? /^#{1,6}[ \t]+/ : kind === 'quote' ? /^>[ \t]?/ :
+      /^(?:[-+*][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/;
+    const lines = text.slice(from, to).split('\n').map(line => {
+      const indent = line.match(/^[ \t]*/)[0];
+      const content = line.slice(indent.length);
+      const prefix = content.match(prefixPattern)?.[0] || '';
+      let style;
+      let taskChecked = false;
+      if (prefix) {
+        if (heading) style = 'h' + prefix.trim().length;
+        else if (kind === 'quote') style = 'quote';
+        else if (prefix.includes('[')) {
+          style = 'task';
+          taskChecked = /\[[xX]\]/.test(prefix);
+        } else style = /^\d/.test(prefix) ? 'numbered' : 'bullet';
+      }
+      return { indent, content, prefix, style, taskChecked };
+    });
+
+    if (kind === 'task') {
+      const allTasks = lines.every(line => (!line.content && lines.length > 1) || line.style === 'task');
+      const allChecked = allTasks && lines.every(line => (!line.content && lines.length > 1) || line.taskChecked);
+      let cursor = start;
+      const replacement = lines.map(line => {
+        if (!line.content && lines.length > 1) return line.indent;
+        const mark = allTasks ? (allChecked ? '- [ ] ' : '- [x] ') : '- [ ] ';
+        if (start === end) {
+          cursor = from + line.indent.length + mark.length +
+            Math.max(0, start - from - line.indent.length - line.prefix.length);
+        }
+        return line.indent + mark + line.content.slice(line.prefix.length);
+      }).join('\n');
+      return {
+        from, to, replacement,
+        selectFrom: start === end ? cursor : from,
+        selectTo: start === end ? cursor : from + replacement.length
+      };
+    }
+
+    const remove = lines.every(line => (!line.content && lines.length > 1) || line.style === kind);
+    let number = 0;
+    let cursor = start;
+    const replacement = lines.map(line => {
+      if (!line.content && lines.length > 1) return line.indent;
+      number++;
+      let mark = '';
+      if (!remove) {
+        if (heading) mark = '#'.repeat(Number(kind[1])) + ' ';
+        else if (kind === 'numbered') mark = number + '. ';
+        else mark = kind === 'quote' ? '> ' : '- ';
+      }
+      // Leave the caret at the same character in the content when its prefix changes.
+      if (start === end) cursor = from + line.indent.length + mark.length +
+        Math.max(0, start - from - line.indent.length - line.prefix.length);
+      return line.indent + mark + line.content.slice(line.prefix.length);
+    }).join('\n');
+    return { from, to, replacement, selectFrom: start === end ? cursor : from,
+      selectTo: start === end ? cursor : from + replacement.length };
+  }
+
+  function formattedRange(rawKind, text, start, end) {
+    const kind = normalizeFormatKind(rawKind);
+    const selection = text.slice(start, end);
+    if (/^h[1-6]$/.test(kind) || ['quote', 'bullet', 'numbered', 'task'].includes(kind)) {
+      return formatLines(kind, text, start, end);
+    }
+    if (kind === 'link') {
+      const label = selection || ui("链接文字");
+      const address = 'https://';
+      const replacement = '[' + label + '](' + address + ')';
+      const selectFrom = start + (selection ? label.length + 3 : 1);
+      return { from: start, to: end, replacement, selectFrom, selectTo: selectFrom + (selection ? address.length : label.length) };
+    }
+    if (kind === 'codeblock') {
+      const surrounded = selection && start >= 4 && text.slice(start - 4, start) === '```\n' &&
+        text.slice(end, end + 4) === '\n```';
+      if (surrounded) {
+        return {
+          from: start - 4, to: end + 4, replacement: selection,
+          selectFrom: start - 4, selectTo: end - 4
+        };
+      }
+      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
+      const needTrailingNewline = end < text.length && text[end] !== '\n';
+      const lead = needLeadingNewline ? '\n' : '';
+      const tail = needTrailingNewline ? '\n' : '';
+      const prefix = lead + '```\n';
+      const suffix = '\n```' + tail;
+      const inner = selection || '';
+      return {
+        from: start, to: end, replacement: prefix + inner + suffix,
+        selectFrom: start + prefix.length,
+        selectTo: start + prefix.length + inner.length
+      };
+    }
+    if (kind === 'table') {
+      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
+      const needTrailingNewline = end < text.length && text[end] !== '\n';
+      const lead = needLeadingNewline ? '\n' : '';
+      const tail = needTrailingNewline ? '\n' : '';
+      const col1 = ui("列 1");
+      const col2 = ui("列 2");
+      const cell = ui("内容");
+      const header = '| ' + col1 + ' | ' + col2 + ' |\n| --- | --- |\n| ' + cell + ' | ' + cell + ' |';
+      const replacement = lead + header + tail;
+      const selectFrom = start + lead.length + 2;
+      return {
+        from: start, to: end, replacement,
+        selectFrom, selectTo: selectFrom + col1.length
+      };
+    }
+    if (kind === 'callout') {
+      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
+      const needTrailingNewline = end < text.length && text[end] !== '\n';
+      const lead = needLeadingNewline ? '\n' : '';
+      const tail = needTrailingNewline ? '\n' : '';
+      const placeholder = ui("提示内容");
+      const content = selection || placeholder;
+      const quoted = content.split('\n').map(line => '> ' + line).join('\n');
+      const header = lead + '> [!NOTE]\n';
+      const replacement = header + quoted + tail;
+      const selectFrom = start + header.length + 2;
+      return {
+        from: start, to: end, replacement,
+        selectFrom, selectTo: selectFrom + (selection ? quoted.length - 2 : placeholder.length)
+      };
+    }
+    let mark;
+    if (kind === 'bold') mark = '**';
+    else if (kind === 'italic') mark = '*';
+    else if (kind === 'strike') mark = '~~';
+    else if (kind === 'code') {
+      const runs = selection.match(/`+/g) || [];
+      mark = '`'.repeat(runs.reduce((n, run) => Math.max(n, run.length), 0) + 1);
+    } else return null;
+    const surrounded = selection && start >= mark.length && text.slice(start - mark.length, start) === mark &&
+      text.slice(end, end + mark.length) === mark &&
+      (kind !== 'italic' || (text[start - 2] !== '*' && text[end + 1] !== '*'));
+    if (surrounded) {
+      return { from: start - mark.length, to: end + mark.length, replacement: selection,
+        selectFrom: start - mark.length, selectTo: end - mark.length };
+    }
+    const padding = kind === 'code' && (selection.startsWith('`') || selection.endsWith('`')) ? ' ' : '';
+    const before = mark + padding;
+    return { from: start, to: end, replacement: before + selection + padding + mark,
+      selectFrom: start + before.length, selectTo: end + before.length };
+  }
+
+  function extractHeadings(markdown) {
+    if (typeof markdown !== 'string' || !markdown) return [];
+    const headings = [];
+    const lines = markdown.split('\n');
+    let offset = 0;
+    let fence = null;
+    for (const line of lines) {
+      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (!fence) fence = marker[0];
+        else if (marker[0] === fence && marker.length >= 3) fence = null;
+      } else if (!fence) {
+        const headingMatch = line.match(/^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+        if (headingMatch) {
+          headings.push({
+            level: headingMatch[1].length,
+            title: headingMatch[2].trim(),
+            start: offset,
+            length: line.length
+          });
+        }
+      }
+      offset += line.length + 1;
+    }
+    return headings;
+  }
+
+  function detectCompletionTrigger(text, cursor) {
+    if (typeof text !== 'string' || cursor < 0) return null;
+    const lineStart = cursor === 0 ? 0 : text.lastIndexOf('\n', cursor - 1) + 1;
+    const beforeCursor = text.slice(lineStart, cursor);
+    const codeMatch = beforeCursor.match(/^```([^\s`]*)$/);
+    if (codeMatch) {
+      return { trigger: '```', query: codeMatch[1], start: lineStart, end: cursor };
+    }
+    const linkIdx = beforeCursor.lastIndexOf('[[');
+    if (linkIdx >= 0 && !beforeCursor.slice(linkIdx + 2).includes(']]')) {
+      return {
+        trigger: '[[',
+        query: beforeCursor.slice(linkIdx + 2),
+        start: lineStart + linkIdx,
+        end: cursor
+      };
+    }
+    const slashMatch = beforeCursor.match(/(?:^|\s)(\/([^\s/]*))$/);
+    if (slashMatch) {
+      const triggerOffset = beforeCursor.lastIndexOf(slashMatch[1]);
+      return {
+        trigger: '/',
+        query: slashMatch[2],
+        start: lineStart + triggerOffset,
+        end: cursor
+      };
+    }
+    const atMatch = beforeCursor.match(/(?:^|\s)(@([^\s@]*))$/);
+    if (atMatch) {
+      const triggerOffset = beforeCursor.lastIndexOf(atMatch[1]);
+      return {
+        trigger: '@',
+        query: atMatch[2],
+        start: lineStart + triggerOffset,
+        end: cursor
+      };
+    }
+    return null;
+  }
+
+  async function defaultCallAPI(route, payload = {}) {
+    const bridge = window.workbenchBridge;
+    if (bridge && typeof bridge.api === 'function') return bridge.api(route, payload);
+    if (bridge && typeof bridge.call === 'function') {
+      try {
+        return await bridge.call(route, payload);
+      } catch (error) {
+        if (error?.status === 415 || error?.status === 404) {
+          return bridge.call('/api/' + route, payload);
+        }
+        throw error;
+      }
+    }
+    let token = null;
+    try { token = sessionStorage.getItem('repopress.session'); } catch {}
+    if (!token) throw new Error(ui("请重新配对这台设备。"));
+    const headers = { 'Content-Type': 'application/json' };
+    if (token !== 'remembered-device') headers.Authorization = 'Bearer ' + token;
+    try {
+      const device = localStorage.getItem('repopress.rememberedBrowser');
+      if (device && (token === 'remembered-device')) {
+        headers[location.protocol === 'http:' ? 'X-RepoPress-LAN-Device' : 'X-RepoPress-Device'] = device;
+      }
+    } catch {}
+    const response = await fetch('/api/' + route.replace(/^\/?api\//, ''), {
+      method: 'POST', headers, body: JSON.stringify(payload), cache: 'no-store',
+      credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer'
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      const error = new Error(typeof result?.error === 'string' ? ui(result.error) : ui("Mac 无法完成这个操作。"));
+      error.status = response.status;
+      throw error;
+    }
+    return result;
+  }
+
+  function connect(options = {}) {
+    const el = id => document.getElementById(id);
+    const body = el('body');
+    const dialog = el('outline-dialog');
+    const api = options.api || defaultCallAPI;
+    const articles = options.articles || (() => window.workbenchBridge?.getArticles?.() || []);
+    const getDocument = options.getDocument || (() => {
+      const draft = window.workbenchBridge?.getCurrentDraft?.() || window.workbenchBridge?.getDocument?.() || {};
+      return {
+        id: draft.id || '',
+        version: draft.version || '',
+        localDraft: Boolean(draft.localDraft),
+        body: body ? body.value : ''
+      };
+    });
+    const reveal = options.reveal || (node => { if (node) { node.hidden = false; node.scrollIntoView({ block: 'nearest' }); } });
+    const refreshStatus = options.refreshStatus || (() => { window.workbenchBridge?.refreshStatus?.(); });
+
+    const previewContainer = () => el('preview-panel') || (el('preview')?.tagName !== 'BUTTON' ? el('preview') : null);
+    const previewContent = () => el('preview-content') || (el('preview')?.tagName !== 'BUTTON' ? el('preview') : null);
+    const previewButton = () => el('previewBtn') || (el('preview')?.tagName === 'BUTTON' ? el('preview') : null);
+
+    let live = false;
+    let revision = 0;
+    let renderedRevision = -1;
+    let timer;
+    let pending = false;
+    let rendering = false;
+    let outlineRequest = 0;
+
+    // Bidirectional scroll sync state
+    let scrollSyncLock = null;
+    let scrollSyncTimer = 0;
+
+    // Completion popover state
+    let completionRequest = 0;
+    let completionTimer = 0;
+    let completionCandidates = [];
+    let completionActiveIndex = 0;
+    let completionTriggerState = null;
+
+    function localPath(raw, base) {
+      if (!raw || /^[a-z][a-z\d+.-]*:|^\/\/|\\/i.test(raw)) return null;
+      try {
+        const url = new URL(raw, new URL(base || '/', 'https://preview.invalid'));
+        return url.origin === 'https://preview.invalid' ? decodeURIComponent(url.pathname) : null;
+      } catch { return null; }
+    }
+
+    const previewImageCache = new Map();
+    function readCachedPreviewImage(key) {
+      if (!previewImageCache.has(key)) return null;
+      const val = previewImageCache.get(key);
+      previewImageCache.delete(key);
+      previewImageCache.set(key, val);
+      return val;
+    }
+    function writeCachedPreviewImage(key, val) {
+      if (previewImageCache.has(key)) previewImageCache.delete(key);
+      else if (previewImageCache.size >= 32) {
+        const firstKey = previewImageCache.keys().next().value;
+        if (firstKey !== undefined) previewImageCache.delete(firstKey);
+      }
+      previewImageCache.set(key, val);
+    }
+
+    function mountPreviewImage(container, data, alt, caption) {
+      const img = document.createElement('img');
+      img.src = 'data:' + data.mimeType + ';base64,' + data.image;
+      img.alt = alt;
+      if (data.mimeType === 'image/svg+xml') img.className = 'preview-svg';
+      container.replaceChildren(img);
+      if (caption) {
+        const label = document.createElement('small');
+        label.textContent = caption;
+        container.className = 'preview-figure';
+        container.append(label);
+      }
+    }
+
+    function renderDocument(html, target, base, level = 0, figures = [], doc = null) {
+      if (!target) return;
+      let catalog;
+      const tasks = [];
+      const existingMermaids = new Map();
+      for (const frame of target.querySelectorAll('iframe.mermaid-diagram[src]')) {
+        const src = frame.getAttribute('src');
+        if (src && !existingMermaids.has(src)) existingMermaids.set(src, frame);
+      }
+      function image(node) {
+        const path = localPath(node.getAttribute('src'), base);
+        const index = figures.findIndex(f => localPath(f.source, base) === path && f.alt === node.getAttribute('alt'));
+        const figure = index >= 0 ? figures.splice(index, 1)[0] : null;
+        const alt = node.getAttribute('alt') || ui("图片");
+        const container = document.createElement('span');
+        container.textContent = '〔' + alt + '〕';
+        if (!path) return container;
+        const attachment = doc?.attachments?.find(item =>
+          [item.relativePath, item.repositoryPath].some(ref => ref && localPath(ref, base) === path));
+        const caption = node.getAttribute('title') || figure?.caption || attachment?.caption;
+        const cacheKey = attachment ? ('att:' + (doc?.id || '') + ':' + attachment.id) : ('path:' + path);
+        const cached = readCachedPreviewImage(cacheKey);
+        if (cached) {
+          mountPreviewImage(container, cached, alt, caption);
+          return container;
+        }
+        tasks.push(async () => {
+          try {
+            let data;
+            if (attachment) {
+              try {
+                data = await api('attachment-preview', {id:doc.id, version:doc.version,
+                  localDraft:Boolean(doc.localDraft ?? doc.isLocalDraft), attachmentID:attachment.id});
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+            if (!data) {
+              const media = await (catalog ||= api('media/list'));
+              const rootPrefix = (media.root || '').replace(/\/+$/, '');
+              const asset = (media.images || []).find(item => item.previewable && (
+                '/' + item.path.replace(/^\/+/, '') === path ||
+                (rootPrefix && '/' + item.path.slice(rootPrefix.length + 1).replace(/^\/+/, '') === path)
+              ));
+              if (!asset) throw Error();
+              data = await api('media/preview', {scope:media.scope, path:asset.path});
+            }
+            if (!container.isConnected) return;
+            if (!allowedImageMimes.has(data.mimeType) || typeof data.image !== 'string' ||
+                !/^[a-zA-Z0-9+/]+=*$/.test(data.image)) {
+              throw Error();
+            }
+            writeCachedPreviewImage(cacheKey, { mimeType: data.mimeType, image: data.image });
+            mountPreviewImage(container, data, alt, caption);
+          } catch { container.textContent = '〔' + alt + ui(" · 无法预览 ") + path + '〕'; }
+        });
+        return container;
+      }
+      function link(node) {
+        const path = localPath(node.getAttribute('href'), base);
+        if (!path || level > 0) return document.createTextNode(node.textContent);
+        const box = document.createElement('span');
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'preview-link'; button.textContent = node.textContent || path;
+        button.title = path;
+        button.onclick = async () => {
+          const view = document.createElement('aside'); box.replaceChildren(button, view);
+          view.textContent = path;
+          try {
+            const normalize = value => value.replace(/\/+$/, '');
+            const article = articles().find(item => item.route && normalize(item.route) === normalize(path));
+            if (article) {
+              const doc = await api('open', { id: article.id });
+              const result = await api('preview', { id: doc.id, version: doc.version, body: doc.body });
+              renderDocument(result.html, view, article.route, 1, result.figures, doc);
+            } else {
+              const site = await api('site/overview');
+              const page = site.pages.find(item => normalize(item.route) === normalize(path));
+              if (!page) throw Error(ui("此路径没有可预览的页面。"));
+              const doc = await api('site/open', { id: page.id, preview: true });
+              renderDocument(doc.html, view, path, 1, doc.figures);
+            }
+          } catch (error) { view.textContent = path + ' · ' + error.message; }
+        };
+        box.append(button); return box;
+      }
+      const fragment = safePreview(html, image, link, level === 0);
+      for (const nextFrame of fragment.querySelectorAll('iframe.mermaid-diagram[src]')) {
+        const src = nextFrame.getAttribute('src');
+        const reused = src ? existingMermaids.get(src) : null;
+        if (reused) {
+          existingMermaids.delete(src);
+          nextFrame.replaceWith(reused);
+        }
+      }
+      target.replaceChildren(fragment);
+      async function loadImages() {
+        while (target.isConnected && tasks.length && live) await tasks.shift()();
+      }
+      void loadImages(); void loadImages();
+    }
+
+    function currentDocument() {
+      const doc = getDocument();
+      const text = doc.body ?? (body ? body.value : '');
+      if (new TextEncoder().encode(text).length > 1024 * 1024) {
+        throw new Error(ui("正文超过 1 MiB，请缩短后重试。"));
+      }
+      return { id:doc.id, version:doc.version, localDraft:doc.localDraft, body:text };
+    }
+
+    function previewStatus(message) {
+      const node = el('preview-status');
+      if (!node) return;
+      node.textContent = message;
+      node.hidden = !message;
+    }
+
+    function resetPreview() {
+      live = false;
+      revision++;
+      clearTimeout(timer);
+      pending = false;
+      const panel = previewContainer();
+      const content = previewContent();
+      if (panel) panel.hidden = true;
+      if (content) content.replaceChildren();
+      previewStatus('');
+      const btn = previewButton();
+      if (btn) btn.setAttribute('aria-pressed', 'false');
+    }
+
+    // At most one render is in flight. Discard obsolete replies, including replies
+    // for a document that has been closed and reopened with identical text.
+    async function render() {
+      if (rendering || !pending || !live) return;
+      pending = false;
+      rendering = true;
+      const request = revision;
+      const content = previewContent();
+      try {
+        const result = await api('preview', {...currentDocument(), sourceLines:true});
+        if (request !== revision) return;
+        if (typeof result.html !== 'string') throw new Error(ui("Mac 未返回正文预览，请重试。"));
+        renderDocument(result.html, content, articles().find(item => item.id === getDocument().id)?.route, 0, result.figures, getDocument());
+        renderedRevision = request;
+        previewStatus('');
+      } catch (error) {
+        if (request === revision) {
+          if (content) content.replaceChildren();
+          previewStatus(error.message);
+        }
+      } finally {
+        rendering = false;
+        refreshStatus();
+        if (pending) render();
+      }
+    }
+
+    function changed(composing) {
+      const panel = previewContainer();
+      if (!live) {
+        if (panel && !panel.hidden) resetPreview();
+        return;
+      }
+      revision++;
+      pending = false;
+      clearTimeout(timer);
+      previewStatus(ui("正在更新预览…"));
+      if (!composing) timer = setTimeout(() => { pending = true; render(); }, 400);
+    }
+
+    function togglePreview() {
+      if (live) { resetPreview(); return; }
+      resetPreview();
+      live = true;
+      const btn = previewButton();
+      if (btn) btn.setAttribute('aria-pressed', 'true');
+      const title = el('preview-title');
+      if (title) title.textContent = ui("正文预览");
+      previewStatus(ui("正在生成预览…"));
+      reveal(previewContainer());
+      pending = true;
+      render();
+    }
+
+    function syncOutlineExpanded(expanded) {
+      for (const btn of document.querySelectorAll('[data-action="outline"]')) {
+        btn.setAttribute('aria-expanded', String(Boolean(expanded)));
+      }
+    }
+
+    function closeOutline() {
+      outlineRequest++;
+      if (dialog?.open) dialog.close();
+      const legacyList = el('outline-list');
+      if (legacyList) legacyList.replaceChildren();
+      const legacyStatus = el('outline-status');
+      if (legacyStatus) legacyStatus.textContent = '';
+      const panel = el('outlinePanel');
+      if (panel) {
+        panel.hidden = true;
+        panel.classList.add('hidden');
+      }
+      syncOutlineExpanded(false);
+      const panelList = el('outlineList');
+      if (panelList) panelList.replaceChildren();
+    }
+
+    function jumpToHeading(start, length) {
+      if (!body) return;
+      if (live && !body.getClientRects().length) resetPreview();
+      body.focus({ preventScroll: true });
+      body.setSelectionRange(start, start + length);
+      // WebKit can update selectionStart without scrolling the textarea. Measure
+      // the wrapped prefix using the same text metrics, including on a narrow screen.
+      if (body.scrollHeight > body.clientHeight) {
+        const measure = document.createElement('textarea');
+        measure.className = 'outline-measure';
+        measure.tabIndex = -1;
+        measure.setAttribute('aria-hidden', 'true');
+        const style = getComputedStyle(body);
+        for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing',
+          'tabSize', 'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
+          measure.style[key] = style[key];
+        }
+        measure.style.width = body.clientWidth + 'px';
+        measure.value = body.value.slice(0, start + 1);
+        body.after(measure);
+        const top = measure.scrollHeight - parseFloat(style.paddingBlockEnd) - parseFloat(style.lineHeight);
+        measure.remove();
+        body.scrollTop = Math.max(0, top - body.clientHeight / 3);
+      }
+      body.scrollIntoView({ block: 'nearest' });
+    }
+
+    function scrollPreviewToHeading(item, headingIndex) {
+      const content = previewContent();
+      const container = previewContainer();
+      if (!content || !container || container.hidden) return;
+      const headingEls = [...content.querySelectorAll('h1, h2, h3, h4, h5, h6')];
+      const normalizedTitle = (item.title || '').replace(/\s+/g, ' ').trim();
+      const targetEl = headingEls[headingIndex] ||
+        headingEls.find(node => node.textContent.replace(/\s+/g, ' ').trim() === normalizedTitle);
+      if (targetEl) {
+        scrollSyncLock = 'body';
+        const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+        targetEl.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+        clearTimeout(scrollSyncTimer);
+        scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 120);
+      }
+    }
+
+    async function fetchOutlineHeadings(doc) {
+      try {
+        const result = await api('outline', {
+          id: doc.id,
+          version: doc.version,
+          body: doc.body,
+          bodyMarkdown: doc.body,
+          localDraft: Boolean(doc.localDraft)
+        });
+        if (Array.isArray(result?.headings)) return result.headings;
+      } catch {
+        // Fallback to client-side H1-H6 extraction when server outline is unavailable.
+      }
+      return extractHeadings(doc.body);
+    }
+
+    function renderOutlineRows(headings, doc, listEl, isModal) {
+      const rows = headings.map((item, index) => {
+        const li = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'outline-heading depth-' + item.level;
+        const depth = document.createElement('small');
+        depth.textContent = 'H' + item.level;
+        button.append(depth, document.createTextNode(item.title));
+        button.addEventListener('click', () => {
+          if (body && body.value !== doc.body) {
+            if (isModal) showOutline();
+            else showOutlinePanel();
+            return;
+          }
+          if (isModal) closeOutline();
+          jumpToHeading(item.start, item.length);
+          scrollPreviewToHeading(item, index);
+        });
+        li.append(button);
+        if (isModal) {
+          const section = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = ui('折叠与编辑章节');
+          section.append(summary);
+          // Each disclosure lazily creates its own source editor. Changes go through the normal body input path.
+          section.ontoggle = () => {
+            if (!section.open || section.querySelector('textarea')) return;
+            const field = document.createElement('textarea');
+            const start = item.start;
+            const end = headings[index + 1]?.start ?? doc.body.length;
+            field.value = doc.body.slice(start, end);
+            field.setAttribute('aria-label', item.title);
+            const apply = document.createElement('button');
+            apply.type = 'button';
+            apply.textContent = ui('应用章节修改');
+            apply.onclick = () => {
+              if (body.value !== doc.body) {
+                const statusEl = el('outline-status');
+                if (statusEl) statusEl.textContent = ui('正文已变化，请重新打开大纲。');
+                return;
+              }
+              body.setSelectionRange(start, end);
+              body.setRangeText(field.value, start, end, 'end');
+              body.dispatchEvent(new Event('input', { bubbles: true }));
+              closeOutline();
+              body.focus();
+            };
+            section.append(field, apply);
+          };
+          li.append(section);
+        }
+        return li;
+      });
+      listEl.replaceChildren(...rows);
+      return rows;
+    }
+
+    async function showOutlinePanel() {
+      const panel = el('outlinePanel');
+      const listEl = el('outlineList');
+      if (!panel || !listEl) {
+        if (dialog) return showOutline();
+        return;
+      }
+      outlineRequest++;
+      const request = outlineRequest;
+      panel.hidden = false;
+      panel.classList.remove('hidden');
+      syncOutlineExpanded(true);
+      const loadingItem = document.createElement('li');
+      loadingItem.className = 'outline-empty';
+      loadingItem.textContent = ui("正在读取大纲…");
+      listEl.replaceChildren(loadingItem);
+      try {
+        const doc = currentDocument();
+        const headings = await fetchOutlineHeadings(doc);
+        if (request !== outlineRequest || panel.hidden) return;
+        if (!headings.length) {
+          const emptyItem = document.createElement('li');
+          emptyItem.className = 'outline-empty';
+          emptyItem.textContent = ui("正文中还没有标题。");
+          listEl.replaceChildren(emptyItem);
+          return;
+        }
+        renderOutlineRows(headings, doc, listEl, false);
+      } catch (error) {
+        if (request === outlineRequest && !panel.hidden) {
+          const errItem = document.createElement('li');
+          errItem.className = 'outline-empty';
+          errItem.textContent = error.message;
+          listEl.replaceChildren(errItem);
+        }
+      } finally { refreshStatus(); }
+    }
+
+    async function showOutline() {
+      if (!dialog) return showOutlinePanel();
+      closeOutline();
+      const request = outlineRequest;
+      const statusEl = el('outline-status');
+      if (statusEl) statusEl.textContent = ui("正在读取大纲…");
+      dialog.showModal();
+      try {
+        const doc = currentDocument();
+        const headings = await fetchOutlineHeadings(doc);
+        if (request !== outlineRequest || !dialog.open) return;
+        const listEl = el('outline-list');
+        const rows = renderOutlineRows(headings, doc, listEl, true);
+        if (statusEl) statusEl.textContent = rows.length ? '' : ui("正文中还没有一至三级标题。");
+      } catch (error) {
+        if (request === outlineRequest && dialog.open && statusEl) statusEl.textContent = error.message;
+      } finally { refreshStatus(); }
+    }
+
+    // Completion Popover
+    function getCompletionPopover() {
+      let popover = el('completionPopover');
+      if (!popover && body && body.parentElement) {
+        popover = document.createElement('div');
+        popover.id = 'completionPopover';
+        popover.className = 'completion-popover';
+        popover.setAttribute('role', 'listbox');
+        popover.hidden = true;
+        body.parentElement.append(popover);
+      }
+      return popover;
+    }
+
+    function closeCompletionPopover() {
+      completionRequest++;
+      clearTimeout(completionTimer);
+      completionCandidates = [];
+      completionActiveIndex = 0;
+      completionTriggerState = null;
+      if (body) {
+        body.setAttribute('aria-expanded', 'false');
+        body.removeAttribute('aria-activedescendant');
+      }
+      const popover = el('completionPopover');
+      if (popover) {
+        popover.hidden = true;
+        popover.classList.add('hidden');
+        popover.replaceChildren();
+      }
+    }
+
+    function updateCompletionHighlight() {
+      const popover = el('completionPopover');
+      if (!popover) return;
+      const items = popover.querySelectorAll('.completion-item');
+      items.forEach((btn, idx) => {
+        const active = idx === completionActiveIndex;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+        if (active) {
+          btn.scrollIntoView({ block: 'nearest' });
+          if (body && btn.id) body.setAttribute('aria-activedescendant', btn.id);
+        }
+      });
+    }
+
+    function applyCompletionCandidate(candidate) {
+      if (!body || !candidate) return;
+      const text = body.value;
+      const fallbackStart = completionTriggerState?.start ?? body.selectionStart;
+      const fallbackEnd = completionTriggerState?.end ?? body.selectionStart;
+      const rangeLoc = typeof candidate.range?.location === 'number' ? candidate.range.location : fallbackStart;
+      const rangeLen = typeof candidate.range?.length === 'number' ? candidate.range.length : Math.max(0, fallbackEnd - fallbackStart);
+      if (rangeLoc < 0 || rangeLoc + rangeLen > text.length) {
+        closeCompletionPopover();
+        return;
+      }
+      if (typeof candidate.expectedText === 'string' &&
+          text.slice(rangeLoc, rangeLoc + rangeLen) !== candidate.expectedText) {
+        closeCompletionPopover();
+        return;
+      }
+      const replacement = String(candidate.replacement ?? '');
+      const selLoc = typeof candidate.selection?.location === 'number'
+        ? candidate.selection.location
+        : rangeLoc + replacement.length;
+      const selLen = typeof candidate.selection?.length === 'number' ? candidate.selection.length : 0;
+
+      closeCompletionPopover();
+      body.focus({ preventScroll: true });
+      body.setRangeText(replacement, rangeLoc, rangeLoc + rangeLen, 'end');
+      body.setSelectionRange(selLoc, selLoc + selLen);
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+      window.workbenchBridge?.markDirty?.();
+      changed(false);
+
+      if (candidate.documentID) {
+        const doc = getDocument();
+        if (doc?.id) {
+          void api('editor/backlink', {
+            id: doc.id,
+            localDraft: Boolean(doc.localDraft),
+            documentID: candidate.documentID,
+            revisionID: candidate.revisionID,
+            quotedExcerpt: candidate.quotedExcerpt
+          }).catch(() => {});
+        }
+      }
+    }
+
+    function positionCompletionPopover(popover) {
+      if (!body || !popover || typeof getComputedStyle !== 'function') return;
+      const host = popover.offsetParent || body.parentElement;
+      if (!host) return;
+      try {
+        const measure = document.createElement('textarea');
+        measure.className = 'outline-measure';
+        measure.tabIndex = -1;
+        measure.setAttribute('aria-hidden', 'true');
+        const style = getComputedStyle(body);
+        for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing',
+          'tabSize', 'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
+          measure.style[key] = style[key];
+        }
+        measure.style.width = body.clientWidth + 'px';
+        measure.value = body.value.slice(0, body.selectionStart || 0);
+        body.after(measure);
+        const lineH = parseFloat(style.lineHeight) || 24;
+        const rawTop = measure.scrollHeight - parseFloat(style.paddingBlockEnd || '0') - body.scrollTop;
+        measure.remove();
+        const hostHeight = host.clientHeight || 360;
+        const clampedTop = Math.max(12, Math.min(rawTop + 4, Math.max(12, hostHeight - Math.min(240, lineH * 8))));
+        popover.style.top = Math.round(clampedTop) + 'px';
+      } catch {}
+    }
+
+    function renderCompletionPopover(candidates) {
+      const popover = getCompletionPopover();
+      if (!popover) return;
+      completionCandidates = candidates;
+      completionActiveIndex = 0;
+      if (!candidates.length) {
+        closeCompletionPopover();
+        return;
+      }
+      const rows = candidates.map((candidate, index) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'completion-opt-' + index;
+        btn.className = 'completion-item' + (index === 0 ? ' is-active' : '');
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(index === 0));
+        const titleEl = document.createElement('span');
+        titleEl.className = 'completion-title';
+        titleEl.textContent = candidate.title || candidate.replacement || '';
+        btn.append(titleEl);
+        if (candidate.detail) {
+          const detailEl = document.createElement('span');
+          detailEl.className = 'completion-detail';
+          detailEl.textContent = candidate.detail;
+          btn.append(detailEl);
+        }
+        btn.addEventListener('mousedown', event => { event.preventDefault(); });
+        btn.addEventListener('click', () => applyCompletionCandidate(candidate));
+        return btn;
+      });
+      popover.replaceChildren(...rows);
+      popover.hidden = false;
+      popover.classList.remove('hidden');
+      positionCompletionPopover(popover);
+      if (body) {
+        body.setAttribute('aria-expanded', 'true');
+        body.setAttribute('aria-activedescendant', 'completion-opt-0');
+      }
+    }
+
+    async function requestCompletions(triggerState) {
+      if (!body || !triggerState) return;
+      const request = ++completionRequest;
+      const doc = getDocument();
+      try {
+        const result = await api('editor/completions', {
+          trigger: triggerState.trigger,
+          query: triggerState.query,
+          bodyMarkdown: body.value,
+          cursor: body.selectionStart,
+          id: doc?.id || undefined,
+          localDraft: Boolean(doc?.localDraft)
+        });
+        if (request !== completionRequest) return;
+        const candidates = Array.isArray(result?.candidates) ? result.candidates : [];
+        renderCompletionPopover(candidates);
+      } catch {
+        if (request === completionRequest) closeCompletionPopover();
+      }
+    }
+
+    function scheduleCompletions() {
+      if (workbenchSourceOnly) return;
+      if (!body || body.selectionStart !== body.selectionEnd) {
+        closeCompletionPopover();
+        return;
+      }
+      const triggerState = detectCompletionTrigger(body.value, body.selectionStart);
+      if (!triggerState) {
+        closeCompletionPopover();
+        return;
+      }
+      completionTriggerState = triggerState;
+      clearTimeout(completionTimer);
+      completionTimer = setTimeout(() => {
+        void requestCompletions(triggerState);
+      }, 90);
+    }
+
+    function applyFormat(kind) {
+      if (!body) return false;
+      const start = body.selectionStart;
+      const end = body.selectionEnd;
+      const edit = formattedRange(kind, body.value, start, end);
+      if (!edit) return false;
+      body.focus({ preventScroll: true });
+      body.setRangeText(edit.replacement, edit.from, edit.to, 'end');
+      body.setSelectionRange(edit.selectFrom, edit.selectTo);
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+      window.workbenchBridge?.markDirty?.();
+      return true;
+    }
+
+    function handlePreviewDoubleClick(event) {
+      const content = previewContent();
+      const block = event.target?.closest?.('[data-source-line]');
+      if (!body || !live || renderedRevision !== revision || !block || !content?.contains(block)) return;
+      const index = Number(block.dataset.sourceLine) - 1;
+      const lines = body.value.split('\n');
+      if (!Number.isInteger(index) || index < 0 || index >= lines.length) return;
+      let offset = 0;
+      for (let i = 0; i < index; i++) offset += lines[i].length + 1;
+      jumpToHeading(offset, lines[index].length);
+    }
+
+    let tableEditBusy = false;
+
+    function hasActiveArticle() {
+      const editorEl = el('editor');
+      if (editorEl && editorEl.hidden) return false;
+      if (window.workbenchBridge && typeof window.workbenchBridge.getCurrentDraftId === 'function') {
+        return Boolean(window.workbenchBridge.getCurrentDraftId());
+      }
+      if (typeof options.getDocument === 'function') {
+        try {
+          const doc = options.getDocument();
+          return Boolean(doc && (doc.id || doc.id === undefined));
+        } catch {
+          return false;
+        }
+      }
+      return Boolean(!editorEl);
+    }
+
+    function bindTableToolbar(toolbar) {
+      if (!toolbar || toolbar.dataset.writingBound === '1') return;
+      toolbar.dataset.writingBound = '1';
+      toolbar.addEventListener('mousedown', event => {
+        if (event.target.closest('[data-table-cmd]')) event.preventDefault();
+      });
+      toolbar.addEventListener('click', event => {
+        const button = event.target.closest('[data-table-cmd]');
+        if (!button || button.disabled) return;
+        const command = button.dataset.tableCmd;
+        if (!command) return;
+        event.preventDefault();
+        void runTableEdit(command);
+      });
+    }
+
+    function ensureTableToolbar() {
+      let toolbar = el('tableToolbar');
+      if (!toolbar && body) {
+        toolbar = document.createElement('div');
+        toolbar.id = 'tableToolbar';
+        toolbar.className = 'table-toolbar hidden';
+        toolbar.hidden = true;
+        toolbar.setAttribute('role', 'toolbar');
+        toolbar.setAttribute('aria-label', ui("表格工具栏"));
+        const commands = [
+          ['insertRowAbove', ui("上方插行")],
+          ['insertRowBelow', ui("下方插行")],
+          ['deleteRow', ui("删除行")],
+          ['insertColumnBefore', ui("左侧插列")],
+          ['insertColumnAfter', ui("右侧插列")],
+          ['deleteColumn', ui("删除列")],
+          ['alignLeft', ui("左对齐")],
+          ['alignCenter', ui("居中对齐")],
+          ['alignRight', ui("右对齐")],
+          ['format', ui("对齐表格")]
+        ];
+        for (const [cmd, label] of commands) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.tableCmd = cmd;
+          btn.textContent = label;
+          toolbar.append(btn);
+        }
+        const editorPages = body.closest('.editor-pages');
+        if (editorPages && editorPages.parentElement) {
+          editorPages.parentElement.insertBefore(toolbar, editorPages);
+        } else if (body.parentElement) {
+          body.parentElement.insertBefore(toolbar, body);
+        }
+      }
+      if (toolbar) bindTableToolbar(toolbar);
+      return toolbar;
+    }
+
+    function updateTableToolbar() {
+      if (workbenchSourceOnly) return;
+      const toolbar = el('tableToolbar') || ensureTableToolbar();
+      if (!toolbar || !body) return;
+      bindTableToolbar(toolbar);
+      const visible = hasActiveArticle() && isCursorInsideGFMTable(body.value, body.selectionStart);
+      toolbar.classList.toggle('hidden', !visible);
+      toolbar.hidden = !visible;
+    }
+
+    function applyTableEditResult(result, snapshotText) {
+      if (!body || !result || result.edited === false || typeof result.replacement !== 'string') return false;
+      if (typeof snapshotText === 'string' && body.value !== snapshotText) return false;
+      if (typeof window.workbenchBridge?.applyTableEdit === 'function') {
+        const applied = window.workbenchBridge.applyTableEdit(result);
+        updateTableToolbar();
+        if (live) changed(false);
+        return applied !== false;
+      }
+      const rangeLoc = typeof result.range?.location === 'number' ? result.range.location : body.selectionStart;
+      const rangeLen = typeof result.range?.length === 'number' ? result.range.length : 0;
+      if (rangeLoc < 0 || rangeLoc + rangeLen > body.value.length) return false;
+      const replacement = result.replacement;
+      body.focus({ preventScroll: true });
+      if (replacement.length > 0 || rangeLen > 0) {
+        body.setRangeText(replacement, rangeLoc, rangeLoc + rangeLen, 'end');
+        body.dispatchEvent(new Event('input', { bubbles: true }));
+        window.workbenchBridge?.markDirty?.();
+      }
+      if (typeof result.selection?.location === 'number') {
+        const selLoc = Math.max(0, Math.min(body.value.length, result.selection.location));
+        const selLen = Math.max(0, Math.min(body.value.length - selLoc, result.selection.length || 0));
+        body.setSelectionRange(selLoc, selLoc + selLen);
+      }
+      updateTableToolbar();
+      if (live) changed(false);
+      return true;
+    }
+
+    async function runTableEdit(command) {
+      if (!body || !command || tableEditBusy) return false;
+      if (!hasActiveArticle() || !isCursorInsideGFMTable(body.value, body.selectionStart)) {
+        updateTableToolbar();
+        return false;
+      }
+      const snapshotText = body.value;
+      const location = body.selectionStart;
+      const length = Math.max(0, body.selectionEnd - body.selectionStart);
+      tableEditBusy = true;
+      try {
+        const result = await api('editor/table-edit', {
+          bodyMarkdown: snapshotText,
+          location,
+          length,
+          command
+        });
+        return applyTableEditResult(result, snapshotText);
+      } catch {
+        return false;
+      } finally {
+        tableEditBusy = false;
+      }
+    }
+
+    function bindEvents() {
+      const showBtn = el('show-outline');
+      if (showBtn && showBtn.dataset.writingBound !== '1') {
+        showBtn.dataset.writingBound = '1';
+        showBtn.addEventListener('click', showOutline);
+      }
+      const closeBtn = el('close-outline');
+      if (closeBtn && closeBtn.dataset.writingBound !== '1') {
+        closeBtn.dataset.writingBound = '1';
+        closeBtn.addEventListener('click', closeOutline);
+      }
+      const outlineCloseBtn = el('outlineClose');
+      if (outlineCloseBtn && outlineCloseBtn.dataset.writingBound !== '1') {
+        outlineCloseBtn.dataset.writingBound = '1';
+        outlineCloseBtn.addEventListener('click', closeOutline);
+      }
+
+      const formatBar = el('formatBar');
+      if (formatBar && formatBar.dataset.writingBound !== '1') {
+        formatBar.dataset.writingBound = '1';
+        formatBar.addEventListener('mousedown', event => {
+          if (event.target.closest('[data-fmt]')) event.preventDefault();
+        });
+        formatBar.addEventListener('click', event => {
+          if (event.defaultPrevented) return;
+          const button = event.target.closest('[data-fmt]');
+          if (!button || button.disabled) return;
+          const fmt = button.dataset.fmt;
+          if (typeof window.workbenchBridge?.applyFormat === 'function') {
+            window.workbenchBridge.applyFormat(fmt);
+            return;
+          }
+          if (applyFormat(fmt)) event.preventDefault();
+        });
+      }
+
+      if (body && body.dataset.writingBound !== '1') {
+        body.dataset.writingBound = '1';
+        let bodyComposing = false;
+        body.addEventListener('compositionstart', () => {
+          bodyComposing = true;
+          closeCompletionPopover();
+        });
+        body.addEventListener('compositionend', () => {
+          bodyComposing = false;
+          scheduleCompletions();
+          updateTableToolbar();
+        });
+        body.addEventListener('input', event => {
+          updateTableToolbar();
+          if (bodyComposing || event.isComposing) return;
+          scheduleCompletions();
+        });
+        body.addEventListener('keyup', updateTableToolbar);
+        body.addEventListener('click', updateTableToolbar);
+        body.addEventListener('selectionchange', updateTableToolbar);
+        body.addEventListener('keydown', event => {
+          const popover = el('completionPopover');
+          if (popover && !popover.hidden && completionCandidates.length) {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              completionActiveIndex = (completionActiveIndex + 1) % completionCandidates.length;
+              updateCompletionHighlight();
+              return;
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              completionActiveIndex = (completionActiveIndex - 1 + completionCandidates.length) % completionCandidates.length;
+              updateCompletionHighlight();
+              return;
+            } else if (event.key === 'Enter' || event.key === 'Tab') {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              applyCompletionCandidate(completionCandidates[completionActiveIndex]);
+              return;
+            } else if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              closeCompletionPopover();
+              return;
+            }
+          }
+          if (!workbenchSourceOnly && !event.isComposing && !bodyComposing && event.key === 'Tab' &&
+              !event.ctrlKey && !event.metaKey && !event.altKey &&
+              hasActiveArticle() && isCursorInsideGFMTable(body.value, body.selectionStart)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void runTableEdit(event.shiftKey ? 'navigateBackward' : 'navigateForward');
+          }
+        });
+        body.addEventListener('scroll', () => {
+          if (scrollSyncLock === 'preview') return;
+          const panel = previewContainer();
+          if (!panel || panel.hidden) return;
+          const maxBody = body.scrollHeight - body.clientHeight;
+          const maxPreview = panel.scrollHeight - panel.clientHeight;
+          if (maxBody <= 0 || maxPreview <= 0) return;
+          const ratio = body.scrollTop / maxBody;
+          scrollSyncLock = 'body';
+          panel.scrollTop = Math.round(ratio * maxPreview);
+          clearTimeout(scrollSyncTimer);
+          scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
+        });
+      }
+
+      const panel = previewContainer();
+      if (panel && panel.dataset.writingBound !== '1') {
+        panel.dataset.writingBound = '1';
+        panel.addEventListener('scroll', () => {
+          if (scrollSyncLock === 'body' || !body) return;
+          const maxPreview = panel.scrollHeight - panel.clientHeight;
+          const maxBody = body.scrollHeight - body.clientHeight;
+          if (maxPreview <= 0 || maxBody <= 0) return;
+          const ratio = panel.scrollTop / maxPreview;
+          scrollSyncLock = 'preview';
+          body.scrollTop = Math.round(ratio * maxBody);
+          clearTimeout(scrollSyncTimer);
+          scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
+        });
+      }
+
+      const content = previewContent();
+      if (content && content.dataset.writingDblClickBound !== '1') {
+        content.dataset.writingDblClickBound = '1';
+        content.addEventListener('dblclick', handlePreviewDoubleClick);
+      }
+
+      if (!document.documentElement.dataset.writingCompletionOutsideBound) {
+        document.documentElement.dataset.writingCompletionOutsideBound = '1';
+        document.addEventListener('pointerdown', event => {
+          const popover = el('completionPopover');
+          if (!popover || popover.hidden) return;
+          if (event.target === body || popover.contains(event.target)) return;
+          closeCompletionPopover();
+        });
+      }
+
+      if (!document.documentElement.dataset.writingTableSelectionBound) {
+        document.documentElement.dataset.writingTableSelectionBound = '1';
+        document.addEventListener('selectionchange', () => {
+          if (document.activeElement === body) updateTableToolbar();
+        });
+        window.addEventListener('workbench:draft-opened', updateTableToolbar);
+        document.addEventListener('workbench:draft-changed', updateTableToolbar);
+      }
+
+      ensureTableToolbar();
+      updateTableToolbar();
+    }
+
+    bindEvents();
+
+    return {
+      resetPreview,
+      jumpToHeading,
+      togglePreview,
+      changed,
+      closeOutline,
+      showOutline,
+      showOutlinePanel,
+      closeCompletionPopover,
+      applyFormat,
+      updateTableToolbar,
+      runTableEdit,
+      get live() { return live; }
+    };
+  }
+
+  let autoInstance = null;
+  function ensureAutoConnected() {
+    if (autoInstance) return;
+    if (document.getElementById('body') && (document.getElementById('formatBar') || document.getElementById('outlinePanel'))) {
+      autoInstance = connect({});
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { setTimeout(ensureAutoConnected, 0); });
+  } else {
+    setTimeout(ensureAutoConnected, 0);
+  }
+
+  function wrappedConnect(options) {
+    const instance = connect(options);
+    autoInstance = instance;
+    return instance;
+  }
+
+  return {
+    connect: wrappedConnect,
+    formatLines,
+    formattedRange,
+    safePreview,
+    renderMathInFragment,
+    extractHeadings,
+    detectCompletionTrigger,
+    isCursorInsideGFMTable
+  };
+})();

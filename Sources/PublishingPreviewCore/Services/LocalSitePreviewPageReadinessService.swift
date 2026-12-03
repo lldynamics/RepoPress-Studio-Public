@@ -120,7 +120,7 @@ public struct LocalSitePreviewPageReadinessService: Sendable {
     return false
   }
 
-  static func isAllowedLoopbackURL(_ url: URL) -> Bool {
+  public static func isAllowedLoopbackURL(_ url: URL) -> Bool {
     guard url.scheme?.lowercased() == "http",
       url.host == "127.0.0.1",
       let port = url.port,

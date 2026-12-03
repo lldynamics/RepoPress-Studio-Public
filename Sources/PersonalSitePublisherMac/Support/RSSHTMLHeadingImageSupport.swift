@@ -55,6 +55,7 @@ enum RSSHTMLHeadingImageSupport {
 
   static let extraCSS = """
     .rss-cached-image { cursor: zoom-in; }
+    .rss-cached-image:focus-visible { outline: 2px solid var(--rss-link, #0a84ff); outline-offset: 2px; }
     mark.rss-find-match { background: color-mix(in srgb, #ffd60a 48%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
     mark.rss-find-match.rss-find-active { background: #ff9f0a; color: #111; box-shadow: 0 0 0 1px rgba(255, 159, 10, 0.7); }
     mark.rss-highlight[data-highlight-color="amber"] { background: color-mix(in srgb, #ffd60a 52%, transparent); }
@@ -63,6 +64,43 @@ enum RSSHTMLHeadingImageSupport {
     mark.rss-highlight[data-highlight-color="coral"] { background: color-mix(in srgb, #ff375f 36%, transparent); }
     mark.rss-highlight[data-highlight-color="violet"] { background: color-mix(in srgb, #bf5af2 38%, transparent); }
     mark.rss-highlight.rss-highlight-focused { box-shadow: 0 0 0 2px var(--rss-link, #0a84ff); border-radius: 4px; transition: box-shadow 0.2s ease; }
+    @media (prefers-color-scheme: dark) {
+      :root[data-reading-theme="system"] { --rss-secondary-foreground: #b8b8c0 !important; }
+      :root[data-reading-theme="warmPaper"] {
+        --rss-background: #23201b !important;
+        --rss-foreground: #ede6d8 !important;
+        --rss-secondary-foreground: #bfb6a4 !important;
+        --rss-link: #e5a96c !important;
+        --rss-code-foreground: #e5dfd3;
+        --rss-code-background: #1a1814;
+        --rss-code-border: rgba(255, 255, 255, 0.16);
+      }
+    }
+    @media (prefers-contrast: more) {
+      :root {
+        --rss-background: #ffffff !important;
+        --rss-foreground: #111312 !important;
+        --rss-secondary-foreground: #333735 !important;
+        --rss-link: #0047ab !important;
+      }
+      :root[data-reading-theme="dark"] {
+        --rss-background: #121314 !important;
+        --rss-foreground: #f6f7f6 !important;
+        --rss-secondary-foreground: #d7ddd9 !important;
+        --rss-link: #8cc4ff !important;
+      }
+    }
+    @media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+      :root[data-reading-theme="system"], :root[data-reading-theme="warmPaper"] {
+        --rss-background: #121314 !important;
+        --rss-foreground: #f6f7f6 !important;
+        --rss-secondary-foreground: #d7ddd9 !important;
+        --rss-link: #8cc4ff !important;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; scroll-behavior: auto !important; }
+    }
     """
 
   static func extractHeadings(from article: RSSArticle) -> [RSSArticleHeading] {

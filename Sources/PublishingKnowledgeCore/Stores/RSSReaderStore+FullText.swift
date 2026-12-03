@@ -57,6 +57,20 @@ extension RSSReaderStore {
     bumpMutationRevision()
   }
 
+  public func extractForReading(_ article: RSSArticle, beforeSave: @MainActor () throws -> Void)
+    async throws
+  {
+    let cached = try fullTextRecord(articleID: article.id)
+    let matching = cached?.sourceURL == article.link ? cached : nil
+    let record = try await RSSArticleFullTextRequestBroker.shared.fetch(
+      article: article, cachedRecord: matching,
+      allowsPrivateNetworkAccess: privateNetworkAccessEnabled, service: fullTextService)
+    try beforeSave()
+    guard record.status == .ready,
+      try await saveFullTextRecordIfCurrentSourceAsync(record, condition: .unchangedCache(cached))
+    else { throw RSSReaderError.persistence(CoreL10n.text("未能保存这篇文章的全文。")) }
+  }
+
   @discardableResult
   public func prefetchFullTextForOfflineCache(articleIDs: [String]) async -> Int {
     let service = fullTextService

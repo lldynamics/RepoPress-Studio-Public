@@ -179,12 +179,14 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
   public func prepare(
     preparedRequest: AIPreparedAIChatCompletionRequest,
     taskConfig: AIProviderConfig,
+    redactionMap: AIOutboundRedactionMap? = nil,
     contextCounts: [AIOutboundPayloadContextCount] = [],
     contextBindingValues: [String] = [],
     now: Date = Date(),
     nonce: UUID = UUID()
   ) -> AIPreparedOutboundPayload {
-    let scanned = sanitizedMessageScan(preparedRequest.normalizedRequest.messages)
+    let scanned = sanitizedMessageScan(
+      preparedRequest.normalizedRequest.messages, redactionMap: redactionMap)
     let messages = preparedRequest.normalizedRequest.messages
     let destination = sanitizedDestination(preparedRequest.endpointURL)
     let payloadMetrics = metrics(for: messages)
@@ -303,8 +305,7 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
     }
     sanitized = replacingMatches(
       in: sanitized,
-      pattern:
-        #"(?i)(?:\"?[A-Z][A-Z0-9_-]*(?:_API_KEY|_ACCESS_TOKEN)\"?|\"?(?:api[_ -]?key|access[_ -]?token|authorization|password|token)\"?)\s*[:=]\s*(?:Bearer\s+)?(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"#,
+      pattern: Self.secretAssignmentPattern,
       replacement: "[secret removed]"
     ) { _ in
       stripped.insert(.credentialLikeSecret)
@@ -574,57 +575,6 @@ public struct AIOutboundPayloadPrivacyService: Sendable {
     var length = UInt64(value.count).bigEndian
     withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
     data.append(value)
-  }
-
-  private func sanitizedMessageScan(
-    _ messages: [AIChatMessage]
-  ) -> (
-    messages: [AIChatMessage],
-    strippedFields: Set<AIOutboundPayloadStrippedField>,
-    sensitiveCategories: Set<AIOutboundPayloadSensitiveCategory>
-  ) {
-    var stripped = Set<AIOutboundPayloadStrippedField>()
-    var sensitive = Set<AIOutboundPayloadSensitiveCategory>()
-    let sanitizedMessages = messages.map { message in
-      var updated = message
-      updated.content = message.content.map { content in
-        switch content {
-        case .text(let text):
-          let result = sanitize(text)
-          stripped.formUnion(result.strippedFields)
-          sensitive.formUnion(result.sensitiveCategories)
-          return .text(result.text)
-        case .parts(let parts):
-          return .parts(
-            parts.map { part in
-              guard part.type == .text, let text = part.text else { return part }
-              let result = sanitize(text)
-              stripped.formUnion(result.strippedFields)
-              sensitive.formUnion(result.sensitiveCategories)
-              var sanitizedPart = part
-              sanitizedPart.text = result.text
-              return sanitizedPart
-            })
-        }
-      }
-      if let toolCalls = message.toolCalls {
-        updated.toolCalls = toolCalls.map { toolCall in
-          var updatedToolCall = toolCall
-          let result = sanitize(toolCall.function.arguments)
-          updatedToolCall.function.arguments = result.text
-          stripped.formUnion(result.strippedFields)
-          sensitive.formUnion(result.sensitiveCategories)
-          return updatedToolCall
-        }
-      }
-      return updated
-    }
-    return (sanitizedMessages, stripped, sensitive)
-  }
-
-  private func isLoopback(_ endpoint: URL) -> Bool {
-    guard let host = endpoint.host?.lowercased() else { return false }
-    return host == "localhost" || host == "127.0.0.1" || host == "::1"
   }
 }
 

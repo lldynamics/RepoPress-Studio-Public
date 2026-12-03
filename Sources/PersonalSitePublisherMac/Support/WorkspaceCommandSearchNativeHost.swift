@@ -5,17 +5,25 @@ import SwiftUI
 /// AppKit host prevents the native toolbar's button extraction from dropping
 /// its HStack label, and gives the toolbar a stable fitting size at insertion.
 struct WorkspaceCommandSearchNativeHost: NSViewRepresentable {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   let density: WorkspaceTopBarPresentation.Density
   let action: () -> Void
 
-  private var content: WorkspaceCommandSearchHostedContent {
-    WorkspaceCommandSearchHostedContent(
-      density: density, action: action
+  private var fittingSize: NSSize {
+    let scale = WorkbenchTextScale.current
+    return NSSize(
+      width: WorkspaceTopBarPresentation.searchWidth(for: density, scale: scale),
+      height: WorkspaceTopBarPresentation.searchHeight(scale: scale)
     )
   }
 
-  private var fittingSize: NSSize {
-    NSSize(width: WorkspaceTopBarPresentation.searchWidth(for: density), height: 28)
+  private var content: WorkspaceCommandSearchHostedContent {
+    WorkspaceCommandSearchHostedContent(
+      density: density,
+      size: fittingSize,
+      accentColor: workbenchAccentColor,
+      action: action
+    )
   }
 
   func makeNSView(context: Context) -> NSHostingView<WorkspaceCommandSearchHostedContent> {
@@ -42,11 +50,14 @@ struct WorkspaceCommandSearchNativeHost: NSViewRepresentable {
 
 struct WorkspaceCommandSearchHostedContent: View {
   let density: WorkspaceTopBarPresentation.Density
+  let size: NSSize
+  let accentColor: Color
   let action: () -> Void
 
   var body: some View {
     OmniCommandSearchBar(density: density, action: action)
+      .environment(\.workbenchAccentColor, accentColor)
       .workbenchTypography()
-      .frame(width: WorkspaceTopBarPresentation.searchWidth(for: density), height: 28)
+      .frame(width: size.width, height: size.height)
   }
 }

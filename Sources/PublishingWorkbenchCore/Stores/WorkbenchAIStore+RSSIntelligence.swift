@@ -42,7 +42,7 @@ extension WorkbenchAIStore {
   ) -> (tags: [String], categories: [String]) {
     var tags: [String] = profile.defaultTags
     var categories: [String] = profile.defaultCategories
-    for draft in store.drafts where draft.belongs(toSiteProfileID: profile.id) {
+    for draft in store.drafts where !draft.isPrivate && draft.belongs(toSiteProfileID: profile.id) {
       tags.append(contentsOf: draft.tags)
       categories.append(contentsOf: draft.categories)
     }

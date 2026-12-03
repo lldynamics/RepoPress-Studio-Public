@@ -173,10 +173,11 @@ struct KnowledgeNoteSnapshotBackupSheet: View {
   private var snapshotBrowser: some View {
     VStack(alignment: .leading, spacing: 8) {
       if availableSnapshots.isEmpty {
-        ContentUnavailableView(
-          "没有可用快照",
+        EmptyStateView(
+          title: "没有可用快照",
+          message: "启用自动备份并保存一条笔记后，快照会显示在这里。",
           systemImage: "icloud.slash",
-          description: Text("启用自动备份并保存一条笔记后，快照会显示在这里。")
+          density: .compactPane
         )
       } else {
         ForEach(availableSnapshots) { snapshot in

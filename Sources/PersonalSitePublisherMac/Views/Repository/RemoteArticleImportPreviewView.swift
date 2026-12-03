@@ -76,13 +76,13 @@ struct RemoteArticleImportPreviewView: View {
 
       Divider()
 
-      HStack {
-        Button("取消", action: cancelAction)
-          .keyboardShortcut(.cancelAction)
-        Spacer()
+      HStack(spacing: WorkbenchSpacing.control) {
         Text("已选择 \(selectedPaths.count) / \(files.count) 篇")
           .font(.workbenchMetadata)
           .foregroundStyle(.workbenchSecondary)
+        Spacer()
+        Button("取消", action: cancelAction)
+          .keyboardShortcut(.cancelAction)
         Button {
           confirmAction(files.map(\.displayPath).filter(selectedPaths.contains))
         } label: {
@@ -94,7 +94,8 @@ struct RemoteArticleImportPreviewView: View {
       }
       .padding(WorkbenchSpacing.content)
     }
-    .frame(minWidth: 640, idealWidth: 720, minHeight: 520, idealHeight: 640)
+    .workbenchSheetSize(.wide)
+    .onExitCommand(perform: cancelAction)
   }
 
   private func selectionBinding(for path: String) -> Binding<Bool> {

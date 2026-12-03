@@ -4,6 +4,29 @@ import XCTest
 @testable import PublishingKnowledgeCore
 
 final class KnowledgeWebContentSanitizerTests: XCTestCase {
+  func testCommentsAndShortNoiseTokensDoNotRemoveGenuineArticleText() {
+    let html = """
+      <article>
+        <p class="reading-guide">A complete paragraph remains as readable content.</p>
+        <!-- invisible excerpt -->
+        <div class="card ad slot">An advertisement by itself</div>
+        <div hidden>Hidden browser text</div>
+        <br/>
+        <p class="scaffold">A second readable paragraph stays after the break.</p>
+        <!-- incomplete final comment
+      </article>
+      """
+    let result = KnowledgeWebContentSanitizer().sanitize(html: html)
+    let text = result.sections.map(\.text).joined(separator: "\n")
+    XCTAssertTrue(text.contains("A complete paragraph remains"))
+    XCTAssertTrue(text.contains("A second readable paragraph stays"))
+    XCTAssertFalse(text.contains("invisible excerpt"))
+    XCTAssertFalse(text.contains("An advertisement"))
+    XCTAssertFalse(text.contains("Hidden browser text"))
+    XCTAssertFalse(text.contains("incomplete final comment"))
+    XCTAssertEqual(result.removedNoiseBlockCount, 4)
+  }
+
   func testSanitizerPrefersArticleAndRemovesPageChromeAndInteractionNoise() throws {
     let html = """
       <!doctype html>
@@ -363,5 +386,68 @@ final class KnowledgeWebContentSanitizerTests: XCTestCase {
     XCTAssertTrue(text.contains("```swift"))
     XCTAssertTrue(text.contains("func greet() -> String"))
     XCTAssertTrue(text.contains("![封面配图](https://example.com/cover.png)"))
+  }
+
+  func testSanitizerBlocksEntityEncodedJavascriptURLsWithoutDoubleDecoding() {
+    let html = """
+      <html><body><article>
+        <h1>链接与实体安全测试</h1>
+        <p><a href="&#106;avascript:alert(1)">十进制链接</a></p>
+        <p><a href="&#x6a;avascript:alert(2)">十六进制链接</a></p>
+        <p><a href="java&#x09;script:alert(3)">控制符链接</a></p>
+        <p><a href="&amp;#106;avascript:alert(4)">双重编码链接</a></p>
+        <p><img src="&#106;avascript:alert(5)" alt="危险图片"></p>
+        <p><a href="https://example.com/?q=&amp;lt;tag&amp;gt;">单次实体解码</a></p>
+        <p>&amp;lt;script&amp;gt;payload&amp;lt;/script&amp;gt;</p>
+      </article></body></html>
+      """
+
+    let result = KnowledgeWebContentSanitizer().sanitize(html: html)
+    let text = result.sections.map(\.text).joined(separator: "\n")
+
+    XCTAssertTrue(text.contains("十进制链接"))
+    XCTAssertTrue(text.contains("十六进制链接"))
+    XCTAssertTrue(text.contains("控制符链接"))
+    XCTAssertTrue(text.contains("双重编码链接"))
+    XCTAssertFalse(text.localizedCaseInsensitiveContains("javascript:"))
+    XCTAssertFalse(text.contains("危险图片"))
+    XCTAssertTrue(text.contains("[单次实体解码](https://example.com/?q=&lt;tag&gt;)"))
+    XCTAssertTrue(text.contains("&lt;script&gt;payload&lt;/script&gt;"))
+    XCTAssertFalse(text.contains("<script>payload</script>"))
+  }
+
+  func testRobotsPolicyLinearWildcardMatchingAndStaticSVGUseCap() throws {
+    let robotsText = """
+      User-agent: *
+      Disallow: /private/*
+      Disallow: /*.json$
+      Allow: /public/*.json$
+      Disallow: /a*a*a*a*a*a*a*a*b
+      """
+    let policy = RSSHistoryRobotsPolicy(text: robotsText)
+
+    XCTAssertTrue(policy.allows(try XCTUnwrap(URL(string: "https://example.com/public/feed.json"))))
+    XCTAssertFalse(
+      policy.allows(try XCTUnwrap(URL(string: "https://example.com/private/feed.json")))
+    )
+    XCTAssertFalse(policy.allows(try XCTUnwrap(URL(string: "https://example.com/data/item.json"))))
+    XCTAssertTrue(
+      policy.allows(try XCTUnwrap(URL(string: "https://example.com/data/item.json?v=1")))
+    )
+    let longPath = "/" + String(repeating: "a", count: 5_000)
+    XCTAssertTrue(policy.allows(try XCTUnwrap(URL(string: "https://example.com\(longPath)"))))
+
+    let baseDefs = "<defs><path id='p' d='M0 0L1 1'/></defs>"
+    let thirtyTwoUses = String(repeating: "<use href='#p'/>", count: 32)
+    let thirtyThreeUses = String(repeating: "<use href='#p'/>", count: 33)
+    XCTAssertTrue(RSSStaticSVGPolicy.accepts(Data("<svg>\(baseDefs)\(thirtyTwoUses)</svg>".utf8)))
+    XCTAssertFalse(
+      RSSStaticSVGPolicy.accepts(Data("<svg>\(baseDefs)\(thirtyThreeUses)</svg>".utf8))
+    )
+    XCTAssertFalse(
+      RSSStaticSVGPolicy.accepts(
+        Data("<svg>\(baseDefs)<g id='g'><use href='#p'/></g><use href='#g'/></svg>".utf8)
+      )
+    )
   }
 }

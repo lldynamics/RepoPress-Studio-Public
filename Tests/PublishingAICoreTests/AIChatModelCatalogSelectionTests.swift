@@ -4,6 +4,18 @@ import XCTest
 @testable import PublishingAICore
 
 final class AIChatModelCatalogSelectionTests: XCTestCase {
+  func testModelGradesAndTaskKindsExposeDistinctStablePickerValues() {
+    let grades = AIChatModelGrade.allCases
+    XCTAssertEqual(grades.map(\.id), grades.map(\.rawValue))
+    XCTAssertEqual(Set(grades.map(\.title)).count, grades.count)
+    XCTAssertTrue(grades.allSatisfy { !$0.title.isEmpty })
+
+    let tasks = AIModelTaskKind.allCases
+    XCTAssertEqual(tasks.map(\.id), tasks.map(\.rawValue))
+    XCTAssertEqual(Set(tasks.map(\.displayName)).count, tasks.count)
+    XCTAssertTrue(tasks.allSatisfy { !$0.displayName.isEmpty })
+  }
+
   func testTaskGradesPreserveExplicitModelsAcrossProviderPresets() {
     for preset in AIProviderPreset.allCases {
       let config = AIProviderConfig(

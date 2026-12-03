@@ -1,6 +1,8 @@
 import AVFoundation
 import AppKit
+import Combine
 import CoreMedia
+import Dispatch
 import Foundation
 import ObjectiveC
 import PublishingCoreSupport
@@ -841,26 +843,54 @@ final class RSSReaderEnhancementsTests: XCTestCase {
     XCTAssertNotNil(rebindController.errorMessage)
 
     let publicRemoteURL = try XCTUnwrap(URL(string: "https://cdn.example/episode.mp3"))
-    let resolveCount = OSAllocatedUnfairLock(initialState: 0)
+    let validation = OSAllocatedUnfairLock(
+      initialState: (didAttach: false, controllerResolutions: 0))
+    let allowInitialResolution = DispatchSemaphore(value: 0)
     let publicController = RSSAudioEnclosurePlaybackController { _ in
-      resolveCount.withLock { $0 += 1 }
-      Thread.sleep(forTimeInterval: 0.04)
+      let firstControllerResolution = validation.withLock { state in
+        guard !state.didAttach else { return false }
+        state.controllerResolutions += 1
+        return state.controllerResolutions == 1
+      }
+      if firstControllerResolution,
+        allowInitialResolution.wait(timeout: .now() + .seconds(5)) == .timedOut
+      {
+        return []
+      }
       guard let pub = KnowledgeResolvedAddress(presentation: "93.184.216.34") else { return [] }
       return [pub]
     }
+    // The controller publishes its URL immediately before creating the asset. DNS
+    // checks from the resource loader belong to the attached player.
+    let attachment = publicController.$currentURL.sink { url in
+      if url == publicRemoteURL { validation.withLock { $0.didAttach = true } }
+    }
+    defer {
+      allowInitialResolution.signal()
+      attachment.cancel()
+      publicController.stop()
+    }
     publicController.togglePlay(url: publicRemoteURL, knownDuration: 15)
+    let resolveDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while validation.withLock({ $0.controllerResolutions }) == 0,
+      ContinuousClock.now < resolveDeadline
+    {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(validation.withLock { $0.controllerResolutions }, 1)
     XCTAssertTrue(publicController.isLoading)
     XCTAssertFalse(publicController.isPlaying)
+    XCTAssertNil(publicController.currentURL)
     // Rapid second tap while validating the same URL must not cancel & restart DNS validation.
     publicController.togglePlay(url: publicRemoteURL, knownDuration: 15)
+    allowInitialResolution.signal()
     let attachDeadline = Date().addingTimeInterval(2)
     while publicController.currentURL == nil && Date() < attachDeadline {
       try await Task.sleep(for: .milliseconds(20))
     }
-    XCTAssertEqual(resolveCount.withLock { $0 }, 1)
+    XCTAssertEqual(validation.withLock { $0.controllerResolutions }, 1)
     XCTAssertEqual(publicController.currentURL, publicRemoteURL)
     XCTAssertFalse(publicController.isPlaying)
-    publicController.stop()
 
     controller.stop()
     XCTAssertNil(controller.currentURL)

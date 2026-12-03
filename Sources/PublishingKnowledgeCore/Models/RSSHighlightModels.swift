@@ -84,6 +84,8 @@ public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
   public var note: String
   public var tags: [String]
   public var color: RSSHighlightColor
+  public var sourceOffset: Int?
+  public var sourceVersion: String?
   public var createdAt: Date
   public var updatedAt: Date
 
@@ -94,6 +96,7 @@ public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
     note: String = "",
     tags: [String] = [],
     color: RSSHighlightColor = .amber,
+    sourceOffset: Int? = nil, sourceVersion: String? = nil,
     createdAt: Date = Date(),
     updatedAt: Date = Date()
   ) {
@@ -103,6 +106,8 @@ public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
     self.note = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000))
     self.tags = RSSArticle.normalizedTags(tags)
     self.color = color
+    self.sourceOffset = sourceOffset
+    self.sourceVersion = sourceVersion
     self.createdAt = createdAt
     self.updatedAt = updatedAt
   }
@@ -114,6 +119,7 @@ public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
     case note
     case tags
     case color
+    case sourceOffset, sourceVersion
     case createdAt
     case updatedAt
   }
@@ -128,6 +134,8 @@ public struct RSSArticleHighlight: Codable, Hashable, Identifiable, Sendable {
       note: try container.decodeIfPresent(String.self, forKey: .note) ?? "",
       tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [],
       color: RSSHighlightColor.normalized(rawValue: rawColor),
+      sourceOffset: try container.decodeIfPresent(Int.self, forKey: .sourceOffset),
+      sourceVersion: try container.decodeIfPresent(String.self, forKey: .sourceVersion),
       createdAt: try container.decode(Date.self, forKey: .createdAt),
       updatedAt: try container.decode(Date.self, forKey: .updatedAt)
     )

@@ -14,6 +14,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-workbench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Test browser and standalone workbench on Linux
+        run: ./script/check_release_gate.sh --check browser-workbench
+
   build-and-test:
     runs-on: macos-15
     timeout-minutes: 45
@@ -29,8 +43,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Install public gate dependencies
-        run: command -v rg >/dev/null 2>&1 || brew install ripgrep
+      - name: Normalize diff base on single-commit repositories
+        run: |
+          if [[ "$QUALITY_DIFF_BASE" =~ ^0+$ || "$QUALITY_DIFF_BASE" == "HEAD^" ]]; then
+            if ! git rev-parse --verify --quiet 'HEAD^{parent}' >/dev/null 2>&1; then
+              echo "QUALITY_DIFF_BASE=$(git rev-parse HEAD)" >>"$GITHUB_ENV"
+            fi
+          fi
       - name: Verify public repository boundary
         run: bash script/check_public_snapshot.sh .
       - name: Show toolchain
@@ -44,7 +63,9 @@ jobs:
           python3 script/release_gate_runner.py \
             --check localization --check typography --check quality-baseline-policy \
             --check swift-format-lint --check test-isolation --check swift-safety \
-            --check swift-module-boundaries \
+            --check swift-module-boundaries --check ui-product-contract \
+            --check accessibility-static --check repository-source-boundary \
+            --check build-version --check shared-repopress-source-lock \
             --result-json .build/public-quality.json
       - name: Build strictly and run complete test inventory
         run: |

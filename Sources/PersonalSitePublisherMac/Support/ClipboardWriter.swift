@@ -35,4 +35,23 @@ enum ClipboardWriter {
       setMessage(message)
     }
   }
+
+  @MainActor
+  @discardableResult
+  static func copy(
+    _ value: String,
+    successMessage: String,
+    failureMessage: String = String(localized: "复制失败，请重试。"),
+    announce: @MainActor (String, NSAccessibilityPriorityLevel) -> Void,
+    setMessage: (String) -> Void
+  ) -> Bool {
+    copy(
+      value,
+      successMessage: successMessage,
+      failureMessage: failureMessage
+    ) { message, _ in
+      announce(message, .medium)
+      setMessage(message)
+    }
+  }
 }

@@ -91,14 +91,15 @@ final class RepositoryQualityAcceptanceTests: XCTestCase {
     await store.waitForPendingSave()
   }
 
-  func testBranchChangesPreserveTheProfileSelectedDuringTheOperation() async throws {
+  func testBranchCommandsCancelBeforeGitWhenTheActiveProfileChanges() async throws {
     let fixture = try QualityRepositoryAcceptanceFixture()
     defer { fixture.remove() }
     let store = try fixture.makeStore()
-    let originalID = store.activeProfileID
+    let original = store.activeProfile
     let secondary = store.createProfile(named: "Secondary")
-    store.selectProfile(originalID)
+    store.selectProfile(original.id)
     try fixture.git(["branch", "existing"])
+    // This subscriber runs when the operation is admitted, before it can invoke Git.
     let observation = store.repositoryStore.$isLocalRepositoryBranchOperationRunning
       .filter { $0 }
       .sink { _ in store.selectProfile(secondary.id) }
@@ -106,20 +107,23 @@ final class RepositoryQualityAcceptanceTests: XCTestCase {
 
     await store.switchActiveProfileRepositoryBranch(to: "existing")
     XCTAssertEqual(store.activeProfile, secondary)
-    XCTAssertEqual(store.profiles.first { $0.id == originalID }?.branch, "existing")
+    XCTAssertEqual(store.profiles.first { $0.id == original.id }, original)
     XCTAssertEqual(store.publishActionFeedback?.status, .warning)
-    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "existing")
+    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "main")
 
-    store.selectProfile(originalID)
+    store.selectProfile(original.id)
     await store.createAndSwitchActiveProfileRepositoryBranch(name: "new")
     XCTAssertEqual(store.activeProfile, secondary)
-    XCTAssertEqual(store.profiles.first { $0.id == originalID }?.branch, "new")
+    XCTAssertEqual(store.profiles.first { $0.id == original.id }, original)
     XCTAssertEqual(store.publishActionFeedback?.status, .warning)
-    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "new")
+    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "main")
+    XCTAssertEqual(try fixture.git(["branch", "--list", "new"]), "")
+    XCTAssertFalse(store.isLocalRepositoryMutationRunning)
+    XCTAssertFalse(store.isLocalRepositoryBranchOperationRunning)
     await store.waitForPendingSave()
   }
 
-  func testCompletedBranchWorkDoesNotRecreateRemovedProfile() async throws {
+  func testBranchCreationCancelsWithoutRecreatingProfileRemovedBeforeGit() async throws {
     let fixture = try QualityRepositoryAcceptanceFixture()
     defer { fixture.remove() }
     let store = try fixture.makeStore()
@@ -135,11 +139,13 @@ final class RepositoryQualityAcceptanceTests: XCTestCase {
     defer { observation.cancel() }
 
     await store.createAndSwitchActiveProfileRepositoryBranch(name: "review")
-    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "review")
+    XCTAssertEqual(try fixture.git(["branch", "--show-current"]), "main")
+    XCTAssertEqual(try fixture.git(["branch", "--list", "review"]), "")
     XCTAssertEqual(store.profiles, [secondary])
     XCTAssertEqual(store.activeProfile, secondary)
     XCTAssertEqual(store.publishActionFeedback?.status, .warning)
     XCTAssertFalse(store.isLocalRepositoryMutationRunning)
+    XCTAssertFalse(store.isLocalRepositoryBranchOperationRunning)
     await store.waitForPendingSave()
   }
 

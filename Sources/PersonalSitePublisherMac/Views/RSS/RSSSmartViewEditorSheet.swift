@@ -72,7 +72,7 @@ struct RSSSmartViewEditorSheet: View {
           .accessibilityIdentifier("rss-smart-view-icon")
         }
 
-        Section("筛选条件") {
+        Section {
           Toggle("仅未读文章", isOn: $unreadOnly)
             .accessibilityIdentifier("rss-smart-view-unread")
           Toggle("仅已加入稍后阅读", isOn: $starredOnly)
@@ -103,12 +103,54 @@ struct RSSSmartViewEditorSheet: View {
             .accessibilityLabel("智能视图包含标签")
             .accessibilityIdentifier("rss-smart-view-tags")
 
-          TextField(
-            String(localized: "布尔检索词（支持 AND / OR / -排除 / \"短语\"）"),
-            text: $queryText
-          )
-          .accessibilityLabel("智能视图检索式")
-          .accessibilityIdentifier("rss-smart-view-query")
+          VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+            HStack(spacing: WorkbenchSpacing.icon) {
+              TextField(
+                String(localized: "布尔检索词（支持 AND / OR / -排除 / \"短语\"）"),
+                text: $queryText
+              )
+              .accessibilityLabel("智能视图检索式")
+              .accessibilityIdentifier("rss-smart-view-query")
+
+              if !queryText.isEmpty {
+                Button {
+                  queryText = ""
+                } label: {
+                  Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.workbenchSecondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("清空检索式")
+                .accessibilityIdentifier("rss-smart-view-query-clear")
+              }
+            }
+
+            HStack(spacing: WorkbenchSpacing.icon) {
+              Text("插入语法：")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+              ForEach(["AND", "OR", "-", "\"\""], id: \.self) { token in
+                Button(token) {
+                  queryText = Self.appendingQueryToken(token, to: queryText)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .font(.workbenchMetadata.monospaced())
+              }
+            }
+          }
+        } header: {
+          HStack {
+            Text("筛选条件")
+            Spacer()
+            if hasActiveCriteria {
+              Button("重置条件") {
+                resetCriteria()
+              }
+              .buttonStyle(.borderless)
+              .accessibilityIdentifier("rss-smart-view-reset-criteria")
+            }
+          }
         }
       }
       .formStyle(.grouped)
@@ -148,9 +190,38 @@ struct RSSSmartViewEditorSheet: View {
       }
     }
     .padding(WorkbenchSpacing.spacious)
-    .frame(minWidth: 480, minHeight: 480)
+    .frame(minWidth: 480, minHeight: 500)
+    .onExitCommand { dismiss() }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("rss-smart-view-editor-sheet")
+  }
+
+  private var hasActiveCriteria: Bool {
+    unreadOnly
+      || starredOnly
+      || hasHighlights
+      || hasAudioEnclosure
+      || withinDaysOption > 0
+      || !folderFilter.isEmpty
+      || !Self.parseTags(tagsText).isEmpty
+      || !queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func resetCriteria() {
+    unreadOnly = false
+    starredOnly = false
+    hasHighlights = false
+    hasAudioEnclosure = false
+    withinDaysOption = 0
+    folderFilter = ""
+    tagsText = ""
+    queryText = ""
+  }
+
+  static func appendingQueryToken(_ token: String, to current: String) -> String {
+    let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return token }
+    return "\(trimmed) \(token)"
   }
 
   func builtSmartView() -> RSSSmartView {

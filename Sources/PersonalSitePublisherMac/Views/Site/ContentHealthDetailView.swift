@@ -52,9 +52,7 @@ struct ContentHealthDetailView: View {
     self.sidebarProjection = sidebarProjection
     boundIssueSelection = selectedIssue
     self.inspectorActions = inspectorActions
-    _healthState = StateObject(
-      wrappedValue: WorkbenchContentHealthFeatureFacade(store: store)
-    )
+    _healthState = StateObject(wrappedValue: WorkbenchContentHealthFeatureFacade(store: store))
     _aiActionState = StateObject(wrappedValue: WorkbenchMetadataSummaryFeatureFacade(store: store))
     _maintenanceState = ObservedObject(wrappedValue: store.siteMaintenance)
     _articleGrouping = State(initialValue: Self.preferredGrouping(for: filter.wrappedValue))
@@ -217,23 +215,25 @@ struct ContentHealthDetailView: View {
         }
       )
 
-      ContentHealthSuppressionControls(
-        configuredCount: store.contentHealthSuppressions.count,
-        matchedCount: snapshot.suppressedIssues.count,
-        canSaveBaseline: !isHealthSnapshotRefreshing
-          && scannedHealthVersion == healthState.snapshotVersion
-          && snapshot.contentHealthSummaries.contains {
-            $0.issues.contains(where: \.canSuppressInContentHealth)
-          },
-        manage: { showsSuppressionSettings = true },
-        saveBaseline: {
-          applySuppressionChange {
-            store.saveContentHealthBaseline(
-              profileID: snapshot.profileID, expectedVersion: scannedHealthVersion ?? -1
-            )
-          }
+      let canSaveBaseline =
+        !isHealthSnapshotRefreshing && scannedHealthVersion == healthState.snapshotVersion
+        && snapshot.contentHealthSummaries.contains {
+          $0.issues.contains(where: \.canSuppressInContentHealth)
         }
-      )
+      if !isAllClear || !store.contentHealthSuppressions.isEmpty
+        || !snapshot.suppressedIssues.isEmpty || canSaveBaseline
+      {
+        ContentHealthSuppressionControls(
+          configuredCount: store.contentHealthSuppressions.count,
+          matchedCount: snapshot.suppressedIssues.count, canSaveBaseline: canSaveBaseline,
+          manage: { showsSuppressionSettings = true },
+          saveBaseline: {
+            applySuppressionChange {
+              store.saveContentHealthBaseline(
+                profileID: snapshot.profileID, expectedVersion: scannedHealthVersion ?? -1)
+            }
+          })
+      }
       if let suppressionErrorMessage {
         AccessibleStatusMessage(message: suppressionErrorMessage, severity: .error)
       }
@@ -263,17 +263,7 @@ struct ContentHealthDetailView: View {
               || ($0.title + " " + $0.message).localizedStandardContains(issueSearch))
         }
         if !notes.isEmpty {
-          VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
-            Label("站点提示", systemImage: "info.circle")
-              .font(.workbenchSectionTitle)
-            ForEach(notes) { note in
-              Text(verbatim: [note.title, note.message].joined(separator: " · "))
-                .font(.workbenchSupporting)
-                .foregroundStyle(.workbenchSecondary)
-            }
-          }
-          .accessibilityElement(children: .contain)
-          .accessibilityIdentifier("content-health-site-notes")
+          ContentHealthSiteNotesCard(notes: notes)
         }
       }
     }

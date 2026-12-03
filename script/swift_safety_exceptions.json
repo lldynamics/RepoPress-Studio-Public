@@ -102,11 +102,6 @@
       "rationale": "SQLite access and mutable database state are confined to the database queue."
     },
     {
-      "file": "Sources/PublishingPreviewCore/Services/LocalSitePreviewFileWatcher.swift",
-      "declaration": "LocalSitePreviewFileWatcher",
-      "rationale": "Mutable watcher sources and FSEventStream lifecycle are confined to its serial queue, and lifecycle/count state is protected by the state lock."
-    },
-    {
       "file": "Sources/PublishingWorkbenchCore/Services/AICredentialStore.swift",
       "declaration": "AICredentialStore",
       "rationale": "The recursive lock serializes storage-mode, session, generation, Keychain, and local-file mutations before the class crosses Sendable task boundaries."
@@ -170,16 +165,25 @@
       "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteSnapshotBackupService.swift",
       "declaration": "KnowledgeNoteSnapshotPreferences",
       "rationale": "The wrapper holds one immutable UserDefaults reference and forwards each call to it; UserDefaults is documented as thread-safe, so no additional state crosses isolation domains."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Tests/RepoPressCoreTests/MarkdownOutlineCancellationTests.swift",
+      "declaration": "BackgroundCancellationCounter",
+      "rationale": "Test probe protects mutable invocation counter state under a lock for cancellation verification."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Tests/RepoPressCoreTests/MarkdownOutlineCancellationTests.swift",
+      "declaration": "DetachedParserCancellationGate",
+      "rationale": "Test gate synchronizes concurrent detached cancellation ordering using a lock and semaphore."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Tests/RepoPressCoreTests/MarkdownOutlineParserTests.swift",
+      "declaration": "OutlineCancellationProbe",
+      "rationale": "Test cancellation probe protects mutable call-count state under a lock."
     }
   ],
   "forcedOperations": [],
   "optionalOperations": [
-    {
-      "file": "Sources/PublishingGitCore/GitCommandRunner+RepositoryConfiguration.swift",
-      "category": "validationFallback",
-      "contains": "try? SafeFileReader.utf8String(",
-      "rationale": "Git configuration validation treats an unreadable or oversized file as unsafe; the caller converts nil into an explicit validation error naming the affected configuration file."
-    },
     {
       "file": "Sources/PublishingMarkdownCore/MarkdownSyntaxHighlightParser+TreeSitter.swift",
       "category": "parsing",
@@ -269,12 +273,6 @@
       "category": "probeFallback",
       "contains": "try? request.supportedRecognitionLanguages()",
       "rationale": "OCR language discovery is advisory; unsupported language metadata causes the caller to use its supported default path."
-    },
-    {
-      "file": "Sources/PublishingKnowledgeCore/KnowledgeSemanticEmbeddingService.swift",
-      "category": "cacheBestEffort",
-      "contains": "try? model.embeddingResult(for:",
-      "rationale": "A single unavailable local embedding is treated as a cache/model miss; database state is not mutated by this probe."
     },
     {
       "file": "Sources/PublishingWorkbenchCore/Services/LocalContentImportIndexStore.swift",
@@ -544,16 +542,22 @@
       "file": "Sources/PublishingWorkbenchCore/Stores/WorkspaceBackupScheduler.swift",
       "category": "parsing",
       "contains": "try? decoder.decode(WorkspaceBackupManifest.self, from: data)",
-      "rationale": "A missing or malformed manifest yields no content fingerprint, so an automatic backup is kept rather than deduplicated; the upload probe reports it as manifestCorrupt, never as uploaded."
+      "rationale": "An unreadable manifest is reported as manifestCorrupt by the upload probe."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Stores/WorkspaceBackupScheduler.swift",
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
+      "category": "parsing",
+      "contains": "try? decoder.decode(WorkspaceBackupManifest.self, from: data)",
+      "rationale": "A missing or malformed manifest yields no content fingerprint, so an automatic backup is kept rather than deduplicated."
+    },
+    {
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
       "category": "parsing",
       "contains": "try? WorkbenchOperationLedgerPersistence.decodedDocument(from: data)",
       "rationale": "Operation history is only normalized for backup deduplication; if it cannot be decoded the fingerprint falls back to the recorded raw size and hash, which at worst keeps an extra backup."
     },
     {
-      "file": "Sources/PublishingWorkbenchCore/Stores/WorkspaceBackupScheduler.swift",
+      "file": "Sources/PublishingWorkbenchCore/Services/WorkspaceBackupService+ValidationReading.swift",
       "category": "parsing",
       "contains": "try? decoder.decode(KnowledgeLibraryBackupManifest.self, from: data)",
       "rationale": "The knowledge manifest is only normalized for backup deduplication; if it cannot be decoded the fingerprint falls back to the recorded raw size and hash, which at worst keeps an extra backup."
@@ -841,6 +845,12 @@
       "category": "parsing",
       "contains": "return try? JSONDecoder().decode(String.self",
       "rationale": "Double-quoted YAML/TOML scalar decoding safely returns nil on malformed input so callers handle parse errors."
+    },
+    {
+      "file": "Shared/RepoPressCoreContracts/swift/Tests/*",
+      "category": "testSupport",
+      "contains": "try?",
+      "rationale": "Shared contract tests use optional decoding probes when parsing dynamic JSON fixture values."
     }
   ]
 }

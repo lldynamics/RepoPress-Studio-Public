@@ -17,6 +17,10 @@ public struct URLSessionRemoteRepositoryHTTPTransport: RemoteRepositoryHTTPTrans
       ?? ManagedURLSession { CredentialSafeURLSession.make() }
   }
 
+  init(makeSession: @escaping @Sendable () -> URLSession) {
+    sessionOwner = ManagedURLSession(createSession: makeSession)
+  }
+
   public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     defer { withExtendedLifetime(sessionOwner) {} }
     return try await BoundedHTTPResponseLoader.data(

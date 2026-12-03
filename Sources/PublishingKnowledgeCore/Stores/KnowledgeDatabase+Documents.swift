@@ -32,7 +32,7 @@ extension KnowledgeDatabase {
     }
   }
 
-  func recycledDocuments() throws -> [KnowledgeRecycledDocument] {
+  func recycledDocuments(documentID: UUID? = nil) throws -> [KnowledgeRecycledDocument] {
     try withLock {
       let sql = """
         SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
@@ -43,10 +43,11 @@ extension KnowledgeDatabase {
                r.deleted_at
         FROM knowledge_recycle_bin r
         JOIN knowledge_documents d ON d.id = r.document_id
-        WHERE d.is_archived = 1
+        WHERE d.is_archived = 1 \(documentID == nil ? "" : "AND d.id = ?")
         ORDER BY r.deleted_at DESC, d.title COLLATE NOCASE ASC;
         """
       return try withCachedStatementUnlocked(sql) { statement in
+        if let documentID { bind(documentID.uuidString, at: 1, to: statement) }
         var output: [KnowledgeRecycledDocument] = []
         while sqlite3_step(statement) == SQLITE_ROW {
           output.append(

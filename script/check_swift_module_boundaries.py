@@ -35,6 +35,7 @@ GOVERNED_DEPENDENCIES: dict[str, set[str]] = {
     "PublishingPreviewCore": {"PublishingCoreSupport", "PublishingDomainContracts"},
     "PublishingBackupCore": {"PublishingCoreSupport", "PublishingDomainContracts"},
     "PublishingSyncCore": {"PublishingCoreSupport", "PublishingGitCore"},
+    "PublishingBrowserWorkbenchCore": {"PublishingDomainContracts"},
     "PublishingWorkbenchCore": {
         "PublishingAICore",
         "PublishingCoreSupport",
@@ -45,6 +46,7 @@ GOVERNED_DEPENDENCIES: dict[str, set[str]] = {
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
     },
     "PersonalSitePublisherMac": {
         "PublishingAICore",
@@ -57,6 +59,7 @@ GOVERNED_DEPENDENCIES: dict[str, set[str]] = {
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
     },
 }
 EXPECTED_PRODUCTION_TARGET_TYPES = {
@@ -69,6 +72,7 @@ EXPECTED_PRODUCTION_TARGET_TYPES = {
     "PublishingPreviewCore": "regular",
     "PublishingBackupCore": "regular",
     "PublishingSyncCore": "regular",
+    "PublishingBrowserWorkbenchCore": "regular",
     "PublishingWorkbenchCore": "regular",
     "PersonalSitePublisherMac": "executable",
 }
@@ -85,6 +89,10 @@ TEST_TARGET_DEPENDENCIES: dict[str, set[str]] = {
     "PublishingPreviewCoreTests": {"PublishingDomainContracts", "PublishingPreviewCore"},
     "PublishingBackupCoreTests": {"PublishingBackupCore"},
     "PublishingSyncCoreTests": {"PublishingGitCore", "PublishingSyncCore"},
+    "PublishingBrowserWorkbenchCoreTests": {
+        "PublishingDomainContracts",
+        "PublishingBrowserWorkbenchCore",
+    },
     "PublishingWorkbenchCoreTests": {
         "PublishingAICore",
         "PublishingCoreSupport",
@@ -96,6 +104,7 @@ TEST_TARGET_DEPENDENCIES: dict[str, set[str]] = {
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingTestSupport",
     },
     "PersonalSitePublisherMacTests": {
@@ -109,6 +118,7 @@ TEST_TARGET_DEPENDENCIES: dict[str, set[str]] = {
         "PublishingWorkbenchCore",
         "PublishingPreviewCore",
         "PublishingBackupCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingTestSupport",
     },
 }
@@ -120,6 +130,10 @@ EXPECTED_PRODUCTS = {
     "PublishingPreviewCore": {"type": "library", "targets": {"PublishingPreviewCore"}},
     "PublishingBackupCore": {"type": "library", "targets": {"PublishingBackupCore"}},
     "PublishingSyncCore": {"type": "library", "targets": {"PublishingSyncCore"}},
+    "PublishingBrowserWorkbenchCore": {
+        "type": "library",
+        "targets": {"PublishingBrowserWorkbenchCore"},
+    },
     "PublishingWorkbenchCore": {"type": "library", "targets": {"PublishingWorkbenchCore"}},
     "PersonalSitePublisherMac": {"type": "executable", "targets": {"PersonalSitePublisherMac"}},
 }
@@ -137,6 +151,7 @@ EXPECTED_EXTERNAL_PRODUCTS: dict[str, dict[str, str]] = {
     "PublishingPreviewCore": {},
     "PublishingBackupCore": {},
     "PublishingSyncCore": {},
+    "PublishingBrowserWorkbenchCore": {},
     "PublishingWorkbenchCore": {"RepoPressCore": "RepoPressShared"},
     "PersonalSitePublisherMac": {"Sparkle": "Sparkle"},
 }
@@ -164,6 +179,7 @@ LEAF_TARGETS = {
     "PublishingPreviewCore",
     "PublishingBackupCore",
     "PublishingSyncCore",
+    "PublishingBrowserWorkbenchCore",
 }
 LEAF_TEST_TARGETS = {
     f"{target_name}Tests"
@@ -180,6 +196,7 @@ CORE_SOURCE_TARGETS = (
     "PublishingPreviewCore",
     "PublishingBackupCore",
     "PublishingSyncCore",
+    "PublishingBrowserWorkbenchCore",
     "PublishingWorkbenchCore",
 )
 EXPECTED_EXPORTS = {

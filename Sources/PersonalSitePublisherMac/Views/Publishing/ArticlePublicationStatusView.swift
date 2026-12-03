@@ -77,7 +77,7 @@ struct ArticlePublicationStatusView: View {
       }
       .padding(.horizontal, WorkbenchSpacing.tight)
       .padding(.vertical, WorkbenchSpacing.tight / 2)
-      .background(.quaternary, in: Capsule())
+      .background(WorkbenchBackgroundStyle.control, in: Capsule())
       .help(presentation.detail)
       .accessibilityElement(children: .contain)
       // Recreate only the toolbar content when its meaning changes; AppKit
@@ -134,7 +134,7 @@ struct ArticlePublicationStatusView: View {
     case .draft: return WorkbenchTheme.secondaryText
     case .ready: return WorkbenchTheme.success
     case .pendingChanges: return WorkbenchTheme.info
-    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.secondaryText
+    case .waitingForDeployment, .verifyingArticle: return WorkbenchTheme.progress
     case .verifiedOnline: return WorkbenchTheme.success
     case .needsAttention: return WorkbenchTheme.warning
     }

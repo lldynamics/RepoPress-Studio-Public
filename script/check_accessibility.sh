@@ -397,7 +397,7 @@ require_literal \
   "publishing must use the unified inspector content"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+InspectorAndSettings.swift" \
   "testUnifiedInspectorSwitchesToolbarDestinations" \
   "runtime coverage must switch inspector tabs and toggle visibility"
 
@@ -412,17 +412,17 @@ require_literal \
   "the workspace AI collaboration entry must have an accessible name"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   "matching(identifier: \"ai-assistant-toolbar-button\")" \
   "runtime accessibility coverage must locate the workspace toolbar AI entry"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   "writingAIEntry.click()" \
   "runtime accessibility coverage must click the writing-page AI entry directly"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+KnowledgeAndRepository.swift" \
   "testReleaseBundleLaunchesWithoutScreenshotFixture" \
   "runtime accessibility coverage must keep a fixture-free packaged Release launch regression"
 
@@ -457,12 +457,12 @@ require_literal \
   "the Inspector must mount the accessible connection and model control"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   'application.typeKey("a", modifierFlags: [.option, .command])' \
   "AI collaboration UI test must exercise the Option-Command-A shortcut"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   'input.typeText("offline accessibility check")' \
   "AI collaboration UI test must type without clicking to verify composer focus"
 
@@ -1191,22 +1191,22 @@ require_literal \
   "workspace quick search results must open the selected article"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+KnowledgeAndRepository.swift" \
   "testOperationalSidebarQuickSearchIdentifiersRemainUnique" \
   "runtime accessibility coverage must verify operational sidebar quick search"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+KnowledgeAndRepository.swift" \
   "testRepositoryWorkspaceIdentifiersRemainUniqueAcrossAllStages" \
   "runtime accessibility coverage must verify repository controls across all stages"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   "testImageWorkbenchIdentifiersRemainUniqueAndDoNotOverrideChildControls" \
   "runtime accessibility coverage must verify every image-workbench stage"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   "testContentHealthHasOneProblemListWithFilters" \
   "runtime accessibility coverage must verify the unified problem list and filters"
 
@@ -1266,17 +1266,17 @@ for knowledge_detail_identifier in \
 done
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+WritingAndEditor.swift" \
   "testSidebarIdentifiersRemainUniqueAcrossWritingAndLibrary" \
   "runtime accessibility identifier uniqueness must remain covered by XCUI"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+KnowledgeAndRepository.swift" \
   "testKnowledgeDetailIdentifiersRemainUniqueAndActionSpecific" \
   "runtime knowledge detail identifier uniqueness must remain covered by XCUI"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+ImagesAndAI.swift" \
   "testImageWorkbenchIdentifiersRemainUniqueAndDoNotOverrideChildControls" \
   "runtime image workbench identifier uniqueness must remain covered by XCUI"
 
@@ -1369,7 +1369,7 @@ require_literal \
 # editor_toolbar_focus_contract_end
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+WritingAndEditor.swift" \
   "testWritingMinimumWindowAndAccessibilityTypeKeepsEditorAndToolbarsAccessible" \
   "minimum-window accessibility smoke must remain independently selectable"
 
@@ -1379,7 +1379,7 @@ require_literal \
   "editor settings control must expose text when space permits"
 
 require_literal \
-  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests.swift" \
+  "UITests/WorkspaceAccessibilityUITests/WorkspaceAccessibilityUITests+WritingAndEditor.swift" \
   "testMarkdownSlashCommandMenuSupportsKeyboardAndAccessibleCommands" \
   "slash command keyboard and accessibility behavior must remain covered by XCUI"
 

@@ -277,7 +277,7 @@ public struct MarkdownImageSource: Equatable, Sendable {
   private static func escapeMarkdownTitle(_ value: String) -> String {
     value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
   }
-  static func unescapeHTML(_ value: String) -> String {
+  public static func unescapeHTML(_ value: String) -> String {
     var result = ""
     var index = value.startIndex
     while index < value.endIndex {

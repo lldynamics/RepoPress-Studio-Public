@@ -72,7 +72,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     let reviewed = try service.scan(profile: profile)
     try ".logo { background: url(/images/first.png); }".write(
       to: root.appendingPathComponent("theme.css"), atomically: true, encoding: .utf8)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
         items: reviewed.orphanedAssets, reviewedReport: reviewed)
@@ -92,7 +92,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     let current = try service.scan(profile: profile)
     XCTAssertFalse(current.isComplete)
     XCTAssertEqual(current.skippedSupplementalFileCount, 1)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
         items: reviewed.orphanedAssets, reviewedReport: reviewed)
@@ -112,7 +112,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     let current = try service.scan(profile: profile)
     XCTAssertTrue(current.wasTruncated)
     XCTAssertFalse(current.isComplete)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
         items: reviewed.orphanedAssets, reviewedReport: reviewed)
@@ -134,7 +134,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     let legacy = try JSONDecoder().decode(
       AssetResourceScanReport.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
     XCTAssertFalse(legacy.isComplete)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
         items: legacy.orphanedAssets, reviewedReport: legacy)
@@ -189,7 +189,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     let candidate = try XCTUnwrap(reviewed.orphanedAssets.first)
     try "---\ncover: \"/images/cover.png\"\n---\n".write(
       to: posts.appendingPathComponent("cover.md"), atomically: true, encoding: .utf8)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
         items: [candidate], reviewedReport: reviewed)
@@ -213,7 +213,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
       try "---\ncover: \(expression)\n---\n".write(
         to: posts.appendingPathComponent("cover.md"), atomically: true, encoding: .utf8)
       XCTAssertFalse(try service.scan(profile: profile).isComplete)
-      XCTAssertCleanupReviewChanged {
+      assertCleanupReviewChanged {
         try service.validateOrphanedAssetsForCleanup(
           repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
           items: reviewed.orphanedAssets, reviewedReport: reviewed)
@@ -223,7 +223,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
       try "+++\ncover = \(expression)\n+++\n".write(
         to: posts.appendingPathComponent("cover.md"), atomically: true, encoding: .utf8)
       XCTAssertFalse(try service.scan(profile: profile).isComplete)
-      XCTAssertCleanupReviewChanged {
+      assertCleanupReviewChanged {
         try service.validateOrphanedAssetsForCleanup(
           repositoryRootURL: root, assetRoot: "static", profileID: profile.id,
           items: reviewed.orphanedAssets, reviewedReport: reviewed)
@@ -255,7 +255,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     XCTAssertEqual(after.referencedAssetCount, filenames.count)
     XCTAssertTrue(after.brokenReferences.isEmpty)
     XCTAssertTrue(after.orphanedAssets.isEmpty)
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       try service.validateOrphanedAssetsForCleanup(
         repositoryRootURL: root, assetRoot: "static", profileID: profileID,
         items: before.orphanedAssets, reviewedReport: before)
@@ -413,7 +413,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     XCTAssertEqual(report.referencedAssetCount, 1)
     XCTAssertEqual(report.orphanedAssets.count, 1)
 
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       _ = try constrainedService.moveOrphanedAssetsToTrash(
         profile: cleanupProfile,
         items: report.orphanedAssets,
@@ -441,7 +441,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
       to: postsURL.appendingPathComponent("new-reference.md"), atomically: true, encoding: .utf8
     )
 
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       _ = try service.moveOrphanedAssetsToTrash(
         profile: cleanupProfile, items: [item], reviewedReport: report
       )
@@ -484,7 +484,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
       .isOrphaned
     )
 
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       _ = try service.moveOrphanedAssetsToTrash(
         profile: cleanupProfile, items: report.orphanedAssets, reviewedReport: report
       )
@@ -510,7 +510,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     var secondProfile = profile(rootURL: secondRootURL)
     secondProfile.id = UUID()
 
-    XCTAssertCleanupReviewChanged {
+    assertCleanupReviewChanged {
       _ = try service.moveOrphanedAssetsToTrash(
         profile: secondProfile, items: [reviewedItem], reviewedReport: firstReport
       )
@@ -541,6 +541,38 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: assetURL.path))
   }
 
+  func testReviewedAssetMovesToSameVolumeTrashWithoutOverwritingNames() throws {
+    let root = try temporaryDirectory()
+    let trash = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    let asset = root.appendingPathComponent("static/images/orphan.png")
+    let contents = Data([1, 2])
+    let existing = Data([3, 4])
+    try contents.write(to: asset)
+    try existing.write(to: trash.appendingPathComponent(asset.lastPathComponent))
+    let service = AssetResourceManagerService()
+    let profile = profile(rootURL: root)
+    let report = try service.scan(profile: profile)
+    let item = try XCTUnwrap(report.orphanedAssets.first)
+
+    let result = try service.moveOrphanedAssetsToTrash(
+      repositoryRootURL: root, assetRoot: profile.assetRoot, profileID: profile.id,
+      items: [item], reviewedReport: report, trashDirectory: service.canonicalFileURL(trash)
+    )
+
+    XCTAssertTrue(result.needsReviewPaths.isEmpty)
+    XCTAssertTrue(result.failedPaths.isEmpty)
+    XCTAssertEqual(result.movedToTrashPaths, [item.repositoryPath])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: asset.path))
+    XCTAssertEqual(
+      try Data(contentsOf: trash.appendingPathComponent(asset.lastPathComponent)), existing)
+    let relocated = try FileManager.default.contentsOfDirectory(
+      at: trash, includingPropertiesForKeys: nil
+    )
+    .first { $0.lastPathComponent != asset.lastPathComponent }
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(relocated)), contents)
+  }
+
   private func profile(rootURL: URL) -> SiteProfile {
     var profile = SiteProfile.defaultProfile
     profile.localRepositoryRootPath = rootURL.path
@@ -556,7 +588,7 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     return postsURL
   }
 
-  private func XCTAssertCleanupReviewChanged(
+  private func assertCleanupReviewChanged(
     _ expression: () throws -> Void,
     file: StaticString = #filePath,
     line: UInt = #line

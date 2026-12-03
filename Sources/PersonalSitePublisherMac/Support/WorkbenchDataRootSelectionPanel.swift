@@ -4,9 +4,9 @@ import AppKit
 enum WorkbenchDataRootSelectionPanel {
   static func chooseExistingDataRoot() async -> URL? {
     await chooseDirectory(
-      title: String(localized: "恢复已有数据文件夹"),
+      title: String(localized: "打开已有工作区"),
       message: String(localized: "请选择包含 repopress-data-root.json 的数据文件夹。"),
-      prompt: String(localized: "恢复此文件夹"),
+      prompt: String(localized: "打开工作区"),
       canCreateDirectories: false
     )
   }
@@ -37,10 +37,11 @@ enum WorkbenchDataRootSelectionPanel {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = canCreateDirectories
     panel.resolvesAliases = true
-    panel.directoryURL = FileManager.default.urls(
-      for: .documentDirectory,
-      in: .userDomainMask
-    ).first
+    panel.directoryURL =
+      FileManager.default.urls(
+        for: .documentDirectory,
+        in: .userDomainMask
+      ).first
 
     return await withCheckedContinuation { continuation in
       panel.begin { response in

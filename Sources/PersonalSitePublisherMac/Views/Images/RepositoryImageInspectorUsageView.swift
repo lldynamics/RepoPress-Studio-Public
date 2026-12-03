@@ -29,6 +29,15 @@ struct RepositoryImageInspectorUsageView: View {
   let onFillMetadata: () -> Void
   let onAttach: (UUID) -> Void
   let onOpenDraft: (UUID) -> Void
+  @State private var altTextDraft = ""
+  @State private var captionDraft = ""
+  @State private var syncedAttachmentID: UUID?
+  @FocusState private var focusedField: MetadataField?
+
+  private enum MetadataField: Hashable {
+    case alt
+    case caption
+  }
 
   private var selectedDraft: RepositoryImageTargetDraft? {
     guard let targetDraftID else { return nil }
@@ -59,6 +68,21 @@ struct RepositoryImageInspectorUsageView: View {
       targetControls
       usageContent
       otherArticleMenu
+    }
+    .onAppear { syncDraftFieldsIfNeeded(force: true) }
+    .onChange(of: selectedUsage?.attachmentID) { _, _ in
+      syncDraftFieldsIfNeeded(force: true)
+    }
+    .onChange(of: selectedUsage) { _, _ in
+      syncDraftFieldsIfNeeded(force: false)
+    }
+    .onChange(of: focusedField) { previous, current in
+      if previous == .alt, current != .alt { commitAltIfNeeded() }
+      if previous == .caption, current != .caption { commitCaptionIfNeeded() }
+    }
+    .onDisappear {
+      commitAltIfNeeded()
+      commitCaptionIfNeeded()
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(String(localized: "图片文章用法"))
@@ -108,34 +132,26 @@ struct RepositoryImageInspectorUsageView: View {
         Text(String(localized: "Alt 文本"))
           .font(.workbenchMetadata)
           .accessibilityHidden(true)
-        TextField(
-          String(localized: "Alt 文本"),
-          text: Binding(
-            get: { selectedUsage.altText },
-            set: { onEditAlt($0) }
-          )
-        )
-        .textFieldStyle(.roundedBorder)
-        .disabled(isWorking)
-        .help(isWorking ? String(localized: "正在批处理图片，暂时不能编辑。") : "")
-        .accessibilityLabel(String(localized: "图片 Alt 文本"))
-        .accessibilityIdentifier("repository-image-alt-text")
+        TextField(String(localized: "简短描述图片内容（Alt）"), text: $altTextDraft)
+          .textFieldStyle(.roundedBorder)
+          .focused($focusedField, equals: .alt)
+          .onSubmit(commitAltIfNeeded)
+          .disabled(isWorking)
+          .help(isWorking ? String(localized: "正在批处理图片，暂时不能编辑。") : "")
+          .accessibilityLabel(String(localized: "图片 Alt 文本"))
+          .accessibilityIdentifier("repository-image-alt-text")
 
-        Text(String(localized: "Caption（可选）"))
+        Text(String(localized: "图注说明（可选）"))
           .font(.workbenchMetadata)
           .accessibilityHidden(true)
-        TextField(
-          String(localized: "Caption（可选）"),
-          text: Binding(
-            get: { selectedUsage.caption },
-            set: { onEditCaption($0) }
-          )
-        )
-        .textFieldStyle(.roundedBorder)
-        .disabled(isWorking)
-        .help(isWorking ? String(localized: "正在批处理图片，暂时不能编辑。") : "")
-        .accessibilityLabel(String(localized: "图片 Caption"))
-        .accessibilityIdentifier("repository-image-caption")
+        TextField(String(localized: "图注说明（可选）"), text: $captionDraft)
+          .textFieldStyle(.roundedBorder)
+          .focused($focusedField, equals: .caption)
+          .onSubmit(commitCaptionIfNeeded)
+          .disabled(isWorking)
+          .help(isWorking ? String(localized: "正在批处理图片，暂时不能编辑。") : "")
+          .accessibilityLabel(String(localized: "图片 Caption"))
+          .accessibilityIdentifier("repository-image-caption")
 
         Toggle(
           String(localized: "设为文章封面"),
@@ -235,5 +251,36 @@ struct RepositoryImageInspectorUsageView: View {
   private func draftTitle(_ draft: RepositoryImageTargetDraft) -> String {
     let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
     return title.isEmpty ? String(localized: "未命名文章") : title
+  }
+
+  private func syncDraftFieldsIfNeeded(force: Bool) {
+    guard let selectedUsage else {
+      syncedAttachmentID = nil
+      altTextDraft = ""
+      captionDraft = ""
+      return
+    }
+    let attachmentChanged = syncedAttachmentID != selectedUsage.attachmentID
+    if force || attachmentChanged || focusedField != .alt {
+      altTextDraft = selectedUsage.altText
+    }
+    if force || attachmentChanged || focusedField != .caption {
+      captionDraft = selectedUsage.caption
+    }
+    syncedAttachmentID = selectedUsage.attachmentID
+  }
+
+  private func commitAltIfNeeded() {
+    guard let selectedUsage, syncedAttachmentID == selectedUsage.attachmentID,
+      altTextDraft != selectedUsage.altText
+    else { return }
+    onEditAlt(altTextDraft)
+  }
+
+  private func commitCaptionIfNeeded() {
+    guard let selectedUsage, syncedAttachmentID == selectedUsage.attachmentID,
+      captionDraft != selectedUsage.caption
+    else { return }
+    onEditCaption(captionDraft)
   }
 }

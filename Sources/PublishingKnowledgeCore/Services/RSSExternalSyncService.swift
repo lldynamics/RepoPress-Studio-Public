@@ -156,7 +156,7 @@ public struct RSSExternalSyncService: Sendable {
   private let transport: any RSSExternalSyncTransport
 
   public init() {
-    self.transport = URLSessionRSSExternalSyncTransport()
+    self.transport = PinnedRSSExternalSyncTransport()
   }
 
   public init(transport: any RSSExternalSyncTransport) {
@@ -171,29 +171,23 @@ public struct RSSExternalSyncService: Sendable {
     guard !trimmed.isEmpty,
       trimmed.utf8.count <= 2_048,
       var components = URLComponents(string: trimmed),
-      let scheme = components.scheme?.lowercased(),
-      let host = components.host?.lowercased(), !host.isEmpty,
-      components.user == nil, components.password == nil,
       components.query == nil, components.fragment == nil
     else { return nil }
 
-    let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
-    guard scheme == "https" || (scheme == "http" && allowsLoopbackHTTP && isLoopback) else {
-      return nil
-    }
     while components.path.hasSuffix("/") && components.path.count > 1 {
       components.path.removeLast()
     }
     if components.path == "/" {
       components.path = ""
     }
-    return components.url
+    guard let candidate = components.url else { return nil }
+    return validatedSyncURL(candidate, allowsLoopbackHTTP: allowsLoopbackHTTP)
   }
 
   private func validatedEndpoint(
     configuration: RSSExternalSyncConfiguration,
     token: String
-  ) throws -> (baseURL: URL, token: String) {
+  ) throws -> (baseURL: URL, token: String, allowsLoopback: Bool) {
     guard configuration.isEnabled else { throw RSSExternalSyncError.disabled }
     guard
       let baseURL = Self.validatedBaseURL(
@@ -203,7 +197,7 @@ public struct RSSExternalSyncService: Sendable {
     else { throw RSSExternalSyncError.invalidServerURL }
     let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedToken.isEmpty else { throw RSSExternalSyncError.missingToken }
-    return (baseURL, trimmedToken)
+    return (baseURL, trimmedToken, configuration.allowsLoopbackHTTP)
   }
 
   public func pull(
@@ -211,13 +205,16 @@ public struct RSSExternalSyncService: Sendable {
     token: String,
     entryLimit: Int = 200
   ) async throws -> RSSExternalSyncPullResult {
-    let (baseURL, trimmedToken) = try validatedEndpoint(configuration: configuration, token: token)
+    let (baseURL, trimmedToken, allowsLoopback) = try validatedEndpoint(
+      configuration: configuration, token: token)
     let clampedLimit = min(max(entryLimit, 1), 500)
     switch configuration.protocolKind {
     case .miniflux:
-      return try await pullMiniflux(baseURL: baseURL, token: trimmedToken, limit: clampedLimit)
+      return try await pullMiniflux(
+        baseURL: baseURL, token: trimmedToken, limit: clampedLimit, allowsLoopback: allowsLoopback)
     case .googleReader:
-      return try await pullGoogleReader(baseURL: baseURL, token: trimmedToken, limit: clampedLimit)
+      return try await pullGoogleReader(
+        baseURL: baseURL, token: trimmedToken, limit: clampedLimit, allowsLoopback: allowsLoopback)
     }
   }
 
@@ -228,7 +225,8 @@ public struct RSSExternalSyncService: Sendable {
     isRead: Bool
   ) async throws {
     guard !remoteEntryIDs.isEmpty else { return }
-    let (baseURL, trimmedToken) = try validatedEndpoint(configuration: configuration, token: token)
+    let (baseURL, trimmedToken, allowsLoopback) = try validatedEndpoint(
+      configuration: configuration, token: token)
 
     switch configuration.protocolKind {
     case .miniflux:
@@ -239,7 +237,8 @@ public struct RSSExternalSyncService: Sendable {
         relativePath: "/v1/entries",
         method: "PUT",
         token: trimmedToken,
-        protocolKind: .miniflux
+        protocolKind: .miniflux,
+        allowsLoopback: allowsLoopback
       )
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       let body = MinifluxEntriesUpdatePayload(
@@ -247,7 +246,7 @@ public struct RSSExternalSyncService: Sendable {
         status: isRead ? "read" : "unread"
       )
       request.httpBody = try JSONEncoder().encode(body)
-      _ = try await execute(request)
+      _ = try await execute(request, allowsLoopback: allowsLoopback)
 
     case .googleReader:
       try await postGoogleReaderEditTag(
@@ -255,7 +254,8 @@ public struct RSSExternalSyncService: Sendable {
         token: trimmedToken,
         itemIDs: remoteEntryIDs,
         tag: "user/-/state/com.google/read",
-        add: isRead
+        add: isRead,
+        allowsLoopback: allowsLoopback
       )
     }
   }
@@ -266,7 +266,8 @@ public struct RSSExternalSyncService: Sendable {
     remoteEntryID: String,
     isStarred: Bool
   ) async throws {
-    let (baseURL, trimmedToken) = try validatedEndpoint(configuration: configuration, token: token)
+    let (baseURL, trimmedToken, allowsLoopback) = try validatedEndpoint(
+      configuration: configuration, token: token)
 
     switch configuration.protocolKind {
     case .miniflux:
@@ -278,9 +279,10 @@ public struct RSSExternalSyncService: Sendable {
         relativePath: "/v1/entries/\(numericID)/bookmark",
         method: "PUT",
         token: trimmedToken,
-        protocolKind: .miniflux
+        protocolKind: .miniflux,
+        allowsLoopback: allowsLoopback
       )
-      _ = try await execute(request)
+      _ = try await execute(request, allowsLoopback: allowsLoopback)
 
     case .googleReader:
       try await postGoogleReaderEditTag(
@@ -288,7 +290,8 @@ public struct RSSExternalSyncService: Sendable {
         token: trimmedToken,
         itemIDs: [remoteEntryID],
         tag: "user/-/state/com.google/starred",
-        add: isStarred
+        add: isStarred,
+        allowsLoopback: allowsLoopback
       )
     }
   }
@@ -356,12 +359,13 @@ public struct RSSExternalSyncService: Sendable {
   private func pullMiniflux(
     baseURL: URL,
     token: String,
-    limit: Int
+    limit: Int,
+    allowsLoopback: Bool
   ) async throws -> RSSExternalSyncPullResult {
     let feedsReq = try makeRequest(
       baseURL: baseURL, relativePath: "/v1/feeds", method: "GET",
-      token: token, protocolKind: .miniflux)
-    let feedsData = try await execute(feedsReq)
+      token: token, protocolKind: .miniflux, allowsLoopback: allowsLoopback)
+    let feedsData = try await execute(feedsReq, allowsLoopback: allowsLoopback)
     let feedsResponse: [MinifluxFeedDTO]
     do {
       feedsResponse = try JSONDecoder().decode([MinifluxFeedDTO].self, from: feedsData)
@@ -374,9 +378,10 @@ public struct RSSExternalSyncService: Sendable {
       relativePath: "/v1/entries?limit=\(limit)&order=published_at&direction=desc",
       method: "GET",
       token: token,
-      protocolKind: .miniflux
+      protocolKind: .miniflux,
+      allowsLoopback: allowsLoopback
     )
-    let entriesData = try await execute(entriesReq)
+    let entriesData = try await execute(entriesReq, allowsLoopback: allowsLoopback)
     let entriesResponse: MinifluxEntriesDTO
     do {
       entriesResponse = try JSONDecoder().decode(MinifluxEntriesDTO.self, from: entriesData)
@@ -411,16 +416,18 @@ public struct RSSExternalSyncService: Sendable {
   private func pullGoogleReader(
     baseURL: URL,
     token: String,
-    limit: Int
+    limit: Int,
+    allowsLoopback: Bool
   ) async throws -> RSSExternalSyncPullResult {
     let subsReq = try makeRequest(
       baseURL: baseURL,
       relativePath: "/reader/api/0/subscription/list?output=json",
       method: "GET",
       token: token,
-      protocolKind: .googleReader
+      protocolKind: .googleReader,
+      allowsLoopback: allowsLoopback
     )
-    let subsData = try await execute(subsReq)
+    let subsData = try await execute(subsReq, allowsLoopback: allowsLoopback)
     let subsDTO: GReaderSubscriptionsDTO
     do {
       subsDTO = try JSONDecoder().decode(GReaderSubscriptionsDTO.self, from: subsData)
@@ -434,9 +441,10 @@ public struct RSSExternalSyncService: Sendable {
         "/reader/api/0/stream/contents/user/-/state/com.google/reading-list?output=json&n=\(limit)",
       method: "GET",
       token: token,
-      protocolKind: .googleReader
+      protocolKind: .googleReader,
+      allowsLoopback: allowsLoopback
     )
-    let streamData = try await execute(streamReq)
+    let streamData = try await execute(streamReq, allowsLoopback: allowsLoopback)
     let streamDTO: GReaderStreamDTO
     do {
       streamDTO = try JSONDecoder().decode(GReaderStreamDTO.self, from: streamData)
@@ -478,14 +486,16 @@ public struct RSSExternalSyncService: Sendable {
     token: String,
     itemIDs: [String],
     tag: String,
-    add: Bool
+    add: Bool,
+    allowsLoopback: Bool
   ) async throws {
     var request = try makeRequest(
       baseURL: baseURL,
       relativePath: "/reader/api/0/edit-tag",
       method: "POST",
       token: token,
-      protocolKind: .googleReader
+      protocolKind: .googleReader,
+      allowsLoopback: allowsLoopback
     )
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     var queryItems = itemIDs.map { URLQueryItem(name: "i", value: $0) }
@@ -493,7 +503,7 @@ public struct RSSExternalSyncService: Sendable {
     var form = URLComponents()
     form.queryItems = queryItems
     request.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
-    _ = try await execute(request)
+    _ = try await execute(request, allowsLoopback: allowsLoopback)
   }
 
   private func makeRequest(
@@ -501,9 +511,12 @@ public struct RSSExternalSyncService: Sendable {
     relativePath: String,
     method: String,
     token: String,
-    protocolKind: RSSExternalSyncProtocol
+    protocolKind: RSSExternalSyncProtocol,
+    allowsLoopback: Bool
   ) throws -> URLRequest {
-    guard let url = URL(string: baseURL.absoluteString + relativePath) else {
+    guard let rawURL = URL(string: baseURL.absoluteString + relativePath),
+      let url = Self.validatedSyncURL(rawURL, allowsLoopbackHTTP: allowsLoopback)
+    else {
       throw RSSExternalSyncError.invalidServerURL
     }
     var request = URLRequest(url: url)
@@ -518,8 +531,14 @@ public struct RSSExternalSyncService: Sendable {
     return request
   }
 
-  private func execute(_ request: URLRequest) async throws -> Data {
-    let (data, response) = try await transport.data(for: request)
+  private func execute(_ request: URLRequest, allowsLoopback: Bool) async throws -> Data {
+    let (data, response): (Data, URLResponse)
+    if let policyTransport = transport as? any RSSExternalSyncPolicyAwareTransport {
+      (data, response) = try await policyTransport.data(
+        for: request, allowsLoopback: allowsLoopback)
+    } else {
+      (data, response) = try await transport.data(for: request)
+    }
     guard data.count <= Self.maximumResponseByteCount else {
       throw RSSExternalSyncError.responseTooLarge
     }

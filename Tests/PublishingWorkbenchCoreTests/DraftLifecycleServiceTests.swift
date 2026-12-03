@@ -966,6 +966,78 @@ final class DraftLifecycleServiceTests: XCTestCase {
     XCTAssertEqual(decoded.formatVersion, WorkbenchSnapshot.currentFormatVersion)
   }
 
+  func testRestoreDraftVersionFlushesLiveEditorBufferAndSyncsSiteDraftFile() async throws {
+    let rootURL = try TestWorkbenchFactory.temporaryDirectoryURL(prefix: "DraftRestoreSiteSync")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: rootURL)
+      } catch {}
+    }
+    try FileManager.default.createDirectory(
+      at: rootURL.appendingPathComponent(".git", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+    let store = try TestWorkbenchFactory.makeStore(
+      fileURL: rootURL.appendingPathComponent("app-data/workbench.json")
+    )
+    store.updateActiveProfile { profile in
+      profile.localRepositoryRootPath = rootURL.path
+      profile.markdownPathPattern = "content/posts/{slug}.md"
+    }
+
+    store.createDraft()
+    var draft = try XCTUnwrap(store.selectedDraft)
+    draft.title = "恢复同步测试"
+    draft.slug = "restore-sync"
+    draft.bodyMarkdown = "第一版版本正文"
+    store.updateDraft(draft)
+    let wroteFirst = await store.writeSiteDraftToProject(draftID: draft.id)
+    XCTAssertTrue(wroteFirst)
+    await store.waitForPendingSiteDraftFileWrites()
+    XCTAssertTrue(store.createManualVersion(for: draft.id))
+    let targetVersion = try XCTUnwrap(store.versions(for: draft.id).first)
+
+    var secondDraft = try XCTUnwrap(store.draft(for: draft.id))
+    secondDraft.bodyMarkdown = "第二版已保存正文"
+    store.updateDraft(secondDraft)
+    let wroteSecond = await store.writeSiteDraftToProject(draftID: draft.id)
+    XCTAssertTrue(wroteSecond)
+    await store.waitForPendingSiteDraftFileWrites()
+    let repositoryPath = try XCTUnwrap(store.draft(for: draft.id)?.repositoryPath)
+    let documentURL = rootURL.appendingPathComponent(repositoryPath)
+    XCTAssertTrue(
+      try String(contentsOf: documentURL, encoding: .utf8).contains("第二版已保存正文")
+    )
+
+    let staged = try XCTUnwrap(
+      store.stageDraftBody(
+        "第三版编辑器未提交正文",
+        for: draft.id,
+        baseRevision: store.draftBodyEditorBuffer(for: draft.id).revision
+      )
+    )
+    XCTAssertTrue(staged.wasAccepted)
+    XCTAssertTrue(store.draftBodyEditorBuffer(for: draft.id).isDirty)
+
+    XCTAssertTrue(store.restoreDraftVersion(targetVersion.id))
+
+    let beforeRestore = try XCTUnwrap(
+      store.versions(for: draft.id).first { $0.reason == .beforeRestore }
+    )
+    XCTAssertEqual(beforeRestore.draft.bodyMarkdown, "第三版编辑器未提交正文")
+    XCTAssertEqual(store.draft(for: draft.id)?.bodyMarkdown, "第一版版本正文")
+    let restoredBuffer = store.draftBodyEditorBuffer(for: draft.id)
+    XCTAssertEqual(restoredBuffer.bodyMarkdown, "第一版版本正文")
+    XCTAssertFalse(restoredBuffer.isDirty)
+
+    await store.waitForPendingSiteDraftFileWrites()
+    let diskText = try String(contentsOf: documentURL, encoding: .utf8)
+    XCTAssertTrue(diskText.contains("第一版版本正文"))
+    XCTAssertFalse(diskText.contains("第二版已保存正文"))
+    XCTAssertFalse(diskText.contains("第三版编辑器未提交正文"))
+    await store.waitForPendingSave()
+  }
+
   private func enqueueAllRemoteCleanupRequests(in store: WorkbenchStore) {
     for index in store.publishingStore.draftRepositoryCleanupRequests.indices {
       store.publishingStore.draftRepositoryCleanupRequests[index].enqueueRemoteCleanup()

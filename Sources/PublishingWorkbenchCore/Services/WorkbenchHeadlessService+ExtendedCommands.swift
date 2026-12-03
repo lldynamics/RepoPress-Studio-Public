@@ -62,7 +62,7 @@ extension WorkbenchHeadlessService {
       let matches = try library.lexicalSearchReadOnly(
         query: trimmedQuery,
         limit: limit,
-        onlyRemoteAIAllowed: onlyRemoteAIAllowed
+        onlyRemoteAIAllowed: excludesPrivateDrafts || onlyRemoteAIAllowed
       )
       return .object([
         "query": .string(trimmedQuery),
@@ -87,7 +87,8 @@ extension WorkbenchHeadlessService {
     case "knowledge.get":
       try arguments.allowing(["documentID"])
       guard let documentID = try arguments.uuid("documentID", required: true),
-        let document = try library.document(id: documentID)
+        let document = try library.document(id: documentID),
+        !excludesPrivateDrafts || document.allowsRemoteAIUse
       else {
         throw WorkbenchHeadlessFailure(code: "not_found", message: "Knowledge document not found.")
       }
@@ -116,31 +117,47 @@ extension WorkbenchHeadlessService {
       let includeArchived = try arguments.bool("includeArchived")
       let limit = try arguments.integer("limit", default: 50, range: 1...100)
       let offset = try arguments.integer("offset", default: 0, range: 0...1_000_000)
-      let allNotes = try library.notes(includeArchived: includeArchived)
-      let matches =
-        allNotes.filter { note in
-          guard !search.isEmpty else { return true }
-          return note.title.localizedCaseInsensitiveContains(search)
-            || note.markdown.localizedCaseInsensitiveContains(search)
-            || note.tags.contains { $0.localizedCaseInsensitiveContains(search) }
-        }.sorted {
-          $0.updatedAt == $1.updatedAt
-            ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt
+      var matches: [(id: UUID, updatedAt: Date)] = []
+      for id in try library.noteDocumentIDs(includeArchived: includeArchived) {
+        guard let entry = try library.noteForExternalRead(
+          documentID: id, includeText: !search.isEmpty, excludesPrivateNotes: excludesPrivateDrafts,
+          includeAttachments: false
+        ) else { continue }
+        let note = entry.note
+        if search.isEmpty || note.title.localizedCaseInsensitiveContains(search)
+          || note.markdown.localizedCaseInsensitiveContains(search)
+          || note.tags.contains(where: { $0.localizedCaseInsensitiveContains(search) })
+        {
+          matches.append((note.id, note.updatedAt))
         }
+      }
+      matches.sort {
+        $0.updatedAt == $1.updatedAt
+          ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt
+      }
       return .object([
         "total": .number(Double(matches.count)),
         "notes": .array(
-          try matches.dropFirst(offset).prefix(limit).map { try noteJSON($0, includeBody: false) }),
+          try matches.dropFirst(offset).prefix(limit).compactMap { match in
+            guard let entry = try library.noteForExternalRead(
+              documentID: match.id, includeText: false, excludesPrivateNotes: excludesPrivateDrafts
+            ) else { return nil }
+            return try noteJSON(entry.note, attachments: entry.attachments, includeBody: false)
+          }),
       ])
 
     case "notes.get":
       try arguments.allowing(["noteID"])
       guard let noteID = try arguments.uuid("noteID", required: true),
-        let note = try library.note(documentID: noteID)
+        let entry = try library.noteForExternalRead(
+          documentID: noteID, includeText: true, excludesPrivateNotes: excludesPrivateDrafts
+        )
       else {
         throw WorkbenchHeadlessFailure(code: "not_found", message: "Note not found.")
       }
-      return .object(["note": try noteJSON(note, includeBody: true)])
+      return .object([
+        "note": try noteJSON(entry.note, attachments: entry.attachments, includeBody: true)
+      ])
 
     default:
       throw WorkbenchHeadlessFailure(code: "unknown_command", message: "Command is not supported.")
@@ -158,7 +175,8 @@ extension WorkbenchHeadlessService {
     case "site.health":
       try arguments.allowing(["profileID"])
       let profile = try findProfile(arguments, in: snapshot)
-      let siteDrafts = snapshot.drafts.filter {
+      let availableDrafts = visibleDrafts(in: snapshot)
+      let siteDrafts = availableDrafts.filter {
         !$0.isGeneralDraft && $0.belongs(toSiteProfileID: profile.id)
       }
       let maintenance = SiteMaintenanceService().report(
@@ -167,7 +185,7 @@ extension WorkbenchHeadlessService {
         releaseRecords: snapshot.releaseRecords
       )
       let backlinks = ArticleBacklinksGraphService().report(
-        drafts: snapshot.drafts,
+        drafts: availableDrafts,
         profile: profile
       )
       let brokenCount = backlinks.summariesByDraftID.values.reduce(0) {
@@ -182,17 +200,18 @@ extension WorkbenchHeadlessService {
         "nextAction": .string(maintenance.healthSummary.nextAction),
         "drivers": .array(maintenance.healthSummary.drivers.map(WorkbenchHeadlessJSON.string)),
       ])
-      result["counts"] = .object([
-        "drafts": .number(Double(maintenance.draftCount)),
-        "publicDrafts": .number(Double(maintenance.publicDraftCount)),
-        "privateDrafts": .number(Double(maintenance.privateDraftCount)),
-        "ready": .number(Double(maintenance.readyCount)),
-        "published": .number(Double(maintenance.publishedCount)),
-        "staleArticles": .number(Double(maintenance.staleArticles.count)),
-        "orphanArticles": .number(Double(backlinks.orphanArticles.count)),
-        "brokenInternalLinks": .number(Double(brokenCount)),
-        "actionItems": .number(Double(maintenance.actionItems.count)),
-      ])
+      let counts: [String: Int] = [
+        "drafts": maintenance.draftCount,
+        "publicDrafts": maintenance.publicDraftCount,
+        "privateDrafts": maintenance.privateDraftCount,
+        "ready": maintenance.readyCount,
+        "published": maintenance.publishedCount,
+        "staleArticles": maintenance.staleArticles.count,
+        "orphanArticles": backlinks.orphanArticles.count,
+        "brokenInternalLinks": brokenCount,
+        "actionItems": maintenance.actionItems.count,
+      ]
+      result["counts"] = .object(counts.mapValues { .number(Double($0)) })
       result["topActionItems"] = .array(
         maintenance.actionItems.prefix(25).map { item in
           .object([
@@ -208,7 +227,8 @@ extension WorkbenchHeadlessService {
     case "site.links":
       try arguments.allowing(["profileID", "draftID"])
       let profile = try findProfile(arguments, in: snapshot)
-      let report = ArticleBacklinksGraphService().report(drafts: snapshot.drafts, profile: profile)
+      let report = ArticleBacklinksGraphService().report(
+        drafts: visibleDrafts(in: snapshot), profile: profile)
       result["profileID"] = .string(profile.id.uuidString)
       if let draftID = try arguments.uuid("draftID") {
         guard let summary = report.summary(for: draftID) else {
@@ -247,7 +267,7 @@ extension WorkbenchHeadlessService {
       let draftID = try arguments.uuid("draftID")
       let limit = try arguments.integer("limit", default: 50, range: 1...100)
       let offset = try arguments.integer("offset", default: 0, range: 0...1_000_000)
-      let drafts = snapshot.drafts.filter { draft in
+      let drafts = visibleDrafts(in: snapshot).filter { draft in
         (profileID == nil || (!draft.isGeneralDraft && draft.siteProfileID == profileID))
           && (draftID == nil || draft.id == draftID)
       }.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -392,7 +412,7 @@ extension WorkbenchHeadlessService {
     ])
   }
 
-  private func findProfile(
+  func findProfile(
     _ arguments: WorkbenchHeadlessArguments,
     in snapshot: WorkbenchSnapshot
   ) throws -> SiteProfile {
@@ -406,6 +426,7 @@ extension WorkbenchHeadlessService {
 
   private func noteJSON(
     _ note: KnowledgeNote,
+    attachments: [KnowledgeStoredNoteAttachment],
     includeBody: Bool
   ) throws -> WorkbenchHeadlessJSON {
     var payload: [String: WorkbenchHeadlessJSON] = [
@@ -416,17 +437,17 @@ extension WorkbenchHeadlessService {
       "sourceURL": note.sourceURL.map { .string($0.absoluteString) } ?? .null,
       "createdAt": try .encoded(note.createdAt),
       "updatedAt": try .encoded(note.updatedAt),
-      "attachmentCount": .number(Double(note.attachments.count)),
+      "attachmentCount": .number(Double(attachments.count)),
     ]
     if includeBody {
       payload["markdown"] = .string(note.markdown)
       payload["attachments"] = .array(
-        note.attachments.map { attachment in
+        attachments.map { attachment in
           .object([
             "id": .string(attachment.id.uuidString),
             "fileName": .string(attachment.fileName),
             "mimeType": attachment.mimeType.map(WorkbenchHeadlessJSON.string) ?? .null,
-            "byteCount": .number(Double(attachment.data.count)),
+            "byteCount": .number(Double(attachment.byteCount)),
           ])
         })
     }

@@ -73,6 +73,9 @@ def valid_payload() -> dict[str, Any]:
             package_product("PublishingPreviewCore", "library", ["PublishingPreviewCore"]),
             package_product("PublishingBackupCore", "library", ["PublishingBackupCore"]),
             package_product("PublishingSyncCore", "library", ["PublishingSyncCore"]),
+            package_product(
+                "PublishingBrowserWorkbenchCore", "library", ["PublishingBrowserWorkbenchCore"]
+            ),
             package_product("PublishingWorkbenchCore", "library", ["PublishingWorkbenchCore"]),
             package_product("PersonalSitePublisherMac", "executable", ["PersonalSitePublisherMac"]),
         ],
@@ -131,6 +134,11 @@ def valid_payload() -> dict[str, Any]:
                 [dependency("PublishingCoreSupport"), dependency("PublishingGitCore")],
             ),
             target(
+                "PublishingBrowserWorkbenchCore",
+                "regular",
+                [dependency("PublishingDomainContracts")],
+            ),
+            target(
                 "PublishingWorkbenchCore",
                 "regular",
                 [
@@ -144,6 +152,7 @@ def valid_payload() -> dict[str, Any]:
                     dependency("PublishingPreviewCore"),
                     dependency("PublishingBackupCore"),
                     dependency("PublishingSyncCore"),
+                    dependency("PublishingBrowserWorkbenchCore"),
                 ],
             ),
             target(
@@ -160,6 +169,7 @@ def valid_payload() -> dict[str, Any]:
                     dependency("PublishingPreviewCore"),
                     dependency("PublishingBackupCore"),
                     dependency("PublishingSyncCore"),
+                    dependency("PublishingBrowserWorkbenchCore"),
                     product("Sparkle", "Sparkle"),
                 ],
             ),
@@ -220,6 +230,14 @@ def valid_payload() -> dict[str, Any]:
                 ],
             ),
             target(
+                "PublishingBrowserWorkbenchCoreTests",
+                "test",
+                [
+                    dependency("PublishingDomainContracts"),
+                    dependency("PublishingBrowserWorkbenchCore"),
+                ],
+            ),
+            target(
                 "PublishingWorkbenchCoreTests",
                 "test",
                 [
@@ -233,6 +251,7 @@ def valid_payload() -> dict[str, Any]:
                     dependency("PublishingPreviewCore"),
                     dependency("PublishingBackupCore"),
                     dependency("PublishingSyncCore"),
+                    dependency("PublishingBrowserWorkbenchCore"),
                     dependency("PublishingTestSupport"),
                 ],
             ),
@@ -250,6 +269,7 @@ def valid_payload() -> dict[str, Any]:
                     dependency("PublishingWorkbenchCore"),
                     dependency("PublishingPreviewCore"),
                     dependency("PublishingBackupCore"),
+                    dependency("PublishingBrowserWorkbenchCore"),
                     dependency("PublishingTestSupport"),
                 ],
             ),
@@ -272,6 +292,7 @@ def prepare_fixture(root: Path, payload: dict[str, Any]) -> Path:
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingWorkbenchCore",
     ):
         directory = sources / target_name
@@ -452,11 +473,12 @@ def main() -> int:
         assert decoded["schemaVersion"] == "2"
         assert decoded["policyVersion"] == "swift-module-boundaries-v5"
         assert decoded["tool"]["version"] == "5"
-        assert decoded["targetTypeCounts"] == {"executable": 1, "regular": 10, "test": 12}
+        assert decoded["targetTypeCounts"] == {"executable": 1, "regular": 11, "test": 13}
         assert [product["name"] for product in decoded["products"]] == [
             "PersonalSitePublisherMac",
             "PublishingAICore",
             "PublishingBackupCore",
+            "PublishingBrowserWorkbenchCore",
             "PublishingGitCore",
             "PublishingKnowledgeCore",
             "PublishingMarkdownCore",
@@ -513,6 +535,7 @@ def main() -> int:
                 "PublishingMarkdownCore",
                 "PublishingPreviewCore",
                 "PublishingBackupCore",
+                "PublishingBrowserWorkbenchCore",
                 "PublishingSyncCore",
             ]
         )
@@ -851,6 +874,7 @@ import PublishingDomainContracts
         "PublishingMarkdownCoreTests",
         "PublishingPreviewCoreTests",
         "PublishingBackupCoreTests",
+        "PublishingBrowserWorkbenchCoreTests",
         "PublishingSyncCoreTests",
     ):
         leaf_test_reverse_edge = valid_payload()

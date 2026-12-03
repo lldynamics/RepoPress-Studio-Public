@@ -470,12 +470,104 @@ final class MarkdownEditorAppKitInteractionSyntaxAndAttachmentTests:
       in: textView
     )
     XCTAssertEqual(textView.string, firstEditedBody)
-    XCTAssertEqual(coordinator.bodyMarkdown, initial)
+    XCTAssertEqual(coordinator.bodyMarkdown, firstEditedBody)
+    XCTAssertEqual(coordinator.bodyUTF16Offset, 0)
+    XCTAssertEqual(coordinator.sourceLineIndex.sourceLine(atUTF16Offset: 0), 1)
 
     append("😀")
     XCTAssertEqual(coordinator.statisticsRevisionValidatedUpdateCount, 2)
     XCTAssertEqual(coordinator.bodyMarkdown, textView.string)
     XCTAssertEqual(coordinator.statistics, MarkdownEditorStatistics.make(for: textView.string))
+  }
+
+  func testUpdateDocumentContextPreservesPendingBodyOnlyForSameDocumentID() {
+    let docA = UUID()
+    let docB = UUID()
+    let frontMatterA = "---\ntitle: A\n---\n"
+    let initialBodyA = "line1\nline2"
+    let initialSourceA = frontMatterA + initialBodyA
+    let initialOffsetA = (frontMatterA as NSString).length
+
+    let coordinator = makeCoordinator(
+      source: initialSourceA,
+      bodyMarkdown: initialBodyA,
+      bodyUTF16Offset: initialOffsetA
+    )
+    coordinator.currentDocumentID = docA
+    let textView = NSTextView()
+    textView.string = initialSourceA
+    textView.delegate = coordinator
+    defer {
+      coordinator.bindingFlushTask?.cancel()
+      coordinator.statisticsTask?.cancel()
+    }
+    XCTAssertEqual(
+      coordinator.sourceLineIndex.utf16Offset(forSourceLine: 3),
+      ("line1\n" as NSString).length
+    )
+
+    let inserted = "\n第三行 😀\n"
+    let editRange = NSRange(location: (textView.string as NSString).length, length: 0)
+    XCTAssertTrue(
+      coordinator.textView(
+        textView,
+        shouldChangeTextIn: editRange,
+        replacementString: inserted
+      )
+    )
+    textView.string = (textView.string as NSString).replacingCharacters(
+      in: editRange,
+      with: inserted
+    )
+    coordinator.textDidChange(
+      Notification(name: NSText.didChangeNotification, object: textView)
+    )
+
+    let editedBodyA = initialBodyA + inserted
+    XCTAssertNotNil(coordinator.pendingTextBindingValue)
+    XCTAssertEqual(coordinator.bodyMarkdown, editedBodyA)
+    XCTAssertEqual(coordinator.bodyUTF16Offset, initialOffsetA)
+    XCTAssertEqual(
+      coordinator.sourceLineIndex.utf16Offset(forSourceLine: 4),
+      (editedBodyA as NSString).length
+    )
+
+    // Same documentID during active binding debounce must preserve pending body/offset/line index.
+    coordinator.updateDocumentContext(
+      bodyMarkdown: "stale single line",
+      bodyUTF16Offset: 0,
+      allowsLiveBodyChanges: true,
+      attachments: [],
+      documentID: docA,
+      in: textView
+    )
+    XCTAssertEqual(coordinator.currentDocumentID, docA)
+    XCTAssertEqual(coordinator.bodyMarkdown, editedBodyA)
+    XCTAssertEqual(coordinator.bodyUTF16Offset, initialOffsetA)
+    XCTAssertEqual(
+      coordinator.sourceLineIndex.utf16Offset(forSourceLine: 4),
+      (editedBodyA as NSString).length
+    )
+
+    // Switching documentID must update bodyMarkdown, bodyUTF16Offset, and sourceLineIndex normally.
+    let frontMatterB = "---\ntitle: B\n---\n"
+    let bodyB = "alpha\nbeta\ngamma"
+    let offsetB = (frontMatterB as NSString).length
+    coordinator.updateDocumentContext(
+      bodyMarkdown: bodyB,
+      bodyUTF16Offset: offsetB,
+      allowsLiveBodyChanges: true,
+      attachments: [],
+      documentID: docB,
+      in: textView
+    )
+    XCTAssertEqual(coordinator.currentDocumentID, docB)
+    XCTAssertEqual(coordinator.bodyMarkdown, bodyB)
+    XCTAssertEqual(coordinator.bodyUTF16Offset, offsetB)
+    XCTAssertEqual(
+      coordinator.sourceLineIndex.utf16Offset(forSourceLine: 3),
+      ("alpha\nbeta\n" as NSString).length
+    )
   }
 
   func testStaleFullStatisticsTaskCannotValidateNewRevisionOrOffset() async {

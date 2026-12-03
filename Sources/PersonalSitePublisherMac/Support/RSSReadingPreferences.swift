@@ -36,8 +36,8 @@ enum RSSReadingTheme: String, CaseIterable, Identifiable {
 
   var cssColorScheme: String {
     switch self {
-    case .system: "light dark"
-    case .warmPaper, .white: "light"
+    case .system, .warmPaper: "light dark"
+    case .white: "light"
     case .dark: "dark"
     }
   }
@@ -62,10 +62,10 @@ enum RSSReadingTheme: String, CaseIterable, Identifiable {
 
   var cssSecondaryForeground: String {
     switch self {
-    case .system: "-apple-system-secondary-label"
-    case .warmPaper: "#6f6658"
-    case .white: "#6e6e73"
-    case .dark: "#b5b5bd"
+    case .system: "#525258"
+    case .warmPaper: "#595043"
+    case .white: "#525258"
+    case .dark: "#b8b8c0"
     }
   }
 

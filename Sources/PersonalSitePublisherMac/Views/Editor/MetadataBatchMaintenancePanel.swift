@@ -48,6 +48,7 @@ struct MetadataBatchMaintenancePanel: View {
       .navigationTitle(String(localized: "批量维护标签与分类"))
     }
     .frame(minWidth: 720, idealWidth: 820, minHeight: 510, idealHeight: 620)
+    .onExitCommand { dismiss() }
     .onChange(of: field) { _, _ in invalidatePlan() }
     .onChange(of: operationKind) { _, _ in invalidatePlan() }
     .onChange(of: sourceValue) { _, _ in invalidatePlan() }
@@ -80,6 +81,24 @@ struct MetadataBatchMaintenancePanel: View {
             text: $sourceValue
           )
           .accessibilityLabel(String(localized: "原标签或分类"))
+
+          if !existingSourceCandidates.isEmpty {
+            Menu {
+              ForEach(existingSourceCandidates, id: \.value) { candidate in
+                let countText = candidate.count.formatted()
+                Button {
+                  sourceValue = candidate.value
+                } label: {
+                  Text(verbatim: "\(candidate.value) (\(countText))")
+                }
+              }
+            } label: {
+              Label("已有值", systemImage: "tag")
+            }
+            .fixedSize()
+            .help("从所选文章已有的标签或分类中选择")
+            .accessibilityIdentifier("metadata-batch-existing-values-menu")
+          }
         }
         if operationKind != .remove {
           TextField(
@@ -92,6 +111,7 @@ struct MetadataBatchMaintenancePanel: View {
         }
         Button(String(localized: "生成修改预览"), action: generatePlan)
           .workbenchProminentActionStyle()
+          .keyboardShortcut(.return, modifiers: [.command])
           .disabled(!hasValidInput)
       }
       Text(String(localized: "修改仅作用于目标字段，保存前会自动核对最新变动。正文和其它 Front Matter 字段不会修改。"))
@@ -105,51 +125,77 @@ struct MetadataBatchMaintenancePanel: View {
   private var previews: some View {
     if let plan {
       if plan.applicablePreviews.isEmpty {
-        ContentUnavailableView(
-          String(localized: "没有需要修改的文章"),
+        EmptyStateView(
+          title: "没有需要修改的文章",
+          message: "所选文章中没有匹配的目标字段。",
           systemImage: "checkmark.circle",
-          description: Text(String(localized: "所选文章中没有匹配的目标字段。"))
+          density: .compactPane
         )
       } else {
-        List(plan.applicablePreviews) { preview in
-          HStack(alignment: .top, spacing: 10) {
-            Toggle(
-              isOn: Binding(
-                get: { selectedDraftIDs.contains(preview.documentID) },
-                set: { isSelected in
-                  if isSelected {
-                    selectedDraftIDs.insert(preview.documentID)
-                  } else {
-                    selectedDraftIDs.remove(preview.documentID)
+        let applicableCountText = plan.applicablePreviews.count.formatted()
+        let selectedAllApplicable =
+          !plan.applicablePreviews.isEmpty
+          && plan.applicablePreviews.allSatisfy { selectedDraftIDs.contains($0.documentID) }
+        List {
+          Section {
+            ForEach(plan.applicablePreviews) { preview in
+              HStack(alignment: .top, spacing: 10) {
+                Toggle(
+                  isOn: Binding(
+                    get: { selectedDraftIDs.contains(preview.documentID) },
+                    set: { isSelected in
+                      if isSelected {
+                        selectedDraftIDs.insert(preview.documentID)
+                      } else {
+                        selectedDraftIDs.remove(preview.documentID)
+                      }
+                    }
+                  )
+                ) { EmptyView() }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .accessibilityLabel(preview.title)
+
+                VStack(alignment: .leading, spacing: 6) {
+                  Text(preview.title.nilIfEmpty ?? String(localized: "未命名文章"))
+                    .font(.workbenchHeadline)
+                  HStack(alignment: .top, spacing: 8) {
+                    metadataValueColumn(
+                      title: String(localized: "原值"), values: preview.originalValues)
+                    Image(systemName: "arrow.right")
+                      .foregroundStyle(.workbenchSecondary)
+                      .padding(.top, WorkbenchSpacing.page)
+                    metadataValueColumn(
+                      title: String(localized: "建议值"), values: preview.proposedValues)
                   }
                 }
-              )
-            ) { EmptyView() }
-            .toggleStyle(.checkbox)
-            .labelsHidden()
-            .accessibilityLabel(preview.title)
-
-            VStack(alignment: .leading, spacing: 6) {
-              Text(preview.title.nilIfEmpty ?? String(localized: "未命名文章"))
-                .font(.workbenchHeadline)
-              HStack(alignment: .top, spacing: 8) {
-                metadataValueColumn(title: String(localized: "原值"), values: preview.originalValues)
-                Image(systemName: "arrow.right")
-                  .foregroundStyle(.workbenchSecondary)
-                  .padding(.top, WorkbenchSpacing.page)
-                metadataValueColumn(title: String(localized: "建议值"), values: preview.proposedValues)
               }
+              .padding(.vertical, WorkbenchSpacing.tight)
+            }
+          } header: {
+            HStack {
+              Text("共 \(applicableCountText) 篇可修改")
+              Spacer()
+              Button(selectedAllApplicable ? "取消全选" : "选择全部") {
+                if selectedAllApplicable {
+                  selectedDraftIDs.removeAll()
+                } else {
+                  selectedDraftIDs = Set(plan.applicablePreviews.map(\.documentID))
+                }
+              }
+              .buttonStyle(.borderless)
+              .accessibilityIdentifier("metadata-batch-toggle-select-all")
             }
           }
-          .padding(.vertical, WorkbenchSpacing.tight)
         }
         .listStyle(.inset)
       }
     } else {
-      ContentUnavailableView(
-        String(localized: "先生成预览"),
+      EmptyStateView(
+        title: "先生成预览",
+        message: "不会直接写入文章；请先确认逐篇变化。",
         systemImage: "eye",
-        description: Text(String(localized: "不会直接写入文章；请先确认逐篇变化。"))
+        density: .compactPane
       )
     }
   }
@@ -169,7 +215,10 @@ struct MetadataBatchMaintenancePanel: View {
   }
 
   private var footer: some View {
-    HStack {
+    let selectedCountText = selectedDraftIDs.count.formatted()
+    return HStack {
+      Button(String(localized: "关闭"), action: dismiss.callAsFunction)
+        .keyboardShortcut(.cancelAction)
       if let message {
         Text(message)
           .font(.workbenchMetadata)
@@ -177,13 +226,42 @@ struct MetadataBatchMaintenancePanel: View {
           .accessibilityLabel(message)
       }
       Spacer()
-      Button(String(localized: "关闭"), action: dismiss.callAsFunction)
+      if plan != nil {
+        Text("已选择 \(selectedCountText) 篇")
+          .font(.workbenchMetadata.monospacedDigit())
+          .foregroundStyle(.workbenchSecondary)
+      }
       Button(String(localized: "应用已选变化"), action: applyPlan)
         .workbenchProminentActionStyle()
         .disabled(plan == nil || selectedDraftIDs.isEmpty)
         .accessibilityIdentifier("metadata-batch-maintenance-apply")
     }
     .padding(WorkbenchSpacing.content)
+  }
+
+  private var existingSourceCandidates: [(value: String, count: Int)] {
+    let selected = publishing.drafts.filter { initialDraftIDs.contains($0.id) }
+    return Self.existingFieldValues(in: selected, field: field)
+  }
+
+  static func existingFieldValues(
+    in drafts: [ArticleDraft],
+    field: MetadataBatchMaintenanceField
+  ) -> [(value: String, count: Int)] {
+    var counts: [String: Int] = [:]
+    for draft in drafts {
+      let rawValues = field == .tags ? draft.tags : draft.categories
+      let uniqueValues = Set(
+        rawValues.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+      )
+      for value in uniqueValues {
+        counts[value, default: 0] += 1
+      }
+    }
+    return counts.map { (value: $0.key, count: $0.value) }.sorted { lhs, rhs in
+      if lhs.count != rhs.count { return lhs.count > rhs.count }
+      return lhs.value.localizedStandardCompare(rhs.value) == .orderedAscending
+    }
   }
 
   private var hasValidInput: Bool {

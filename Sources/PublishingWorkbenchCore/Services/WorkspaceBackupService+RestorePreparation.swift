@@ -110,6 +110,7 @@ extension WorkspaceBackupService {
       manifest, to: temporaryURL.appendingPathComponent(Self.manifestFileName),
       restoreFileSystem: restoreFS)
     _ = try validatedBackup(at: temporaryURL, currentApplicationVersion: currentApplicationVersion)
+    try Task.checkCancellation()
     try restoreFS.move(from: temporaryURL, to: destinationURL)
     let preview = WorkspaceBackupSelectiveRestorePreview(
       manifest: validated.manifest,

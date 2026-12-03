@@ -127,6 +127,7 @@ struct KnowledgeImageDocumentView: View {
   @State private var zoom: CGFloat = 1
   @State private var gestureStartZoom: CGFloat = 1
   @State private var viewportRevision = 0
+  @State private var didCopyOCRText = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -223,6 +224,7 @@ struct KnowledgeImageDocumentView: View {
         Label("缩小", systemImage: "minus.magnifyingglass")
       }
       .labelStyle(.iconOnly)
+      .help("缩小图片")
       .disabled(image == nil || zoom <= KnowledgeImageViewportPolicy.minimumZoom)
 
       Text("\(Int((zoom * 100).rounded()))%")
@@ -237,23 +239,42 @@ struct KnowledgeImageDocumentView: View {
         Label("放大", systemImage: "plus.magnifyingglass")
       }
       .labelStyle(.iconOnly)
+      .help("放大图片")
       .disabled(image == nil || zoom >= KnowledgeImageViewportPolicy.maximumZoom)
 
       Button("适合") {
         zoom = 1
         gestureStartZoom = 1
       }
+      .help("恢复 100% 显示比例")
       .disabled(image == nil || zoom == 1)
 
       Divider().frame(height: 18)
 
       Button {
         guard !ocrText.trimmedForPublishing.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ocrText, forType: .string)
+        ClipboardWriter.copy(
+          ocrText,
+          successMessage: String(localized: "已复制图片识别文字。"),
+          announce: EditorAccessibilityAnnouncementCenter.announce
+        ) { _ in
+          didCopyOCRText = true
+          Task { @MainActor in
+            do {
+              try await Task.sleep(for: .milliseconds(1500))
+            } catch {
+              return
+            }
+            didCopyOCRText = false
+          }
+        }
       } label: {
-        Label("复制识别文字", systemImage: "doc.on.doc")
+        Label(
+          didCopyOCRText ? "已复制" : "复制识别文字",
+          systemImage: didCopyOCRText ? "checkmark" : "doc.on.doc"
+        )
       }
+      .help("复制图片 OCR 识别文字")
       .disabled(ocrText.trimmedForPublishing.isEmpty)
 
       Menu {
@@ -266,6 +287,7 @@ struct KnowledgeImageDocumentView: View {
       } label: {
         Label("更多图片操作", systemImage: "ellipsis.circle")
       }
+      .help("更多图片操作")
       .disabled(imageURL == nil)
 
       if let imageURL {

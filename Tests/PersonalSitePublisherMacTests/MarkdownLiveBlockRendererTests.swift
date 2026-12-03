@@ -67,8 +67,7 @@ final class MarkdownLiveBlockRendererTests: XCTestCase {
     for (kind, source) in fixtures {
       try assertRendered(
         await renderer.render(
-          block(kind, source), width: 480, fontSize: 16, dark: false),
-        captureName: "mixed-\(kind.rawValue)-light")
+          block(kind, source), width: 480, fontSize: 16, dark: false))
     }
     XCTAssertEqual(renderer.webViewCreationCount, 1)
     XCTAssertEqual(renderer.libraryInstallationCount, 2)
@@ -76,8 +75,7 @@ final class MarkdownLiveBlockRendererTests: XCTestCase {
     for (kind, source) in fixtures.reversed() {
       try assertRendered(
         await renderer.render(
-          block(kind, source), width: 380, fontSize: 18, dark: true),
-        captureName: "mixed-\(kind.rawValue)-dark")
+          block(kind, source), width: 380, fontSize: 18, dark: true))
     }
     let repeatedReads = await MarkdownLiveBlockResources.shared.readCount
     XCTAssertEqual(reads, repeatedReads)
@@ -152,7 +150,7 @@ final class MarkdownLiveBlockRendererTests: XCTestCase {
   }
 
   private func assertRendered(
-    _ result: NSImage?, captureName: String? = nil,
+    _ result: NSImage?,
     file: StaticString = #filePath, line: UInt = #line
   ) throws {
     let image = try XCTUnwrap(result, file: file, line: line)
@@ -161,13 +159,6 @@ final class MarkdownLiveBlockRendererTests: XCTestCase {
     XCTAssertLessThanOrEqual(image.size.height, 900, file: file, line: line)
     let data = try XCTUnwrap(image.tiffRepresentation, file: file, line: line)
     let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data), file: file, line: line)
-    if let directory = ProcessInfo.processInfo.environment["REPOPRESS_BLOCK_PREVIEW_CAPTURE_DIR"],
-      let png = bitmap.representation(using: .png, properties: [:])
-    {
-      let root = URL(fileURLWithPath: directory, isDirectory: true)
-      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-      try png.write(to: root.appendingPathComponent("preview-\(captureName ?? String(line)).png"))
-    }
     var coloredPixels = 0
     for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
       for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {

@@ -147,6 +147,8 @@ public enum AIPublishingChatDirectEditService {
     prepared.allowsDraftAppend = false
     prepared.knowledgeCitations = []
     let response = cleanedResponse(message.content)
+    let redactionMap = request.outboundRedactionState?.map
+    let rehydratedResponse = redactionMap?.rehydrate(response) ?? response
     let sourceDraft = request.unredactedBaselineDraft ?? request.draft
     let sourceSelection = request.unredactedEditorSelection ?? request.editorSelection
 
@@ -154,12 +156,18 @@ public enum AIPublishingChatDirectEditService {
     switch kind {
     case .generateSummary:
       let summary =
-        response
+        rehydratedResponse
         .replacingOccurrences(
           of: #"^(SUMMARY|摘要)\s*[:：]\s*"#, with: "", options: .regularExpression
         )
         .trimmedForPublishing
-      guard summary.count >= 12, summary.count <= 500, !summary.contains("\n\n") else {
+      guard summary.count >= 12, summary.count <= 500, !summary.contains("\n\n"),
+        !containsIntroducedPrivacyPlaceholder(
+          summary,
+          relativeTo: sourceDraft.bodyMarkdown,
+          redactionMap: redactionMap
+        )
+      else {
         step = nil
         break
       }
@@ -175,25 +183,34 @@ public enum AIPublishingChatDirectEditService {
     case .polishSelection, .translateSelectionToChinese, .translateSelectionToEnglish:
       guard let selection = sourceSelection,
         let range = selection.validatedRange(in: sourceDraft),
-        !response.isEmpty,
-        !containsIntroducedPrivacyPlaceholder(response, relativeTo: selection.selectedText)
+        !rehydratedResponse.isEmpty,
+        !containsIntroducedPrivacyPlaceholder(
+          rehydratedResponse,
+          relativeTo: selection.selectedText,
+          redactionMap: redactionMap
+        )
       else {
         step = nil
         break
       }
       let updated = (sourceDraft.bodyMarkdown as NSString).replacingCharacters(
         in: range,
-        with: response
+        with: rehydratedResponse
       )
       step = replacementStep(content: updated, request: request, sourceDraft: sourceDraft)
     case .proofreadArticle, .repairHeadingHierarchy:
-      guard isPlausiblyComplete(response, comparedWith: sourceDraft.bodyMarkdown),
-        !containsIntroducedPrivacyPlaceholder(response, relativeTo: sourceDraft.bodyMarkdown)
+      guard isPlausiblyComplete(rehydratedResponse, comparedWith: sourceDraft.bodyMarkdown),
+        !containsIntroducedPrivacyPlaceholder(
+          rehydratedResponse,
+          relativeTo: sourceDraft.bodyMarkdown,
+          redactionMap: redactionMap
+        )
       else {
         step = nil
         break
       }
-      step = replacementStep(content: response, request: request, sourceDraft: sourceDraft)
+      step = replacementStep(
+        content: rehydratedResponse, request: request, sourceDraft: sourceDraft)
     }
 
     guard let step else {
@@ -226,9 +243,16 @@ public enum AIPublishingChatDirectEditService {
 
   static func containsIntroducedPrivacyPlaceholder(
     _ replacement: String,
-    relativeTo source: String
+    relativeTo source: String,
+    redactionMap: AIOutboundRedactionMap? = nil
   ) -> Bool {
-    privacyPlaceholders.contains { replacement.contains($0) && !source.contains($0) }
+    if privacyPlaceholders.contains(where: { replacement.contains($0) && !source.contains($0) }) {
+      return true
+    }
+    if let redactionMap {
+      return redactionMap.containsUnmappedPlaceholder(in: replacement, relativeTo: source)
+    }
+    return AIOutboundRedactionMap().containsUnmappedPlaceholder(in: replacement, relativeTo: source)
   }
 
   private static func replacementStep(

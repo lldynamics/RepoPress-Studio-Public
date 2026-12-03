@@ -215,17 +215,21 @@ public struct GitRepositoryOutputParser: Sendable {
   }
 
   public func parseBranchStatusLine(_ line: String) -> RepositoryBranchStatus? {
-    let text = line.replacingOccurrences(of: "## ", with: "")
+    let text = line.hasPrefix("## ") ? String(line.dropFirst(3)) : line
     if text.hasPrefix("HEAD ") || text == "HEAD (no branch)" {
       return RepositoryBranchStatus(branchName: nil, upstreamName: nil, isDetached: true)
     }
 
+    let branchAndTracking: String
     if text.hasPrefix("No commits yet on ") {
-      let branch = text.replacingOccurrences(of: "No commits yet on ", with: "")
-      return RepositoryBranchStatus(branchName: branch.nilIfEmpty, upstreamName: nil)
+      branchAndTracking = String(text.dropFirst("No commits yet on ".count))
+    } else if text.hasPrefix("Initial commit on ") {
+      branchAndTracking = String(text.dropFirst("Initial commit on ".count))
+    } else {
+      branchAndTracking = text
     }
 
-    let parts = text.components(separatedBy: "...")
+    let parts = branchAndTracking.components(separatedBy: "...")
     guard let branchName = parts.first?.nilIfEmpty else {
       return nil
     }

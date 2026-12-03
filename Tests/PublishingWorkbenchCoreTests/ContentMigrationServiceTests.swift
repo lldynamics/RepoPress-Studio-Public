@@ -513,6 +513,55 @@ final class ContentMigrationServiceTests: XCTestCase {
     }
   }
 
+  func testMarkdownFolderMigrationSkipsHTMLToMarkdownAndLeavesProjectDigestNil() throws {
+    let directory = try TestWorkbenchFactory.temporaryDirectoryURL(
+      prefix: "ContentMigrationRawHTML")
+    defer {
+      do {
+        try FileManager.default.removeItem(at: directory)
+      } catch {}
+    }
+    let rawHTMLBody = "<div class=\"callout\">Keep &amp; <span>HTML</span><br>verbatim</div>"
+    let markdown = """
+      ---
+      title: Markdown Raw HTML
+      slug: markdown-raw-html
+      ---
+      \(rawHTMLBody)
+
+      ![配图](images/diagram.png)
+      """
+    try markdown.write(
+      to: directory.appendingPathComponent("raw-html.md"),
+      atomically: true,
+      encoding: .utf8
+    )
+
+    let markdownPlan = try service.makePlan(sourceURL: directory, profile: profile)
+    XCTAssertEqual(markdownPlan.sourceKind, .markdownFolder)
+    let markdownDraft = try XCTUnwrap(markdownPlan.drafts.first)
+    XCTAssertTrue(markdownDraft.bodyMarkdown.contains(rawHTMLBody))
+    XCTAssertTrue(
+      markdownDraft.bodyMarkdown.contains("![配图](/assets/imported/images/diagram.png)")
+    )
+    XCTAssertNil(markdownDraft.repositoryBinding?.projectFileContentDigest)
+    XCTAssertEqual(markdownDraft.repositoryBinding?.verification, .legacyUnverified)
+    XCTAssertEqual(markdownDraft.repositoryBinding?.syncState, .localOnly)
+
+    let json = """
+      {"posts":[
+        {"title":"JSON HTML","slug":"json-html","content":"<p>Keep &amp; clean</p><br>line"}
+      ]}
+      """
+    let jsonPlan = try makePlan(contents: json, extension: "json")
+    XCTAssertEqual(jsonPlan.sourceKind, .genericJSON)
+    let jsonDraft = try XCTUnwrap(jsonPlan.drafts.first)
+    XCTAssertFalse(jsonDraft.bodyMarkdown.contains("<p>"))
+    XCTAssertFalse(jsonDraft.bodyMarkdown.contains("&amp;"))
+    XCTAssertTrue(jsonDraft.bodyMarkdown.contains("Keep & clean"))
+    XCTAssertNil(jsonDraft.repositoryBinding?.projectFileContentDigest)
+  }
+
   private func makePlan(contents: String, extension fileExtension: String) throws
     -> ContentMigrationPlan
   {

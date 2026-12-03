@@ -9,8 +9,6 @@ import Foundation
 /// planners in this module, while Workbench callers only need their provider
 /// specific plans.
 struct GitRemoteTrackingReferencePolicy: Sendable {
-  init() {}
-
   func fullReference(for upstreamName: String) -> String? {
     guard !upstreamName.isEmpty,
       !upstreamName.hasPrefix("-"),

@@ -20,7 +20,7 @@ final class AIConnectionTestServiceTests: XCTestCase {
       requiresAPIKey: false)
     let service = AIConnectionTestService(client: client)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.testConnection(config: config, apiKey: nil, probeCapabilities: [.chat])
     ) { error in
       XCTAssertEqual(error as? AIChatCompletionClientError, .emptyContent)
@@ -48,7 +48,7 @@ final class AIConnectionTestServiceTests: XCTestCase {
         preset: .custom, baseURL: "https://example.com/v1", model: "fixture",
         requiresAPIKey: true)
 
-      await XCTAssertThrowsErrorAsync(
+      await assertThrowsErrorAsync(
         try await service.testConnection(config: config, apiKey: "secret")
       ) { error in
         guard case .httpStatus(429, let body, _) = error as? AIChatCompletionClientError else {
@@ -176,7 +176,7 @@ final class AIConnectionTestServiceTests: XCTestCase {
       client: AIChatCompletionClient(transport: transport)
     )
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.testConnection(
         config: AIProviderConfig(
           preset: .custom,
@@ -213,7 +213,7 @@ final class AIConnectionTestServiceTests: XCTestCase {
     XCTAssertEqual(presentation.message, "API Base URL 尚未配置。")
     XCTAssertFalse(presentation.message.hasSuffix(":"))
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.testConnection(config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(error as? AIConnectionTestError, .missingBaseURL)

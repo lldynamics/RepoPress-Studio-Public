@@ -44,12 +44,14 @@ package enum KnowledgeExtendedDocumentExtraction {
     var sections: [KnowledgeExtractedSection] = []
     var warnings: [String] = []
     var totalExtractedBytes = 0
+    var visitedChapters = Set<String>()
 
     for idRef in spineIDs {
       try Task.checkCancellation()
       guard let href = manifest[idRef] else { continue }
       let resolvedPath = opfDirectory.isEmpty ? href : opfDirectory + "/" + href
       let normalized = normalizeZipPath(resolvedPath)
+      guard visitedChapters.insert(normalized).inserted else { continue }
       guard let chapterData = try archive.data(forEntryNamed: normalized) else { continue }
       totalExtractedBytes += chapterData.count
       guard totalExtractedBytes <= maxZipTotalBytes else {
@@ -86,9 +88,7 @@ package enum KnowledgeExtendedDocumentExtraction {
     sourceName: String
   ) throws -> KnowledgeContentExtraction {
     let archive = try BoundedZIPArchive(data: data)
-    guard let docData = try archive.data(forEntryNamed: "word/document.xml"),
-      let docXML = String(data: docData, encoding: .utf8)
-    else {
+    guard let docData = try archive.data(forEntryNamed: "word/document.xml") else {
       throw KnowledgeLibraryError.unreadableSource(sourceName)
     }
 
@@ -105,7 +105,7 @@ package enum KnowledgeExtendedDocumentExtraction {
       authors = allTagTexts(in: coreXML, tagNames: ["dc:creator", "creator"])
     }
 
-    let sections = parseDOCXSections(docXML)
+    let sections = try parseDOCXSections(docData, sourceName: sourceName)
     guard !sections.isEmpty else {
       throw KnowledgeLibraryError.emptyContent(sourceName)
     }
@@ -142,7 +142,35 @@ package enum KnowledgeExtendedDocumentExtraction {
     try KnowledgeBibliographyAndRTFExtraction.extractRIS(data: data, sourceName: sourceName)
   }
 
-  private static func parseDOCXSections(_ xml: String) -> [KnowledgeExtractedSection] {
+  private static func parseDOCXSections(
+    _ data: Data, sourceName: String
+  ) throws -> [KnowledgeExtractedSection] {
+    try UntrustedXMLParserGuard.validate(
+      data: data, limits: .init(maximumCharacterCount: maxZipEntryBytes, maximumElementDepth: 128))
+    let parser = XMLParser(data: data)
+    let delegate = DOCXParagraphParser()
+    parser.delegate = delegate
+    parser.shouldProcessNamespaces = true
+    parser.shouldResolveExternalEntities = false
+    let parsed = parser.parse()
+    try Task.checkCancellation()
+    guard parsed else { throw KnowledgeLibraryError.unreadableSource(sourceName) }
+    return delegate.finish()
+  }
+
+  private final class DOCXParagraphParser: NSObject, XMLParserDelegate {
+    private static let namespaces: Set<String> = [
+      "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+      "http://purl.oclc.org/ooxml/wordprocessingml/main",
+    ]
+
+    private struct Paragraph {
+      var isHeading = false
+      var capturesText = false
+      var text = ""
+    }
+
+    private var paragraphs: [Paragraph] = []
     var sections: [KnowledgeExtractedSection] = []
     var currentHeading: String?
     var currentParagraphs: [String] = []
@@ -158,23 +186,51 @@ package enum KnowledgeExtendedDocumentExtraction {
       currentParagraphs.removeAll(keepingCapacity: true)
     }
 
-    let matches = allRegexCaptures(in: xml, pattern: #"<w:p\b[^>]*>([\s\S]*?)</w:p>"#)
-    for body in matches {
-      let style = firstRegexCapture(in: body, pattern: #"<w:pStyle\b[^>]*w:val="([^"]+)""#)
-      let isHeading = style?.lowercased().hasPrefix("heading") == true
-      let textRuns = allRegexCaptures(in: body, pattern: #"<w:t\b[^>]*>([\s\S]*?)</w:t>"#)
-      let paragraphText = decodeXMLEntities(textRuns.joined())
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !paragraphText.isEmpty else { continue }
-      if isHeading {
+    func parser(
+      _ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+      qualifiedName: String?, attributes: [String: String]
+    ) {
+      if Task.isCancelled { parser.abortParsing(); return }
+      guard Self.namespaces.contains(namespaceURI ?? "") else { return }
+      if name == "p" {
+        paragraphs.append(Paragraph())
+      } else if let index = paragraphs.indices.last {
+        if name == "t" { paragraphs[index].capturesText = true }
+        if name == "pStyle" {
+          let style = attributes.first { key, _ in
+            key.split(separator: ":").last == "val"
+          }?.value
+          paragraphs[index].isHeading = style?.lowercased().hasPrefix("heading") == true
+        }
+      }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+      guard let index = paragraphs.indices.last, paragraphs[index].capturesText else { return }
+      paragraphs[index].text += string
+    }
+
+    func parser(
+      _ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?
+    ) {
+      guard Self.namespaces.contains(namespaceURI ?? ""), let index = paragraphs.indices.last else {
+        return
+      }
+      if name == "t" { paragraphs[index].capturesText = false }
+      guard name == "p", let paragraph = paragraphs.popLast() else { return }
+      let paragraphText = paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !paragraphText.isEmpty else { return }
+      if paragraph.isHeading {
         flush()
         currentHeading = paragraphText
       } else {
         currentParagraphs.append(paragraphText)
       }
     }
-    flush()
-    return sections
+    func finish() -> [KnowledgeExtractedSection] {
+      flush()
+      return sections
+    }
   }
 
   private static func parseOPFManifest(_ opfXML: String) -> [String: String] {
@@ -229,6 +285,7 @@ package enum KnowledgeExtendedDocumentExtraction {
 
   private static func allTagTexts(in xml: String, tagNames: [String]) -> [String] {
     var results: [String] = []
+    var seen = Set<String>()
     for tag in tagNames {
       let escaped = NSRegularExpression.escapedPattern(for: tag)
       let captures = allRegexCaptures(
@@ -237,14 +294,19 @@ package enum KnowledgeExtendedDocumentExtraction {
       )
       for raw in captures {
         let cleaned = decodeXMLEntities(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleaned.isEmpty, !results.contains(cleaned) { results.append(cleaned) }
+        if !cleaned.isEmpty, seen.insert(cleaned).inserted { results.append(cleaned) }
       }
     }
     return results
   }
 
   private static func firstRegexCapture(in text: String, pattern: String) -> String? {
-    allRegexCaptures(in: text, pattern: pattern).first
+    guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+      match.numberOfRanges > 1,
+      let captured = Range(match.range(at: 1), in: text)
+    else { return nil }
+    return String(text[captured])
   }
 
   private static func allRegexCaptures(in text: String, pattern: String) -> [String] {

@@ -61,7 +61,19 @@ final class AIChatStreamContinuationReconcilerTests: XCTestCase {
 
     var incomplete = AIChatStreamContinuationReconciler(alreadyYieldedText: "before common")
     XCTAssertEqual(incomplete.reconcile("common"), "")
-    XCTAssertEqual(incomplete.finish(), "common")
+    XCTAssertEqual(incomplete.finish(), "")
+  }
+
+  func testFinishStripsPartialSuffixPrefixOverlapAndPreservesTrailingText() {
+    var exactSuffix = AIChatStreamContinuationReconciler(alreadyYieldedText: "hello world")
+    XCTAssertEqual(exactSuffix.reconcile("world"), "")
+    XCTAssertEqual(exactSuffix.finish(), "")
+
+    var partialSuffix = AIChatStreamContinuationReconciler(
+      alreadyYieldedText: "world! hello world"
+    )
+    XCTAssertEqual(partialSuffix.reconcile("world!"), "")
+    XCTAssertEqual(partialSuffix.finish(), "!")
   }
 
   func testParagraphBoundaryForcesResolutionAndRemovesOnlyLargestSuffixOverlap() {

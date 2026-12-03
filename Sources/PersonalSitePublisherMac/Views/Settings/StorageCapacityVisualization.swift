@@ -61,7 +61,7 @@ struct StorageCapacityVisualization: View {
   }
 
   private var storageLegend: some View {
-    HStack(spacing: 12) {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.card, lineSpacing: WorkbenchSpacing.tight) {
       legendItem(title: String(localized: "资料库"), color: WorkbenchTheme.info)
       legendItem(title: String(localized: "RSS"), color: WorkbenchTheme.warning)
       legendItem(title: String(localized: "附件"), color: WorkbenchTheme.inventoryForeground)

@@ -151,8 +151,10 @@ final class WorkbenchStoreRemotePublishFrozenLifecycleTests:
       ? FrozenPublishLifecycleTransport(responses: [
         workbenchRemoteResponse(statusCode: 404, json: #"{"message":"not found"}"#),
         workbenchRemoteResponse(statusCode: 404, json: #"{"message":"not found"}"#),
+        workbenchRemoteResponse(json: #"{"commit":{"id":"base-commit"}}"#),
         workbenchRemoteResponse(statusCode: 404, json: #"{"message":"not found"}"#),
         workbenchRemoteResponse(statusCode: 404, json: #"{"message":"not found"}"#),
+        workbenchRemoteResponse(json: #"{"commit":{"id":"base-commit"}}"#),
         workbenchRemoteResponse(json: #"{"id":"published-a-commit"}"#),
       ]) : reviewTransport()
     let fixture = try await makeFixture(
@@ -227,6 +229,7 @@ final class WorkbenchStoreRemotePublishFrozenLifecycleTests:
     } catch {
       task.cancel()
       await transport.releaseUpload()
+      _ = await task.value
       throw error
     }
     return task

@@ -267,6 +267,12 @@ public struct WorkspaceBackupPreview: Identifiable, Hashable, Sendable {
   public var fileCount: Int
   public var totalByteCount: Int64
 
+  /// Content counts obtained while inspecting the databases. Absent categories have no count.
+  public var operationRecordCount: Int?
+  public var knowledgeDocumentCount: Int?
+  public var rssFeedCount: Int?
+  public var rssArticleCount: Int?
+
   public init(
     backupURL: URL,
     createdAt: Date,

@@ -133,6 +133,7 @@ path = Path(sys.argv[1])
 build_number = sys.argv[2]
 expected_url = sys.argv[3]
 sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+ET.register_namespace("sparkle", sparkle)
 tree = ET.parse(path)
 channel = tree.getroot().find("./channel")
 if channel is not None:
@@ -162,7 +163,9 @@ fi
 [[ -f "$generated" ]] || fail "Sparkle did not create $appcast_name"
 python3 - "$generated" "$archive_name" "$DOWNLOAD_URL_PREFIX" "$CHANNEL" "$ARCHIVE" "$BUILD_NUMBER" <<'PY'
 from pathlib import Path
+import re
 import sys
+from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
 path = Path(sys.argv[1])
@@ -180,28 +183,38 @@ matching = []
 for item in items:
     enclosure = item.find("enclosure")
     if enclosure is None:
-        continue
-    if enclosure.attrib.get("url") == prefix + archive_name:
-        matching.append((item, enclosure))
+        raise SystemExit("direct appcast: appcast item is missing an enclosure")
+    url = enclosure.attrib.get("url", "")
+    parsed = urlparse(url)
+    if url != url.strip() or parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise SystemExit(f"direct appcast: appcast enclosure URL must be an absolute https URL: {url!r}")
+    length_value = enclosure.attrib.get("length", "")
+    if not re.fullmatch(r"[1-9][0-9]*", length_value):
+        raise SystemExit(f"direct appcast: appcast enclosure length must be a positive integer: {length_value!r}")
+    signature = (enclosure.attrib.get(f"{{{sparkle}}}edSignature") or "").strip()
+    if not signature:
+        raise SystemExit("direct appcast: appcast enclosure has no EdDSA signature")
+    item_version = (
+        enclosure.attrib.get(f"{{{sparkle}}}version")
+        or (item.findtext(f"{{{sparkle}}}version") or "")
+    ).strip()
+    if not re.fullmatch(r"[1-9][0-9]*", item_version):
+        raise SystemExit(f"direct appcast: appcast item version is invalid: {item_version!r}")
+    channel_element = item.find(f"{{{sparkle}}}channel")
+    if channel == "stable":
+        if channel_element is not None and (channel_element.text or "").strip():
+            raise SystemExit("direct appcast: stable items must not carry a Sparkle channel")
+    elif channel_element is None or (channel_element.text or "").strip() != "beta":
+        raise SystemExit("direct appcast: beta item channel does not match")
+    if url == prefix + archive_name:
+        matching.append((item, enclosure, item_version))
 if len(matching) != 1:
     raise SystemExit("direct appcast: final ZIP URL is missing or duplicated")
-item, enclosure = matching[0]
+item, enclosure, item_version = matching[0]
 if enclosure.attrib.get("length") != str(archive_size):
     raise SystemExit("direct appcast: final ZIP enclosure length does not match archive byte size")
-item_version = (
-    enclosure.attrib.get(f"{{{sparkle}}}version")
-    or (item.findtext(f"{{{sparkle}}}version") or "")
-).strip()
 if item_version != build_number:
     raise SystemExit(f"direct appcast: final ZIP version {item_version!r} does not match build {build_number!r}")
-if not enclosure.attrib.get(f"{{{sparkle}}}edSignature"):
-    raise SystemExit("direct appcast: final ZIP has no EdDSA signature")
-channel_element = item.find(f"{{{sparkle}}}channel")
-if channel == "stable":
-    if channel_element is not None and (channel_element.text or "").strip():
-        raise SystemExit("direct appcast: stable items must not carry a Sparkle channel")
-elif channel_element is None or (channel_element.text or "").strip() != "beta":
-    raise SystemExit("direct appcast: beta item channel does not match")
 PY
 /usr/bin/ditto "$generated" "$OUTPUT"
 echo "direct appcast: signed $OUTPUT"

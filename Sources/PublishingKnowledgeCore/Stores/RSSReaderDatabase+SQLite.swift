@@ -244,8 +244,12 @@ extension RSSReaderDatabase {
   }
 
   func text(_ statement: OpaquePointer?, _ index: Int32) -> String? {
-    guard let value = sqlite3_column_text(statement, index) else { return nil }
-    return String(cString: value)
+    guard sqlite3_column_type(statement, index) != SQLITE_NULL,
+      let value = sqlite3_column_text(statement, index)
+    else { return nil }
+    let byteCount = Int(sqlite3_column_bytes(statement, index))
+    guard byteCount > 0 else { return "" }
+    return String(decoding: UnsafeBufferPointer(start: value, count: byteCount), as: UTF8.self)
   }
 
   func date(_ statement: OpaquePointer?, _ index: Int32) -> Date {

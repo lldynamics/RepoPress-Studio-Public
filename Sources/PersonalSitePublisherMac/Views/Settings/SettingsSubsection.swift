@@ -94,21 +94,21 @@ enum SettingsSubsection: String, CaseIterable, Identifiable, Sendable {
     case .aiAdvanced: return String(localized: "参数与网络")
     case .aiSiteConnection: return String(localized: "本站使用的连接")
     case .aiWritingStyle: return String(localized: "写作风格")
-    case .dataDrafts: return String(localized: "草稿生命周期")
-    case .dataStorage: return String(localized: "存储管理")
+    case .dataDrafts: return String(localized: "草稿与版本")
+    case .dataStorage: return String(localized: "存储与清理")
     case .dataBackup: return String(localized: "备份与恢复")
-    case .dataMigration: return String(localized: "迁移与导入")
+    case .dataMigration: return String(localized: "内容迁移")
     case .appearanceBehavior: return String(localized: "应用行为")
     case .appearanceTheme: return String(localized: "外观")
     case .appearanceModules: return String(localized: "功能模块")
-    case .appearanceDefaults: return String(localized: "新建内容默认值")
+    case .appearanceDefaults: return String(localized: "新建文章默认")
     case .editorPreview: return String(localized: "效果预览")
-    case .editorTypography: return String(localized: "字体与布局")
+    case .editorTypography: return String(localized: "文字与版式")
     case .editorAssistance: return String(localized: "编辑辅助")
     case .editorAutomation: return String(localized: "自动化")
     case .rssRefresh: return String(localized: "刷新与缓存")
     case .rssReading: return String(localized: "阅读默认值")
-    case .rssOfflineNetwork: return String(localized: "离线与网络")
+    case .rssOfflineNetwork: return String(localized: "网络安全")
     case .rssMigration: return String(localized: "订阅迁移")
     case .rssCleanup: return String(localized: "历史清理")
     case .privacyMasking: return String(localized: "内容遮挡")
@@ -237,7 +237,9 @@ enum SettingsSubsection: String, CaseIterable, Identifiable, Sendable {
     case "data.storage": return .dataStorage
     case "data.backup": return .dataBackup
     case "data.migration": return .dataMigration
-    case "appearance.launch": return .appearanceBehavior
+    case "appearance.launch", "appearance.studioMenuBar", "appearance.menuOnlyLaunch",
+      "appearance.browserDevices", "appearance.updates":
+      return .appearanceBehavior
     case "appearance.theme", "appearance.interfaceTextScale", "appearance.mode",
       "appearance.accent", "appearance.interfaceDensity":
       return .appearanceTheme
@@ -252,9 +254,9 @@ enum SettingsSubsection: String, CaseIterable, Identifiable, Sendable {
       return .editorAssistance
     case "editor.tools", "editor.liveBlockPreviews", "editor.realtimeAnalysis":
       return .editorAutomation
-    case "rss.refresh", "rss.backgroundRefresh": return .rssRefresh
-    case "rss.translation", "rss.governance": return .rssReading
-    case "rss.storage": return .rssOfflineNetwork
+    case "rss.refresh", "rss.backgroundRefresh", "rss.storage": return .rssRefresh
+    case "rss.translation", "rss.governance", "rss.markReadAtEnd": return .rssReading
+    case "rss.privateNetwork": return .rssOfflineNetwork
     case "rss.opml": return .rssMigration
     case "rss.maintenance", "rss.automaticPruning": return .rssCleanup
     case "privacy.quickHide": return .privacyMasking

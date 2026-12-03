@@ -29,6 +29,7 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
   @State private var hasLoadedModels = false
   @State private var isConnectionFieldsExpanded = false
   @State private var automaticDiscovery = AIAutomaticModelDiscoveryState()
+  @FocusState private var isBaseURLFocused: Bool
 
   init(
     presetBinding: Binding<AIProviderPreset>,
@@ -199,14 +200,15 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
 
   private var baseURLField: some View {
     VStack(alignment: .leading, spacing: 4) {
-      ZStack(alignment: .trailing) {
+      HStack(spacing: WorkbenchSpacing.tight) {
         TextField(
           String(localized: "API 基础地址"),
           text: $baseURLDraft
         )
-        .padding(.trailing, WorkbenchSpacing.spacious)
-        .textFieldStyle(.roundedBorder)
+        .textFieldStyle(.plain)
         .textContentType(.URL)
+        .focused($isBaseURLFocused)
+        .onSubmit(applyBaseURLDraft)
         .accessibilityLabel(String(localized: "AI Base URL"))
         .accessibilityValue(baseURLDraft.nilIfEmpty ?? String(localized: "未填写"))
         .accessibilityIdentifier("settings-ai-base-url")
@@ -217,6 +219,8 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
           } label: {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(.workbenchSecondary)
+              .frame(minWidth: 24, minHeight: 24)
+              .contentShape(Rectangle())
           }
           .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
           .help(String(localized: "清空 API 基础地址"))
@@ -224,6 +228,7 @@ struct AIProviderSection<Credentials: View, Authorization: View>: View {
           .accessibilityIdentifier("ai-base-url-clear")
         }
       }
+      .modifier(AISettingsInputSurface(isFocused: isBaseURLFocused))
 
       if let message = AIProviderEndpointPresentation.visibleBaseURLValidationMessage(
         draft: baseURLDraft, validation: baseURLValidation)

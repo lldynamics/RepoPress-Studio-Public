@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Estimates cold-start scrollable height for ultra-long Markdown documents
-/// (`>= 64,000` UTF-16 code units, e.g. 500k UTF-16 manuscripts) in a single
-/// allocation-free UTF-16 scan without forcing TextKit 2 to lay out the entire
+/// (`>= 64,000` UTF-16 code units, e.g. 500k UTF-16 manuscripts) with a
+/// bounded UTF-16 buffer, without forcing TextKit 2 to lay out the entire
 /// document synchronously on mount.
 public enum MarkdownColdStartHeightEstimator {
   public static let thresholdUTF16Length = 64_000
@@ -36,18 +36,25 @@ public enum MarkdownColdStartHeightEstimator {
     var currentColumns = 0
 
     let end = NSMaxRange(targetRange)
-    var idx = targetRange.location
-    while idx < end {
-      let ch = source.character(at: idx)
-      if ch == 10 {
-        physicalLines += 1
-        wrappedLines += max(1, (currentColumns + wrapColumns - 1) / wrapColumns)
-        currentColumns = 0
-      } else if ch != 13 {
-        // CJK & full-width characters occupy ~2 narrow columns.
-        currentColumns += ch >= 0x2E80 ? 2 : 1
+    withUnsafeTemporaryAllocation(of: unichar.self, capacity: min(targetRange.length, 4_096)) {
+      buffer in
+      guard let pointer = buffer.baseAddress else { return }
+      var offset = targetRange.location
+      while offset < end {
+        let count = min(buffer.count, end - offset)
+        source.getCharacters(pointer, range: NSRange(location: offset, length: count))
+        for unit in buffer.prefix(count) {
+          if unit == 10 {
+            physicalLines += 1
+            wrappedLines += max(1, (currentColumns + wrapColumns - 1) / wrapColumns)
+            currentColumns = 0
+          } else if unit != 13 {
+            // CJK & full-width characters occupy ~2 narrow columns.
+            currentColumns += unit >= 0x2E80 ? 2 : 1
+          }
+        }
+        offset += count
       }
-      idx += 1
     }
     wrappedLines += max(1, (currentColumns + wrapColumns - 1) / wrapColumns)
     return Metrics(

@@ -4,6 +4,7 @@ extension KnowledgeNoteCloudSyncAdapter {
   func handleRemoteLiveAgainstPendingTombstone(
     note: RPNote,
     sha256: String,
+    normalizedRevision: String,
     systemFields: Data,
     localRevision: String?,
     key: String,
@@ -27,6 +28,7 @@ extension KnowledgeNoteCloudSyncAdapter {
     }
     entry.baselineKind = .note
     entry.baselineRevision = sha256
+    entry.normalizedBaselineRevision = normalizedRevision
     entry.baselineDeletedAt = nil
     entry.currentRevision = localRevision
     entry.systemFields = systemFields

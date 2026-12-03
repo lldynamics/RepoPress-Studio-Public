@@ -10,6 +10,8 @@ struct SettingsView: View {
   @ObservedObject private var persistenceStatus: WorkbenchPersistenceFeatureFacade
   let rssStore: RSSReaderStore?
   @ObservedObject var launchCoordinator: WorkbenchLaunchCoordinator
+  let updateController: AppUpdateController?
+  let revokeActiveBrowserSessions: (() -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("autoRunPreflight") private var autoRunPreflight = true
   @AppStorage("scanRepositoryOnLaunch") private var scanRepositoryOnLaunch = false
@@ -27,19 +29,25 @@ struct SettingsView: View {
   @State private var controlAnchorFrames: [SettingsControl: CGRect] = [:]
   @State private var detailScrollObservation = 0
   @State private var detailScrollIsAtBottom = false
-  @ScaledMetric(relativeTo: .body)
-  private var scaledSidebarWidth = WorkbenchSettingsMetrics.sidebarWidth
+  private var scaledSidebarWidth: CGFloat {
+    (WorkbenchSettingsMetrics.sidebarWidth * WorkbenchTextScale.current).rounded()
+  }
 
   init(
     store: WorkbenchStore,
     rssStore: RSSReaderStore? = nil,
-    launchCoordinator: WorkbenchLaunchCoordinator, initialRoute: SettingsRoute? = nil
+    launchCoordinator: WorkbenchLaunchCoordinator,
+    initialRoute: SettingsRoute? = nil,
+    updateController: AppUpdateController? = nil,
+    revokeActiveBrowserSessions: (() -> Void)? = nil
   ) {
     self.store = store
     _settingsState = ObservedObject(wrappedValue: store.settings)
     _persistenceStatus = ObservedObject(wrappedValue: store.persistenceStatus)
     self.rssStore = rssStore
     self.launchCoordinator = launchCoordinator
+    self.updateController = updateController
+    self.revokeActiveBrowserSessions = revokeActiveBrowserSessions
     _navigationSession = State(
       initialValue: SettingsNavigationSession(
         selectedRoute: initialRoute ?? Self.initialSettingsRoute()
@@ -175,7 +183,23 @@ struct SettingsView: View {
   ) -> some View {
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: WorkbenchSpacing.card) {
-        settingsSidebarSearchField(minimumHeight: presentation.searchFieldHeight)
+        SettingsSidebarSearchBar(
+          query: Binding(
+            get: { searchSession.query },
+            set: { searchSession.updateQuery($0) }
+          ),
+          isFocused: $isSearchFocused,
+          minimumHeight: presentation.searchFieldHeight,
+          moveSelection: { direction in
+            if !searchSession.isShowingResults { searchSession.showResults() }
+            return searchSession.moveResultSelection(direction, in: matchingSearchItems)
+          },
+          openSelection: openSelectedSettingsSearchResult,
+          focusShortcutAction: {
+            if !searchSession.query.isEmpty { searchSession.showResults() }
+            isSearchFocused = true
+          }
+        )
       }
       .padding(.horizontal, WorkbenchSpacing.content)
       .padding(.top, WorkbenchSpacing.content)
@@ -219,55 +243,6 @@ struct SettingsView: View {
     }
     .frame(width: presentation.primarySidebarWidth)
     .workbenchGlassContainer(material: .thinMaterial, drawsBorder: false)
-  }
-
-  private func settingsSidebarSearchField(minimumHeight: CGFloat) -> some View {
-    HStack(spacing: WorkbenchSpacing.control) {
-      Image(systemName: "magnifyingglass")
-        .font(.workbenchBody)
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
-
-      SettingsSearchField(
-        text: Binding(
-          get: { searchSession.query },
-          set: { searchSession.updateQuery($0) }
-        ),
-        isFocused: $isSearchFocused,
-        moveSelection: { direction in
-          if !searchSession.isShowingResults { searchSession.showResults() }
-          return searchSession.moveResultSelection(direction, in: matchingSearchItems)
-        },
-        openSelection: openSelectedSettingsSearchResult
-      )
-      .frame(maxWidth: .infinity)
-
-      if !searchSession.query.isEmpty {
-        Button {
-          searchSession.updateQuery("")
-        } label: {
-          Image(systemName: "xmark.circle.fill")
-            .foregroundStyle(.workbenchSecondary)
-        }
-        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
-        .help("清除搜索")
-        .accessibilityLabel("清除设置搜索")
-        .accessibilityIdentifier("settings-clear-search")
-      }
-    }
-    .padding(.horizontal, WorkbenchSpacing.card)
-    .frame(minHeight: minimumHeight)
-    .background(
-      Color.primary.opacity(0.055),
-      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-        .stroke(
-          isSearchFocused ? workbenchAccentColor : Color.primary.opacity(0.10),
-          lineWidth: 1
-        )
-    }
   }
 
   private func openSelectedSettingsSearchResult() {
@@ -339,7 +314,9 @@ struct SettingsView: View {
       navigationRequestID: navigationSession.navigationRequestID,
       selectedSubsection: selectedSubsection,
       selectConfigurationHealthDestination: openConfigurationHealthDestination,
-      selectSettingsDestination: openSettingsDestination
+      selectSettingsDestination: openSettingsDestination,
+      updateController: updateController,
+      revokeActiveBrowserSessions: revokeActiveBrowserSessions
     )
   }
 
@@ -602,7 +579,9 @@ struct SettingsView: View {
         performScroll()
         completeScroll()
       } else {
-        withAnimation(.easeInOut(duration: 0.2), completionCriteria: .removed) {
+        let motion =
+          WorkbenchMotion.animation(for: .drawerPresentation, reduceMotion: false) ?? .default
+        withAnimation(motion, completionCriteria: .removed) {
           performScroll()
         } completion: {
           completeScroll()

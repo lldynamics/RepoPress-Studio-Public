@@ -36,90 +36,6 @@ final class AIChatComposerAvailabilityTests: XCTestCase {
       .general(conversationID: displayed.id, followsActiveConversation: false))
   }
 
-  func testRenderSyntheticQuickSwitchWhenSnapshotPathIsProvided() async throws {
-    guard let path = ProcessInfo.processInfo.environment["REPOPRESS_AI_SWITCH_SNAPSHOT"],
-      !path.isEmpty
-    else { throw XCTSkip("Set REPOPRESS_AI_SWITCH_SNAPSHOT to render synthetic UI.") }
-    let (store, defaults) = try makeIsolatedSwitchStore()
-    let profiles = [
-      ("OpenAI · 日常写作", "gpt-4.1"),
-      ("DeepSeek · 长文推理", "deepseek-reasoner"),
-      ("本地 Ollama", "qwen3:8b"),
-      ("团队服务 · 编辑专用", "team-editor-model"),
-      ("备用服务 · 较长的连接档案名称", "backup-long-context-model"),
-    ]
-    for (index, item) in profiles.enumerated() {
-      var profile =
-        index == 0
-        ? store.activeAIConnectionProfile
-        : try XCTUnwrap(store.createAIConnectionProfile(named: item.0, preset: .custom))
-      profile.name = item.0
-      profile.config.baseURL = "https://fixture-\(index).example.invalid/v1"
-      profile.config.model = item.1
-      profile.config.requiresAPIKey = false
-      XCTAssertTrue(store.updateAIConnectionProfile(profile))
-    }
-    var chosen = try XCTUnwrap(store.aiConnectionProfiles.first { $0.name == profiles[1].0 })
-    let environment = ProcessInfo.processInfo.environment
-    if environment["REPOPRESS_AI_SWITCH_STATE"] == "missing-key" {
-      chosen.config.requiresAPIKey = true
-      XCTAssertTrue(store.updateAIConnectionProfile(chosen))
-    }
-    let isDark = environment["REPOPRESS_AI_SWITCH_SCHEME"] == "dark"
-    let width = Double(environment["REPOPRESS_AI_SWITCH_WIDTH"] ?? "") ?? 560
-    let height = Double(environment["REPOPRESS_AI_SWITCH_HEIGHT"] ?? "") ?? 760
-    let conversation = try XCTUnwrap(
-      store.ai.startNewGeneralChatConversation(connectionProfileID: chosen.id))
-    store.ai.setChatContextMode(.general)
-    store.aiStore.isAIChatRunning = environment["REPOPRESS_AI_SWITCH_STATE"] == "busy"
-    defer { store.aiStore.isAIChatRunning = false }
-    let view = AIChatModelQuickSwitchSheet(
-      ai: store.ai, chatState: WorkbenchAIChatFeatureFacade(store: store), draft: nil,
-      generalConversationID: conversation.id
-    )
-    .defaultAppStorage(defaults)
-    .environment(\.colorScheme, isDark ? .dark : .light)
-    .frame(width: width, height: height)
-    .background(Color(nsColor: .windowBackgroundColor))
-    let host = NSHostingView(rootView: view)
-    host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-    let window = NSWindow(
-      contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-    window.contentView = host
-    defer { window.contentView = nil }
-    for _ in 0..<10 {
-      try await Task.sleep(for: .milliseconds(50))
-      host.layoutSubtreeIfNeeded()
-    }
-    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-    try png.write(to: URL(fileURLWithPath: path), options: .atomic)
-    XCTAssertGreaterThan(png.count, 10_000)
-    let inspector = AIChatContextInspectorView(
-      store: store, selectedDraftID: nil, usesWindowDraftSelection: true,
-      surfaceState: .constant(
-        AIChatSurfaceState(
-          surface: .inspector, selectedConversationID: conversation.id)),
-      operationSession: AIChatSurfaceOperationSession())
-    let header = NSHostingView(
-      rootView: inspector.inspectorHeader
-        .environment(\.colorScheme, isDark ? .dark : .light)
-        .frame(width: 360, height: 180, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor)))
-    header.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
-    window.contentView = header
-    for _ in 0..<5 {
-      try await Task.sleep(for: .milliseconds(50))
-      header.layoutSubtreeIfNeeded()
-    }
-    let headerBitmap = try XCTUnwrap(header.bitmapImageRepForCachingDisplay(in: header.bounds))
-    header.cacheDisplay(in: header.bounds, to: headerBitmap)
-    let headerPNG = try XCTUnwrap(headerBitmap.representation(using: .png, properties: [:]))
-    try headerPNG.write(to: URL(fileURLWithPath: path + "-header.png"), options: .atomic)
-  }
-
   func testArticleQuickSwitchTargetsDisplayedSiteAndKeepsOtherWindowSelection() throws {
     let (store, _) = try makeIsolatedSwitchStore()
     let firstSite = store.activeProfile
@@ -1100,26 +1016,6 @@ final class AIChatFollowUpSuggestionsLayoutTests: XCTestCase {
     )
     XCTAssertEqual(buttons.map { $0.accessibilityLabel() }, titles)
     XCTAssertTrue(buttons.allSatisfy { !$0.isAccessibilityEnabled() })
-  }
-
-  func testOptionalSyntheticNarrowWideAndLongTitlePreviews() async throws {
-    guard let directory = ProcessInfo.processInfo.environment["REPOPRESS_FOLLOW_UP_PREVIEW_DIR"]
-    else { throw XCTSkip("Offscreen preview is opt-in") }
-    let root = URL(fileURLWithPath: directory, isDirectory: true)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    for scheme in [ColorScheme.light, .dark] {
-      for width: CGFloat in [260, 1300] {
-        let view = try await host(
-          width: width, titles: titles + [String(repeating: "长标题完整可见·", count: 14)],
-          scheme: scheme)
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let name = "follow-up-\(scheme == .light ? "light" : "dark")-\(Int(width)).png"
-        try png.write(to: root.appendingPathComponent(name), options: .atomic)
-        XCTAssertNil(view.window)
-      }
-    }
   }
 
   private var titles: [String] {

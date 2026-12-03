@@ -357,7 +357,9 @@ private struct FrontMatterSourceScan {
   }
 
   private func leadingWhitespaceLength(_ value: String) -> Int {
-    value.utf16.prefix(while: { $0 == 0x20 || $0 == 0x09 }).count
+    value.unicodeScalars
+      .prefix(while: { CharacterSet.whitespacesAndNewlines.contains($0) })
+      .reduce(0) { $0 + $1.utf16.count }
   }
 }
 

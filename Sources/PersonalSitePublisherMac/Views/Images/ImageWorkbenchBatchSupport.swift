@@ -1,3 +1,4 @@
+import AppKit
 import PublishingWorkbenchCore
 import SwiftUI
 
@@ -346,6 +347,170 @@ struct ImageBatchOperationPreviewView: View {
           selectedItemIDs.remove(itemID)
         }
       }
+    )
+  }
+}
+
+struct AssetCleanupConfirmationSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let items: [AssetResourceItem]
+  let onConfirm: () -> Void
+  let onCancel: () -> Void
+
+  private var representativeItems: [AssetResourceItem] {
+    Array(items.prefix(5))
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Label("确认移入废纸篓？", systemImage: "trash")
+        .font(.workbenchHeadline)
+
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          Image(systemName: "arrow.uturn.backward.circle.fill")
+            .foregroundStyle(WorkbenchTheme.success)
+          Text("清空废纸篓前可在 macOS 废纸篓恢复")
+            .font(.workbenchMetadata.weight(.medium))
+            .foregroundStyle(WorkbenchTheme.success)
+        }
+        .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.tight)
+        .background(
+          WorkbenchTheme.success.opacity(0.12),
+          in: Capsule()
+        )
+
+        Text("以下 \(items.count) 个资源在扫描范围内未发现静态引用。动态引用和未扫描文件仍可能使用它们；请确认后再移入废纸篓。")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      }
+
+      VStack(alignment: .leading, spacing: 6) {
+        Text("待清理代表性文件预览（前 \(representativeItems.count) 项）：")
+          .font(.workbenchMetadata.weight(.semibold))
+
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(representativeItems) { item in
+            HStack(spacing: 8) {
+              AssetResourcePreviewIcon(
+                imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
+                systemImage: item.kind.systemImage)
+
+              VStack(alignment: .leading, spacing: 1) {
+                Text(item.filename)
+                  .font(.workbenchMetadata.weight(.medium))
+                  .lineLimit(1)
+                Text(item.repositoryPath)
+                  .font(.workbenchMetadata.monospaced())
+                  .foregroundStyle(.workbenchSecondary)
+                  .lineLimit(1)
+              }
+
+              Spacer(minLength: 8)
+
+              Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+                .font(.workbenchMetadata.monospacedDigit())
+                .foregroundStyle(.workbenchSecondary)
+            }
+            .padding(WorkbenchSpacing.icon)
+            .background(
+              WorkbenchBackgroundStyle.control,
+              in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+            )
+          }
+
+          if items.count > representativeItems.count {
+            Text(
+              String(
+                format: String(localized: "…以及另外 %lld 个未列出的资源文件。"),
+                Int64(items.count - representativeItems.count)
+              )
+            )
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .padding(.leading, WorkbenchSpacing.tight)
+          }
+        }
+      }
+
+      Spacer(minLength: 0)
+
+      HStack {
+        Button("取消", role: .cancel) {
+          onCancel()
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+        Spacer()
+        Button(role: .destructive) {
+          onConfirm()
+          dismiss()
+        } label: {
+          Label("移入废纸篓（\(items.count) 个）", systemImage: "trash")
+        }
+        .workbenchProminentActionStyle(tint: WorkbenchTheme.risk)
+        .accessibilityIdentifier("asset-manager-cleanup-confirm")
+      }
+    }
+    .padding(WorkbenchSpacing.content)
+    .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 460)
+    .accessibilityLabel("资源清理确认")
+  }
+}
+
+struct AssetResourceManagerRow: View {
+  let item: AssetResourceItem
+
+  var body: some View {
+    HStack(spacing: 10) {
+      AssetResourcePreviewIcon(
+        imageURL: item.kind == .image ? URL(fileURLWithPath: item.absoluteFilePath) : nil,
+        systemImage: item.kind.systemImage)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(item.filename)
+          .font(.workbenchBody.weight(.medium))
+          .workbenchTruncatedIdentity(item.filename)
+        Text(item.repositoryPath)
+          .font(.workbenchMetadata.monospaced())
+          .foregroundStyle(.workbenchSecondary)
+          .workbenchTruncatedIdentity(item.repositoryPath)
+      }
+      Spacer(minLength: 8)
+      VStack(alignment: .trailing, spacing: 2) {
+        Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+          .font(.workbenchMetadata.monospacedDigit())
+        if let dimensions = item.dimensions {
+          Text(dimensions.workbenchDimensionText)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        } else {
+          Text(item.kind.workbenchLocalizedDisplayName)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+        }
+      }
+    }
+    .padding(.vertical, WorkbenchSpacing.tight)
+    .contextMenu {
+      Button {
+        NSWorkspace.shared.activateFileViewerSelecting([
+          URL(fileURLWithPath: item.absoluteFilePath)
+        ])
+      } label: {
+        Label("在访达中显示", systemImage: "folder")
+      }
+      Button {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.repositoryPath, forType: .string)
+      } label: {
+        Label("复制仓库路径", systemImage: "doc.on.doc")
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(item.filename)
+    .accessibilityValue(
+      "\(item.kind.workbenchLocalizedDisplayName)，\(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))，\(item.references.count) 个已识别引用"
     )
   }
 }

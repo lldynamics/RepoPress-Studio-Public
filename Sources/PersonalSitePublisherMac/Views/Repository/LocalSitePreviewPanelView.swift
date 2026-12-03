@@ -1,3 +1,4 @@
+import AppKit
 import PublishingPreviewCore
 import PublishingWorkbenchCore
 import SwiftUI
@@ -8,6 +9,7 @@ struct LocalSitePreviewPanelView: View {
   @StateObject private var externalBrowserPreviewCoordinator: ExternalBrowserPreviewCoordinator
   @State private var navigationError: String?
   @State private var pendingAuthorizationRequest: LocalSitePreviewAuthorizationRequest?
+  @State private var didCopyPreviewURL = false
 
   init(store: WorkbenchStore, state: WorkbenchLocalSitePreviewFeatureFacade) {
     self.store = store
@@ -81,28 +83,43 @@ struct LocalSitePreviewPanelView: View {
   }
 
   private var header: some View {
-    HStack(spacing: WorkbenchSpacing.card) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text("本地站点预览")
-          .font(.workbenchTitle2.weight(.semibold))
-        if let plan = state.plan {
-          Text(
-            Self.endpointSummary(
-              plan: plan,
-              runtimePreviewURL: state.runtimeStatus.previewURL
-            )
-          )
-          .font(.workbenchMetadata.monospaced())
-          .foregroundStyle(.workbenchSecondary)
-        } else {
-          Text("尚未识别可启动的本地站点")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-        }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: WorkbenchSpacing.card) {
+        headerTitleBlock
+        Spacer(minLength: WorkbenchSpacing.control)
+        headerControls
       }
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+        headerTitleBlock
+        headerControls
+      }
+    }
+    .padding(WorkbenchSpacing.content)
+  }
 
-      Spacer()
+  private var headerTitleBlock: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text("本地站点预览")
+        .font(.workbenchTitle2.weight(.semibold))
+      if let plan = state.plan {
+        Text(
+          Self.endpointSummary(
+            plan: plan,
+            runtimePreviewURL: state.runtimeStatus.previewURL
+          )
+        )
+        .font(.workbenchMetadata.monospaced())
+        .foregroundStyle(.workbenchSecondary)
+      } else {
+        Text("尚未识别可启动的本地站点")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+      }
+    }
+  }
 
+  private var headerControls: some View {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight) {
       if let plan = state.plan, plan.siteKind == .jinfang {
         Picker(
           "预览范围",
@@ -123,11 +140,36 @@ struct LocalSitePreviewPanelView: View {
           Text("包含草稿").tag(true)
         }
         .pickerStyle(.segmented)
-        .frame(width: 190)
+        .frame(minWidth: 190)
+        .fixedSize()
         .accessibilityIdentifier("local-site-preview-visibility")
       }
 
-      if previewURL != nil {
+      if let activePreviewURL = previewURL {
+        Button {
+          ClipboardWriter.copy(
+            activePreviewURL.absoluteString,
+            successMessage: String(localized: "已复制本地预览链接。")
+          ) {
+            EditorAccessibilityAnnouncementCenter.announce($0)
+          }
+          didCopyPreviewURL = true
+          Task { @MainActor in
+            do {
+              try await Task.sleep(for: .seconds(1.5))
+              didCopyPreviewURL = false
+            } catch {}
+          }
+        } label: {
+          Label(
+            didCopyPreviewURL ? String(localized: "已复制") : String(localized: "复制链接"),
+            systemImage: didCopyPreviewURL ? "checkmark" : "link"
+          )
+        }
+        .buttonStyle(.bordered)
+        .fixedSize()
+        .accessibilityIdentifier("local-site-preview-copy-url")
+
         Button {
           if let disposition = state.reload() {
             pendingAuthorizationRequest = LocalSitePreviewTrustConfirmationPolicy.request(
@@ -139,6 +181,7 @@ struct LocalSitePreviewPanelView: View {
           Label("刷新", systemImage: "arrow.clockwise")
         }
         .buttonStyle(.bordered)
+        .fixedSize()
         .disabled(!state.runtimeStatus.isRunning)
 
         Button {
@@ -147,10 +190,11 @@ struct LocalSitePreviewPanelView: View {
           Label("浏览器打开", systemImage: "safari")
         }
         .buttonStyle(.bordered)
+        .fixedSize()
         .disabled(
           !Self.canOpenInBrowser(
             isRunning: state.runtimeStatus.isRunning,
-            previewURL: previewURL,
+            previewURL: activePreviewURL,
             isCoordinatorBusy: externalBrowserPreviewCoordinator.isBusy
           )
         )
@@ -164,6 +208,7 @@ struct LocalSitePreviewPanelView: View {
           Label("停止", systemImage: "stop.circle")
         }
         .buttonStyle(.bordered)
+        .fixedSize()
       } else {
         Button {
           requestStart()
@@ -171,10 +216,10 @@ struct LocalSitePreviewPanelView: View {
           Label("启动预览", systemImage: "play.circle")
         }
         .workbenchProminentActionStyle()
+        .fixedSize()
         .disabled(state.plan?.diagnostics.isReadyToStart != true)
       }
     }
-    .padding(WorkbenchSpacing.content)
   }
 
   @ViewBuilder
@@ -211,10 +256,10 @@ struct LocalSitePreviewPanelView: View {
           .frame(maxWidth: .infinity, alignment: .center)
       }
     } else {
-      ContentUnavailableView(
-        "没有可用的本地预览",
-        systemImage: "safari",
-        description: Text("请先为当前站点选择本地仓库，然后扫描仓库以识别启动命令。")
+      EmptyStateView(
+        title: "没有可用的本地预览",
+        message: "请先为当前站点选择本地仓库，然后扫描仓库以识别启动命令。",
+        systemImage: "safari"
       )
     }
   }

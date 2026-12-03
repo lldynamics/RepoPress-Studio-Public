@@ -21,19 +21,37 @@ package struct KnowledgeHTTP1IncrementalResponseParser {
 
   private enum Phase {
     case readingHeaders(interimCount: Int)
-    case readingContentLengthBody(statusCode: Int, headers: [String: String], contentLength: Int)
-    case readingChunkedBody(statusCode: Int, headers: [String: String], decoded: Data)
-    case readingConnectionCloseBody(statusCode: Int, headers: [String: String])
+    case fixedBody(remaining: Int)
+    case closeDelimitedBody
+    case chunkSize
+    case chunkBody(remaining: Int)
+    case chunkTerminator
+    case trailers
+  }
+
+  struct StreamSink: Sendable {
+    let head: @Sendable (Int, [String: String]) throws -> Void
+    let body: @Sendable (Data) throws -> Void
   }
 
   private let maximumBodyByteCount: Int
+  private let stream: StreamSink?
   private var buffer = Data()
+  private var body = Data()
+  private var deliveredByteCount = 0
+  private var statusCode = 0
+  private var headers: [String: String] = [:]
   private var headerScanOffset = 0
   private var phase: Phase = .readingHeaders(interimCount: 0)
   private(set) package var receivedWireByteCount = 0
 
   package init(maximumBodyByteCount: Int) {
+    self.init(maximumBodyByteCount: maximumBodyByteCount, stream: nil)
+  }
+
+  init(maximumBodyByteCount: Int, stream: StreamSink?) {
     self.maximumBodyByteCount = maximumBodyByteCount
+    self.stream = stream
   }
 
   package mutating func append(
@@ -77,24 +95,22 @@ package struct KnowledgeHTTP1IncrementalResponseParser {
           phase = .readingHeaders(interimCount: interimCount + 1)
           continue
         }
-        if [301, 302, 303, 307, 308].contains(statusCode) || !(200..<300).contains(statusCode) {
-          return KnowledgePinnedHTTPResponse(
-            data: Data(),
-            statusCode: statusCode,
-            headerFields: headers
-          )
+        self.statusCode = statusCode
+        self.headers = headers
+        guard (200..<300).contains(statusCode) else { return response() }
+        if statusCode == 204 || statusCode == 205 {
+          try stream?.head(statusCode, headers)
+          return response()
         }
         if let transferEncoding = headers["transfer-encoding"]?.lowercased() {
           let encodings = transferEncoding.split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces)
           }
-          guard encodings == ["chunked"] else {
+          guard encodings == ["chunked"], headers["content-length"] == nil else {
             throw KnowledgeWebDownloadError.invalidResponse
           }
-          phase = .readingChunkedBody(statusCode: statusCode, headers: headers, decoded: Data())
-          continue
-        }
-        if let rawLength = headers["content-length"] {
+          phase = .chunkSize
+        } else if let rawLength = headers["content-length"] {
           guard rawLength.allSatisfy(\.isNumber),
             let contentLength = Int(rawLength),
             contentLength >= 0
@@ -104,51 +120,94 @@ package struct KnowledgeHTTP1IncrementalResponseParser {
           guard contentLength <= maximumBodyByteCount else {
             throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
           }
-          phase = .readingContentLengthBody(
-            statusCode: statusCode, headers: headers, contentLength: contentLength)
-          continue
+          phase = .fixedBody(remaining: contentLength)
+        } else {
+          phase = .closeDelimitedBody
         }
-        phase = .readingConnectionCloseBody(statusCode: statusCode, headers: headers)
+        try stream?.head(statusCode, headers)
 
-      case .readingContentLengthBody(let statusCode, let headers, let contentLength):
-        guard buffer.count >= contentLength else {
-          if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
+      case .fixedBody(let remaining):
+        let count = min(remaining, buffer.count)
+        try deliver(count)
+        if count == remaining { return response() }
+        phase = .fixedBody(remaining: remaining - count)
+        break parseLoop
+
+      case .closeDelimitedBody:
+        try deliver(buffer.count)
+        if connectionIsComplete { return response() }
+        break parseLoop
+
+      case .chunkSize:
+        guard let line = buffer.range(of: Self.lineDelimiter) else {
+          guard buffer.count <= Self.maximumHeaderByteCount else {
+            throw KnowledgeWebDownloadError.invalidResponse
+          }
           break parseLoop
         }
-        return KnowledgePinnedHTTPResponse(
-          data: Data(buffer.prefix(contentLength)),
-          statusCode: statusCode,
-          headerFields: headers
-        )
-
-      case .readingChunkedBody(let statusCode, let headers, var decoded):
-        let decodedBody = try decodeAvailableChunks(
-          into: &decoded,
-          connectionIsComplete: connectionIsComplete
-        )
-        guard let body = decodedBody else {
-          phase = .readingChunkedBody(statusCode: statusCode, headers: headers, decoded: decoded)
-          break parseLoop
-        }
-        return KnowledgePinnedHTTPResponse(
-          data: body,
-          statusCode: statusCode,
-          headerFields: headers
-        )
-
-      case .readingConnectionCloseBody(let statusCode, let headers):
-        guard buffer.count <= maximumBodyByteCount else {
+        guard line.lowerBound - buffer.startIndex <= Self.maximumHeaderByteCount,
+          let sizeLine = String(data: buffer[..<line.lowerBound], encoding: .ascii),
+          let sizeToken = sizeLine.split(separator: ";", maxSplits: 1).first,
+          sizeToken.allSatisfy(\.isHexDigit),
+          let size = Int(sizeToken, radix: 16), size >= 0
+        else { throw KnowledgeWebDownloadError.invalidResponse }
+        guard size <= maximumBodyByteCount - deliveredByteCount else {
           throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
         }
-        guard connectionIsComplete else { break parseLoop }
-        return KnowledgePinnedHTTPResponse(
-          data: buffer,
-          statusCode: statusCode,
-          headerFields: headers
-        )
+        buffer.removeFirst(line.upperBound - buffer.startIndex)
+        phase = size == 0 ? .trailers : .chunkBody(remaining: size)
+
+      case .chunkBody(let remaining):
+        let count = min(remaining, buffer.count)
+        try deliver(count)
+        phase = count == remaining ? .chunkTerminator : .chunkBody(remaining: remaining - count)
+        if count != remaining { break parseLoop }
+
+      case .chunkTerminator:
+        guard buffer.count >= 2 else { break parseLoop }
+        guard buffer.starts(with: Self.lineDelimiter) else {
+          throw KnowledgeWebDownloadError.invalidResponse
+        }
+        buffer.removeFirst(2)
+        phase = .chunkSize
+
+      case .trailers:
+        if buffer.starts(with: Self.lineDelimiter) { return response() }
+        if let end = buffer.range(of: Self.headerDelimiter),
+          end.upperBound - buffer.startIndex <= Self.maximumHeaderByteCount
+        {
+          return response()
+        }
+        guard buffer.count <= Self.maximumHeaderByteCount else {
+          throw KnowledgeWebDownloadError.invalidResponse
+        }
+        break parseLoop
       }
     }
+    if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
     return nil
+  }
+
+  private func response() -> KnowledgePinnedHTTPResponse {
+    KnowledgePinnedHTTPResponse(data: body, statusCode: statusCode, headerFields: headers)
+  }
+
+  private mutating func deliver(_ count: Int) throws {
+    guard count > 0 else { return }
+    guard count <= maximumBodyByteCount - deliveredByteCount else {
+      throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
+    }
+    if let stream {
+      try stream.body(Data(buffer.prefix(count)))
+    } else {
+      body.append(buffer.prefix(count))
+    }
+    deliveredByteCount += count
+    if count == buffer.count {
+      buffer = Data()
+    } else {
+      buffer.removeFirst(count)
+    }
   }
 
   private func parseHeaderBlock(_ headerText: String) throws -> (Int, [String: String]) {
@@ -183,69 +242,4 @@ package struct KnowledgeHTTP1IncrementalResponseParser {
     return (statusCode, headers)
   }
 
-  private mutating func decodeAvailableChunks(
-    into decoded: inout Data,
-    connectionIsComplete: Bool
-  ) throws -> Data? {
-    var cursor = buffer.startIndex
-    var committedCount = 0
-    while true {
-      let remaining = cursor..<buffer.endIndex
-      guard let lineRange = buffer.range(of: Self.lineDelimiter, in: remaining) else {
-        if connectionIsComplete
-          || buffer.distance(from: cursor, to: buffer.endIndex) > Self.maximumHeaderByteCount
-        {
-          throw KnowledgeWebDownloadError.invalidResponse
-        }
-        break
-      }
-      guard let sizeLine = String(data: buffer[cursor..<lineRange.lowerBound], encoding: .ascii),
-        let sizeToken = sizeLine.split(separator: ";", maxSplits: 1).first,
-        !sizeToken.isEmpty,
-        sizeToken.allSatisfy(\.isHexDigit),
-        let chunkSize = Int(sizeToken, radix: 16),
-        chunkSize >= 0
-      else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      cursor = lineRange.upperBound
-
-      if chunkSize == 0 {
-        if buffer.distance(from: cursor, to: buffer.endIndex) >= 2,
-          buffer[cursor] == 0x0d,
-          buffer[buffer.index(after: cursor)] == 0x0a
-        {
-          return decoded
-        }
-        if buffer.range(of: Self.headerDelimiter, in: cursor..<buffer.endIndex) != nil {
-          return decoded
-        }
-        if connectionIsComplete
-          || buffer.distance(from: cursor, to: buffer.endIndex) > Self.maximumHeaderByteCount
-        {
-          throw KnowledgeWebDownloadError.invalidResponse
-        }
-        break
-      }
-
-      let addition = decoded.count.addingReportingOverflow(chunkSize)
-      guard !addition.overflow, addition.partialValue <= maximumBodyByteCount else {
-        throw KnowledgeWebDownloadError.byteLimitExceeded(maximumBodyByteCount)
-      }
-      guard buffer.distance(from: cursor, to: buffer.endIndex) >= chunkSize + 2 else {
-        if connectionIsComplete { throw KnowledgeWebDownloadError.invalidResponse }
-        break
-      }
-      let chunkEnd = buffer.index(cursor, offsetBy: chunkSize)
-      let suffixEnd = buffer.index(chunkEnd, offsetBy: 2)
-      guard buffer[chunkEnd] == 0x0d, buffer[buffer.index(after: chunkEnd)] == 0x0a else {
-        throw KnowledgeWebDownloadError.invalidResponse
-      }
-      decoded.append(buffer[cursor..<chunkEnd])
-      cursor = suffixEnd
-      committedCount = buffer.distance(from: buffer.startIndex, to: cursor)
-    }
-    if committedCount > 0 { buffer.removeFirst(committedCount) }
-    return nil
-  }
 }

@@ -112,6 +112,43 @@ signature_report() {
     || fail "could not inspect signature: $component"
 }
 
+validate_component_entitlements() {
+  local component="$1"
+  local label="$2"
+  local entitlements_file="$TMP_DIR/$label-entitlements.plist"
+
+  "$CODESIGN_TOOL" -d --entitlements :- "$component" >"$entitlements_file" 2>/dev/null \
+    || fail "could not inspect $label entitlements"
+  if [[ -s "$entitlements_file" ]]; then
+    "$PLUTIL_TOOL" -lint "$entitlements_file" >/dev/null \
+      || fail "$label entitlements are invalid"
+    "$PYTHON_TOOL" - "$entitlements_file" "$label" <<'PY'
+import plistlib
+from pathlib import Path
+import sys
+
+with Path(sys.argv[1]).open("rb") as handle:
+    entitlements = plistlib.load(handle)
+label = sys.argv[2]
+if not isinstance(entitlements, dict):
+    raise SystemExit(f"Sparkle signing: {label} entitlements must be a dictionary")
+forbidden = (
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.cs.debugger",
+    "com.apple.security.get-task-allow",
+)
+for key in forbidden:
+    if entitlements.get(key) not in (None, False):
+        raise SystemExit(f"Sparkle signing: {label} unexpectedly enables {key}")
+for key, value in entitlements.items():
+    if key.startswith("com.apple.security.temporary-exception.") and value is not False:
+        raise SystemExit(f"Sparkle signing: {label} contains forbidden temporary exception {key}")
+PY
+  fi
+}
+
 validate_component() {
   local component="$1"
   local label="$2"
@@ -130,6 +167,9 @@ validate_component() {
   team="$(sed -n 's/^TeamIdentifier=//p' "$report" | head -n 1)"
   if [[ -n "$EXPECTED_TEAM" && "$team" != "$EXPECTED_TEAM" ]]; then
     fail "$label TeamIdentifier does not match $EXPECTED_TEAM"
+  fi
+  if [[ "$label" != "framework" ]]; then
+    validate_component_entitlements "$component" "$label"
   fi
 }
 

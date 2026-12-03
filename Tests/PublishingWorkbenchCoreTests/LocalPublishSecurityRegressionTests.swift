@@ -4,6 +4,42 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class LocalPublishSecurityRegressionTests: XCTestCase {
+  private let transactionStateDirectory = FileManager.default.temporaryDirectory
+    .appendingPathComponent("RepoPressPublishState-\(UUID().uuidString)", isDirectory: true)
+
+  override func setUpWithError() throws {
+    try super.setUpWithError()
+    try FileManager.default.createDirectory(
+      at: transactionStateDirectory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: transactionStateDirectory)
+    try super.tearDownWithError()
+  }
+
+  private func makeService(fileManager: FileManager = .default) -> LocalPublishPreviewService {
+    LocalPublishPreviewService(
+      fileManager: fileManager, transactionStateDirectory: transactionStateDirectory)
+  }
+
+  func testRepositoryLocalLegacyJournalIsPreservedForManualReview() throws {
+    let root = try temporaryDirectoryURL(prefix: "RepoPressLegacyPublishState")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let service = makeService()
+    let legacyJournal = root.appendingPathComponent(LocalPublishPreviewService.transactionFileName)
+    let legacyState = Data("legacy transaction state".utf8)
+    try legacyState.write(to: legacyJournal)
+
+    XCTAssertEqual(service.interruptedTransactionIssue(at: root)?.severity, .error)
+    XCTAssertThrowsError(try service.recoverInterruptedTransaction(at: root))
+    XCTAssertEqual(try Data(contentsOf: legacyJournal), legacyState)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: service.localPublishTransactionURL(for: root).path))
+  }
+
   func testRecoveryRejectsGitControlPathVariantsWithoutChangingConfig() throws {
     let rootURL = try temporaryDirectoryURL(prefix: "RepoPressPublishSecurity")
     defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -20,7 +56,7 @@ final class LocalPublishSecurityRegressionTests: XCTestCase {
     )
     try FileManager.default.createDirectory(
       at: rollbackDirectory, withIntermediateDirectories: true)
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let variants = [
       ".git/config",
       ".GIT/config",
@@ -84,7 +120,7 @@ final class LocalPublishSecurityRegressionTests: XCTestCase {
     )
     try "interrupted article\n".write(to: articleURL, atomically: true, encoding: .utf8)
 
-    let service = LocalPublishPreviewService()
+    let service = makeService()
     let transaction = LocalPublishTransaction(
       phase: .applying,
       rollbackDirectoryPath: rollbackDirectory.path,
@@ -148,7 +184,7 @@ final class LocalPublishSecurityRegressionTests: XCTestCase {
         )
       ]
     )
-    XCTAssertThrowsError(try LocalPublishPreviewService().write(package: package, rootURL: rootURL))
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
     XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), originalConfig)
   }
 

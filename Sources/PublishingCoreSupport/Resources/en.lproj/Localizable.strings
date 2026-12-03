@@ -686,6 +686,8 @@
 "先补齐 %@。" = "Configure %@ first.";
 "先配置仓库、站点 URL 或状态端点，再执行发布后校验。" = "Configure the repository, site URL, or status endpoint before running post-publish validation.";
 "全文提取需要网页响应正文。" = "Full-text extraction requires a web response body.";
+"有更新待发布" = "Updates ready to publish";
+"未能保存这篇文章的全文。" = "Could not save the full article.";
 "全文缓存需要可用的 SQLite 数据库。" = "The full-text cache requires an available SQLite database.";
 "全部冲突已统一应用，PR/MR 已准备，等待合并后进入部署。" = "All conflicts were applied together. The PR/MR is ready and deployment will follow after merge.";
 "全部冲突已统一应用；远端已是目标内容，无需新建 PR/MR。" = "All conflicts were applied together. The remote already has the target content, so no new PR/MR was needed.";
@@ -2507,6 +2509,7 @@
 "这条执行记录没有可自动撤销的本地修改。" = "This run record has no local changes that can be undone automatically.";
 "这条资料未允许远程 AI 使用。" = "This item is not permitted for remote AI use.";
 "这条资料没有可重新读取的来源。" = "This knowledge item has no source that can be read again.";
+"这次发布尚无文章版本核验记录，可在发布历史中重新检查。" = "This publication has no article version verification record yet. Recheck it in publishing history.";
 "这次应用已撤销或已不在记录中。" = "This application has already been undone or is no longer in the records.";
 "这篇文章已有待合并的下线 PR/MR；请先关闭该 PR/MR，再恢复文章。" = "This article has an unmerged unpublish PR/MR. Close it before restoring the article.";
 "这篇文章已有相同目标语言的译文，请先打开并核对已有译文。" = "This article already has a translation in the target language. Open and review the existing translation first.";
@@ -2782,3 +2785,7 @@
 "origin 必须只有一个经过审阅的仓库地址。" = "origin must resolve to a single reviewed repository URL.";
 "缺少有效仓库配置。" = "Valid repository configuration is missing.";
 "origin 必须只有一个经过审阅的推送地址。" = "origin must resolve to a single reviewed push URL.";
+"备份中的 rss_article_highlights 缺少必需列 %@" = "The backup rss_article_highlights table is missing required column %@";
+"结构化修改范围落入脱敏占位符内部，无法还原原文。" = "The structured edit range falls inside a redacted privacy placeholder and cannot restore the original text.";
+"翻译结果包含未还原的隐私脱敏占位符。" = "The translation result contains an unrestored privacy redaction placeholder.";
+"当前站点或仓库已切换，已取消分支切换。" = "The active site or repository changed, so switching branches was cancelled.";

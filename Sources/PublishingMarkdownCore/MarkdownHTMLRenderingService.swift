@@ -9,16 +9,22 @@ import PublishingCoreSupport
 /// block elements while still relying on Foundation for Markdown parsing.
 public enum MarkdownHTMLRenderingService {
   public static func renderBody(_ markdown: String) -> String {
+    renderBody(markdown, rendersTaskLists: false)
+  }
+
+  public static func renderBody(
+    _ markdown: String, rendersTaskLists: Bool, includesSourceLines: Bool = false
+  ) -> String {
     guard !markdown.isEmpty else { return "" }
 
     do {
-      let attributed = try AttributedString(
-        markdown: markdown,
-        options: AttributedString.MarkdownParsingOptions(
-          interpretedSyntax: .full
-        )
-      )
-      return render(attributed)
+      var options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full)
+      options.appliesSourcePositionAttributes = rendersTaskLists || includesSourceLines
+      let attributed = try AttributedString(markdown: markdown, options: options)
+      let lines =
+        rendersTaskLists
+        ? markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) : []
+      return render(attributed, sourceLines: lines, includesSourceLines: includesSourceLines)
     } catch {
       return "<pre><code>\(escapeHTML(markdown))</code></pre>"
     }
@@ -48,7 +54,9 @@ extension MarkdownHTMLRenderingService {
     let rendersVerbatimText: Bool
   }
 
-  fileprivate static func render(_ attributed: AttributedString) -> String {
+  fileprivate static func render(
+    _ attributed: AttributedString, sourceLines: [Substring], includesSourceLines: Bool
+  ) -> String {
     var html = ""
     var openBlocks: [OpenBlock] = []
 
@@ -75,7 +83,13 @@ extension MarkdownHTMLRenderingService {
           components: components,
           componentIndex: componentIndex
         )
-        html += block.openingHTML
+        var opening = block.openingHTML
+        if includesSourceLines, let line = run.markdownSourcePosition?.startLine, line > 0,
+          let end = opening.firstIndex(of: ">")
+        {
+          opening.insert(contentsOf: " data-source-line=\"\(line)\"", at: end)
+        }
+        html += opening
         openBlocks.append(block.openBlock)
       }
 
@@ -83,7 +97,19 @@ extension MarkdownHTMLRenderingService {
         continue
       }
 
-      let text = String(attributed[run.range].characters)
+      var text = String(attributed[run.range].characters)
+      if !sourceLines.isEmpty, text.hasPrefix("["),
+        components.dropFirst(commonCount).contains(where: {
+          if case .listItem = $0.kind { return true }
+          return false
+        }),
+        let checked = taskMarker(in: text, position: run.markdownSourcePosition, lines: sourceLines)
+      {
+        html +=
+          checked
+          ? #"<input type="checkbox" disabled checked> "# : #"<input type="checkbox" disabled> "#
+        text.removeFirst(4)
+      }
       if openBlocks.contains(where: \.rendersVerbatimText) {
         html += escapeHTML(text)
       } else {
@@ -95,6 +121,25 @@ extension MarkdownHTMLRenderingService {
       html += block.closingHTML
     }
     return html
+  }
+
+  // Compare against the source so escaped brackets and inline code remain literal.
+  private static func taskMarker(
+    in text: String, position: AttributedString.MarkdownSourcePosition?, lines: [Substring]
+  ) -> Bool? {
+    let marker = text.prefix(4)
+    guard ["[ ] ", "[x] ", "[X] "].contains(marker), let position,
+      lines.indices.contains(position.startLine - 1), position.startColumn > 0
+    else { return nil }
+    let line = lines[position.startLine - 1].utf8
+    let offset = position.startColumn - 1
+    guard line.dropFirst(offset).starts(with: marker.utf8) else { return nil }
+    let prefix = String(decoding: line.prefix(offset), as: UTF8.self)
+    guard
+      prefix.range(of: #"(?:^|[>\s])(?:[-+*]|[0-9]{1,9}[.)])[ \t]+$"#, options: .regularExpression)
+        != nil
+    else { return nil }
+    return marker != "[ ] "
   }
 
   fileprivate static func commonPrefixCount(_ lhs: [Int], _ rhs: [Int]) -> Int {
@@ -129,7 +174,13 @@ extension MarkdownHTMLRenderingService {
       suppressesText = false
       rendersVerbatimText = false
     case .orderedList:
-      openingHTML = "<ol>\n"
+      if components.indices.contains(componentIndex + 1),
+        case .listItem(let ordinal) = components[componentIndex + 1].kind, ordinal != 1
+      {
+        openingHTML = "<ol start=\"\(ordinal)\">\n"
+      } else {
+        openingHTML = "<ol>\n"
+      }
       closingHTML = "</ol>\n"
       suppressesText = false
       rendersVerbatimText = false

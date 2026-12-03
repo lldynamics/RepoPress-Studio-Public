@@ -7,6 +7,19 @@ struct WorkbenchFlowLayout: Layout {
   var horizontalSpacing: CGFloat = WorkbenchSpacing.icon
   var verticalSpacing: CGFloat = WorkbenchSpacing.icon
 
+  init(
+    horizontalSpacing: CGFloat = WorkbenchSpacing.icon,
+    verticalSpacing: CGFloat = WorkbenchSpacing.icon
+  ) {
+    self.horizontalSpacing = horizontalSpacing
+    self.verticalSpacing = verticalSpacing
+  }
+
+  init(spacing: CGFloat, lineSpacing: CGFloat? = nil) {
+    self.horizontalSpacing = spacing
+    self.verticalSpacing = lineSpacing ?? spacing
+  }
+
   func sizeThatFits(
     proposal: ProposedViewSize,
     subviews: Subviews,

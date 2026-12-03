@@ -127,10 +127,7 @@ extension WorkbenchStore {
 
     let activeProfile = activeProfileID
     let targetProfiles = profiles
-    let attachmentStore = ManagedAttachmentFileStore(
-      rootDirectoryURL: managedAttachmentFileStore.rootDirectoryURL,
-      sanitizesSensitiveImageMetadata: false
-    )
+    let attachmentStore = managedAttachmentFileStore
     let packageToImport = verifiedPackage
     let prepared = try await WorkspaceExchangeTransferService.perform(
       onDiscard: {

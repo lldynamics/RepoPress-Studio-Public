@@ -55,6 +55,7 @@ extension WorkbenchStore {
             ?? CoreL10n.text("空白工作台未能保存，请检查存储位置后重试。")
         )
       }
+      persistenceStore.completeResetAfterUnrecoverableSnapshotWrite()
       return .reset(archiveURL: archiveURL)
     } catch {
       persistenceStore.recordRecoveryFailure(error)

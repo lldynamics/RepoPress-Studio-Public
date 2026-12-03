@@ -204,7 +204,8 @@ public final class RepositoryStore: ObservableObject {
     guard let repositoryRebaseRecoveryContext,
       repositoryRebaseRecoveryProfileID == profile.id,
       let rootURL = profile.localRepositoryRootURL,
-      repositoryRebaseRecoveryContext.repositoryRoot == rootURL.standardizedFileURL.path,
+      repositoryRebaseRecoveryContext.repositoryRoot
+        == rootURL.standardizedFileURL.resolvingSymlinksInPath().path,
       repositoryRebaseRecoveryContext.branch == profile.branch.trimmedForPublishing
     else {
       return nil
@@ -419,6 +420,7 @@ public final class RepositoryStore: ObservableObject {
     _ = await scanWork?.value
     for task in repositoryAutoSyncTasks.pendingTasks() { _ = await task.value }
     for task in repositoryDifferentialPreview.pendingTasks() { _ = await task.value }
+    await store.waitForPendingSiteDraftFileWrites()
   }
 
   public func rememberRepositoryRootAsync(_ url: URL, store: WorkbenchStore) async {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
@@ -30,11 +31,14 @@ struct PersonalSitePublisherMacApp: App {
       UserDefaults.standard.removeObject(forKey: "ApplePersistenceIgnoreState")
       UserDefaults.standard.removeObject(forKey: "NSQuitAlwaysKeepsWindows")
     #endif
-    _launchCoordinator = StateObject(wrappedValue: WorkbenchLaunchCoordinator.forCurrentLaunch())
+    let coordinator = WorkbenchLaunchCoordinator.forCurrentLaunch()
+    _launchCoordinator = StateObject(wrappedValue: coordinator)
+    appDelegate.launchCoordinator = coordinator
   }
 
   init(launchCoordinator: WorkbenchLaunchCoordinator) {
     _launchCoordinator = StateObject(wrappedValue: launchCoordinator)
+    appDelegate.launchCoordinator = launchCoordinator
   }
   @ViewBuilder
   private var mainWorkbenchRoot: some View {
@@ -65,7 +69,7 @@ struct PersonalSitePublisherMacApp: App {
   }
   var body: some Scene {
     WindowGroup(AppBuildIdentity.current.applicationTitle, id: "main-workbench") {
-      mainWorkbenchRoot
+      BrowserWorkbenchNativeWindowHost(delegate: appDelegate) { mainWorkbenchRoot }
         .workbenchTypography()
         .frame(
           minWidth: WorkbenchLayoutMode.minimumWindowWidth,
@@ -116,10 +120,10 @@ struct PersonalSitePublisherMacApp: App {
             )
           }
         } else {
-          ContentUnavailableView(
-            "内容暂不可用",
-            systemImage: "doc.questionmark",
-            description: Text("请先在主窗口完成工作区设置。")
+          EmptyStateView(
+            title: "内容暂不可用",
+            message: "请先在主窗口完成工作区设置。",
+            systemImage: "doc.questionmark"
           )
         }
       }
@@ -147,44 +151,19 @@ struct PersonalSitePublisherMacApp: App {
     }
     .defaultSize(width: 900, height: 680)
 
-    Settings {
-      Group {
-        if let store = launchCoordinator.store {
-          ApplicationSettingsWindowView(
-            store: store,
-            rssStore: launchCoordinator.rssStore,
-            launchCoordinator: launchCoordinator
-          )
-        } else {
-          VStack(spacing: 12) {
-            Image(systemName: "externaldrive.fill.badge.plus")
-              .font(.workbenchTitle)
-              .foregroundStyle(.workbenchSecondary)
-            Text("请先在主窗口完成数据文件夹设置。")
-              .foregroundStyle(.workbenchSecondary)
-          }
-          .workbenchSettingsWindowSize()
-        }
-      }
-      .workbenchTypography()
-      .tint(selectedAccentPalette.tint)
-      .environment(\.workbenchAccentColor, selectedAccentPalette.color)
-      .environment(\.workbenchProminentActionFill, selectedAccentPalette.prominentActionFill)
-      .preferredColorScheme(selectedAppearanceMode.colorScheme)
-    }
-    .defaultSize(
-      width: WorkbenchSettingsMetrics.idealWidth,
-      height: WorkbenchSettingsMetrics.idealHeight
-    )
-    .commands {
-      PublishingConsoleSettingsCommands()
-    }
+    ApplicationSettingsScene(
+      launchCoordinator: launchCoordinator, selectedAccentPalette: selectedAccentPalette,
+      selectedAppearanceMode: selectedAppearanceMode, updateController: appUpdateController,
+      revokeActiveBrowserSessions: appDelegate.browserWorkbench.revoke)
     RSSMenuBarPeekScene(
-      coordinator: launchCoordinator,
-      accentPalette: selectedAccentPalette,
-      isInserted: $menuBarPeekEnabled,
-      openWorkbench: appDelegate.openWorkbenchWindow
-    )
+      coordinator: launchCoordinator, accentPalette: selectedAccentPalette,
+      appearanceMode: selectedAppearanceMode, isInserted: $menuBarPeekEnabled,
+      openWorkbench: appDelegate.openWorkbenchWindow)
+    BrowserWorkbenchMenuScene(
+      coordinator: launchCoordinator, browser: appDelegate.browserWorkbench,
+      accentPalette: selectedAccentPalette, appearanceMode: selectedAppearanceMode,
+      menuOnlyAtLaunch: appDelegate.menuOnlyAtLaunch,
+      presentNativeWindow: appDelegate.openWorkbenchWindow)
   }
   private var selectedAccentPalette: WorkbenchAccentPalette {
     WorkbenchAccentPalette.resolved(rawValue: accentPaletteRawValue)
@@ -195,7 +174,12 @@ struct PersonalSitePublisherMacApp: App {
 }
 
 @MainActor
-final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate {
+final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+  weak var launchCoordinator: WorkbenchLaunchCoordinator?
+  let browserWorkbench = BrowserWorkbenchController()
+  private var workspaceObservation: AnyCancellable?
+  let menuOnlyAtLaunch = UserDefaults.standard.bool(forKey: BrowserWorkbenchController.menuOnlyKey)
+  @Published private(set) var requestedNativeWindow = false
   var workbenchStore: WorkbenchStore? {
     didSet { configureWorkbenchServices(cacheMemoryPressureMonitor) }
   }
@@ -221,7 +205,11 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
   private var mainWindowRestoreRequestState = MainWindowRestoreRequestState()
   func applicationDidFinishLaunching(_ notification: Notification) {
     configureWorkbenchLaunchActions()
-    NSApp.setActivationPolicy(.regular)
+    workspaceObservation = launchCoordinator?.$phase.removeDuplicates().sink { [weak self] phase in
+      self?.updateBrowserWorkspace(for: phase)
+    }
+    NSApp.setActivationPolicy(menuOnlyAtLaunch ? .accessory : .regular)
+    startMenuBarWorkspaceIfNeeded()
     cacheMemoryPressureMonitor.start()
     NotificationCenter.default.addObserver(
       self,
@@ -257,6 +245,7 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     _ sender: NSApplication,
     hasVisibleWindows flag: Bool
   ) -> Bool {
+    presentFromStatusItem()
     if sender.windows.contains(where: { window in
       isLiveMainWorkbenchWindow(window) && window.isVisible
     }) {
@@ -272,11 +261,18 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
 
   @objc
   private func showMainWindow(_ sender: Any?) {
+    if menuOnlyAtLaunch { presentFromStatusItem() }
     requestMainWindowRestore()
   }
 
   func openWorkbenchWindow() {
+    presentFromStatusItem()
     requestMainWindowRestore()
+    NSApp.activate(ignoringOtherApps: true)
+  }
+  func presentFromStatusItem() {
+    if !requestedNativeWindow { requestedNativeWindow = true }
+    if menuOnlyAtLaunch { NSApp.setActivationPolicy(.regular) }
     NSApp.activate(ignoringOtherApps: true)
   }
 
@@ -304,6 +300,10 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     else {
       return
     }
+    if menuOnlyAtLaunch && !requestedNativeWindow {
+      window.orderOut(nil)
+      return
+    }
     closingMainWindowIdentifiers.remove(ObjectIdentifier(window))
     WorkbenchShortcutWindowSelection.shared.record(window)
     mainWindowRestoreRequestState.markCompleted()
@@ -329,6 +329,7 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     return .dispatchedOpenAction
   }
   private func scheduleMainWindowRecoveryIfNeeded() {
+    guard !menuOnlyAtLaunch || requestedNativeWindow else { return }
     // AppKit finishes restoring SwiftUI scene windows after the application
     // delegate launch callbacks. A previously closed or hidden restoration
     // record can therefore leave a healthy process with no visible UI. Wait
@@ -491,7 +492,6 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
       applicationMenuItem.submenu?.title = AppBuildIdentity.current.applicationTitle
     }
   }
-
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if isWaitingForTerminationLedgerFlush {
       return .terminateLater
@@ -502,11 +502,13 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
         sender.reply(toApplicationShouldTerminate: false)
         return
       }
+      await browserWorkbench.prepareForTermination()
       guard await prepareWorkbenchTermination(sender: sender) else { return }
       guard let workbenchStore = self.workbenchStore else {
         finishTerminationRequest(sender, mayExit: true)
         return
       }
+      WorkspaceTerminationCoordinator.shared.cancelUnconfirmedPublishWork()
       MacMarkdownEditorTerminationFlushRegistry.flushPendingWritesForTermination()
       let result = await workbenchStore.prepareForSafeTermination()
       var mayExit = false
@@ -576,14 +578,17 @@ final class PersonalSitePublisherMacAppDelegate: NSObject, NSApplicationDelegate
     return .terminateLater
   }
   func finishTerminationRequest(_ sender: NSApplication, mayExit: Bool) {
+    let mayExit = finalizeStagedRestoreForExit(mayExit)
     if mayExit {
       WorkspaceTerminationCoordinator.shared.cancelUnconfirmedPublishWork()
       WorkspaceTerminationCoordinator.shared.discardSecondaryEditorsOnConfirmedQuit()
+    } else {
+      didConfirmTerminationLedgerFlush = false
+      browserWorkbench.resumeAfterCancelledTermination()
     }
     isWaitingForTerminationLedgerFlush = false
     sender.reply(toApplicationShouldTerminate: mayExit)
   }
-
   func applicationWillTerminate(_ notification: Notification) {
     cacheMemoryPressureMonitor.stop()
     workbenchStore?.stopLocalSitePreviewImmediately()

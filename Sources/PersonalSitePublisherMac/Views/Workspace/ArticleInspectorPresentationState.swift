@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 /// Keeps article Inspector choices and information-group expansion local to one window.

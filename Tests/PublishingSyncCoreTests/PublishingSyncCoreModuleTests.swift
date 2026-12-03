@@ -1,6 +1,7 @@
 import Foundation
 import PublishingGitCore
 import XCTest
+import os
 
 @testable import PublishingSyncCore
 
@@ -11,6 +12,7 @@ private struct StubSyncProfile: RepositorySyncProfile {
   var repoName: String
   var repositoryProvider: RepositoryProvider
   var customControlledExecution: Bool?
+  var repositoryBaseURL = RepositoryProvider.github.defaultBaseURL
 
   var requiresControlledCommitExecution: Bool {
     if let customControlledExecution {
@@ -26,6 +28,20 @@ private struct DefaultExecutionSyncProfile: RepositorySyncProfile {
   var repoOwner: String
   var repoName: String
   var repositoryProvider: RepositoryProvider
+}
+
+private final class SyncRecoveryPhaseRecorder: Sendable {
+  private let storedPhases = OSAllocatedUnfairLock<[RepositoryRebaseRecoveryContext.Phase]>(
+    initialState: []
+  )
+
+  func record(_ context: RepositoryRebaseRecoveryContext) {
+    storedPhases.withLock { $0.append(context.phase) }
+  }
+
+  var phases: [RepositoryRebaseRecoveryContext.Phase] {
+    storedPhases.withLock { $0 }
+  }
 }
 
 final class PublishingSyncCoreModuleTests: XCTestCase {
@@ -219,6 +235,209 @@ final class PublishingSyncCoreModuleTests: XCTestCase {
       try String(contentsOf: worktreeFile, encoding: .utf8),
       "concurrent-replacement\n"
     )
+  }
+
+  func testRebaseSyncServiceIsSHAAcceptsSHA1AndSHA256AndRejectsInvalidValues() {
+    let service = RepositoryRebaseSyncService()
+    XCTAssertTrue(service.isSHA(String(repeating: "a", count: 40)))
+    XCTAssertTrue(service.isSHA(String(repeating: "0123456789abcdef", count: 4)))
+    XCTAssertFalse(service.isSHA(String(repeating: "a", count: 39)))
+    XCTAssertFalse(service.isSHA(String(repeating: "a", count: 41)))
+    XCTAssertFalse(service.isSHA(String(repeating: "a", count: 63)))
+    XCTAssertFalse(service.isSHA(String(repeating: "a", count: 65)))
+    XCTAssertFalse(service.isSHA(String(repeating: "g", count: 64)))
+    XCTAssertFalse(service.isSHA(String(repeating: "０", count: 64)))
+  }
+
+  func testRestoreAfterRebaseRejectsDirtyWorktreeAndSkipsSecondApplyAfterTimeoutOrTruncation()
+    throws
+  {
+    let fixture = try makeStashRecoveryFixture()
+    defer { removeTemporaryDirectory(fixture.baseURL) }
+
+    let dirtyLogURL = fixture.baseURL.appendingPathComponent("dirty-apply.log")
+    let dirtyWrapper = try makeStashApplyWrapper(
+      mode: "truncate",
+      logURL: dirtyLogURL,
+      in: fixture.baseURL
+    )
+    try Data("unclean\n".utf8).write(
+      to: fixture.localURL.appendingPathComponent("dirty.md"),
+      options: .atomic
+    )
+    let dirtyService = RepositoryRebaseSyncService(
+      gitCommandRunner: GitCommandRunner(executableURL: dirtyWrapper, timeout: 5)
+    )
+    XCTAssertThrowsError(
+      try dirtyService.restoreAfterRebase(profile: fixture.profile, recovery: fixture.recovery)
+    ) { error in
+      guard case .invalidRecoveryContext(let message) = error as? RepositoryRebaseSyncError else {
+        return XCTFail("Unexpected error: \(error)")
+      }
+      XCTAssertTrue(message.contains("保持干净"))
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dirtyLogURL.path))
+    try FileManager.default.removeItem(at: fixture.localURL.appendingPathComponent("dirty.md"))
+
+    let cases: [(mode: String, timeout: TimeInterval, maxBytes: Int, expectedHint: String)] = [
+      ("timeout", 1.0, 1_048_576, "Git 命令超时"),
+      ("truncate", 5, 128, "Git 输出超过安全上限"),
+    ]
+    for entry in cases {
+      let logURL = fixture.baseURL.appendingPathComponent("apply-\(entry.mode).log")
+      let wrapper = try makeStashApplyWrapper(
+        mode: entry.mode,
+        logURL: logURL,
+        in: fixture.baseURL
+      )
+      let recorder = SyncRecoveryPhaseRecorder()
+      let runner = GitCommandRunner(
+        executableURL: wrapper,
+        timeout: entry.timeout,
+        maximumOutputBytes: entry.maxBytes
+      )
+      let service = RepositoryRebaseSyncService(
+        gitCommandRunner: runner,
+        recoveryRecorder: { recorder.record($0) }
+      )
+      XCTAssertThrowsError(
+        try service.restoreAfterRebase(profile: fixture.profile, recovery: fixture.recovery)
+      ) { error in
+        guard case .partial(let incomplete, let message) = error as? RepositoryRebaseSyncError
+        else {
+          return XCTFail("Unexpected error for \(entry.mode): \(error)")
+        }
+        XCTAssertEqual(incomplete?.phase, .incomplete, entry.mode)
+        XCTAssertTrue(message.contains(entry.expectedHint), "\(entry.mode): \(message)")
+      }
+      XCTAssertEqual(recorder.phases, [.stashRestoreInProgress, .incomplete], entry.mode)
+      let recordedCalls = try String(contentsOf: logURL, encoding: .utf8)
+        .split(separator: "\n", omittingEmptySubsequences: true)
+        .map(String.init)
+      XCTAssertEqual(
+        recordedCalls,
+        ["stash apply --index \(fixture.recovery.stashCommitSHA)"],
+        entry.mode
+      )
+    }
+  }
+
+  private func makeStashRecoveryFixture() throws -> (
+    baseURL: URL,
+    localURL: URL,
+    profile: StubSyncProfile,
+    recovery: RepositoryRebaseRecoveryContext
+  ) {
+    let rawBase = try makeTemporaryDirectory(prefix: "sync-rebase-recovery")
+    let baseURL = rawBase.standardizedFileURL.resolvingSymlinksInPath()
+    let remoteURL = baseURL.appendingPathComponent("owner/site.git", isDirectory: true)
+    let localURL = baseURL.appendingPathComponent("local", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: remoteURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    _ = try runSystemGit(["init", "--bare", "-b", "main", remoteURL.path], at: baseURL)
+    _ = try runSystemGit(["init", "-b", "main", localURL.path], at: baseURL)
+    _ = try runSystemGit(["config", "user.email", "tests@example.com"], at: localURL)
+    _ = try runSystemGit(["config", "user.name", "Tests"], at: localURL)
+    try Data("base\n".utf8).write(to: localURL.appendingPathComponent("base.md"), options: .atomic)
+    _ = try runSystemGit(["add", "--", "base.md"], at: localURL)
+    _ = try runSystemGit(["commit", "-m", "base"], at: localURL)
+    _ = try runSystemGit(["remote", "add", "origin", remoteURL.path], at: localURL)
+    _ = try runSystemGit(["push", "-u", "origin", "main"], at: localURL)
+    let headSHA = try runSystemGit(["rev-parse", "HEAD"], at: localURL)
+    try Data("draft\n".utf8).write(
+      to: localURL.appendingPathComponent("draft.md"),
+      options: .atomic
+    )
+    _ = try runSystemGit(["stash", "push", "--include-untracked", "-m", "wip"], at: localURL)
+    let stashSHA = try runSystemGit(["rev-parse", "refs/stash"], at: localURL)
+    let profile = StubSyncProfile(
+      localRepositoryRootURL: localURL,
+      branch: "main",
+      repoOwner: "owner",
+      repoName: "site",
+      repositoryProvider: .github,
+      repositoryBaseURL: remoteURL.absoluteString
+    )
+    let recovery = RepositoryRebaseRecoveryContext(
+      repositoryRoot: localURL.path,
+      gitCommonDirectory: localURL.appendingPathComponent(".git").path,
+      branch: "main",
+      originalHeadSHA: headSHA,
+      reviewedRemoteHeadSHA: headSHA,
+      stashCommitSHA: stashSHA,
+      phase: .rebaseCompleted
+    )
+    return (baseURL, localURL, profile, recovery)
+  }
+
+  private func makeStashApplyWrapper(
+    mode: String,
+    logURL: URL,
+    in directory: URL
+  ) throws -> URL {
+    let wrapperURL = directory.appendingPathComponent("stash-wrapper-\(mode).sh")
+    let quotedLog = "'" + logURL.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    let body: String
+    if mode == "timeout" {
+      body = """
+        sleep 2
+        exit 0
+        """
+    } else {
+      body = """
+        i=0
+        while [ "$i" -lt 20 ]; do
+          printf '0123456789abcdef'
+          i=$((i + 1))
+        done
+        printf '\\n'
+        exit 1
+        """
+    }
+    let script = """
+      #!/bin/sh
+      root="$2"
+      shift 2
+      if [ "$1" = "stash" ] && [ "$2" = "apply" ]; then
+        printf '%s\\n' "$*" >> \(quotedLog)
+        \(body)
+      fi
+      exec /usr/bin/git -C "$root" "$@"
+      """
+    try Data(script.utf8).write(to: wrapperURL, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperURL.path)
+    return wrapperURL
+  }
+
+  @discardableResult
+  private func runSystemGit(_ arguments: [String], at root: URL) throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    process.arguments = ["-C", root.path] + arguments
+    let output = Pipe()
+    let error = Pipe()
+    process.standardOutput = output
+    process.standardError = error
+    try process.run()
+    process.waitUntilExit()
+    let standardOutput = String(
+      decoding: output.fileHandleForReading.readDataToEndOfFile(),
+      as: UTF8.self
+    )
+    let standardError = String(
+      decoding: error.fileHandleForReading.readDataToEndOfFile(),
+      as: UTF8.self
+    )
+    guard process.terminationStatus == 0 else {
+      throw NSError(
+        domain: "PublishingSyncCoreModuleTests.Git",
+        code: Int(process.terminationStatus),
+        userInfo: [NSLocalizedDescriptionKey: standardOutput + standardError]
+      )
+    }
+    return standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private func makeTemporaryDirectory(prefix: String) throws -> URL {

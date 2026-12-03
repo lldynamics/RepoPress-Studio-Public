@@ -1,7 +1,7 @@
-import PublishingCoreSupport
-import PublishingKnowledgeCore
 import AppKit
 import Foundation
+import PublishingCoreSupport
+import PublishingKnowledgeCore
 import SwiftUI
 
 struct KnowledgeLibraryDetailView: View {
@@ -35,14 +35,9 @@ struct KnowledgeLibraryDetailView: View {
       if let document = knowledge.selectedDocument {
         documentDetail(document)
       } else {
-        EmptyStateView(
-          title: "资料库",
-          message: LocalizedStringKey("导入图片、文章、网页或 PDF，写作和对话时可以按需检索与引用。"),
-          systemImage: "books.vertical",
-          density: .fullPage,
-          actionTitle: knowledge.documents.isEmpty ? "导入资料" : nil,
-          actionSystemImage: "tray.and.arrow.down",
-          action: knowledge.documents.isEmpty ? { isImportPresented = true } : nil
+        KnowledgeLibraryLandingEmptyView(
+          knowledge: knowledge,
+          onPresentImport: { isImportPresented = true }
         )
       }
     }
@@ -135,38 +130,10 @@ struct KnowledgeLibraryDetailView: View {
               displayedContentText.count > 100_000,
               activeSearchResult == nil
             {
-              HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "doc.text.magnifyingglass")
-                  .font(.workbenchTitle3)
-                  .foregroundStyle(WorkbenchTheme.info)
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(String(localized: "超长文档阅读保护")).font(.workbenchBody.weight(.semibold))
-                  Text(contentLimitMessage).font(.workbenchSupporting)
-                    .foregroundStyle(.workbenchSecondary)
-                }
-                Spacer()
-                if let sourceURL = document.sourceURL {
-                  Button {
-                    if sourceURL.isFileURL {
-                      NSWorkspace.shared.activateFileViewerSelecting([sourceURL])
-                    } else {
-                      _ = ExternalURLOpener.open(sourceURL)
-                    }
-                  } label: {
-                    Label(String(localized: "在系统默认应用中打开完整源文件"), systemImage: "arrow.up.forward.app")
-                  }
-                  .buttonStyle(.bordered).controlSize(.small)
-                }
-              }
-              .padding(WorkbenchSpacing.card)
-              .background(
-                WorkbenchBackgroundStyle.card,
-                in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+              KnowledgeLongDocumentProtectionBanner(
+                contentLimitMessage: contentLimitMessage,
+                sourceURL: document.sourceURL
               )
-              .overlay {
-                RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
-                  .stroke(WorkbenchTheme.info.opacity(0.2), lineWidth: 1)
-              }
             }
           }
           .padding(WorkbenchSpacing.spacious)
@@ -203,102 +170,109 @@ struct KnowledgeLibraryDetailView: View {
           .font(.workbenchSupporting)
           .foregroundStyle(.workbenchSecondary)
       }
-      Spacer()
-
-      if document.kind != .image {
-        ReaderTypographyMenu(
-          fontSize: $readingFontSize,
-          lineSpacing: $readingLineSpacing,
-          paragraphSpacing: $readingParagraphSpacing,
-          fontFamily: selectedReadingFontFamilyBinding,
-          textAlignment: selectedReadingTextAlignmentBinding,
-          codeHighlightTheme: selectedReadingCodeHighlightThemeBinding,
-          readingTheme: nil,
-          accessibilityIdentifier: "knowledge-reader-typography"
-        )
-        .labelStyle(.iconOnly)
+      .layoutPriority(1)
+      Spacer(minLength: WorkbenchSpacing.control)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: WorkbenchSpacing.control) { headerActions(document, compact: false) }
+        HStack(spacing: WorkbenchSpacing.tight) { headerActions(document, compact: true) }
       }
-
-      Button {
-        Task {
-          await knowledge.setPinned(!knowledge.isPinned(document.id), documentID: document.id)
-        }
-      } label: {
-        Label(
-          knowledge.isPinned(document.id)
-            ? String(localized: "取消固定")
-            : String(localized: "固定到 AI"),
-          systemImage: knowledge.isPinned(document.id) ? "pin.slash" : "pin"
-        )
-      }
-      .accessibilityIdentifier("knowledge-library-pin-toggle")
-
-      Menu {
-        Button {
-          inspectorPresentation.editMetadata(for: document)
-        } label: {
-          Label("编辑元数据…", systemImage: "pencil")
-        }
-        Button {
-          beginAddingAnnotation(to: document)
-        } label: {
-          Label("添加资料笔记…", systemImage: "note.text.badge.plus")
-        }
-        if activeSearchResult != nil {
-          Button {
-            beginAnnotatingSearchResult(document: document)
-          } label: {
-            Label("标注当前命中…", systemImage: "highlighter")
-          }
-        }
-        Button {
-          inspectorPresentation.openSourceHistory(for: document.id)
-        } label: {
-          Label("来源更新与版本…", systemImage: "clock.arrow.circlepath")
-        }
-        Divider()
-        Toggle(
-          String(localized: "建立本地语义索引"),
-          isOn: Binding(
-            get: { document.allowsLocalSemanticIndex },
-            set: { enabled in
-              Task { await knowledge.setAllowsLocalSemanticIndex(enabled, documentID: document.id) }
-            }
-          )
-        )
-        Toggle(
-          document.kind == .image
-            ? String(localized: "允许发送识别文字给远程 AI")
-            : String(localized: "允许发送给远程 AI"),
-          isOn: Binding(
-            get: { document.allowsRemoteAIUse },
-            set: { enabled in
-              Task { await knowledge.setAllowsRemoteAIUse(enabled, documentID: document.id) }
-            }
-          )
-        )
-        documentFolderMenu(document)
-        Divider()
-        Button(role: .destructive) {
-          requestDocumentDeletion(document)
-        } label: {
-          Label(String(localized: "移到回收站"), systemImage: "trash")
-        }
-      } label: {
-        Label(String(localized: "资料操作"), systemImage: "ellipsis.circle")
-      }
-      .disabled(knowledge.isBusy)
-      .accessibilityIdentifier("knowledge-library-actions-menu")
-
-      Button {
-        isImportPresented = true
-      } label: {
-        Label(String(localized: "导入"), systemImage: "plus")
-      }
-      .accessibilityIdentifier("knowledge-library-import-button")
     }
     .padding(.horizontal, WorkbenchSpacing.content)
     .padding(.vertical, WorkbenchSpacing.card)
+  }
+
+  @ViewBuilder
+  private func headerActions(_ document: KnowledgeDocument, compact: Bool) -> some View {
+    if document.kind != .image {
+      ReaderTypographyMenu(
+        fontSize: $readingFontSize, lineSpacing: $readingLineSpacing,
+        paragraphSpacing: $readingParagraphSpacing, fontFamily: selectedReadingFontFamilyBinding,
+        textAlignment: selectedReadingTextAlignmentBinding,
+        codeHighlightTheme: selectedReadingCodeHighlightThemeBinding, readingTheme: nil,
+        accessibilityIdentifier: "knowledge-reader-typography"
+      )
+      .labelStyle(.iconOnly)
+    }
+    KnowledgeDetailQuickSourceButtons(document: document)
+    Button {
+      Task { await knowledge.setPinned(!knowledge.isPinned(document.id), documentID: document.id) }
+    } label: {
+      Label(
+        knowledge.isPinned(document.id) ? String(localized: "取消固定") : String(localized: "固定到 AI"),
+        systemImage: knowledge.isPinned(document.id) ? "pin.slash" : "pin"
+      )
+      .workbenchAdaptiveLabelStyle(iconOnly: compact)
+    }
+    .fixedSize()
+    .help(knowledge.isPinned(document.id) ? String(localized: "取消固定") : String(localized: "固定到 AI"))
+    .accessibilityIdentifier("knowledge-library-pin-toggle")
+
+    Menu {
+      Button {
+        inspectorPresentation.editMetadata(for: document)
+      } label: {
+        Label("编辑元数据…", systemImage: "pencil")
+      }
+      Button {
+        beginAddingAnnotation(to: document)
+      } label: {
+        Label("添加资料笔记…", systemImage: "note.text.badge.plus")
+      }
+      if activeSearchResult != nil {
+        Button {
+          beginAnnotatingSearchResult(document: document)
+        } label: {
+          Label("标注当前命中…", systemImage: "highlighter")
+        }
+      }
+      Button {
+        inspectorPresentation.openSourceHistory(for: document.id)
+      } label: {
+        Label("来源更新与版本…", systemImage: "clock.arrow.circlepath")
+      }
+      Divider()
+      Toggle(
+        String(localized: "建立本地语义索引"),
+        isOn: Binding(
+          get: { document.allowsLocalSemanticIndex },
+          set: { v in
+            Task { await knowledge.setAllowsLocalSemanticIndex(v, documentID: document.id) }
+          }
+        )
+      )
+      Toggle(
+        document.kind == .image
+          ? String(localized: "允许发送识别文字给远程 AI") : String(localized: "允许发送给远程 AI"),
+        isOn: Binding(
+          get: { document.allowsRemoteAIUse },
+          set: { v in Task { await knowledge.setAllowsRemoteAIUse(v, documentID: document.id) } }
+        )
+      )
+      documentFolderMenu(document)
+      Divider()
+      Button(role: .destructive) {
+        requestDocumentDeletion(document)
+      } label: {
+        Label(String(localized: "移到回收站"), systemImage: "trash")
+      }
+    } label: {
+      Label(String(localized: "资料操作"), systemImage: "ellipsis.circle")
+        .workbenchAdaptiveLabelStyle(iconOnly: compact)
+    }
+    .fixedSize()
+    .disabled(knowledge.isBusy)
+    .help(String(localized: "资料操作"))
+    .accessibilityIdentifier("knowledge-library-actions-menu")
+
+    Button {
+      isImportPresented = true
+    } label: {
+      Label(String(localized: "导入"), systemImage: "plus")
+        .workbenchAdaptiveLabelStyle(iconOnly: compact)
+    }
+    .fixedSize()
+    .help(String(localized: "导入"))
+    .accessibilityIdentifier("knowledge-library-import-button")
   }
 
   private var deletionConfirmationTitle: String {
@@ -477,7 +451,8 @@ struct KnowledgeLibraryDetailView: View {
 
   private var activeSearchResult: KnowledgeSearchResult? {
     guard let result = knowledge.selectedSearchResult,
-          result.document.id == knowledge.selectedDocumentID else { return nil }
+      result.document.id == knowledge.selectedDocumentID
+    else { return nil }
     return result
   }
 
@@ -492,11 +467,12 @@ struct KnowledgeLibraryDetailView: View {
 
   private var readerScrollTarget: KnowledgeReaderScrollTarget? {
     guard let result = activeSearchResult,
-          let blockID = KnowledgeSearchPresentationService().targetBlockID(
-            in: readerBlocks,
-            for: result,
-            query: knowledge.selectedResultQuery
-          ) else { return nil }
+      let blockID = KnowledgeSearchPresentationService().targetBlockID(
+        in: readerBlocks,
+        for: result,
+        query: knowledge.selectedResultQuery
+      )
+    else { return nil }
     return KnowledgeReaderScrollTarget(resultID: result.id, blockID: blockID)
   }
 
@@ -582,7 +558,8 @@ struct KnowledgeLibraryDetailView: View {
       }
 
       if let currentRevision,
-         currentRevision.parserVersion < KnowledgeLibraryService.parserVersion {
+        currentRevision.parserVersion < KnowledgeLibraryService.parserVersion
+      {
         HStack(alignment: .top, spacing: 8) {
           Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
             .foregroundStyle(WorkbenchTheme.warning)
@@ -592,7 +569,8 @@ struct KnowledgeLibraryDetailView: View {
               .font(.workbenchBody.weight(.semibold))
             Text(
               String(
-                format: String(localized: "当前正文使用清洗规则 v%@，新版 v%@ 可进一步过滤社交平台界面噪声。重新清洗后，阅读、搜索与 AI 检索会改用新版内容。"),
+                format: String(
+                  localized: "当前正文使用清洗规则 v%@，新版 v%@ 可进一步过滤社交平台界面噪声。重新清洗后，阅读、搜索与 AI 检索会改用新版内容。"),
                 String(currentRevision.parserVersion),
                 String(KnowledgeLibraryService.parserVersion)
               )
@@ -619,8 +597,8 @@ struct KnowledgeLibraryDetailView: View {
           ),
           systemImage: "exclamationmark.triangle"
         )
-          .font(.workbenchSupporting)
-          .foregroundStyle(WorkbenchTheme.risk)
+        .font(.workbenchSupporting)
+        .foregroundStyle(WorkbenchTheme.risk)
       } else {
         Text("清洗内容用于阅读、搜索与 AI 检索；原始抓取正文仅供核对，不会进入 AI 索引。")
           .font(.workbenchSupporting)
@@ -638,7 +616,8 @@ struct KnowledgeLibraryDetailView: View {
 
   private var displayedContentText: String {
     if contentPresentation == .original,
-       let capturedText = knowledge.selectedDocumentCapturedText {
+      let capturedText = knowledge.selectedDocumentCapturedText
+    {
       return capturedText
     }
     return knowledge.selectedDocumentText

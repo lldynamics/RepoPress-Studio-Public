@@ -46,30 +46,32 @@ struct AIChatMessageSurface<Content: View>: View {
       .foregroundStyle(isUser ? Color.primary : WorkbenchTheme.secondaryText)
       .padding(.horizontal, WorkbenchSpacing.tight)
 
-      content()
-        .padding(.horizontal, WorkbenchSpacing.card)
-        .padding(.vertical, WorkbenchSpacing.control)
-        .frame(
-          maxWidth: isUser ? 390 : .infinity,
-          alignment: isUser ? .trailing : .leading
-        )
-        .background {
-          let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
-          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(
-              isUser
-                ? AnyShapeStyle(workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground))
-                : WorkbenchBackgroundStyle.card
-            )
-        }
-        .overlay {
-          let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
-          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .stroke(
-              isUser ? workbenchAccentColor.opacity(0.26) : Color.primary.opacity(0.08),
-              lineWidth: 1
-            )
-        }
+      VStack(alignment: isUser ? .trailing : .leading, spacing: WorkbenchSpacing.control) {
+        content()
+      }
+      .padding(.horizontal, WorkbenchSpacing.card)
+      .padding(.vertical, WorkbenchSpacing.control)
+      .frame(
+        maxWidth: isUser ? 390 : .infinity,
+        alignment: isUser ? .trailing : .leading
+      )
+      .background {
+        let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          .fill(
+            isUser
+              ? AnyShapeStyle(workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground))
+              : WorkbenchBackgroundStyle.card
+          )
+      }
+      .overlay {
+        let cornerRadius = isUser ? WorkbenchCornerRadius.bubble : WorkbenchCornerRadius.card
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          .stroke(
+            isUser ? workbenchAccentColor.opacity(0.26) : Color.primary.opacity(0.08),
+            lineWidth: 1
+          )
+      }
     }
     .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
   }
@@ -176,45 +178,21 @@ struct AIChatCodeBlockActionCard: View {
   let apply: () -> Void
   let insertAtCursor: () -> Void
   let copy: () -> Void
+  @State private var didCopy = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(alignment: .center, spacing: 6) {
-        Label(
-          block.language?.uppercased() ?? String(localized: "MARKDOWN"),
-          systemImage: "chevron.left.forwardslash.chevron.right"
-        )
-        .font(.workbenchMetadata.weight(.semibold))
-        .foregroundStyle(.workbenchSecondary)
-
-        Spacer(minLength: 8)
-
-        Button(action: apply) {
-          Label("应用", systemImage: "arrow.down.to.line.compact")
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .center, spacing: WorkbenchSpacing.icon) {
+          codeLanguageLabel
+          Spacer(minLength: WorkbenchSpacing.control)
+          codeActionButtons(compact: false)
         }
-        .workbenchProminentActionStyle()
-        .controlSize(.small)
-        .help(String(localized: "一键应用到当前编辑器"))
-        .accessibilityLabel(String(localized: "一键应用到当前编辑器"))
-        .accessibilityIdentifier("ai-code-block-apply")
-
-        Button(action: insertAtCursor) {
-          Label(String(localized: "插入"), systemImage: "text.insert")
+        HStack(alignment: .center, spacing: WorkbenchSpacing.tight) {
+          codeLanguageLabel
+          Spacer(minLength: WorkbenchSpacing.tight)
+          codeActionButtons(compact: true)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .help(String(localized: "插入到光标处"))
-        .accessibilityLabel(String(localized: "插入到光标处"))
-        .accessibilityIdentifier("ai-code-block-insert")
-
-        Button(action: copy) {
-          Label(String(localized: "复制"), systemImage: "doc.on.doc")
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .help(String(localized: "复制完整 Markdown 代码块"))
-        .accessibilityLabel(String(localized: "复制代码块"))
-        .accessibilityIdentifier("ai-code-block-copy")
       }
 
       ScrollView(.horizontal, showsIndicators: true) {
@@ -228,17 +206,76 @@ struct AIChatCodeBlockActionCard: View {
       }
       .frame(maxHeight: 260)
       .background(
-        WorkbenchBackgroundStyle.control,
+        WorkbenchBackgroundStyle.subtle,
         in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
     }
     .padding(WorkbenchSpacing.control)
     .background(
-      WorkbenchBackgroundStyle.control,
+      WorkbenchBackgroundStyle.card,
       in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
     )
     .overlay(
       RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card, style: .continuous)
-        .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        .strokeBorder(WorkbenchBorderStyle.hairline)
     )
+  }
+
+  private var codeLanguageLabel: some View {
+    Label(
+      block.language?.uppercased() ?? String(localized: "MARKDOWN"),
+      systemImage: "chevron.left.forwardslash.chevron.right"
+    )
+    .font(.workbenchMetadata.weight(.semibold))
+    .foregroundStyle(.workbenchSecondary)
+    .lineLimit(1)
+  }
+
+  @ViewBuilder
+  private func codeActionButtons(compact: Bool) -> some View {
+    Button(action: apply) {
+      Label("应用", systemImage: "arrow.down.to.line.compact")
+        .workbenchAdaptiveLabelStyle(iconOnly: compact)
+    }
+    .workbenchProminentActionStyle()
+    .controlSize(.small)
+    .fixedSize()
+    .help(String(localized: "一键应用到当前编辑器"))
+    .accessibilityLabel(String(localized: "一键应用到当前编辑器"))
+    .accessibilityIdentifier("ai-code-block-apply")
+
+    Button(action: insertAtCursor) {
+      Label(String(localized: "插入"), systemImage: "text.insert")
+        .workbenchAdaptiveLabelStyle(iconOnly: compact)
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
+    .fixedSize()
+    .help(String(localized: "插入到光标处"))
+    .accessibilityLabel(String(localized: "插入到光标处"))
+    .accessibilityIdentifier("ai-code-block-insert")
+
+    Button {
+      copy()
+      didCopy = true
+      Task { @MainActor in
+        do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+        didCopy = false
+      }
+    } label: {
+      if didCopy {
+        Label(String(localized: "已复制"), systemImage: "checkmark")
+          .workbenchAdaptiveLabelStyle(iconOnly: compact)
+          .foregroundStyle(WorkbenchTheme.success)
+      } else {
+        Label(String(localized: "复制"), systemImage: "doc.on.doc")
+          .workbenchAdaptiveLabelStyle(iconOnly: compact)
+      }
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+    .controlSize(.small)
+    .fixedSize()
+    .help(String(localized: "复制完整 Markdown 代码块"))
+    .accessibilityLabel(String(localized: "复制代码块"))
+    .accessibilityIdentifier("ai-code-block-copy")
   }
 }

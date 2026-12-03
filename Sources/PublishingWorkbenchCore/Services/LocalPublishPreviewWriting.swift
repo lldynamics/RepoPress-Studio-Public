@@ -173,9 +173,9 @@ extension LocalPublishPreviewService {
       }
     }
 
-    // Keep the rollback payload beside the journal in the repository. A
-    // process restart cannot rely on the system temporary directory, and the
-    // journal can validate that this directory is still app-owned.
+    // Keep the rollback payload on the repository volume. The journal and
+    // its digests are stored separately in the app's private state directory.
+    try validateLocalPublishTransactionDirectory(for: rootURL, create: true)
     let rollbackDirectory = rootURL.standardizedFileURL
       .appendingPathComponent(
         ".repopress-local-publish-rollback-\(UUID().uuidString)",

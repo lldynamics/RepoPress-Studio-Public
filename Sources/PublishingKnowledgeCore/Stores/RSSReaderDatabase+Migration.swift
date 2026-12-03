@@ -149,6 +149,14 @@ extension RSSReaderDatabase {
           )
         }
         try applySchemaV8Unlocked(from: version)
+        if version < 10 {
+          for (name, type) in [("source_offset", "INTEGER"), ("source_version", "TEXT")] {
+            if try !columnExistsUnlocked(table: "rss_article_highlights", column: name) {
+              try executeUnlocked(
+                "ALTER TABLE rss_article_highlights ADD COLUMN " + name + " " + type + ";")
+            }
+          }
+        }
         try validateSchemaContractUnlocked()
         try validateMigrationIntegrityUnlocked()
         try executeUnlocked("PRAGMA user_version = \(Self.currentSchemaVersion);")

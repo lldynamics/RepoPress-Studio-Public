@@ -24,6 +24,15 @@ extension PublishingStore {
     _ plan: DraftOwnershipTransferPlan,
     store: WorkbenchStore
   ) -> DraftOwnershipTransferResult? {
+    applyDraftOwnershipTransfer(plan, store: store, changesDesktopSelection: true)
+  }
+
+  func applyDraftOwnershipTransfer(
+    _ plan: DraftOwnershipTransferPlan,
+    store: WorkbenchStore,
+    changesDesktopSelection: Bool
+  ) -> DraftOwnershipTransferResult? {
+    store.flushDraftBodyEditorBuffers()
     let refreshedPlan = draftOwnershipTransferPlan(
       draftIDs: plan.draftIDs,
       operation: plan.operation,
@@ -126,19 +135,21 @@ extension PublishingStore {
       drafts.insert(contentsOf: createdDrafts, at: 0)
     }
 
-    switch refreshedPlan.operation {
-    case .moveToGeneral:
-      draftListContentScope = .general
-    case .moveToSite, .copyToSite:
-      if let targetProfile {
-        activeProfileID = targetProfile.id
+    if changesDesktopSelection {
+      switch refreshedPlan.operation {
+      case .moveToGeneral:
+        draftListContentScope = .general
+      case .moveToSite, .copyToSite:
+        if let targetProfile {
+          activeProfileID = targetProfile.id
+        }
+        draftListContentScope = .currentSite
       }
-      draftListContentScope = .currentSite
-    }
-    selectedDraftID = affectedDraftIDs.first
-    selectedSection = .writing
-    if let selectedDraftID {
-      draftNavigationHistory.recordVisit(selectedDraftID)
+      selectedDraftID = affectedDraftIDs.first
+      selectedSection = .writing
+      if let selectedDraftID {
+        draftNavigationHistory.recordVisit(selectedDraftID)
+      }
     }
 
     let expectedDrafts = Dictionary(
@@ -201,6 +212,17 @@ extension PublishingStore {
     expectedUndoID: UUID? = nil,
     store: WorkbenchStore
   ) -> Bool {
+    undoLatestDraftOwnershipTransfer(
+      expectedUndoID: expectedUndoID, store: store, restoresDesktopSelection: true)
+  }
+
+  @discardableResult
+  func undoLatestDraftOwnershipTransfer(
+    expectedUndoID: UUID?,
+    store: WorkbenchStore,
+    restoresDesktopSelection: Bool
+  ) -> Bool {
+    store.flushDraftBodyEditorBuffers()
     guard let undoState = latestDraftOwnershipTransferUndoState,
       expectedUndoID == nil || expectedUndoID == undoState.id
     else {
@@ -227,6 +249,9 @@ extension PublishingStore {
 
     let createdIDs = Set(undoState.createdDraftIDs)
     drafts.removeAll { createdIDs.contains($0.id) }
+    for createdID in createdIDs {
+      store.discardDraftBodyEditorBuffer(for: createdID)
+    }
     for original in undoState.originals.sorted(by: { $0.index < $1.index }) {
       if let currentIndex = drafts.firstIndex(where: { $0.id == original.draft.id }) {
         let current = drafts[currentIndex]
@@ -234,22 +259,26 @@ extension PublishingStore {
           var restored = original.draft
           restored.markUpdated(replacing: current)
           drafts[currentIndex] = restored
+          store.synchronizeRecoveredDraftBodyEditorBuffer(with: restored)
         }
       } else {
         var restored = original.draft
         restored.markMetadataUpdated()
         drafts.insert(restored, at: min(original.index, drafts.count))
+        store.synchronizeRecoveredDraftBodyEditorBuffer(with: restored)
       }
     }
 
-    if profiles.contains(where: { $0.id == undoState.previousActiveProfileID }) {
-      activeProfileID = undoState.previousActiveProfileID
+    if restoresDesktopSelection {
+      if profiles.contains(where: { $0.id == undoState.previousActiveProfileID }) {
+        activeProfileID = undoState.previousActiveProfileID
+      }
+      draftListContentScope = undoState.previousDraftListContentScope
+      selectedDraftID =
+        undoState.previousSelectedDraftID.flatMap { id in
+          drafts.contains(where: { $0.id == id }) ? id : nil
+        } ?? writingDrafts.first?.id
     }
-    draftListContentScope = undoState.previousDraftListContentScope
-    selectedDraftID =
-      undoState.previousSelectedDraftID.flatMap { id in
-        drafts.contains(where: { $0.id == id }) ? id : nil
-      } ?? writingDrafts.first?.id
     latestDraftOwnershipTransferUndoState = nil
     store.invalidateDraftDerivedCaches()
     store.restoreSEOSocialPreviewSnapshotForCurrentSelection()

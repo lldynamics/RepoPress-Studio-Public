@@ -1,6 +1,23 @@
+import AppKit
 import PublishingKnowledgeCore
 import PublishingWorkbenchCore
 import SwiftUI
+
+enum RSSLibraryEntryFilter: String, CaseIterable, Identifiable {
+  case all
+  case highlights
+  case starred
+
+  var id: String { rawValue }
+
+  var title: LocalizedStringKey {
+    switch self {
+    case .all: "全部"
+    case .highlights: "高亮"
+    case .starred: "稍后阅读"
+    }
+  }
+}
 
 private struct RSSLibraryInspectorEntry: Identifiable {
   let id: String
@@ -31,6 +48,9 @@ struct RSSLibraryInspectorPanel: View {
   @State private var dragStyle: KnowledgeArticleInsertionStyle = .blockquote
   @State private var loadingEntryIDs: Set<String> = []
   @State private var errorMessage: String?
+  @State private var searchText = ""
+  @State private var entryFilter: RSSLibraryEntryFilter = .all
+  @State private var copiedEntryID: String?
 
   private var entries: [RSSLibraryInspectorEntry] {
     let articlesByID = Dictionary(
@@ -62,6 +82,23 @@ struct RSSLibraryInspectorPanel: View {
     }
   }
 
+  private var filteredEntries: [RSSLibraryInspectorEntry] {
+    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return entries.filter { entry in
+      switch entryFilter {
+      case .all:
+        break
+      case .highlights:
+        guard entry.highlight != nil else { return false }
+      case .starred:
+        guard entry.highlight == nil else { return false }
+      }
+      guard !trimmed.isEmpty else { return true }
+      return entry.article.title.localizedStandardContains(trimmed)
+        || entry.excerpt.localizedStandardContains(trimmed)
+    }
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if showsWritingContext { KnowledgeWritingContextView(store: workbenchStore) }
@@ -76,6 +113,8 @@ struct RSSLibraryInspectorPanel: View {
         .foregroundStyle(.workbenchSecondary)
         .fixedSize(horizontal: false, vertical: true)
       } else {
+        RSSLibraryFilterToolbar(searchText: $searchText, filter: $entryFilter)
+
         Picker("拖拽格式", selection: $dragStyle) {
           Text("引用块").tag(KnowledgeArticleInsertionStyle.blockquote)
           Text("脚注").tag(KnowledgeArticleInsertionStyle.footnote)
@@ -85,16 +124,32 @@ struct RSSLibraryInspectorPanel: View {
         .accessibilityLabel("拖拽格式")
         .accessibilityValue(dragStyle == .blockquote ? "引用块" : "脚注")
 
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(entries.prefix(30)) { entry in
-            entryRow(entry)
-          }
-        }
-
-        if entries.count > 30 {
-          Text("仅显示最近 30 条 RSS 稍后阅读文章与高亮。")
+        if filteredEntries.isEmpty {
+          HStack(spacing: WorkbenchSpacing.control) {
+            Text("没有匹配的摘录。")
+              .font(.workbenchSupporting)
+              .foregroundStyle(.workbenchSecondary)
+            Spacer(minLength: 0)
+            Button("重置筛选") {
+              searchText = ""
+              entryFilter = .all
+            }
+            .buttonStyle(.link)
             .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
+            .accessibilityIdentifier("rss-basket-reset-filter")
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(filteredEntries.prefix(30)) { entry in
+              entryRow(entry)
+            }
+          }
+
+          if filteredEntries.count > 30 {
+            Text("仅显示最近 30 条 RSS 稍后阅读文章与高亮。")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+          }
         }
       }
     }
@@ -192,6 +247,35 @@ struct RSSLibraryInspectorPanel: View {
         .controlSize(.small)
         .disabled(loadingEntryIDs.contains(entry.id))
 
+        Button {
+          copyEntryMarkdown(entry)
+        } label: {
+          Image(systemName: copiedEntryID == entry.id ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .foregroundStyle(
+          copiedEntryID == entry.id ? WorkbenchTheme.success : WorkbenchTheme.secondaryText
+        )
+        .help(String(localized: "复制 Markdown 引用"))
+        .accessibilityLabel(String(localized: "复制 Markdown 引用"))
+        .accessibilityIdentifier("rss-basket-copy-\(entry.id)")
+
+        Button {
+          workbenchStore.selectSection(.rss)
+          WorkbenchShortcutCoordinator.shared.enqueue(
+            .openRSSArticle(articleID: entry.article.id, feedID: entry.article.feedID)
+          )
+        } label: {
+          Image(systemName: "arrow.up.forward.square")
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .foregroundStyle(.workbenchSecondary)
+        .help(String(localized: "在订阅阅读器中打开源文章"))
+        .accessibilityLabel(String(localized: "在订阅阅读器中打开源文章"))
+        .accessibilityIdentifier("rss-basket-open-\(entry.id)")
+
         Spacer(minLength: 0)
 
         if loadingEntryIDs.contains(entry.id) {
@@ -257,6 +341,32 @@ struct RSSLibraryInspectorPanel: View {
       } catch {
         errorMessage = error.localizedDescription
       }
+    }
+  }
+
+  private func copyEntryMarkdown(_ entry: RSSLibraryInspectorEntry) {
+    let sourceLabel: String
+    if let url = RSSInspectorContent.safeWebURL(entry.article.link) {
+      sourceLabel = "[\(entry.article.title)](\(url.absoluteString))"
+    } else {
+      sourceLabel = entry.article.title
+    }
+    let quotedLines = entry.excerpt
+      .components(separatedBy: .newlines)
+      .map { "> \($0)" }
+      .joined(separator: "\n")
+    let markdown = "\(quotedLines)\n>\n> — \(sourceLabel)"
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(markdown, forType: .string)
+    copiedEntryID = entry.id
+    let currentID = entry.id
+    Task { @MainActor in
+      do {
+        try await Task.sleep(for: .seconds(1.5))
+        if copiedEntryID == currentID {
+          copiedEntryID = nil
+        }
+      } catch {}
     }
   }
 }

@@ -118,6 +118,46 @@ final class FirstRunSetupPresentationTests: XCTestCase {
     )
   }
 
+  func testCloneURLDiagnosticsConvertsSSHAndReportsValidationHints() {
+    XCTAssertNil(FirstRunCloneURLDiagnostics.validationHint(for: ""))
+    XCTAssertNil(
+      FirstRunCloneURLDiagnostics.validationHint(for: "https://github.com/octocat/hello-world.git")
+    )
+
+    XCTAssertEqual(
+      FirstRunCloneURLDiagnostics.convertedHTTPSURL(
+        fromSSHText: "git@github.com:octocat/hello-world.git"
+      ),
+      "https://github.com/octocat/hello-world.git"
+    )
+    XCTAssertEqual(
+      FirstRunCloneURLDiagnostics.convertedHTTPSURL(
+        fromSSHText: "ssh://git@gitlab.com/group/subgroup/blog.git"
+      ),
+      "https://gitlab.com/group/subgroup/blog.git"
+    )
+    XCTAssertNotNil(
+      FirstRunCloneURLDiagnostics.validationHint(
+        for: "git@github.com:octocat/hello-world.git"
+      )
+    )
+    XCTAssertNil(
+      FirstRunCloneURLDiagnostics.convertedHTTPSURL(
+        fromSSHText: "git@bitbucket.org:team/blog.git"
+      )
+    )
+    XCTAssertNotNil(
+      FirstRunCloneURLDiagnostics.validationHint(
+        for: "git@bitbucket.org:team/blog.git"
+      )
+    )
+    XCTAssertNotNil(
+      FirstRunCloneURLDiagnostics.validationHint(
+        for: "not-a-valid-url"
+      )
+    )
+  }
+
   func testCloneSourceNormalizesBrowserRoutesWithoutRelaxingInputChecks() {
     for (input, expected) in [
       ("https://github.com/example/site/tree/main", "https://github.com/example/site"),

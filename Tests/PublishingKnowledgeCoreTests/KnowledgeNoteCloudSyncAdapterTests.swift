@@ -800,6 +800,82 @@ final class KnowledgeNoteCloudSyncAdapterTests: XCTestCase {
       }))
   }
 
+  func testRemoteNoteNormalizationTrimsOverlongTitleNewlinesTagsAndClampsUpdatedAt()
+    async throws
+  {
+    let (root, service, adapter) = try makeAdapter()
+    defer {
+      do {
+        try FileManager.default.removeItem(at: root)
+      } catch {}
+    }
+
+    try await adapter.savePersistentState(
+      .init(boundAccountID: "account", initialFetchComplete: true))
+    let noteID = UUID()
+    let attachmentID = UUID()
+    let createdAt = Date(timeIntervalSince1970: 1_700_000_500)
+    let earlierUpdatedAt = Date(timeIntervalSince1970: 1_700_000_100)
+    let rawTitle = "  Line1\r\nLine2\t\0  " + String(repeating: "x", count: 350)
+    let rawTags =
+      [" tag1\0 ", "tag1", " "]
+      + (2...60).map { "t\($0)-" + String(repeating: "z", count: 90) }
+    let rawAttachment = RPNoteAttachment(
+      id: attachmentID,
+      fileName: "../dir/pic\n\0.png",
+      mimeType: " \0 ",
+      data: Data([1, 2, 3])
+    )
+    let rawRemote = RPNote(
+      id: noteID,
+      title: rawTitle,
+      tags: rawTags,
+      createdAt: createdAt,
+      updatedAt: earlierUpdatedAt,
+      isArchived: false,
+      sourceURL: URL(string: "ftp://example.com/disallowed"),
+      markdown: "Normalized body",
+      attachments: [rawAttachment]
+    )
+
+    let result = try await adapter.applyRemote(
+      .note(rawRemote, sha256: "wire-sha256-normalized-remote-note", systemFields: Data([9]))
+    )
+    XCTAssertEqual(result, .applied)
+
+    let saved = try XCTUnwrap(try service.note(documentID: noteID))
+    XCTAssertLessThanOrEqual(saved.title.count, 300)
+    XCTAssertTrue(saved.title.hasPrefix("Line1 Line2 "))
+    XCTAssertFalse(saved.title.contains("\r"))
+    XCTAssertFalse(saved.title.contains("\n"))
+    XCTAssertFalse(saved.title.contains("\t"))
+    XCTAssertFalse(saved.title.contains("\0"))
+
+    XCTAssertLessThanOrEqual(saved.tags.count, 50)
+    XCTAssertEqual(saved.tags.first, "tag1")
+    XCTAssertTrue(saved.tags.allSatisfy { $0.count <= 80 && !$0.contains("\0") })
+    XCTAssertEqual(saved.updatedAt, createdAt)
+    XCTAssertNil(saved.sourceURL)
+
+    let savedAttachment = try XCTUnwrap(saved.attachments.first)
+    XCTAssertFalse(savedAttachment.fileName.contains("/"))
+    XCTAssertFalse(savedAttachment.fileName.contains("\n"))
+    XCTAssertFalse(savedAttachment.fileName.contains("\0"))
+    XCTAssertEqual(savedAttachment.mimeType, "application/octet-stream")
+
+    let unchanged = try await adapter.localChanges()
+    XCTAssertTrue(unchanged.isEmpty)
+    var nextRemote = rawRemote
+    nextRemote.markdown = "Next remote edit"
+    nextRemote.updatedAt = createdAt.addingTimeInterval(60)
+    let next = try await adapter.applyRemote(
+      .note(nextRemote, sha256: "wire-sha256-next-remote-note", systemFields: Data([10])))
+    XCTAssertEqual(next, .applied)
+    XCTAssertEqual(try service.notes().map(\.markdown), ["Next remote edit"])
+    let postUpdate = try await adapter.localChanges()
+    XCTAssertTrue(postUpdate.isEmpty)
+  }
+
   private func makeAdapter() throws -> (URL, KnowledgeLibraryService, KnowledgeNoteCloudSyncAdapter)
   {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(

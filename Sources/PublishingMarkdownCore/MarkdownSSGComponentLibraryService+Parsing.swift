@@ -119,7 +119,22 @@ extension MarkdownSSGComponentLibraryService {
   }
 
   static func isFence(_ line: String) -> Bool {
-    line.hasPrefix("```") || line.hasPrefix("~~~")
+    MarkdownCodeRangeScanner.isOpeningFenceLine(line)
+  }
+
+  static func updateFenceState(
+    _ line: String,
+    activeFence: inout (marker: Character, count: Int)?
+  ) {
+    let rawLine = line.trimmingCharacters(in: .newlines)
+    guard let fence = MarkdownCodeRangeScanner.parseFenceLine(rawLine) else { return }
+    if let active = activeFence {
+      if fence.marker == active.marker, fence.count >= active.count, fence.info.isEmpty {
+        activeFence = nil
+      }
+    } else if fence.marker != "`" || !fence.info.contains("`") {
+      activeFence = (fence.marker, fence.count)
+    }
   }
 
   static func isInInlineCode(_ line: String, offset: Int) -> Bool {

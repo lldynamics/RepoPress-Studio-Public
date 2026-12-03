@@ -3,7 +3,7 @@ import PublishingCoreSupport
 import SQLite3
 
 extension KnowledgeDatabase {
-  func upsertDocument(_ document: KnowledgeDocument) throws {
+  func upsertDocument(_ document: KnowledgeDocument, preserveExistingFolder: Bool = false) throws {
     let sql = """
       INSERT INTO knowledge_documents (
         id, kind, title, authors_json, language, summary, tags_json,
@@ -20,7 +20,7 @@ extension KnowledgeDatabase {
         tags_json = excluded.tags_json,
         source_url = excluded.source_url,
         source_name = excluded.source_name,
-        folder_id = excluded.folder_id,
+        folder_id = CASE WHEN ? THEN knowledge_documents.folder_id ELSE excluded.folder_id END,
         source_byte_count = excluded.source_byte_count,
         allows_ai_use = excluded.allows_ai_use,
         allows_local_semantic_index = excluded.allows_local_semantic_index,
@@ -46,6 +46,7 @@ extension KnowledgeDatabase {
       sqlite3_bind_double(statement, 15, document.importedAt.timeIntervalSince1970)
       sqlite3_bind_double(statement, 16, document.updatedAt.timeIntervalSince1970)
       bind(document.currentRevisionID.uuidString, at: 17, to: statement)
+      sqlite3_bind_int(statement, 18, preserveExistingFolder ? 1 : 0)
       guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
     }
   }
@@ -489,7 +490,9 @@ extension KnowledgeDatabase {
     guard sqlite3_column_type(statement, index) != SQLITE_NULL,
       let pointer = sqlite3_column_text(statement, index)
     else { return nil }
-    return String(cString: pointer)
+    let byteCount = Int(sqlite3_column_bytes(statement, index))
+    guard byteCount > 0 else { return "" }
+    return String(decoding: UnsafeBufferPointer(start: pointer, count: byteCount), as: UTF8.self)
   }
 
   func checkStatementCompletion(_ statement: OpaquePointer?) throws {

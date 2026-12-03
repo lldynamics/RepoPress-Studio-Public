@@ -1,0 +1,19 @@
+:is(
+  #prepare, #preview, #split-preview, #show-outline, #upload, [data-action="outline"],
+  #site-preview, #inspectorTabs, #inspectorPanelAI, #inspectorPanelPreflight,
+  #recycled-drafts, .include-local-option, #article-filter, #show-calendar, #tableToolbar,
+  #version-panel, #article-history, #trash-draft, #second-window, #export-md,
+  #site-draft-option, #project-save-state, #search-sites, #compact-list-tools
+) {
+  display: none !important;
+}
+
+#inspectorPanelInfo > .detail-group:not(:has(#detail-title)),
+#inspectorPanelInfo > .detail-actions > details:has(#edit-title),
+#inspectorPanelInfo > .detail-actions details:has(#replace-batch):not(:has(#replace-all)),
+#inspectorPanelInfo :is(#detail-tags, #detail-summary, dt:has(+ #detail-tags), dt:has(+ #detail-summary)),
+#new-dialog label:has(#new-template),
+#compact-recovery > p,
+#global-dialog label:has(#search-scope) {
+  display: none !important;
+}

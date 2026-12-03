@@ -1,5 +1,5 @@
 import Foundation
-import PublishingWorkbenchCore
+import PublishingAICore
 
 /// An AI action belongs to the workspace that presented the command sheet.
 /// Dismissal and key-window restoration can arrive in either order.

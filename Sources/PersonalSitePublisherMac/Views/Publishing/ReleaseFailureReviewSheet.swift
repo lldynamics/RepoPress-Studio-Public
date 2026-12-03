@@ -50,6 +50,27 @@ enum ReleaseFailureReviewContext {
       drafts.contains { $0.id == draftID && $0.belongs(toSiteProfileID: profile.id) }
     }
   }
+
+  static func diagnosticSummary(for record: ReleaseRecord) -> String {
+    var lines: [String] = [record.title]
+    if let summary = record.summary.trimmedForPublishing.nilIfEmpty, summary != record.title {
+      lines.append(summary)
+    }
+    if let siteName = record.siteName?.trimmedForPublishing.nilIfEmpty {
+      lines.append("\(String(localized: "站点"))：\(siteName)")
+    }
+    if let markdownPath = record.markdownPath?.trimmedForPublishing.nilIfEmpty {
+      lines.append("\(String(localized: "文章路径"))：\(markdownPath)")
+    }
+    if let branchName = record.branchName?.trimmedForPublishing.nilIfEmpty {
+      lines.append("\(String(localized: "原分支"))：\(branchName)")
+    }
+    if let targetBranch = record.targetBranch?.trimmedForPublishing.nilIfEmpty {
+      lines.append("\(String(localized: "原目标分支"))：\(targetBranch)")
+    }
+    lines.append("\(String(localized: "记录时间"))：\(record.createdAt.workbenchShortText)")
+    return lines.joined(separator: "\n")
+  }
 }
 
 /// Keeps the failed record visible and points back to the two publish
@@ -59,6 +80,7 @@ struct ReleaseFailureReviewSheet: View {
   @Environment(\.publishCommandAction) private var publishCommandAction
   @ObservedObject private var publishing: WorkbenchPublishingFeatureFacade
   @ObservedObject private var history: WorkbenchReleaseHistoryObservationFacade
+  @State private var didCopySummary = false
   let store: WorkbenchStore
   let record: ReleaseRecord
 
@@ -71,12 +93,40 @@ struct ReleaseFailureReviewSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 6) {
-        Text("重新审阅发布")
-          .font(.workbenchHeadline)
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+        HStack(spacing: WorkbenchSpacing.control) {
+          Text("重新审阅发布")
+            .font(.workbenchHeadline)
+          Spacer()
+          Button {
+            ClipboardWriter.copy(
+              ReleaseFailureReviewContext.diagnosticSummary(for: record),
+              successMessage: String(localized: "已复制失败摘要。")
+            ) { _ in
+              didCopySummary = true
+            }
+          } label: {
+            Label(
+              didCopySummary ? "已复制摘要" : "复制失败摘要",
+              systemImage: didCopySummary ? "checkmark" : "doc.on.doc"
+            )
+            .font(.workbenchMetadata)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("release-failure-copy-summary")
+        }
         Text(record.title)
-          .font(.workbenchBody)
+          .font(.workbenchBody.weight(.medium))
           .textSelection(.enabled)
+        if let summary = record.summary.trimmedForPublishing.nilIfEmpty, summary != record.title {
+          Text(summary)
+            .font(.workbenchMetadata)
+            .foregroundStyle(WorkbenchTheme.risk)
+            .textSelection(.enabled)
+        }
+        if let markdownPath = record.markdownPath?.trimmedForPublishing.nilIfEmpty {
+          WorkbenchPathIdentity(path: markdownPath)
+        }
         if let branch = record.branchName {
           Text("原分支：\(branch)")
             .font(.workbenchMetadata)
@@ -85,6 +135,9 @@ struct ReleaseFailureReviewSheet: View {
           Text("原目标分支：\(target)")
             .font(.workbenchMetadata)
         }
+        Text("记录时间：\(record.createdAt.workbenchShortText)")
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
         Text("重新发布会再次打开确认页，核对全部文件和目标分支；不会自动重试。")
           .font(.workbenchBody)
           .foregroundStyle(.workbenchSecondary)
@@ -111,16 +164,23 @@ struct ReleaseFailureReviewSheet: View {
         }
         .padding(WorkbenchSpacing.content)
       } else {
-        ContentUnavailableView(
-          "发布上下文已变化",
+        EmptyStateView(
+          title: "发布上下文已变化",
+          message: "原记录、站点或文章已变化，请关闭后重新核对。",
           systemImage: "exclamationmark.triangle",
-          description: Text("原记录、站点或文章已变化，请关闭后重新核对。")
+          density: .compactPane
         )
-        Button("关闭") { dismiss() }
-          .padding(WorkbenchSpacing.content)
+        HStack {
+          Spacer()
+          Button("关闭") { dismiss() }
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(WorkbenchSpacing.content)
       }
     }
     .frame(minWidth: 520, idealWidth: 600)
+    .onExitCommand { dismiss() }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("release-failure-review-sheet")
   }
 

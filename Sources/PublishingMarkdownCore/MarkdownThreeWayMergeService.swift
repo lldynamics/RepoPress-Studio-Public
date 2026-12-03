@@ -288,11 +288,7 @@ private struct BodyPlan {
         case .local: result += conflict.local
         case .remote: result += conflict.remote
         case .both:
-          result += combineMergeLines(
-            local: conflict.local,
-            remote: conflict.remote,
-            lineEnding: lineEnding
-          )
+          result += combineMergeLines(local: conflict.local, remote: conflict.remote)
         }
       }
       cursor = segment.range.upperBound
@@ -738,32 +734,14 @@ private func renderMergeLines(_ lines: [MergeLine], lineEnding: String) -> Strin
   return result
 }
 
-private func combineMergeLines(
-  local: [MergeLine],
-  remote: [MergeLine],
-  lineEnding: String
-) -> [MergeLine] {
-  let localText = renderMergeLines(local, lineEnding: lineEnding)
-  let remoteText = renderMergeLines(remote, lineEnding: lineEnding)
-  guard !localText.isEmpty else {
-    return tokenizeMergeText(remoteText, lineEnding: lineEnding)
-  }
-  guard !remoteText.isEmpty else {
-    return tokenizeMergeText(localText, lineEnding: lineEnding)
-  }
-  let separator =
-    localText.hasSuffix(lineEnding) || remoteText.hasPrefix(lineEnding)
-    ? ""
-    : lineEnding
-  return tokenizeMergeText(localText + separator + remoteText, lineEnding: lineEnding)
-}
-
-private func tokenizeMergeText(_ text: String, lineEnding: String) -> [MergeLine] {
-  guard !text.isEmpty else { return [] }
-  let hasTrailingNewline = text.hasSuffix(lineEnding)
-  var contents = text.components(separatedBy: lineEnding)
-  if hasTrailingNewline { contents.removeLast() }
-  var result = contents.map(MergeLine.content)
-  if hasTrailingNewline { result.append(.trailingNewline) }
-  return result
+private func combineMergeLines(local: [MergeLine], remote: [MergeLine]) -> [MergeLine] {
+  let localLines = local.filter { $0 != .trailingNewline }
+  let remoteLines = remote.filter { $0 != .trailingNewline }
+  guard !localLines.isEmpty else { return remote }
+  guard !remoteLines.isEmpty else { return local }
+  let dropLeadingBlank =
+    !local.contains(.trailingNewline) && localLines.last != .content("")
+    && remoteLines.first == .content("")
+  let tail = dropLeadingBlank ? Array(remoteLines.dropFirst()) : remoteLines
+  return localLines + tail + (remote.contains(.trailingNewline) ? [.trailingNewline] : [])
 }

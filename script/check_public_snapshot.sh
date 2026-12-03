@@ -106,6 +106,7 @@ reference_from_hit() {
 
 required_paths=(
   .gitignore
+  .swift-format
   .github/CODEOWNERS
   .github/dependabot.yml
   .github/workflows/quality.yml
@@ -169,6 +170,7 @@ forbidden_paths=(
   script/export_public_snapshot.sh
   script/test_public_snapshot_export.sh
   script/public-repository
+  script/archive
 )
 
 for path in "${forbidden_paths[@]}"; do
@@ -183,7 +185,8 @@ done < <(
     \( -name '.build' -o -name '.swiftpm' -o -name '.codex' -o -name '.codex-audit' \
        -o -name '.claude' -o -name '.vscode' -o -name 'DerivedData' \
        -o -name '.DerivedData' -o -name 'xcuserdata' -o -name '__pycache__' \
-       -o -name 'node_modules' -o -name 'dist' -o -name 'audit' -o -name 'output' \) -print0
+       -o -name 'node_modules' -o -name 'dist' -o -name 'audit' -o -name 'output' \
+       -o -name '*.xcresult' -o -name '*.trace' \) -print0
 )
 if [[ "${#blocked_directories[@]}" -gt 0 ]]; then
   printf 'public snapshot gate: generated or private directory found:\n' >&2
@@ -223,10 +226,11 @@ done < <(
        -o -name '*.credentials' -o -name '*.pem' -o -name '*.key' -o -name '*.p8' \
        -o -name '*.p12' -o -name '*.cer' -o -name '*.crt' -o -name '*.der' \
        -o -name '*.mobileprovision' -o -name '*.provisionprofile' \
-       -o -name '*.jks' -o -name '*.keystore' -o -name '*.sqlite' -o -name '*.sqlite3' \
-       -o -name '*.db' -o -name '*.log' -o -name '*.dump' -o -name '*.har' \
+       -o -name '*.jks' -o -name '*.keystore' -o -name '*.sqlite*' \
+       -o -name '*.db*' -o -name '*.log' -o -name '*.dump' -o -name '*.har' \
        -o -name '*.pyc' -o -name '*.pyo' -o -name '*.pyd' -o -name '*.xcuserstate' \
        -o -name '*.profraw' -o -name '*.xcarchive' -o -name '*.dSYM' \
+       -o -name '*.xcresult' -o -name '*.trace' \
        -o -name '*.dmg' -o -name '*.zip' -o -name '*.xpi' \) \
     -print0
 )
@@ -276,7 +280,7 @@ if allowlist_path.is_file():
     }
 
 secret_patterns = [
-    re.compile(rb"(?<![A-Za-z0-9._/-])(?:/Users/|file:///Users/)[A-Za-z0-9._-]+/"),
+    re.compile(rb"(?<![A-Za-z0-9._/-])(?:/Users/|file:///Users/)[A-Za-z0-9._-]+(?:/|[\"']|$)"),
     re.compile(rb"(?<![A-Za-z0-9._/-])(?:/home/|file:///home/)[A-Za-z0-9._-]+/"),
     re.compile(rb"(?<![A-Za-z0-9._/-])(?:/Volumes/|file:///Volumes/)[A-Za-z0-9._ -]+/"),
     re.compile(rb"github_pat_[A-Za-z0-9_]{20,}"),
@@ -298,6 +302,7 @@ product_roots = {
     "ShareExtension",
     "ShortcutExtension",
     "Shared",
+    "UITests",
     "script",
     "docs",
     ".github",
@@ -313,7 +318,7 @@ for path in sorted(root.rglob("*")):
     if relative == ".git" or relative.startswith(".git/"):
         continue
     in_product_scope = (
-        relative.split("/", 1)[0] in product_roots
+        ("/" not in relative or relative.split("/", 1)[0] in product_roots)
         and not relative.startswith("Shared/RepoPressCoreContracts/swift/Tests/")
     )
     data = path.read_bytes()

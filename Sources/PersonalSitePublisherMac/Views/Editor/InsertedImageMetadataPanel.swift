@@ -16,6 +16,17 @@ struct InsertedImageMetadataDraft: Identifiable, Equatable {
     caption = attachment.caption
     isCover = coverAttachmentID == attachment.id
   }
+
+  static func suggestedAltFromFilename(_ filename: String) -> String {
+    let stem = (filename as NSString).deletingPathExtension
+    return
+      stem
+      .replacingOccurrences(of: "-", with: " ")
+      .replacingOccurrences(of: "_", with: " ")
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+  }
 }
 
 struct InsertedImageMetadataPanel: View {
@@ -55,21 +66,35 @@ struct InsertedImageMetadataPanel: View {
         }
       }
 
-      TextField(text: $metadata.altText) {
-        Text("Alt 文本")
-      }
+      HStack(spacing: WorkbenchSpacing.icon) {
+        TextField(text: $metadata.altText) {
+          Text("Alt 文本")
+        }
         .textFieldStyle(.roundedBorder)
         .focused($focusedField, equals: .alt)
         .onSubmit(onApplyAndAdvance)
         .accessibilityLabel(Text("图片 Alt 文本"))
 
+        let suggestedAlt = InsertedImageMetadataDraft.suggestedAltFromFilename(metadata.filename)
+        if metadata.altText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          !suggestedAlt.isEmpty
+        {
+          Button("用文件名填入") {
+            metadata.altText = suggestedAlt
+          }
+          .buttonStyle(.borderless)
+          .controlSize(.small)
+          .accessibilityIdentifier("inserted-image-fill-from-filename")
+        }
+      }
+
       TextField(text: $metadata.caption) {
         Text("Caption（可选）")
       }
-        .textFieldStyle(.roundedBorder)
-        .focused($focusedField, equals: .caption)
-        .onSubmit(onApplyAndAdvance)
-        .accessibilityLabel(Text("图片 Caption"))
+      .textFieldStyle(.roundedBorder)
+      .focused($focusedField, equals: .caption)
+      .onSubmit(onApplyAndAdvance)
+      .accessibilityLabel(Text("图片 Caption"))
 
       HStack(spacing: 10) {
         Toggle(
@@ -105,6 +130,9 @@ struct InsertedImageMetadataPanel: View {
     }
     .onChange(of: metadata.id) { _, _ in
       focusedField = .alt
+    }
+    .onExitCommand {
+      onDismiss()
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("插入后完善图片"))
@@ -165,6 +193,7 @@ struct InsertedImageMetadataPanel: View {
       } label: {
         Text("稍后")
       }
+      .keyboardShortcut(.cancelAction)
 
       Button {
         onApplyAndAdvance()
@@ -184,6 +213,7 @@ struct InsertedImageMetadataPanel: View {
         }
       }
       .workbenchProminentActionStyle()
+      .keyboardShortcut(.defaultAction)
     }
     .controlSize(.small)
   }

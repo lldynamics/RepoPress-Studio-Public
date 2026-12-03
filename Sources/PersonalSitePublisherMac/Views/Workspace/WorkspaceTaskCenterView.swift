@@ -13,6 +13,9 @@ struct WorkspaceTaskCenterView: View {
   @State private var retryingTaskID: String?
   @State private var duplicateChargeConfirmationTask: WorkbenchTaskItem?
   @State private var expandedTaskIDs = Set<String>()
+  @State private var copiedDiagnosticTaskID: String?
+  @State private var statusFilter: WorkspaceTaskCenterPresentation.StatusFilter = .all
+  @State private var searchText = ""
   @State private var taskActionFeedback: String?
   @State private var focusedReleaseRecord: TaskCenterReleaseRecordFocus?
 
@@ -117,32 +120,110 @@ struct WorkspaceTaskCenterView: View {
     return String(localized: "进行中 \(active) · 失败待处理 \(failed)")
   }
 
+  private var hasActiveTaskFilters: Bool {
+    statusFilter != .all || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var filteredTasks: [WorkbenchTaskItem] {
+    WorkspaceTaskCenterPresentation.filtered(
+      activityStatus.taskCenterItems,
+      statusFilter: statusFilter,
+      searchText: searchText
+    )
+  }
+
+  private var taskFilterBar: some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      HStack(spacing: WorkbenchSpacing.icon) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+          .accessibilityHidden(true)
+        TextField("搜索任务名称或说明", text: $searchText)
+          .textFieldStyle(.plain)
+          .accessibilityLabel("搜索任务名称或说明")
+          .accessibilityIdentifier("workspace-task-center-search")
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.workbenchSecondary)
+          }
+          .buttonStyle(.borderless)
+          .help("清空搜索词")
+          .accessibilityLabel("清空搜索词")
+          .accessibilityIdentifier("workspace-task-center-search-clear")
+        }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.icon)
+      .background(
+        WorkbenchBackgroundStyle.control,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+      )
+
+      Picker("任务状态", selection: $statusFilter) {
+        ForEach(WorkspaceTaskCenterPresentation.StatusFilter.allCases) { candidate in
+          Text(candidate.title).tag(candidate)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(maxWidth: 280)
+      .accessibilityLabel("任务状态")
+      .accessibilityIdentifier("workspace-task-center-status-filter")
+    }
+    .padding(.horizontal, WorkbenchSpacing.content)
+    .padding(.top, WorkbenchSpacing.control)
+  }
+
   private var taskList: some View {
     VStack(spacing: 0) {
+      if !activityStatus.taskCenterItems.isEmpty {
+        taskFilterBar
+      }
       if let taskActionFeedback {
-        Text(taskActionFeedback)
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
+        AccessibleStatusMessage(message: taskActionFeedback, severity: .info)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(WorkbenchSpacing.content)
           .accessibilityIdentifier("workspace-task-action-feedback")
       }
       ScrollView {
         if activityStatus.taskCenterItems.isEmpty {
-          ContentUnavailableView {
-            Label("暂无任务", systemImage: "checkmark.circle")
-          } description: {
-            Text("AI 请求、资料导入、图片处理、站点扫描、Git 推送和部署状态会集中显示在这里。")
-          }
+          EmptyStateView(
+            title: "暂无任务",
+            message: "AI 请求、资料导入、图片处理、站点扫描、Git 推送和部署状态会集中显示在这里。",
+            systemImage: "checkmark.circle",
+            density: .compactPane
+          )
           .frame(maxWidth: .infinity, minHeight: 240)
+        } else if filteredTasks.isEmpty {
+          VStack(spacing: WorkbenchSpacing.control) {
+            EmptyStateView(
+              title: "没有匹配的任务",
+              message: "尝试调整搜索词或切换任务状态筛选。",
+              systemImage: "line.3.horizontal.decrease.circle",
+              density: .compactPane
+            )
+            if hasActiveTaskFilters {
+              Button("重置筛选") {
+                searchText = ""
+                statusFilter = .all
+              }
+              .buttonStyle(.bordered)
+              .accessibilityIdentifier("workspace-task-center-reset-filters")
+            }
+          }
+          .frame(maxWidth: .infinity, minHeight: 220)
         } else {
           LazyVStack(alignment: .leading, spacing: 10) {
-            ForEach(WorkspaceTaskCenterPresentation.ordered(activityStatus.taskCenterItems)) {
+            ForEach(filteredTasks) {
               task in
               WorkspaceTaskCenterRow(
                 task: task,
                 isRetrying: retryingTaskID == task.id,
                 isExpanded: expandedTaskIDs.contains(task.id),
+                isDiagnosticCopied: copiedDiagnosticTaskID == task.id,
                 retry: { retry(task) },
                 locate: { _ = locate(task) },
                 cancel: { cancel(task) },
@@ -220,9 +301,23 @@ struct WorkspaceTaskCenterView: View {
   }
 
   private func copyDiagnostic(for task: WorkbenchTaskItem) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(task.diagnosticText, forType: .string)
-    taskActionFeedback = String(localized: "已复制任务诊断。")
+    let taskID = task.id
+    ClipboardWriter.copy(
+      task.diagnosticText,
+      successMessage: String(localized: "已复制任务诊断。"),
+      announce: EditorAccessibilityAnnouncementCenter.announce
+    ) { message in
+      copiedDiagnosticTaskID = taskID
+      taskActionFeedback = message
+      Task { @MainActor in
+        do {
+          try await Task.sleep(for: .milliseconds(1500))
+        } catch {
+          return
+        }
+        if copiedDiagnosticTaskID == taskID { copiedDiagnosticTaskID = nil }
+      }
+    }
   }
 }
 
@@ -259,6 +354,7 @@ private struct WorkspaceTaskCenterRow: View {
   let task: WorkbenchTaskItem
   let isRetrying: Bool
   let isExpanded: Bool
+  let isDiagnosticCopied: Bool
   let retry: () -> Void
   let locate: () -> Void
   let cancel: () -> Void
@@ -342,17 +438,27 @@ private struct WorkspaceTaskCenterRow: View {
       }
 
       HStack(spacing: 10) {
-        Button(String(localized: "查看详情"), action: toggleDetails)
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("workspace-task-details-\(task.id)")
+        Button(
+          isExpanded ? String(localized: "收起详情") : String(localized: "查看详情"),
+          action: toggleDetails
+        )
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("workspace-task-details-\(task.id)")
         if task.target != nil {
           Button(String(localized: "定位目标"), action: locate)
             .buttonStyle(.borderless)
             .accessibilityIdentifier("workspace-task-locate-\(task.id)")
         }
-        Button(String(localized: "复制诊断"), action: copyDiagnostic)
-          .buttonStyle(.borderless)
-          .accessibilityIdentifier("workspace-task-copy-diagnostic-\(task.id)")
+        Button(action: copyDiagnostic) {
+          if isDiagnosticCopied {
+            Label("已复制诊断", systemImage: "checkmark")
+              .foregroundStyle(WorkbenchTheme.success)
+          } else {
+            Text("复制诊断")
+          }
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("workspace-task-copy-diagnostic-\(task.id)")
         Spacer()
       }
       .font(.workbenchMetadata)
@@ -392,7 +498,9 @@ private struct WorkspaceTaskCenterRow: View {
       return WorkbenchTheme.risk
     case .completed:
       return WorkbenchTheme.success
-    case .cancelled, .waiting, .needsAttention:
+    case .needsAttention:
+      return WorkbenchTheme.warning
+    case .cancelled, .waiting:
       return WorkbenchTheme.neutral
     }
   }

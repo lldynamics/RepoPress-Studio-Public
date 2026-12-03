@@ -26,11 +26,84 @@ struct AIChatMissingKeyEmptyState: View {
   }
 }
 
+struct AIChatStarterPromptItem: Identifiable {
+  let id: String
+  let title: LocalizedStringKey
+  let systemImage: String
+  let prompt: String
+
+  static func items(hasDraft: Bool) -> [Self] {
+    if hasDraft {
+      return [
+        Self(
+          id: "summary-seo",
+          title: "提炼摘要与 SEO 建议",
+          systemImage: "sparkles",
+          prompt: String(
+            localized: "请结合当前文章内容，提炼一段 120 字以内的发布摘要，并给出 3–5 个建议标签与标题优化方向。"
+          )
+        ),
+        Self(
+          id: "structure-flow",
+          title: "梳理结构与过渡逻辑",
+          systemImage: "list.bullet.indent",
+          prompt: String(
+            localized: "请通读当前文章，检查段落结构与过渡是否顺畅，并指出最值得强化的部分。"
+          )
+        ),
+        Self(
+          id: "polish-opening",
+          title: "润色开头段落",
+          systemImage: "wand.and.stars",
+          prompt: String(
+            localized: "请帮我优化这篇文章的开头两段，使其更吸引读者继续往下读，同时保持我原有的语气风格。"
+          )
+        ),
+        Self(
+          id: "reader-critique",
+          title: "站在读者视角挑刺",
+          systemImage: "person.wave.2",
+          prompt: String(
+            localized: "请以目标读者的视角审读全文，指出可能存在理解门槛、论据不足或表述含糊的地方。"
+          )
+        ),
+      ]
+    }
+    return [
+      Self(
+        id: "brainstorm-outline",
+        title: "构思选题与大纲",
+        systemImage: "lightbulb",
+        prompt: String(
+          localized: "我想写一篇新文章，请围绕以下主题帮我构思 3 个切入角度并给出推荐大纲："
+        )
+      ),
+      Self(
+        id: "notes-to-draft",
+        title: "将零散想法整理成初稿",
+        systemImage: "doc.badge.gearshape",
+        prompt: String(
+          localized: "请把下面这几条零散想法整理成结构清晰的 Markdown 初稿框架："
+        )
+      ),
+      Self(
+        id: "headline-options",
+        title: "打磨标题与导语方案",
+        systemImage: "textformat",
+        prompt: String(
+          localized: "请为以下文章主题提供 5 个不同风格的标题与导语方案："
+        )
+      ),
+    ]
+  }
+}
+
 struct AIChatConversationInspectorSection: View {
   let context: AIChatInspectorConversationContext
   let actions: AIChatContextInspectorActions
   let isAIKeyMissing: Bool
   let configureAIConnection: () -> Void
+  @State private var copiedMessageID: UUID?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
@@ -39,17 +112,55 @@ struct AIChatConversationInspectorSection: View {
           AIChatMissingKeyEmptyState(configureAIConnection: configureAIConnection)
             .frame(minHeight: 130)
         } else {
-          ContentUnavailableView(
-            String(localized: "开始对话"),
-            systemImage: "bubble.left.and.text.bubble.right",
-            description: Text(
-              context.draft == nil
-                ? String(localized: "在下方输入问题，AI 不会自动读取写作草稿。")
-                : String(localized: "在下方输入问题，AI 会结合上方所示的写作草稿回答。")
+          VStack(spacing: WorkbenchSpacing.card) {
+            EmptyStateView(
+              title: "开始对话",
+              message: context.draft == nil
+                ? "在下方输入问题，AI 不会自动读取写作草稿。"
+                : "在下方输入问题，AI 会结合上方所示的写作草稿回答。",
+              systemImage: "bubble.left.and.text.bubble.right",
+              density: .compactPane
             )
-          )
-          .accessibilityIdentifier("ai-assistant-empty-state")
-          .frame(minHeight: 130)
+            .accessibilityIdentifier("ai-assistant-empty-state")
+            .frame(minHeight: 110)
+
+            if let populateInput = actions.populateInput {
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+                ForEach(AIChatStarterPromptItem.items(hasDraft: context.draft != nil)) { item in
+                  Button {
+                    populateInput(item.prompt)
+                  } label: {
+                    HStack(spacing: WorkbenchSpacing.icon) {
+                      Image(systemName: item.systemImage)
+                        .font(.workbenchMetadata)
+                        .foregroundStyle(.workbenchSecondary)
+                        .frame(width: WorkbenchIconSize.toolbar)
+                      Text(item.title)
+                        .font(.workbenchSupporting)
+                        .foregroundStyle(.primary)
+                      Spacer(minLength: 0)
+                      Image(systemName: "arrow.down.right")
+                        .font(.workbenchMetadata)
+                        .foregroundStyle(.workbenchSecondary)
+                    }
+                    .padding(.horizontal, WorkbenchSpacing.control)
+                    .padding(.vertical, WorkbenchSpacing.icon)
+                    .background(
+                      WorkbenchBackgroundStyle.card,
+                      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+                    )
+                  }
+                  .buttonStyle(
+                    WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
+                  )
+                  .help(String(localized: "填入输入框，可微调后按 ⌘Return 发送"))
+                  .accessibilityIdentifier("ai-starter-prompt-\(item.id)")
+                }
+              }
+              .accessibilityElement(children: .contain)
+              .accessibilityIdentifier("ai-assistant-starter-prompts")
+            }
+          }
         }
       } else {
         if context.totalMessageCount > context.messages.count {
@@ -74,23 +185,9 @@ struct AIChatConversationInspectorSection: View {
           AIChatMessageSurface(
             role: message.role,
             timestamp: message.createdAt,
-            headerAccessory: message.role == .assistant
-              ? {
-                AnyView(
-                  Button {
-                    actions.copyReply(message)
-                  } label: {
-                    Image(systemName: "doc.on.doc")
-                  }
-                  .buttonStyle(
-                    WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control)
-                  )
-                  .foregroundStyle(.workbenchSecondary)
-                  .help(String(localized: "复制"))
-                  .accessibilityLabel(String(localized: "复制"))
-                )
-              }
-              : nil
+            headerAccessory: {
+              AnyView(messageHeaderAccessory(for: message))
+            }
           ) {
             if message.role == .assistant {
               let presentation = AIChatAssistantMessagePresentationPolicy.mode(
@@ -195,28 +292,25 @@ struct AIChatConversationInspectorSection: View {
               }
             }
 
-            if message.role == .assistant {
-              HStack(spacing: 8) {
-                if message.id == latestAssistantMessageID,
-                  message.automationPlan == nil,
-                  message.allowsDraftAppend,
-                  !message.isTruncated,
-                  !context.isChatRunning,
-                  let draft = context.draft
-                {
-                  Button {
-                    actions.appendReply(message, draft)
-                  } label: {
-                    Label(
-                      message.knowledgeCitations.isEmpty
-                        ? String(localized: "预览并追加")
-                        : String(localized: "预览并附引用"),
-                      systemImage: "rectangle.split.2x1"
-                    )
-                  }
-                  .controlSize(.small)
+            if message.role == .assistant,
+              message.automationPlan == nil,
+              message.allowsDraftAppend,
+              !message.isTruncated,
+              !context.isChatRunning,
+              let draft = context.draft
+            {
+              HStack(spacing: WorkbenchSpacing.control) {
+                Button {
+                  actions.appendReply(message, draft)
+                } label: {
+                  Label(
+                    message.knowledgeCitations.isEmpty
+                      ? String(localized: "预览并追加")
+                      : String(localized: "预览并附引用"),
+                    systemImage: "rectangle.split.2x1"
+                  )
                 }
-
+                .controlSize(.small)
               }
               .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -236,6 +330,45 @@ struct AIChatConversationInspectorSection: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder
+  private func messageHeaderAccessory(for message: AIPublishingChatMessage) -> some View {
+    let isCopied = copiedMessageID == message.id
+    HStack(spacing: WorkbenchSpacing.tight) {
+      if message.role == .user, let populateInput = actions.populateInput {
+        Button {
+          populateInput(AIPublishingChatMessageCompositionService.displayContent(for: message))
+        } label: {
+          Image(systemName: "arrow.uturn.down")
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+        .foregroundStyle(.workbenchSecondary)
+        .help(String(localized: "填入输入框重新编辑"))
+        .accessibilityLabel(String(localized: "填入输入框重新编辑"))
+        .accessibilityIdentifier("ai-message-reuse-\(message.id.uuidString)")
+      }
+
+      Button {
+        actions.copyReply(message)
+        copiedMessageID = message.id
+        let currentID = message.id
+        Task { @MainActor in
+          do {
+            try await Task.sleep(for: .seconds(1.5))
+            if copiedMessageID == currentID {
+              copiedMessageID = nil
+            }
+          } catch {}
+        }
+      } label: {
+        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .foregroundStyle(isCopied ? WorkbenchTheme.success : WorkbenchTheme.secondaryText)
+      .help(isCopied ? String(localized: "已复制") : String(localized: "复制"))
+      .accessibilityLabel(String(localized: "复制"))
+    }
   }
 
   private var latestAssistantMessageID: AIPublishingChatMessage.ID? {

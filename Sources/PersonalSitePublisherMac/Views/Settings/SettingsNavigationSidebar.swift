@@ -324,6 +324,13 @@ struct SettingsSearchField: NSViewRepresentable {
       case #selector(NSResponder.insertNewline(_:)):
         parent.openSelection()
         return true
+      case #selector(NSResponder.cancelOperation(_:)):
+        if !parent.text.isEmpty {
+          parent.text = ""
+        } else {
+          parent.isFocused = false
+        }
+        return true
       default:
         return false
       }
@@ -364,15 +371,24 @@ struct SettingsDetailHeader<TrailingContent: View>: View {
 
   var body: some View {
     HStack(alignment: .center, spacing: WorkbenchSpacing.content) {
-      HStack(spacing: WorkbenchSpacing.card) {
-        Text(tab.title)
-          .font(.workbenchTitle2.weight(.semibold))
-          .layoutPriority(1)
-          .accessibilityAddTraits(.isHeader)
-          .accessibilityIdentifier("settings-detail-title")
-          .accessibilityHint(tab.subtitle)
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        HStack(spacing: WorkbenchSpacing.card) {
+          Text(tab.title)
+            .font(.workbenchTitle2.weight(.semibold))
+            .layoutPriority(1)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("settings-detail-title")
+            .accessibilityHint(tab.subtitle)
 
-        scopeBadge
+          scopeBadge
+        }
+
+        Text(contextualSubtitle)
+          .font(.workbenchMetadata)
+          .foregroundStyle(.workbenchSecondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .accessibilityIdentifier("settings-detail-subtitle")
       }
 
       Spacer(minLength: WorkbenchSpacing.content)
@@ -383,6 +399,13 @@ struct SettingsDetailHeader<TrailingContent: View>: View {
     .padding(.vertical, WorkbenchSpacing.card)
     .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+
+  private var contextualSubtitle: String {
+    guard SettingsSubsection.sections(for: tab).count > 1 else {
+      return tab.subtitle
+    }
+    return "\(subsection.title) · \(subsection.subtitle)"
   }
 
   private var scopeBadge: some View {
@@ -399,5 +422,76 @@ struct SettingsDetailHeader<TrailingContent: View>: View {
     .accessibilityLabel(
       tab.scopePresentation.accessibilityDescription
     )
+  }
+}
+
+struct SettingsSidebarSearchBar: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  @Binding var query: String
+  @Binding var isFocused: Bool
+  let minimumHeight: CGFloat
+  let moveSelection: (SettingsSearchSession.ResultDirection) -> Bool
+  let openSelection: () -> Void
+  let focusShortcutAction: () -> Void
+
+  var body: some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      Image(systemName: "magnifyingglass")
+        .font(.workbenchBody)
+        .foregroundStyle(.workbenchSecondary)
+        .accessibilityHidden(true)
+
+      SettingsSearchField(
+        text: $query,
+        isFocused: $isFocused,
+        moveSelection: moveSelection,
+        openSelection: openSelection
+      )
+      .frame(maxWidth: .infinity)
+
+      if !query.isEmpty {
+        Button {
+          query = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.workbenchSecondary)
+        }
+        .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+        .help("清除搜索")
+        .accessibilityLabel("清除设置搜索")
+        .accessibilityIdentifier("settings-clear-search")
+      } else if !isFocused {
+        Text(verbatim: "⌘F")
+          .font(.workbenchMetadata.monospaced())
+          .foregroundStyle(.workbenchSecondary)
+          .padding(.horizontal, WorkbenchSpacing.tight)
+          .padding(.vertical, 1)
+          .background(
+            Color.primary.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
+          )
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(.horizontal, WorkbenchSpacing.card)
+    .frame(minHeight: minimumHeight)
+    .background(
+      Color.primary.opacity(0.055),
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+    )
+    .overlay {
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        .stroke(
+          isFocused ? workbenchAccentColor : Color.primary.opacity(0.10),
+          lineWidth: 1
+        )
+    }
+    .background {
+      Button("聚焦设置搜索", action: focusShortcutAction)
+        .keyboardShortcut("f", modifiers: [.command])
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
   }
 }

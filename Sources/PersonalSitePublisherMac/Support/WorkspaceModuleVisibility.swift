@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingDomainContracts
 import SwiftUI
 
 struct WorkspaceModuleVisibility: Equatable, Sendable {
@@ -17,6 +17,14 @@ struct WorkspaceModuleVisibility: Equatable, Sendable {
     case .images: return imagesEnabled
     default: return true
     }
+  }
+
+  var browserAreas: Set<String> {
+    var areas: Set<String> = ["writing", "site"]
+    if libraryEnabled { areas.insert("library") }
+    if rssEnabled { areas.insert("reading") }
+    if imagesEnabled { areas.insert("images") }
+    return areas
   }
 
   var primarySections: [WorkspaceSection] {

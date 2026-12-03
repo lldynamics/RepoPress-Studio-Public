@@ -5,6 +5,7 @@ import SwiftUI
 /// The single complete editor appearance surface. The Aa toolbar button opens
 /// this page, while writing modes remain in the editor's focus menu.
 struct EditorSettingsView: View {
+  var openSiteFrontMatter: (() -> Void)? = nil
   @AppStorage(MarkdownEditorComfortPreferences.liveBlockPreviewsEnabledKey)
   private var liveBlockPreviewsEnabled = false
   @AppStorage(MarkdownEditorComfortPreferences.bodyFontStyleKey)
@@ -32,7 +33,7 @@ struct EditorSettingsView: View {
       typographySection
       assistanceSection
       automationSection
-      EditorArticleDefaultsSection()
+      EditorArticleDefaultsSection(openSiteFrontMatter: openSiteFrontMatter)
     }
     .formStyle(.grouped)
     .padding(WorkbenchSpacing.content)
@@ -108,7 +109,6 @@ struct EditorSettingsView: View {
         title: "拼写检查",
         detail: String(localized: "在编辑器中使用 macOS 的连续拼写检查。"),
         isOn: $isSpellCheckEnabled,
-        showsDetail: false,
         accessibilityIdentifier: "editor-spell-check"
       )
       .settingsControlAnchor(.editorSpellCheck)
@@ -116,7 +116,6 @@ struct EditorSettingsView: View {
         title: "柔和纸张背景",
         detail: String(localized: "为编辑器使用自适应的暖白或暖黑背景。"),
         isOn: $isWarmPaperBackgroundEnabled,
-        showsDetail: false,
         accessibilityIdentifier: "editor-warm-paper-background"
       )
       .settingsControlAnchor(.editorWarmPaperBackground)
@@ -124,7 +123,6 @@ struct EditorSettingsView: View {
         title: "自动补全括号、引号与代码标记",
         detail: String(localized: "输入左侧符号时自动补全右侧符号；可随时撤销。"),
         isOn: $isAutomaticPairingEnabled,
-        showsDetail: false,
         accessibilityIdentifier: "editor-automatic-pairing"
       )
       .settingsControlAnchor(.editorAutomaticPairing)

@@ -8,11 +8,17 @@ extension PublishingStore {
     guard !blockPublishingIfGeneralDraftSelected(store: store) else {
       return .failed(message: publishActionMessage ?? "仅本地草稿不能直接写入站点仓库。")
     }
-    guard let package = publishPackageForSelectedDraft(store: store) else {
+    guard let package = publishPackage(for: store.selectedDraftID, store: store) else {
       setPublishingActionMessage("没有可写入的发布包。", status: .warning)
       return .failed(message: publishActionMessage ?? "没有可写入的发布包。")
     }
 
+    return await writeDraftToLocalRepository(package: package, store: store)
+  }
+
+  func writeDraftToLocalRepository(
+    package: PublishPackage, store: WorkbenchStore
+  ) async -> LocalRepositoryWriteResult {
     let profile = store.profile(for: package)
     let preview = localPublishPreviewService.preview(package: package, profile: profile)
     let blockingIssues = blockingLocalPublishIssues(

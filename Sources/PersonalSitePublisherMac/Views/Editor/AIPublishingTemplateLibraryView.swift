@@ -65,10 +65,27 @@ struct AIPublishingTemplateLibraryView: View {
       if hasVisibleContent {
         templateList
       } else {
-        ContentUnavailableView.search(text: searchText)
+        VStack(spacing: WorkbenchSpacing.control) {
+          EmptyStateView(
+            title: "没有匹配的模板或动作",
+            message: "尝试更换关键词，或切换回全部模板范围。",
+            systemImage: "magnifyingglass",
+            density: .compactPane
+          )
+          if selectedScope != .all || !searchText.isEmpty {
+            Button("重置搜索与范围") {
+              searchText = ""
+              selectedScope = .all
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("ai-template-library-reset")
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .frame(minWidth: 760, idealWidth: 860, minHeight: 560, idealHeight: 680)
+    .onExitCommand { dismiss() }
     .accessibilityIdentifier("ai-template-library")
   }
 

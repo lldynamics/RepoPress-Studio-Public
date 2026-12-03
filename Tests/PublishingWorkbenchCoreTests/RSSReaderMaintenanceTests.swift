@@ -629,7 +629,7 @@ private actor RSSRefreshGate {
     started = true
     let waiters = startWaiters
     startWaiters.removeAll()
-    waiters.forEach { $0.resume() }
+    for waiter in waiters { waiter.resume() }
   }
 
   func waitForStart() async {
@@ -643,7 +643,7 @@ private actor RSSRefreshGate {
     released = true
     let waiters = releaseWaiters
     releaseWaiters.removeAll()
-    waiters.forEach { $0.resume() }
+    for waiter in waiters { waiter.resume() }
   }
 
   func waitForRelease() async {

@@ -185,4 +185,24 @@ final class GitRepositoryOutputParserTests: XCTestCase {
     XCTAssertEqual(parser.parseSyncCount(label: "ahead", in: "[ahead 12]"), 12)
     XCTAssertEqual(parser.parseSyncCount(label: "ahead.", in: "[ahead. 12]"), 12)
   }
+
+  func testParsesNoCommitsYetAndInitialCommitWithUpstreamAndAheadCounts() {
+    XCTAssertEqual(
+      parser.parseBranchStatusLine("## No commits yet on main...origin/main [ahead 1]"),
+      RepositoryBranchStatus(
+        branchName: "main",
+        upstreamName: "origin/main",
+        aheadCount: 1
+      )
+    )
+    XCTAssertEqual(
+      parser.parseBranchStatusLine("## Initial commit on main...origin/main [ahead 2, behind 1]"),
+      RepositoryBranchStatus(
+        branchName: "main",
+        upstreamName: "origin/main",
+        aheadCount: 2,
+        behindCount: 1
+      )
+    )
+  }
 }

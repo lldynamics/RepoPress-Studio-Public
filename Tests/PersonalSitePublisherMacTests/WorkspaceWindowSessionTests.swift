@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 import SwiftUI
 import XCTest
+import os
 
 @testable import PersonalSitePublisherMac
 @testable import PublishingWorkbenchCore
@@ -284,6 +286,29 @@ final class WorkspaceWindowSessionTests: XCTestCase {
     XCTAssertTrue(state.userExpandedFolderIDs.isEmpty)
     XCTAssertFalse(state.hasPersistedFolderExpansion)
     XCTAssertEqual(state.restorationRevision, 1)
+  }
+
+  func testWritingListPresentationStateTracksFineGrainedObservation() {
+    let state = WritingListWindowPresentationState()
+    let searchChanged = OSAllocatedUnfairLock(initialState: false)
+    let displayModeChanged = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking {
+      _ = state.searchText
+    } onChange: {
+      searchChanged.withLock { $0 = true }
+    }
+    withObservationTracking {
+      _ = state.displayMode
+    } onChange: {
+      displayModeChanged.withLock { $0 = true }
+    }
+
+    state.searchText = "Swift"
+    XCTAssertTrue(searchChanged.withLock { $0 })
+    XCTAssertFalse(displayModeChanged.withLock { $0 })
+
+    state.displayMode = .folders
+    XCTAssertTrue(displayModeChanged.withLock { $0 })
   }
 
   func testRestoresStableWindowIdentityAndSectionFromSceneStorage() throws {

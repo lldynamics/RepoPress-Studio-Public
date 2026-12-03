@@ -20,9 +20,21 @@ struct DraftUnpublishReviewView: View {
   @State private var loadID = UUID()
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("下线前检查引用影响")
-        .font(.workbenchTitle2.weight(.semibold))
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.card) {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Text("下线前检查引用影响")
+          .font(.workbenchTitle2.weight(.semibold))
+        Spacer()
+        Button {
+          Task { await load() }
+        } label: {
+          Label("重新检查", systemImage: "arrow.clockwise")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isLoading || isConfirming)
+        .accessibilityIdentifier("unpublish-impact-reload")
+      }
       Text("统计当前站点已纳入工作台的文章，包括未发布文章；不包含回收站、其他站点和自身引用，也不扫描外部网站。")
         .foregroundStyle(.workbenchSecondary)
       let currentProfile = snapshot?.profileSnapshot ?? profile
@@ -62,6 +74,12 @@ struct DraftUnpublishReviewView: View {
     }
     .padding(WorkbenchSpacing.spacious)
     .frame(width: 620)
+    .onExitCommand {
+      if !isConfirming {
+        close()
+      }
+    }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("unpublish-impact-review")
     .task { await load() }
     .onDisappear { isClosed = true }
@@ -78,13 +96,13 @@ struct DraftUnpublishReviewView: View {
         .font(.workbenchBody)
         .foregroundStyle(.workbenchSecondary)
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 8) {
+        LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
           ForEach(snapshot.sources) { source in
             Button {
               onOpenSource(source.sourceDraftID)
               close()
             } label: {
-              VStack(alignment: .leading, spacing: 3) {
+              VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
                 Text(displayTitle(source.sourceDraftID, String(localized: "未命名文章")))
                   .font(.workbenchBody.weight(.medium))
                 if isMasked(source.sourceDraftID) {

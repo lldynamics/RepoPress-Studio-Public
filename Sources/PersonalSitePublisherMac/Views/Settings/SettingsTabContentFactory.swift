@@ -14,7 +14,10 @@ struct SettingsTabContentFactory {
         healthDestination: context.healthDestination,
         healthNavigationRequestID: context.healthNavigationRequestID,
         navigationDestination: context.navigationDestination,
-        navigationRequestID: context.navigationRequestID
+        navigationRequestID: context.navigationRequestID,
+        openGlobalArticleDefaults: {
+          context.selectSettingsDestination(.articleDefaults)
+        }
       )
     case .token:
       SettingsTokenTabFactory.make(context: context)
@@ -31,10 +34,16 @@ struct SettingsTabContentFactory {
             settings.masksPrivateContent = value
             context.actions.updatePrivacySettings(settings)
           }
-        )
+        ),
+        updateController: context.updateController,
+        revokeActiveBrowserSessions: context.revokeActiveBrowserSessions
       )
     case .editor:
-      EditorSettingsView()
+      EditorSettingsView(
+        openSiteFrontMatter: {
+          context.selectSettingsDestination(.tab(.defaultRules))
+        }
+      )
     case .rss:
       if let rssStore = context.rssStore {
         RSSMaintenanceSettingsView(

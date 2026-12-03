@@ -23,6 +23,8 @@ struct AIModelSearchPopoverView: View {
   let selectedModel: String
   let onSelect: (String) -> Void
   @State private var searchText = ""
+  @State private var highlightedIndex = 0
+  @FocusState private var isSearchFocused: Bool
 
   var filteredModels: [AIModelDescriptor] {
     let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,104 +42,120 @@ struct AIModelSearchPopoverView: View {
       HStack(spacing: 6) {
         Image(systemName: "magnifyingglass")
           .foregroundStyle(.workbenchSecondary)
-        TextField(String(localized: "搜索模型 (如 r1, sonnet, gemini, flash...)"), text: $searchText)
+          .accessibilityHidden(true)
+        TextField(String(localized: "搜索模型（如 r1、sonnet、gemini、flash…）"), text: $searchText)
           .textFieldStyle(.plain)
           .font(.workbenchBody)
-          .accessibilityLabel(
-            String(localized: "搜索模型 (如 r1, sonnet, gemini, flash...)")
-          )
+          .focused($isSearchFocused)
+          .onSubmit {
+            guard filteredModels.indices.contains(highlightedIndex) else { return }
+            onSelect(filteredModels[highlightedIndex].id)
+          }
+          .accessibilityLabel(String(localized: "搜索候选模型"))
         if !searchText.isEmpty {
           Button {
             searchText = ""
           } label: {
             Image(systemName: "xmark.circle.fill")
               .foregroundStyle(.workbenchSecondary)
+              .frame(minWidth: 24, minHeight: 24)
+              .contentShape(Rectangle())
           }
           .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+          .help(String(localized: "清空模型搜索词"))
+          .accessibilityLabel(String(localized: "清空模型搜索词"))
         }
       }
       .padding(WorkbenchSpacing.control)
-      .background(Color.primary.opacity(0.04))
+      .background(WorkbenchBackgroundStyle.subtle)
 
       Text("候选模型的文本接口能力未验证；请选择后主动测试。")
         .font(.workbenchMetadata).foregroundStyle(.workbenchSecondary)
         .padding(.horizontal, WorkbenchSpacing.control)
+        .padding(.vertical, WorkbenchSpacing.tight)
       Divider()
 
       if filteredModels.isEmpty {
-        VStack(spacing: 6) {
-          Spacer()
-          Image(systemName: "questionmark.folder")
-            .font(.workbenchTitle2)
-            .foregroundStyle(.workbenchSecondary)
-          Text("未找到包含 \"\(searchText)\" 的模型")
-            .font(.workbenchMetadata)
-            .foregroundStyle(.workbenchSecondary)
-          Spacer()
-        }
-        .frame(minHeight: 140)
+        EmptyStateView(
+          title: "未找到匹配的候选模型",
+          message: "没有包含「\(searchText)」的模型标识或名称。",
+          systemImage: "questionmark.folder",
+          density: .compactPane
+        )
+        .frame(minHeight: 150)
       } else {
-        ScrollView {
-          LazyVStack(spacing: 2) {
-            ForEach(filteredModels) { descriptor in
-              Button {
-                onSelect(descriptor.id)
-              } label: {
-                HStack(spacing: 8) {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(descriptor.name)
-                      .font(.workbenchBody.monospaced())
-                      .foregroundStyle(Color.primary)
-                    if descriptor.id != descriptor.name {
-                      Text(descriptor.id)
-                        .font(.workbenchMetadata.monospaced())
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 2) {
+              ForEach(Array(filteredModels.enumerated()), id: \.element.id) { index, descriptor in
+                let isHighlighted = index == highlightedIndex
+                Button {
+                  onSelect(descriptor.id)
+                } label: {
+                  HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                      Text(descriptor.name)
+                        .font(.workbenchBody.monospaced())
+                        .foregroundStyle(Color.primary)
+                      if descriptor.id != descriptor.name {
+                        Text(descriptor.id)
+                          .font(.workbenchMetadata.monospaced())
+                          .foregroundStyle(.workbenchSecondary)
+                      }
+                      AIModelMetadataView(model: descriptor)
+                    }
+
+                    Spacer()
+
+                    if descriptor.hasProviderMetadata, descriptor.isReasoning {
+                      Text("深度思考")
+                        .font(.workbenchMetadata.weight(.medium))
+                        .padding(.horizontal, WorkbenchSpacing.tight)
+                        .padding(.vertical, 2)
+                        .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
                         .foregroundStyle(.workbenchSecondary)
                     }
-                    AIModelMetadataView(model: descriptor)
-                  }
 
-                  Spacer()
+                    if descriptor.hasProviderMetadata, descriptor.isVision {
+                      Text("多模态")
+                        .font(.workbenchMetadata.weight(.medium))
+                        .padding(.horizontal, WorkbenchSpacing.tight)
+                        .padding(.vertical, 2)
+                        .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
+                        .foregroundStyle(.workbenchSecondary)
+                    }
 
-                  if descriptor.hasProviderMetadata, descriptor.isReasoning {
-                    Text("深度思考")
-                      .font(.workbenchMetadata.weight(.medium))
-                      .padding(.horizontal, WorkbenchSpacing.tight)
-                      .padding(.vertical, 2)
-                      .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
-                      .foregroundStyle(.workbenchSecondary)
+                    if descriptor.id == selectedModel {
+                      Image(systemName: "checkmark")
+                        .font(.workbenchMetadata.weight(.bold))
+                        .foregroundStyle(WorkbenchTheme.brand)
+                    }
                   }
-
-                  if descriptor.hasProviderMetadata, descriptor.isVision {
-                    Text("多模态")
-                      .font(.workbenchMetadata.weight(.medium))
-                      .padding(.horizontal, WorkbenchSpacing.tight)
-                      .padding(.vertical, 2)
-                      .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
-                      .foregroundStyle(.workbenchSecondary)
-                  }
-
-                  if descriptor.id == selectedModel {
-                    Image(systemName: "checkmark")
-                      .font(.workbenchMetadata.weight(.bold))
-                      .foregroundStyle(WorkbenchTheme.brand)
-                  }
+                  .padding(.horizontal, WorkbenchSpacing.control)
+                  .padding(.vertical, WorkbenchSpacing.icon)
+                  .contentShape(Rectangle())
+                  .background(
+                    isHighlighted
+                      ? WorkbenchTheme.brand.opacity(0.14)
+                      : (descriptor.id == selectedModel
+                        ? WorkbenchTheme.brand.opacity(0.08)
+                        : Color.clear),
+                    in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
+                  )
                 }
-                .padding(.horizontal, WorkbenchSpacing.control)
-                .padding(.vertical, WorkbenchSpacing.icon)
-                .contentShape(Rectangle())
-                .background(
-                  descriptor.id == selectedModel
-                    ? WorkbenchTheme.brand.opacity(0.08)
-                    : Color.clear,
-                  in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.badge)
-                )
+                .id(descriptor.id)
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
               }
-              .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
             }
+            .padding(WorkbenchSpacing.icon)
           }
-          .padding(WorkbenchSpacing.icon)
+          .frame(minHeight: 200, maxHeight: 320)
+          .onChange(of: highlightedIndex) { _, newIndex in
+            guard filteredModels.indices.contains(newIndex) else { return }
+            proxy.scrollTo(filteredModels[newIndex].id, anchor: .center)
+          }
         }
-        .frame(minHeight: 200, maxHeight: 320)
       }
 
       Divider()
@@ -160,6 +178,25 @@ struct AIModelSearchPopoverView: View {
       .padding(.horizontal, WorkbenchSpacing.control)
       .padding(.vertical, WorkbenchSpacing.icon)
     }
-    .frame(width: 360)
+    .frame(minWidth: 420, idealWidth: 440)
+    .onAppear {
+      if let selectedIndex = filteredModels.firstIndex(where: { $0.id == selectedModel }) {
+        highlightedIndex = selectedIndex
+      }
+      isSearchFocused = true
+    }
+    .onChange(of: searchText) { _, _ in
+      highlightedIndex = 0
+    }
+    .onKeyPress(.downArrow) {
+      guard !filteredModels.isEmpty else { return .ignored }
+      highlightedIndex = min(highlightedIndex + 1, filteredModels.count - 1)
+      return .handled
+    }
+    .onKeyPress(.upArrow) {
+      guard !filteredModels.isEmpty else { return .ignored }
+      highlightedIndex = max(highlightedIndex - 1, 0)
+      return .handled
+    }
   }
 }

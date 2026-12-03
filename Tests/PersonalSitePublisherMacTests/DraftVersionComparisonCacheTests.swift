@@ -44,4 +44,42 @@ final class DraftVersionComparisonCacheTests: XCTestCase {
       requests[1].current.bodyMarkdown
     )
   }
+
+  func testPhase14DraftDiffFilterArticleInfoMissingAndOwnershipTransferFilter() {
+    let lines = [
+      DraftVersionLineDiff(
+        id: 1, kind: .unchanged, text: "intro", previousLineNumber: 1, currentLineNumber: 1
+      ),
+      DraftVersionLineDiff(
+        id: 2, kind: .removed, text: "old paragraph", previousLineNumber: 2, currentLineNumber: nil
+      ),
+      DraftVersionLineDiff(
+        id: 3, kind: .added, text: "new Swift paragraph", previousLineNumber: nil,
+        currentLineNumber: 2
+      ),
+      DraftVersionLineDiff(
+        id: 4, kind: .skipped, text: "", previousLineNumber: nil, currentLineNumber: nil,
+        skippedLineCount: 8
+      ),
+    ]
+    XCTAssertEqual(
+      AIChatDraftDiffFilter.filteredLines(lines, searchText: "", changesOnly: true).map(\.kind),
+      [.removed, .added]
+    )
+    XCTAssertEqual(
+      AIChatDraftDiffFilter.filteredLines(lines, searchText: "Swift", changesOnly: false)
+        .map(\.text),
+      ["new Swift paragraph"]
+    )
+
+    let options = [
+      ArticleInfoFieldOption(field: .title, value: ["Existing Title"], isSelected: false),
+      ArticleInfoFieldOption(field: .summary, value: ["   "], isSelected: true),
+      ArticleInfoFieldOption(field: .tags, value: [], isSelected: true),
+    ]
+    XCTAssertEqual(
+      ArticleInfoFieldSelectionHelper.missingFieldIDs(in: options),
+      [AIPublishingMetadataField.summary.rawValue, AIPublishingMetadataField.tags.rawValue]
+    )
+  }
 }

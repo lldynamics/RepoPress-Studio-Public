@@ -1,5 +1,6 @@
 import Foundation
 import PublishingDomainContracts
+import os
 
 #if canImport(Darwin)
   import Darwin
@@ -21,7 +22,8 @@ public struct LocalSitePreviewFileChange: Equatable, Sendable {
 /// Watches only source directories below a canonical repository root.
 /// Generated output and dependency trees are deliberately excluded because
 /// they are noisy, can be very large, and are not safe reload triggers.
-public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
+public final class LocalSitePreviewFileWatcher: Sendable {
+  private static let maximumWatchedDirectoryDescriptorCount = 128
   private static let baseExcludedDirectoryNames: Set<String> = [
     ".build",
     ".cache",
@@ -33,6 +35,23 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     "target",
   ]
 
+  private struct State: Sendable {
+    var isActive = false
+    var activationGeneration: UInt64 = 0
+    var rebuildScheduled = false
+    var changeDeliveryScheduled = false
+    var sources: [Int32: DispatchSourceFileSystemObject] = [:]
+    var directorySourceDescriptors: Set<Int32> = []
+    var cachedWatchedDirectoryCount = 0
+    var fsEventStreamAddress: Int?
+    var executionConfigurationSnapshot: ExecutionConfigurationSnapshot = .notApplicable
+  }
+
+  private struct CleanupResources {
+    let sources: [DispatchSourceFileSystemObject]
+    let streamAddress: Int?
+  }
+
   private let rootPath: String
   private let siteKind: SiteKind?
   private let expectedExecutionManifestDigest: String?
@@ -40,23 +59,12 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   private let excludedDirectoryNames: Set<String>
   private let onChange: @Sendable (LocalSitePreviewFileChange) -> Void
   private let queue: DispatchQueue
-  private let stateLock = NSLock()
-  private var isActive = false
-  private var activationGeneration: UInt64 = 0
-  private var rebuildScheduled = false
-  private var changeDeliveryScheduled = false
-  private var sources: [Int32: DispatchSourceFileSystemObject] = [:]
-  private var directorySourceDescriptors: Set<Int32> = []
-  private var cachedWatchedDirectoryCount = 0
-  #if canImport(CoreServices)
-    private var fsEventStream: FSEventStreamRef?
-  #endif
-  private var executionConfigurationSnapshot: ExecutionConfigurationSnapshot
+  private let state = OSAllocatedUnfairLock(initialState: State())
 
   public convenience init(
     rootPath: String,
     siteKind: SiteKind? = nil,
-    maximumDirectoryCount: Int = 512,
+    maximumDirectoryCount: Int = 128,
     expectedExecutionManifestDigest: String? = nil,
     onChange: @escaping @Sendable () -> Void
   ) {
@@ -71,7 +79,7 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   public init(
     rootPath: String,
     siteKind: SiteKind? = nil,
-    maximumDirectoryCount: Int = 512,
+    maximumDirectoryCount: Int = 128,
     expectedExecutionManifestDigest: String? = nil,
     onChange: @escaping @Sendable (LocalSitePreviewFileChange) -> Void
   ) {
@@ -80,13 +88,15 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
       .standardizedFileURL
       .resolvingSymlinksInPath()
       .path
-    self.maximumDirectoryCount = max(1, maximumDirectoryCount)
+    self.maximumDirectoryCount = min(
+      max(1, maximumDirectoryCount),
+      Self.maximumWatchedDirectoryDescriptorCount
+    )
     self.siteKind = siteKind
     self.expectedExecutionManifestDigest = expectedExecutionManifestDigest
     self.excludedDirectoryNames = Self.baseExcludedDirectoryNames
       .union(siteKind.map { Self.generatedDirectoryNames(for: $0) } ?? [])
     self.onChange = onChange
-    executionConfigurationSnapshot = .notApplicable
     queue = DispatchQueue(
       label: "com.jinfang.PersonalSitePublisherMac.local-preview-file-watcher",
       qos: .utility
@@ -94,59 +104,60 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   }
 
   deinit {
-    let currentSources = sources.values
-    sources.removeAll()
-    directorySourceDescriptors.removeAll()
-    for source in currentSources {
-      source.cancel()
+    let cleanup = state.withLock { current -> CleanupResources in
+      current.isActive = false
+      current.activationGeneration &+= 1
+      let activeSources = Array(current.sources.values)
+      current.sources.removeAll()
+      current.directorySourceDescriptors.removeAll()
+      current.cachedWatchedDirectoryCount = 0
+      let streamAddress = current.fsEventStreamAddress
+      current.fsEventStreamAddress = nil
+      return CleanupResources(sources: activeSources, streamAddress: streamAddress)
     }
-    #if canImport(CoreServices)
-      if let stream = fsEventStream {
-        fsEventStream = nil
-        let rawStream = Int(bitPattern: UnsafeRawPointer(stream))
-        queue.async {
-          guard let pointer = UnsafeMutableRawPointer(bitPattern: rawStream) else { return }
-          let stream = FSEventStreamRef(pointer)
-          FSEventStreamStop(stream)
-          FSEventStreamInvalidate(stream)
-          FSEventStreamRelease(stream)
-        }
+    queue.async {
+      for source in cleanup.sources {
+        source.cancel()
       }
-    #endif
+      #if canImport(CoreServices)
+        Self.releaseFSEventStream(address: cleanup.streamAddress)
+      #endif
+    }
   }
 
   public var watchedDirectoryCount: Int {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return cachedWatchedDirectoryCount
+    state.withLock { $0.cachedWatchedDirectoryCount }
   }
 
   public func start() {
     let startedAt = Date()
-    stateLock.lock()
-    guard !isActive else {
-      stateLock.unlock()
-      return
+    let generation: UInt64? = state.withLock { current in
+      guard !current.isActive else { return nil }
+      current.isActive = true
+      current.activationGeneration &+= 1
+      return current.activationGeneration
     }
-    isActive = true
-    activationGeneration &+= 1
-    let generation = activationGeneration
-    stateLock.unlock()
+    guard let generation else { return }
     queue.async { [weak self] in
       guard let self else { return }
       guard self.isActive(generation: generation) else { return }
-      self.executionConfigurationSnapshot = self.expectedExecutionConfigurationSnapshot
+      self.state.withLock {
+        $0.executionConfigurationSnapshot = self.expectedExecutionConfigurationSnapshot
+      }
       // Register directory sources before capturing the current manifest. A
       // change after registration is therefore either caught by the initial
       // comparison or by a queued file-system event.
       self.rebuildSources(generation: generation, startedAt: startedAt)
       guard self.isActive(generation: generation) else { return }
       let updatedSnapshot = self.captureExecutionConfigurationSnapshot()
-      let configurationChanged =
-        self.expectedExecutionManifestDigest != nil
-        && (updatedSnapshot.requiresInvalidation
-          || updatedSnapshot != self.executionConfigurationSnapshot)
-      self.executionConfigurationSnapshot = updatedSnapshot
+      let configurationChanged = self.state.withLock { current -> Bool in
+        let changed =
+          self.expectedExecutionManifestDigest != nil
+          && (updatedSnapshot.requiresInvalidation
+            || updatedSnapshot != current.executionConfigurationSnapshot)
+        current.executionConfigurationSnapshot = updatedSnapshot
+        return changed
+      }
       if configurationChanged {
         self.onChange(LocalSitePreviewFileChange(executionConfigurationChanged: true))
       }
@@ -154,22 +165,22 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   }
 
   public func stop() {
-    stateLock.lock()
-    isActive = false
-    activationGeneration &+= 1
-    stateLock.unlock()
+    state.withLock { current in
+      current.isActive = false
+      current.activationGeneration &+= 1
+    }
     queue.async { [weak self] in
       guard let self else { return }
       self.cancelSources()
-      self.rebuildScheduled = false
-      self.changeDeliveryScheduled = false
+      self.state.withLock { current in
+        current.rebuildScheduled = false
+        current.changeDeliveryScheduled = false
+      }
     }
   }
 
   private func isActive(generation: UInt64) -> Bool {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return isActive && activationGeneration == generation
+    state.withLock { $0.isActive && $0.activationGeneration == generation }
   }
 
   private func rebuildSources(generation: UInt64, startedAt: Date) {
@@ -181,9 +192,9 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     for directoryPath in directoryPaths() {
       installSource(at: directoryPath, isDirectory: true, generation: generation)
     }
-    stateLock.lock()
-    cachedWatchedDirectoryCount = directorySourceDescriptors.count
-    stateLock.unlock()
+    state.withLock { current in
+      current.cachedWatchedDirectoryCount = current.directorySourceDescriptors.count
+    }
     guard let siteKind else { return }
     let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
     for relativePath in LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: siteKind) {
@@ -213,11 +224,21 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     source.setCancelHandler {
       close(descriptor)
     }
-    sources[descriptor] = source
-    if isDirectory {
-      directorySourceDescriptors.insert(descriptor)
+    let installed = state.withLock { current -> Bool in
+      guard current.isActive && current.activationGeneration == generation else {
+        return false
+      }
+      current.sources[descriptor] = source
+      if isDirectory {
+        current.directorySourceDescriptors.insert(descriptor)
+      }
+      return true
     }
-    source.resume()
+    if !installed {
+      source.cancel()
+    }
+    // A rejected source still needs activation so its cancel handler can close the descriptor.
+    source.activate()
   }
 
   private func handle(event: DispatchSource.FileSystemEvent, generation: UInt64) {
@@ -225,12 +246,19 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
     scheduleChangeDelivery(generation: generation)
     let topologyChanged = event.intersection([.link, .rename, .delete, .revoke]) != []
     guard topologyChanged else { return }
-    guard !rebuildScheduled else { return }
-    rebuildScheduled = true
+    let shouldSchedule = state.withLock { current -> Bool in
+      guard current.isActive, current.activationGeneration == generation, !current.rebuildScheduled
+      else {
+        return false
+      }
+      current.rebuildScheduled = true
+      return true
+    }
+    guard shouldSchedule else { return }
     queue.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self] in
       guard let self else { return }
       guard self.isActive(generation: generation) else { return }
-      self.rebuildScheduled = false
+      self.state.withLock { $0.rebuildScheduled = false }
       self.rebuildSources(generation: generation, startedAt: Date())
     }
   }
@@ -239,17 +267,28 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   /// Hash the tiny manifest set once per coalesced batch to classify a change
   /// without re-validating the complete execution plan on the MainActor.
   private func scheduleChangeDelivery(generation: UInt64) {
-    guard !changeDeliveryScheduled else { return }
-    changeDeliveryScheduled = true
+    let shouldSchedule = state.withLock { current -> Bool in
+      guard current.isActive, current.activationGeneration == generation,
+        !current.changeDeliveryScheduled
+      else {
+        return false
+      }
+      current.changeDeliveryScheduled = true
+      return true
+    }
+    guard shouldSchedule else { return }
     queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
       guard let self else { return }
       guard self.isActive(generation: generation) else { return }
-      self.changeDeliveryScheduled = false
+      self.state.withLock { $0.changeDeliveryScheduled = false }
       let updatedSnapshot = self.captureExecutionConfigurationSnapshot()
-      let configurationChanged =
-        updatedSnapshot.requiresInvalidation
-        || updatedSnapshot != self.executionConfigurationSnapshot
-      self.executionConfigurationSnapshot = updatedSnapshot
+      let configurationChanged = self.state.withLock { current -> Bool in
+        let changed =
+          updatedSnapshot.requiresInvalidation
+          || updatedSnapshot != current.executionConfigurationSnapshot
+        current.executionConfigurationSnapshot = updatedSnapshot
+        return changed
+      }
       self.onChange(
         LocalSitePreviewFileChange(
           executionConfigurationChanged: configurationChanged
@@ -280,28 +319,37 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
   }
 
   private func cancelSources() {
-    let currentSources = sources.values
-    sources.removeAll()
-    directorySourceDescriptors.removeAll()
-    stateLock.lock()
-    cachedWatchedDirectoryCount = 0
-    stateLock.unlock()
-    for source in currentSources {
+    let cleanup = state.withLock { current -> CleanupResources in
+      let activeSources = Array(current.sources.values)
+      current.sources.removeAll()
+      current.directorySourceDescriptors.removeAll()
+      current.cachedWatchedDirectoryCount = 0
+      let streamAddress = current.fsEventStreamAddress
+      current.fsEventStreamAddress = nil
+      return CleanupResources(sources: activeSources, streamAddress: streamAddress)
+    }
+    for source in cleanup.sources {
       source.cancel()
     }
     #if canImport(CoreServices)
-      if let stream = fsEventStream {
-        fsEventStream = nil
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-      }
+      Self.releaseFSEventStream(address: cleanup.streamAddress)
     #endif
   }
 
   #if canImport(CoreServices)
+    private static func releaseFSEventStream(address: Int?) {
+      guard let address, let pointer = UnsafeMutableRawPointer(bitPattern: address) else {
+        return
+      }
+      let stream = FSEventStreamRef(pointer)
+      FSEventStreamStop(stream)
+      FSEventStreamInvalidate(stream)
+      FSEventStreamRelease(stream)
+    }
+
     private func installFSEventStream(generation: UInt64, startedAt: Date) {
-      guard fsEventStream == nil else { return }
+      let hasExistingStream = state.withLock { $0.fsEventStreamAddress != nil }
+      guard !hasExistingStream else { return }
       let box = FSEventWatcherBox(
         watcher: self,
         rootPath: rootPath,
@@ -309,9 +357,10 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
         generation: generation,
         startedAt: startedAt
       )
+      let retainedInfo = Unmanaged.passRetained(box).toOpaque()
       var context = FSEventStreamContext(
         version: 0,
-        info: Unmanaged.passRetained(box).toOpaque(),
+        info: retainedInfo,
         retain: nil,
         release: { pointer in
           guard let pointer else { return }
@@ -353,12 +402,24 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
         )
       }
       guard let stream else {
-        Unmanaged<FSEventWatcherBox>.fromOpaque(context.info!).release()
+        Unmanaged<FSEventWatcherBox>.fromOpaque(retainedInfo).release()
         return
       }
       FSEventStreamSetDispatchQueue(stream, queue)
       if FSEventStreamStart(stream) {
-        fsEventStream = stream
+        let address = Int(bitPattern: UnsafeRawPointer(stream))
+        let stored = state.withLock { current -> Bool in
+          guard current.isActive && current.activationGeneration == generation else {
+            return false
+          }
+          current.fsEventStreamAddress = address
+          return true
+        }
+        if !stored {
+          FSEventStreamStop(stream)
+          FSEventStreamInvalidate(stream)
+          FSEventStreamRelease(stream)
+        }
       } else {
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
@@ -396,9 +457,13 @@ public final class LocalSitePreviewFileWatcher: @unchecked Sendable {
         enumerator.skipDescendants()
         continue
       }
-      guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-        values.isDirectory == true
-      else {
+      let values: URLResourceValues
+      do {
+        values = try item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      } catch {
+        continue
+      }
+      guard values.isDirectory == true else {
         continue
       }
       if values.isSymbolicLink == true || excludedDirectoryNames.contains(item.lastPathComponent) {

@@ -46,7 +46,7 @@ struct ContentView: View {
   @State var publishReadinessNavigationRequest: PublishReadinessNavigationRequest?
   @State var readinessInspectorSheet: PublishReadinessNavigationRequest?
   @State var articlePublishRepairSession: ArticlePublishRepairSession?
-  @State private var articleInspectorPresentation = ArticleInspectorPresentationState()
+  @State var articleInspectorPresentation = ArticleInspectorPresentationState()
   @State var commandPaletteEditorCommands: MarkdownEditorCommandActions?
   @State var commandPaletteDraftID: UUID?
   @State var deferredPaletteAIRequest = WorkspaceDeferredAIRequestState()
@@ -61,7 +61,7 @@ struct ContentView: View {
   @State var rssPresentation = RSSReaderPresentationState()
   @State var contentHealthFilter: ContentHealthContextFilter = .overview
   @State private var imageWorkbenchContextStage: ImageWorkbenchContextStage = .resources
-  @State private var imageBrowserSession = RepositoryImageBrowserSession()
+  @State var imageBrowserSession = RepositoryImageBrowserSession()
   @State private var repositoryContextStage: RepositoryContextStage = .overview
   @State private var repositoryChangedFileSelection: RepositoryChangedFileSelection?
   @State private var knowledgeInspectorPresentation = KnowledgeLibraryInspectorPresentationState()
@@ -183,6 +183,7 @@ struct ContentView: View {
       .modifier(WritingListWindowStorageModifier(windowSession: windowSession))
       .environment(\.workspaceWindowIsKey, windowSession.isKeyWindow)
       .environment(\.settingsWorkspaceCommandAction, settingsWorkspaceCommandAction)
+      .environment(\.showPublishChecks) { openPublishChecks() }
       .background(WorkbenchAccessibilityStatusAnnouncer(activityStatus: store.activityStatus))
       .safeAreaInset(edge: .top, spacing: 0) {
         if store.isSafeMode {
@@ -487,7 +488,7 @@ struct ContentView: View {
         min: WorkbenchLayoutMode.inspectorMinimumWidth,
         ideal: WorkbenchLayoutMode.inspectorIdealWidth,
         max: compactLayout
-          ? WorkbenchLayoutMode.compactInspectorMaximumWidth
+          ? WorkbenchLayoutMode.compactInspectorMaximumWidth(scale: WorkbenchTextScale.current)
           : WorkbenchLayoutMode.inspectorMaximumWidth
       )
     }
@@ -936,7 +937,7 @@ struct ContentView: View {
           inspectorToolbarButton
         }
       case .images:
-        // Overview and resources are switched from the sidebar stage list.
+        WorkspaceImagesToolbar(session: imageBrowserSession, rescanAction: rescanWorkspaceImages)
         if supportsInspector && (!isCompactLayout || canRequestInspectorInCurrentLayout) {
           inspectorToolbarButton
         }
@@ -954,7 +955,8 @@ struct ContentView: View {
           openBrowserPreview: {
             guard let selectedDraftID = windowSession.selectedDraftID else { return }
             externalBrowserPreviewCoordinator.openCurrentArticle(for: selectedDraftID)
-          }
+          },
+          stopLivePreview: { store.stopLocalSitePreview() }
         )
 
         aiAssistantToolbarButton
@@ -1140,44 +1142,6 @@ struct ContentView: View {
     }
   #endif
 
-  func selectWorkspaceSection(_ section: WorkspaceSection) {
-    guard windowSession.selectedSection != section else { return }
-
-    var transaction = Transaction(animation: nil)
-    transaction.disablesAnimations = true
-    withTransaction(transaction) {
-      windowSession.selectSection(section) { selectedSection in
-        guard store.selectedSection != selectedSection else { return }
-        store.selectSection(selectedSection)
-      }
-    }
-  }
-
-  private func selectWindowDraft(_ draftID: UUID?) {
-    windowSession.selectDraft(draftID) { selectedDraftID in
-      activateSharedContext(
-        section: windowSession.selectedSection,
-        draftID: selectedDraftID
-      )
-    }
-  }
-
-  func focusWindowDraft(_ draftID: UUID, section: WorkspaceSection) {
-    var transaction = Transaction(animation: nil)
-    transaction.disablesAnimations = true
-    withTransaction(transaction) {
-      windowSession.selectContext(
-        section: section,
-        draftID: draftID
-      ) { selectedSection, selectedDraftID in
-        activateSharedContext(
-          section: selectedSection,
-          draftID: selectedDraftID
-        )
-      }
-    }
-  }
-
   private func toggleWorkspaceInspector() {
     let wasCollapsedForEditing = windowSession.isInspectorCollapsedForEditing
     let wasFocusMode = effectiveFocusMode
@@ -1305,33 +1269,6 @@ struct ContentView: View {
       store.setInspectorPresented(true)
     } else {
       readinessInspectorSheet = request
-    }
-  }
-
-  @ViewBuilder
-  private func readinessInspectorSheetContent(_ request: PublishReadinessNavigationRequest)
-    -> some View
-  {
-    if let initialDraft = store.draft(for: request.draftID) {
-      VStack(spacing: 0) {
-        WorkspaceTaskInspector(
-          section: .writing,
-          draft: Binding(
-            get: { store.draft(for: request.draftID) ?? initialDraft },
-            set: { store.updateDraftFromEditor($0) }
-          ),
-          store: store,
-          rssStore: rssStore,
-          presentation: articleInspectorPresentation
-        )
-        Button("完成") { readinessInspectorSheet = nil }
-          .keyboardShortcut(.cancelAction).padding(WorkbenchSpacing.card)
-      }
-      .environment(\.publishReadinessNavigationRequest, request)
-      .frame(width: 460, height: 620)
-    } else {
-      Text("文章已不存在。")
-        .padding(WorkbenchSpacing.spacious)
     }
   }
 

@@ -86,6 +86,7 @@ struct ContentHealthSuppressionSheet: View {
   @ObservedObject var healthState: WorkbenchContentHealthFeatureFacade
   @Environment(\.dismiss) private var dismiss
   @State private var errorMessage: String?
+  @State private var showsRestoreAllConfirmation = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.content) {
@@ -100,9 +101,12 @@ struct ContentHealthSuppressionSheet: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
           if store.contentHealthSuppressions.isEmpty {
-            Text("此站点没有已忽略的检查。")
-              .font(.workbenchSupporting)
-              .foregroundStyle(.workbenchSecondary)
+            EmptyStateView(
+              title: "没有已忽略的检查",
+              message: "此站点当前未配置规则忽略或问题基线。",
+              systemImage: "eye.slash",
+              density: .compactPane
+            )
           }
           ForEach(store.contentHealthSuppressions) { suppression in
             row(suppression)
@@ -111,20 +115,35 @@ struct ContentHealthSuppressionSheet: View {
       }
       HStack(spacing: WorkbenchSpacing.control) {
         Button("全部恢复") {
-          if !store.restoreAllContentHealthSuppressions(profileID: profileID) {
-            errorMessage = String(localized: "忽略设置未能保存，请重新检查或确认存储状态后重试。")
-          }
+          showsRestoreAllConfirmation = true
         }
         .disabled(store.contentHealthSuppressions.isEmpty || store.activeProfileID != profileID)
         .accessibilityIdentifier("content-health-restore-all")
         Spacer(minLength: 0)
         Button("完成") { dismiss() }
+          .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
       }
     }
     .padding(WorkbenchSpacing.page)
-    .frame(minWidth: 520, idealWidth: 640, minHeight: 360, idealHeight: 520)
+    .workbenchSheetSize(.detail)
+    .onExitCommand { dismiss() }
     .onChange(of: store.activeProfileID) { _, _ in dismiss() }
+    .confirmationDialog(
+      "恢复全部已忽略的检查？",
+      isPresented: $showsRestoreAllConfirmation,
+      titleVisibility: .visible
+    ) {
+      Button("全部恢复", role: .destructive) {
+        errorMessage = nil
+        if !store.restoreAllContentHealthSuppressions(profileID: profileID) {
+          errorMessage = String(localized: "忽略设置未能保存，请重新检查或确认存储状态后重试。")
+        }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("恢复后所有规则忽略与问题基线将重新参与站点健康检查。")
+    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("已忽略的检查")
   }

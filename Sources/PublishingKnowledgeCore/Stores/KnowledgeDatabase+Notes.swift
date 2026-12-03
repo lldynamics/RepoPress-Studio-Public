@@ -1,12 +1,12 @@
 import Foundation
 import SQLite3
 
-struct KnowledgeStoredNoteAttachment: Hashable, Sendable {
-  var id: UUID
+package struct KnowledgeStoredNoteAttachment: Hashable, Sendable {
+  package var id: UUID
   var documentID: UUID
-  var fileName: String
-  var mimeType: String?
-  var byteCount: Int64
+  package var fileName: String
+  package var mimeType: String?
+  package var byteCount: Int64
   var contentHash: String
   var storageReference: String
 }
@@ -97,7 +97,9 @@ extension KnowledgeDatabase {
     }
   }
 
-  func commitNotes(_ records: [KnowledgeDatabaseNoteRecord]) throws -> Set<String> {
+  func commitNotes(_ records: [KnowledgeDatabaseNoteRecord], requiresLiveDocument: Bool) throws
+    -> Set<String>
+  {
     guard !records.isEmpty else { return [] }
     return try withLock {
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
@@ -108,9 +110,22 @@ extension KnowledgeDatabase {
           guard record.document.kind == .note else {
             throw KnowledgeLibraryError.invalidMetadata("只能保存用户笔记。")
           }
+          if requiresLiveDocument {
+            // Recycling is a separate SQLite operation. Check inside the same transaction
+            // as the upsert so a stale note editor cannot resurrect a recycled document.
+            let active = try withCachedStatementUnlocked(
+              "SELECT 1 FROM knowledge_documents WHERE id = ? AND kind = 'note' AND is_archived = 0;"
+            ) { statement in
+              bind(record.document.id.uuidString, at: 1, to: statement)
+              let result = sqlite3_step(statement)
+              guard result == SQLITE_ROW || result == SQLITE_DONE else { throw databaseError() }
+              return result == SQLITE_ROW
+            }
+            guard active else { throw KnowledgeLibraryError.staleNoteRevision }
+          }
           previousReferences.formUnion(
             try noteAttachmentReferencesUnlocked(documentID: record.document.id))
-          try upsertDocument(record.document)
+          try upsertDocument(record.document, preserveExistingFolder: true)
           try insertRevision(record.revision)
           try deleteSearchRows(documentID: record.document.id)
           try insertChunks(record.chunks, document: record.document)

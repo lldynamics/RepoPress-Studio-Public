@@ -60,19 +60,28 @@ struct RSSAISummaryCardView: View {
             }
           }
         }
-        HStack(spacing: WorkbenchSpacing.control) {
+        if !summary.suggestedTags.isEmpty {
+          WorkbenchFlowLayout(spacing: WorkbenchSpacing.tight, lineSpacing: WorkbenchSpacing.tight)
+          {
+            ForEach(summary.suggestedTags, id: \.self) { tag in
+              Text(verbatim: "#\(tag)")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                .padding(.horizontal, WorkbenchSpacing.tight)
+                .padding(.vertical, 2)
+                .background(WorkbenchBackgroundStyle.subtle, in: Capsule())
+            }
+          }
+        }
+        WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight)
+        {
           if !summary.suggestedTags.isEmpty {
-            Text(summary.suggestedTags.map { "#\($0)" }.joined(separator: "  "))
-              .font(.workbenchMetadata)
-              .foregroundStyle(.workbenchSecondary)
-            Spacer(minLength: WorkbenchSpacing.tight)
             Button("应用建议标签") {
               onApplySuggestedTags(summary.suggestedTags)
             }
             .buttonStyle(.bordered)
+            .controlSize(.small)
             .accessibilityIdentifier("rss-ai-summary-apply-tags")
-          } else {
-            Spacer(minLength: 0)
           }
           Text("\(summary.providerName) · \(summary.model)")
             .font(.workbenchMetadata)

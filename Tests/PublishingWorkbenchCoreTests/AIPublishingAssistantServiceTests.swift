@@ -7,6 +7,110 @@ import XCTest
 @testable import PublishingWorkbenchCore
 
 final class AIPublishingAssistantServiceTests: XCTestCase {
+  func testStructuredPolishRehydratesBodyAndSelectionUsingOriginalUTF16Ranges() throws {
+    let profile = SiteProfile.defaultProfile
+    let fixtureHome = ["", "Users", "fixture"].joined(separator: "/")
+    let selectedText = "原文 \(fixtureHome)/notes.md 结束。"
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Example",
+      bodyMarkdown: "🪶 标题\n\(selectedText)")
+    let body = draft.bodyMarkdown as NSString
+    let selection = ActiveEditorSelection(
+      draftID: draft.id, range: body.range(of: selectedText),
+      selectedText: selectedText, bodyUTF16Count: body.length)
+    let assistantService = AIPublishingAssistantService()
+    let privacy = AIOutboundPayloadPrivacyService()
+
+    for command in ["全文校对", "润色选区"] {
+      let editsWholeBody = command == "全文校对"
+      let request = assistantService.redactingForProtectedEditIfNeeded(
+        AIPublishingChatRequest(
+          draft: draft, profile: profile,
+          messages: [.init(role: .user, content: "帮我\(command)")],
+          editorSelection: editsWholeBody ? nil : selection),
+        privacyService: privacy)
+      let redacted =
+        editsWholeBody
+        ? request.draft.bodyMarkdown : try XCTUnwrap(request.editorSelection?.selectedText)
+      XCTAssertFalse(redacted.contains(fixtureHome))
+      let original = editsWholeBody ? draft.bodyMarkdown : selection.selectedText
+      let originalRange =
+        editsWholeBody ? NSRange(location: 0, length: body.length) : selection.range
+      let proposal = AIStructuredEditProposal(
+        id: "C1", range: .init(location: 0, length: (redacted as NSString).length),
+        originalText: redacted,
+        replacementText: redacted.replacingOccurrences(of: "原文", with: "新版"),
+        reason: "更新措辞", category: .clarity, confidence: 0.9)
+      let document = AIStructuredEditDocument(changes: [proposal])
+      let json = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
+
+      let reply = try XCTUnwrap(
+        AIPublishingChatStructuredEditService.prepareReply(
+          .init(role: .assistant, content: json), request: request))
+      let payload = try XCTUnwrap(reply.structuredEditPayload, reply.content)
+      XCTAssertEqual(payload.sourceDraftID, draft.id)
+      XCTAssertEqual(payload.sourceContentFingerprint, draft.repositoryContentFingerprint)
+      let change = try XCTUnwrap(payload.document.changes.first)
+      XCTAssertEqual(change.range.location, originalRange.location)
+      XCTAssertEqual(change.range.length, originalRange.length)
+      XCTAssertEqual(change.originalText, original)
+      XCTAssertEqual(change.replacementText, original.replacingOccurrences(of: "原文", with: "新版"))
+
+      if !editsWholeBody {
+        var staleRequest = request
+        staleRequest.editorSelection?.bodyUTF16Count += 1
+        let staleReply = AIPublishingChatStructuredEditService.prepareReply(
+          .init(role: .assistant, content: json), request: staleRequest)
+        XCTAssertNil(staleReply?.structuredEditPayload)
+        XCTAssertTrue(staleReply?.content.contains("选区已经变化") == true)
+      }
+    }
+  }
+
+  func testArticleChatPreviewCountsRedactionsFromKeptExplicitContextOnly() throws {
+    let privacy = AIOutboundPayloadPrivacyService()
+    let profile = SiteProfile.defaultProfile
+    let fixtureHome = ["", "Users", "fixture"].joined(separator: "/")
+    let draft = ArticleDraft(
+      siteProfileID: profile.id,
+      title: "A guide",
+      bodyMarkdown: "Local file: \(fixtureHome)/omitted-body.md")
+    let suggestion = SiteRelationSuggestion(
+      sourceDraftID: draft.id, sourceTitle: draft.title, targetDraftID: UUID(),
+      targetTitle: "Related guide", targetPath: "\(fixtureHome)/omitted-related.md",
+      sharedLabels: ["writing"], reason: "Same subject")
+    let prompt = "Build command: swift build"
+    let request = privacy.makeRedactedChatRequest(
+      draft: draft, profile: profile,
+      messages: [AIPublishingChatMessage(role: .user, content: "Summarize the reference.")],
+      contextMode: .general, knowledgePolicy: .automatic, knowledgeContext: nil,
+      modelGrade: .standard, reasoningLevel: .deep, selectedModel: nil,
+      preflightIssues: [], publishPackage: nil, remoteReviewDraft: nil, workflowContext: nil,
+      focusedParagraph: nil, editorSelection: nil, explicitContextReferences: [],
+      explicitContextPrompt: prompt, relatedSuggestions: [suggestion], automationDraftVersions: [:])
+
+    let state = try XCTUnwrap(request.outboundRedactionState)
+    let mappedPrompt = try XCTUnwrap(request.explicitContextPrompt)
+    XCTAssertEqual(state.map.rehydrate(mappedPrompt), prompt)
+    XCTAssertNotEqual(mappedPrompt, prompt)
+    let mappedRelatedPath = try XCTUnwrap(request.relatedSuggestions.first?.targetPath)
+    XCTAssertEqual(state.map.rehydrate(mappedRelatedPath), suggestion.targetPath)
+    XCTAssertNotEqual(mappedRelatedPath, suggestion.targetPath)
+
+    let transport = try AIPublishingAssistantService().prepareTransport(
+      for: request, config: actionPromptConfig, privacyService: privacy,
+      transportVariant: .complete)
+    let sent = messageText(transport.preparedRequest.normalizedRequest.messages)
+    XCTAssertTrue(sent.contains(mappedPrompt))
+    XCTAssertFalse(sent.contains(prompt))
+    XCTAssertFalse(sent.contains(mappedRelatedPath))
+    XCTAssertFalse(sent.contains(fixtureHome))
+    let categories = transport.payload.preview.sensitiveCategories
+    XCTAssertTrue(categories.contains(.buildCommand))
+    XCTAssertFalse(categories.contains(.absoluteLocalPath))
+    XCTAssertFalse(categories.contains(.homeUsername))
+  }
+
   func testRewritePromptSendsOnlySelectionTitleAndWritingStyle() {
     var profile = SiteProfile.defaultProfile
     profile.repoOwner = "acme-owner"
@@ -722,7 +826,7 @@ final class AIPublishingAssistantServiceTests: XCTestCase {
     let profile = SiteProfile.defaultProfile
     let draft = ArticleDraft(siteProfileID: profile.id, title: "Title", slug: "title")
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.perform(
         AIPublishingActionRequest(kind: .privacyReview, draft: draft, profile: profile),
         config: profile.aiProviderConfig,
@@ -1564,7 +1668,7 @@ final class AIPublishingAssistantServiceTests: XCTestCase {
     let profile = SiteProfile.defaultProfile
     let draft = ArticleDraft(siteProfileID: profile.id, title: "Title", slug: "title")
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.reply(
         to: AIPublishingChatRequest(
           draft: draft,
@@ -2077,7 +2181,7 @@ final class AIPublishingAssistantServiceTests: XCTestCase {
     let draft = ArticleDraft(
       siteProfileID: profile.id, title: "A publishing guide", bodyMarkdown: longArticleBody)
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.perform(
         AIPublishingActionRequest(kind: .continueArticle, draft: draft, profile: profile),
         config: config, apiKey: apiKey)
@@ -2086,7 +2190,7 @@ final class AIPublishingAssistantServiceTests: XCTestCase {
         error as? AIChatCompletionClientError, .requestContextWindowExceeded(contextWindow: 256))
     }
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await service.reply(
         to: AIPublishingChatRequest(
           draft: draft, profile: profile,
@@ -2174,7 +2278,7 @@ final class AIPublishingAssistantServiceTests: XCTestCase {
           .requestContextWindowExceeded(contextWindow: 3_600),
           edit.question)
       }
-      await XCTAssertThrowsErrorAsync(
+      await assertThrowsErrorAsync(
         try await service.reply(to: request, config: config, apiKey: apiKey)
       ) { error in
         XCTAssertEqual(
@@ -2614,7 +2718,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
     XCTAssertEqual(summary.suggestedTags, ["Architecture", "Swift"])
 
     let emptyArticle = RSSArticle(id: "empty", feedID: feedID, title: "   ", contentHTML: "")
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await summaryService.summarizeRSSArticle(
         article: emptyArticle,
         config: config,
@@ -2630,7 +2734,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
       model: "remote",
       requiresAPIKey: true
     )
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await summaryService.summarizeRSSArticle(
         article: article,
         config: remoteConfig,
@@ -2651,7 +2755,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
     let badJSONService = AIPublishingAssistantService(
       client: AIChatCompletionClient(transport: badJSONTransport)
     )
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await badJSONService.summarizeRSSArticle(article: article, config: config, apiKey: nil)
     ) { error in
       XCTAssertEqual(error as? RSSArticleAISummaryError, .invalidResponse)
@@ -2774,7 +2878,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
     XCTAssertTrue(capturedDigestBody.contains("&lt;/rss_digest_sources&gt;"))
     XCTAssertFalse(capturedDigestBody.contains(syntheticToken))
 
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await digestService.synthesizeRSSDigest(
         request: RSSDigestGenerationRequest(title: "Empty", items: []),
         config: config,
@@ -2783,7 +2887,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
     ) { error in
       XCTAssertEqual(error as? RSSDigestSynthesisError, .emptySelection)
     }
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await digestService.synthesizeRSSDigest(
         request: RSSDigestGenerationRequest(
           title: "Missing Key",
@@ -2808,7 +2912,7 @@ final class RSSIntelligenceAndDigestTests: XCTestCase {
     let emptyDigestService = AIPublishingAssistantService(
       client: AIChatCompletionClient(transport: emptyBodyTransport)
     )
-    await XCTAssertThrowsErrorAsync(
+    await assertThrowsErrorAsync(
       try await emptyDigestService.synthesizeRSSDigest(
         request: RSSDigestGenerationRequest(
           title: "Invalid",

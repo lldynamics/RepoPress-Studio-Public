@@ -6,7 +6,12 @@ struct KnowledgeLibraryHealthView: View {
   private let knowledgeStore: KnowledgeStore
   @StateObject private var state: KnowledgeLibraryHealthFeatureFacade
   @State private var repairPreviews: [KnowledgeSourceRefreshPreview] = []
+  @State private var selectedRepairIDs: Set<UUID> = []
   @State private var didAnalyzeRepairs = false
+
+  private var selectedRepairPreviews: [KnowledgeSourceRefreshPreview] {
+    repairPreviews.filter { selectedRepairIDs.contains($0.documentID) }
+  }
 
   init(knowledge: KnowledgeStore) {
     self.knowledgeStore = knowledge
@@ -75,7 +80,13 @@ struct KnowledgeLibraryHealthView: View {
       }
     }
     .frame(minWidth: 760, idealWidth: 900, minHeight: 620, idealHeight: 760)
+    .onExitCommand {
+      if !state.isBusy {
+        dismiss()
+      }
+    }
     .task { await refresh() }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("knowledge-library-health")
   }
 
@@ -153,8 +164,53 @@ struct KnowledgeLibraryHealthView: View {
           .foregroundStyle(.workbenchSecondary)
       }
 
+      if repairPreviews.count > 1 {
+        HStack(spacing: WorkbenchSpacing.control) {
+          let selectedCountText = selectedRepairPreviews.count.formatted()
+          let totalCountText = repairPreviews.count.formatted()
+          Text("已勾选 \(selectedCountText) / \(totalCountText) 条")
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+          Spacer()
+          Button("全选") {
+            selectedRepairIDs = Set(repairPreviews.map(\.documentID))
+          }
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("knowledge-health-select-all")
+          Button("清空") {
+            selectedRepairIDs.removeAll()
+          }
+          .buttonStyle(.borderless)
+          .disabled(selectedRepairIDs.isEmpty)
+          .accessibilityIdentifier("knowledge-health-clear-selection")
+        }
+      }
+
       ForEach(repairPreviews, id: \.documentID) { preview in
-        repairPreviewRow(preview)
+        if repairPreviews.count > 1 {
+          HStack(alignment: .top, spacing: WorkbenchSpacing.control) {
+            Toggle(
+              "",
+              isOn: Binding(
+                get: { selectedRepairIDs.contains(preview.documentID) },
+                set: { isSelected in
+                  if isSelected {
+                    selectedRepairIDs.insert(preview.documentID)
+                  } else {
+                    selectedRepairIDs.remove(preview.documentID)
+                  }
+                }
+              )
+            )
+            .labelsHidden()
+            .padding(.top, WorkbenchSpacing.card)
+            .accessibilityLabel("勾选修复资料")
+
+            repairPreviewRow(preview)
+          }
+        } else {
+          repairPreviewRow(preview)
+        }
       }
 
       if !repairPreviews.isEmpty {
@@ -163,11 +219,11 @@ struct KnowledgeLibraryHealthView: View {
             .font(.workbenchMetadata)
             .foregroundStyle(.workbenchSecondary)
           Spacer()
-          Button("修复 \(repairPreviews.count) 条资料") {
+          Button("修复 \(selectedRepairPreviews.count) 条资料") {
             Task { await applyRepairs() }
           }
           .workbenchProminentActionStyle()
-          .disabled(state.isBusy)
+          .disabled(selectedRepairPreviews.isEmpty || state.isBusy)
         }
       }
     }
@@ -266,12 +322,17 @@ struct KnowledgeLibraryHealthView: View {
 
   private func analyzeRepairs() async {
     didAnalyzeRepairs = true
-    repairPreviews = await state.localContentRepairPreviews() ?? []
+    let previews = await state.localContentRepairPreviews() ?? []
+    repairPreviews = previews
+    selectedRepairIDs = Set(previews.map(\.documentID))
   }
 
   private func applyRepairs() async {
-    guard await state.applyLocalContentRepairs(repairPreviews) else { return }
-    repairPreviews = []
+    let target = selectedRepairPreviews
+    guard !target.isEmpty, await state.applyLocalContentRepairs(target) else { return }
+    let appliedIDs = Set(target.map(\.documentID))
+    repairPreviews.removeAll { appliedIDs.contains($0.documentID) }
+    selectedRepairIDs.subtract(appliedIDs)
     didAnalyzeRepairs = true
   }
 }

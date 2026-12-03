@@ -454,7 +454,7 @@ extension RemoteRepositoryPublishService {
         let existingSHA = try await githubContentSHA(
           repository: repository,
           path: file.repositoryPath,
-          branch: branchName,
+          branch: baseCommitSHA,
           token: token
         )
         let content = file.operation == .upsert ? try contentData(for: file) : nil

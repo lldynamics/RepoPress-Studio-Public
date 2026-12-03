@@ -8,7 +8,8 @@ struct iCloudWorkspaceBackupStore: Sendable {
     fileManager: FileManager = .default,
     timeout: Duration = .seconds(120)
   ) async throws -> URL {
-    guard cloudURL.pathExtension == "psworkspacebackup" else { throw StoreError.invalidBackup }
+    guard ["psworkspacebackup", "pslibrarybackup"].contains(cloudURL.pathExtension.lowercased())
+    else { throw StoreError.invalidBackup }
     let staging = fileManager.temporaryDirectory
       .appendingPathComponent("WorkspaceBackupRestore-\(UUID().uuidString)", isDirectory: true)
     try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -74,8 +75,9 @@ struct iCloudWorkspaceBackupStore: Sendable {
       options: .forReplacing,
       error: &coordinationError
     ) { coordinatedSource, coordinatedDestination in
-      do { try fileManager.copyItem(at: coordinatedSource, to: coordinatedDestination) }
-      catch { copyError = error }
+      do { try fileManager.copyItem(at: coordinatedSource, to: coordinatedDestination) } catch {
+        copyError = error
+      }
     }
     if let coordinationError { throw coordinationError }
     if let copyError { throw copyError }

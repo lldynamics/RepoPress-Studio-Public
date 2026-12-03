@@ -347,6 +347,7 @@ extension WorkbenchStore {
   @discardableResult
   public func writeSiteDraftToProject(draftID: UUID) async -> Bool {
     guard !isPreparingSafeTermination else { return false }
+    flushDraftBodyEditorBuffer(for: draftID)
     guard let draft = drafts.first(where: { $0.id == draftID }) else {
       setPublishActionMessage(CoreL10n.text("找不到要加入项目的草稿。"), status: .warning)
       return false
@@ -584,8 +585,7 @@ extension WorkbenchStore {
     let previousDraft = publishingStore.drafts[index]
     var updatedDraft = previousDraft
     updatedDraft.recordProjectFile(
-      profile: profile,
-      repositoryPath: repositoryPath,
+      profile: profile, repositoryPath: repositoryPath,
       renderedContentDigest: writtenDraft.renderedRepositoryContentDigest(profile: profile)
     )
     // Keep the content timestamp stable: it participates in rendered Markdown.

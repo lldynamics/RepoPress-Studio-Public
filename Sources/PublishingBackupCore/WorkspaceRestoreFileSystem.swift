@@ -7,6 +7,8 @@ import Foundation
 package final class WorkspaceRestoreFileSystem {
   package enum Kind: Equatable { case file, directory }
 
+  private static let maximumTraversalDepth = 64
+
   private struct Anchor {
     var url: URL
     var descriptor: Int32
@@ -143,22 +145,31 @@ package final class WorkspaceRestoreFileSystem {
       Darwin.openat(parent.descriptor, $0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     }
     guard descriptor >= 0 else { throw Self.failure(url.path) }
-    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     var metadata = stat()
-    guard Darwin.fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
-      try? handle.close()
+    guard Darwin.fstat(descriptor, &metadata) == 0,
+      metadata.st_mode & S_IFMT == S_IFREG,
+      metadata.st_nlink == 1
+    else {
+      Darwin.close(descriptor)
       throw CocoaError(.fileReadCorruptFile)
     }
-    return handle
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
   }
 
   package func read(_ url: URL, maximumByteCount: Int) throws -> Data {
     let handle = try openFileForReading(at: url)
-    defer { try? handle.close() }
+    defer {
+      do {
+        try handle.close()
+      } catch {
+        // Descriptor cleanup is best-effort after reading.
+      }
+    }
     let descriptor = handle.fileDescriptor
     var metadata = stat()
     guard Darwin.fstat(descriptor, &metadata) == 0,
       metadata.st_mode & S_IFMT == S_IFREG,
+      metadata.st_nlink == 1,
       metadata.st_size >= 0, metadata.st_size <= Int64(maximumByteCount)
     else { throw CocoaError(.fileReadCorruptFile) }
     let data = try handle.read(upToCount: maximumByteCount + 1) ?? Data()
@@ -271,7 +282,10 @@ package final class WorkspaceRestoreFileSystem {
     rootDescriptor: Int32, components: [String], create: Bool, allowMissing: Bool = false,
     stopAtMissing: Bool = false
   ) throws -> Int32? {
-    var descriptor = Darwin.dup(rootDescriptor)
+    guard components.count <= Self.maximumTraversalDepth else {
+      throw CocoaError(.fileReadInvalidFileName)
+    }
+    var descriptor = Darwin.fcntl(rootDescriptor, F_DUPFD_CLOEXEC, 0)
     guard descriptor >= 0 else { throw Self.failure(rootURL.path) }
     do {
       for component in components {
@@ -300,7 +314,12 @@ package final class WorkspaceRestoreFileSystem {
     }
   }
 
-  private func entryKind(in descriptor: Int32, name: String, path: String) throws -> Kind? {
+  private func entryKind(
+    in descriptor: Int32,
+    name: String,
+    path: String,
+    allowHardlinkedFile: Bool = false
+  ) throws -> Kind? {
     var metadata = stat()
     guard name.withCString({ Darwin.fstatat(descriptor, $0, &metadata, AT_SYMLINK_NOFOLLOW) }) == 0
     else {
@@ -313,14 +332,18 @@ package final class WorkspaceRestoreFileSystem {
       throw NSError(domain: NSPOSIXErrorDomain, code: Int(EXDEV))
     }
     switch metadata.st_mode & S_IFMT {
-    case S_IFREG: return .file
+    case S_IFREG:
+      guard allowHardlinkedFile || metadata.st_nlink == 1 else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      return .file
     case S_IFDIR: return .directory
     default: throw CocoaError(.fileReadCorruptFile)
     }
   }
 
   private func children(in descriptor: Int32) throws -> [String] {
-    let duplicate = Darwin.dup(descriptor)
+    let duplicate = Darwin.fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
     guard duplicate >= 0 else { throw Self.failure(rootURL.path) }
     guard let stream = Darwin.fdopendir(duplicate) else {
       Darwin.close(duplicate)
@@ -341,7 +364,10 @@ package final class WorkspaceRestoreFileSystem {
     }
   }
 
-  private func validateTree(_ descriptor: Int32, path: String) throws {
+  private func validateTree(_ descriptor: Int32, path: String, depth: Int = 0) throws {
+    guard depth <= Self.maximumTraversalDepth else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
     for name in try children(in: descriptor) {
       let childPath = path + "/" + name
       if try entryKind(in: descriptor, name: name, path: childPath) == .directory {
@@ -350,13 +376,27 @@ package final class WorkspaceRestoreFileSystem {
         }
         guard child >= 0 else { throw Self.failure(childPath) }
         defer { Darwin.close(child) }
-        try validateTree(child, path: childPath)
+        try validateTree(child, path: childPath, depth: depth + 1)
       }
     }
   }
 
-  private func removeEntry(in descriptor: Int32, name: String, path: String) throws {
-    guard let kind = try entryKind(in: descriptor, name: name, path: path) else { return }
+  private func removeEntry(
+    in descriptor: Int32,
+    name: String,
+    path: String,
+    depth: Int = 0
+  ) throws {
+    guard depth <= Self.maximumTraversalDepth else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let kind = try entryKind(
+      in: descriptor,
+      name: name,
+      path: path,
+      allowHardlinkedFile: true
+    )
+    guard let kind else { return }
     if kind == .directory {
       let child = name.withCString {
         Darwin.openat(descriptor, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -364,7 +404,7 @@ package final class WorkspaceRestoreFileSystem {
       guard child >= 0 else { throw Self.failure(path) }
       defer { Darwin.close(child) }
       for entry in try children(in: child) {
-        try removeEntry(in: child, name: entry, path: path + "/" + entry)
+        try removeEntry(in: child, name: entry, path: path + "/" + entry, depth: depth + 1)
       }
     }
     let flags = kind == .directory ? AT_REMOVEDIR : 0

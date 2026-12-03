@@ -494,13 +494,13 @@ extension RSSReaderDatabase {
       let sql: String
       if articleID == nil {
         sql = """
-          SELECT id, article_id, text, note, tags_json, created_at, updated_at, color
+          SELECT id, article_id, text, note, tags_json, created_at, updated_at, color, source_offset, source_version
           FROM rss_article_highlights
           ORDER BY updated_at DESC, created_at DESC;
           """
       } else {
         sql = """
-          SELECT id, article_id, text, note, tags_json, created_at, updated_at, color
+          SELECT id, article_id, text, note, tags_json, created_at, updated_at, color, source_offset, source_version
           FROM rss_article_highlights
           WHERE article_id = ?
           ORDER BY updated_at DESC, created_at DESC;

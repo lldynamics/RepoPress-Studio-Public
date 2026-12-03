@@ -1,5 +1,6 @@
 import AppKit
-import PublishingWorkbenchCore
+import PublishingCoreSupport
+import PublishingMarkdownCore
 
 @MainActor
 enum EditorAccessibilityAnnouncementCenter {

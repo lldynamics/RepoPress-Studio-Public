@@ -6,10 +6,14 @@ struct WorkspaceCommandSearchToolbarControl: View {
   let action: () -> Void
 
   var body: some View {
+    let scale = WorkbenchTextScale.current
     WorkspaceCommandSearchNativeHost(
       density: density,
       action: action
     )
-    .frame(width: WorkspaceTopBarPresentation.searchWidth(for: density), height: 28)
+    .frame(
+      width: WorkspaceTopBarPresentation.searchWidth(for: density, scale: scale),
+      height: WorkspaceTopBarPresentation.searchHeight(scale: scale)
+    )
   }
 }

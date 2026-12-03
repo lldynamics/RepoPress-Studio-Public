@@ -53,3 +53,5 @@ docs/release-evidence/snapshots/
 *.dmg
 *.zip
 *.xpi
+*.xcresult
+*.trace

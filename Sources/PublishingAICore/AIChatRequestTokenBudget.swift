@@ -146,12 +146,18 @@ public struct AIChatRequestTokenBudget: Sendable {
 
     let firstSystemIndex = messages.firstIndex { $0.role.lowercased() == "system" }
     let latestUserIndex = messages.lastIndex { $0.role.lowercased() == "user" }
+    let trailingToolIndexes = trailingToolGroup(in: messages)
+    let trailingToolSet = Set(trailingToolIndexes)
+    let mandatoryToolMinimum = mandatoryTrailingToolMinimum(
+      in: messages,
+      indexes: trailingToolIndexes
+    )
 
     var selected: [Int: AIChatMessage] = [:]
     var used = 0
 
-    // Allocate the two mandatory messages first. If their full text cannot
-    // fit, split the remaining prompt budget so neither message disappears.
+    // Allocate the mandatory messages first. If their full text cannot
+    // fit, split the remaining prompt budget so none of them disappears.
     if let firstSystemIndex {
       let first = messages[firstSystemIndex]
       let fullCost = messageTokenCount(first)
@@ -159,7 +165,10 @@ public struct AIChatRequestTokenBudget: Sendable {
         latestUserIndex.map {
           messageTokenCount(clippedMessage(messages[$0], maximumTokens: minimumMessageTokens))
         } ?? 0
-      let allowance = max(minimumMessageTokens, promptLimit - reserveForLatest)
+      let allowance = max(
+        minimumMessageTokens,
+        promptLimit - reserveForLatest - mandatoryToolMinimum
+      )
       let fitted =
         fullCost <= allowance
         ? first
@@ -172,7 +181,7 @@ public struct AIChatRequestTokenBudget: Sendable {
       let latest = messages[latestUserIndex]
       let allowance = max(
         minimumMessageTokens,
-        promptLimit - used
+        promptLimit - used - mandatoryToolMinimum
       )
       let fitted =
         messageTokenCount(latest) <= allowance
@@ -182,12 +191,21 @@ public struct AIChatRequestTokenBudget: Sendable {
       used += messageTokenCount(fitted)
     }
 
+    admitTrailingToolGroup(
+      trailingToolIndexes,
+      from: messages,
+      into: &selected,
+      used: &used,
+      promptLimit: promptLimit
+    )
+
     // Put explicit/knowledge system context ahead of old conversation turns.
     // A context message can be reduced to its head and tail at paragraph
     // boundaries, preserving source labels and the newest citation material.
     let contextIndexes = messages.indices.filter { index in
       index != firstSystemIndex
         && index != latestUserIndex
+        && !trailingToolSet.contains(index)
         && messages[index].role.lowercased() == "system"
     }
     for index in contextIndexes {
@@ -204,15 +222,17 @@ public struct AIChatRequestTokenBudget: Sendable {
       used += messageTokenCount(fitted)
     }
 
-    // Sliding window: newest turns win, but output remains in source order.
+    // Sliding window: newest turns win, but stop on the first turn that
+    // cannot fit so older turns are never spliced across a missing gap.
     for index in messages.indices.reversed() {
       guard selected[index] == nil else { continue }
+      guard messages[index].role.lowercased() != "system" else { continue }
       let remaining = promptLimit - used
       guard remaining >= minimumMessageTokens else { break }
       let group = protocolGroup(containing: index, in: messages)
       guard group.allSatisfy({ selected[$0] == nil }) else { continue }
       let groupCost = group.reduce(0) { $0 + messageTokenCount(messages[$1]) }
-      guard groupCost <= remaining else { continue }
+      guard groupCost <= remaining else { break }
       for groupIndex in group {
         selected[groupIndex] = messages[groupIndex]
       }
@@ -228,13 +248,19 @@ public struct AIChatRequestTokenBudget: Sendable {
       if let mandatorySystem {
         remaining -= messageTokenCount(mandatorySystem)
       }
+      for toolIndex in trailingToolIndexes {
+        if let toolMessage = selected[toolIndex] {
+          remaining -= messageTokenCount(toolMessage)
+        }
+      }
       let fitted = clippedMessage(
         messages[latestUserIndex],
         maximumTokens: max(
           minimumMessageTokens,
           remaining
         ))
-      for index in selected.keys.sorted() where index != firstSystemIndex {
+      for index in selected.keys.sorted()
+      where index != firstSystemIndex && !trailingToolSet.contains(index) {
         selected.removeValue(forKey: index)
       }
       selected[latestUserIndex] = fitted
@@ -294,7 +320,7 @@ public struct AIChatRequestTokenBudget: Sendable {
       [
         messages.firstIndex { $0.role.lowercased() == "system" },
         messages.lastIndex { $0.role.lowercased() == "user" },
-      ].compactMap { $0 })
+      ].compactMap { $0 } + trailingToolGroup(in: messages))
     return requiredIndexes.reduce(0) {
       $0 + messageTokenCount(clippedMessage(messages[$1], maximumTokens: minimumMessageTokens))
     }
@@ -360,8 +386,8 @@ public struct AIChatRequestTokenBudget: Sendable {
 
   // MARK: - Counting and clipping
 
-  private let messageOverhead = 4
-  private let minimumMessageTokens = 5
+  let messageOverhead = 4
+  let minimumMessageTokens = 5
 
   private func addingTokens(_ lhs: Int, _ rhs: Int) -> Int {
     let (sum, overflow) = lhs.addingReportingOverflow(rhs)
@@ -387,7 +413,7 @@ public struct AIChatRequestTokenBudget: Sendable {
         max(1, contextWindow - safetyMargin - 1)))
   }
 
-  private func messageTokenCount(_ message: AIChatMessage) -> Int {
+  func messageTokenCount(_ message: AIChatMessage) -> Int {
     var count = messageOverhead + tokenizer.tokenCount(message.role)
     switch message.content {
     case .none:
@@ -419,7 +445,7 @@ public struct AIChatRequestTokenBudget: Sendable {
   /// Tool-call messages form one protocol transaction. Selecting one without
   /// its matching `tool` result can make an otherwise bounded request invalid,
   /// so history admission always handles the transaction atomically.
-  private func protocolGroup(
+  func protocolGroup(
     containing index: Int,
     in messages: [AIChatMessage]
   ) -> [Int] {
@@ -448,7 +474,7 @@ public struct AIChatRequestTokenBudget: Sendable {
     return result.sorted()
   }
 
-  private func clippedMessage(
+  func clippedMessage(
     _ message: AIChatMessage,
     maximumTokens: Int
   ) -> AIChatMessage {
@@ -487,50 +513,6 @@ public struct AIChatRequestTokenBudget: Sendable {
     // intact while ordinary text is clipped; optional history containing them
     // is admitted only as a whole message by the sliding-window pass.
     return clipped
-  }
-
-  private func finalClip(
-    _ messages: [AIChatMessage],
-    maximumTokens: Int
-  ) -> [AIChatMessage] {
-    guard !messages.isEmpty else { return [] }
-    var result: [AIChatMessage] = []
-    var used = 0
-    var index = 0
-    while index < messages.count {
-      let message = messages[index]
-      let remaining = maximumTokens - used
-      let isMandatory =
-        index == messages.firstIndex(where: { $0.role.lowercased() == "system" })
-        || index == messages.lastIndex(where: { $0.role.lowercased() == "user" })
-      if remaining < minimumMessageTokens && !isMandatory {
-        index += 1
-        continue
-      }
-      let group = protocolGroup(containing: index, in: messages)
-      if group.count > 1 {
-        let groupCost = group.reduce(0) { $0 + messageTokenCount(messages[$1]) }
-        if groupCost <= remaining {
-          result.append(contentsOf: group.map { messages[$0] })
-          used += groupCost
-        }
-        index = (group.last ?? index) + 1
-        continue
-      }
-      let candidate =
-        isMandatory || messageTokenCount(message) > remaining
-        ? clippedMessage(message, maximumTokens: remaining)
-        : message
-      let cost = messageTokenCount(candidate)
-      guard isMandatory || (cost <= remaining && cost > messageOverhead) else {
-        index += 1
-        continue
-      }
-      result.append(candidate)
-      used += cost
-      index += 1
-    }
-    return result
   }
 
   private func clipText(_ text: String, maximumTokens: Int) -> String {

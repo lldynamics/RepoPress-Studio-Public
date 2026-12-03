@@ -244,6 +244,7 @@ struct MacMarkdownTextView: NSViewRepresentable {
       bodyUTF16Offset: bodyUTF16Offset,
       allowsLiveBodyChanges: allowsLiveBodyChanges,
       attachments: attachments,
+      documentID: commandTargetDocumentID,
       in: textView
     )
     context.coordinator.ssgSnippets = ssgSnippets

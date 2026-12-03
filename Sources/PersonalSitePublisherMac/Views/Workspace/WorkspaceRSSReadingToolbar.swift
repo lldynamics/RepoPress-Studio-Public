@@ -61,3 +61,92 @@ struct WorkspaceRSSReadingToolbar: View {
     }
   }
 }
+
+struct WorkspaceImagesToolbar: View {
+  @ObservedObject private var session: RepositoryImageBrowserSession
+  let rescanAction: () -> Void
+
+  init(session: RepositoryImageBrowserSession, rescanAction: @escaping () -> Void) {
+    _session = ObservedObject(wrappedValue: session)
+    self.rescanAction = rescanAction
+  }
+
+  var body: some View {
+    WorkspaceToolbarActionButton(
+      title: String(localized: "重新扫描图片"),
+      systemImage: session.isLoading
+        ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise",
+      accessibilityIdentifier: "workspace-images-rescan",
+      isActive: session.isLoading,
+      isEnabled: !session.isLoading,
+      help: String(localized: "重新扫描当前站点仓库图片与资源")
+    ) {
+      rescanAction()
+    }
+  }
+}
+
+/// A single, independently accessible toolbar action. It deliberately stays
+/// a `Button` so callers can place several instances in one native
+/// `ToolbarItemGroup(.primaryAction)` without turning the action row into a
+/// custom hit target or menu.
+struct WorkspaceToolbarActionButton: View {
+  let title: String
+  let systemImage: String
+  let accessibilityIdentifier: String
+  let isActive: Bool
+  let isEnabled: Bool
+  let showsTitle: Bool
+  let help: String
+  let action: () -> Void
+
+  init(
+    title: String,
+    systemImage: String,
+    accessibilityIdentifier: String,
+    isActive: Bool = false,
+    isEnabled: Bool = true,
+    showsTitle: Bool = false,
+    help: String? = nil,
+    action: @escaping () -> Void
+  ) {
+    self.title = title
+    self.systemImage = systemImage
+    self.accessibilityIdentifier = accessibilityIdentifier
+    self.isActive = isActive
+    self.isEnabled = isEnabled
+    self.showsTitle = showsTitle
+    self.help = help ?? title
+    self.action = action
+  }
+
+  var body: some View {
+    Button(action: action) {
+      Label(title, systemImage: systemImage)
+    }
+    .buttonStyle(
+      WorkspaceToolbarIconButtonStyle(
+        isActive: isActive,
+        showsTitle: showsTitle
+      )
+    )
+    .disabled(!isEnabled)
+    .help(help)
+    .accessibilityLabel(title)
+    .accessibilityIdentifier(accessibilityIdentifier)
+  }
+}
+
+struct WorkspaceKnowledgeToolbar: View {
+  @ObservedObject var commandRouter: WorkspaceSceneCommandRouter
+
+  var body: some View {
+    WorkspaceToolbarActionButton(
+      title: String(localized: "导入资料"),
+      systemImage: "square.and.arrow.down",
+      accessibilityIdentifier: "workspace-library-import",
+      isEnabled: commandRouter.knowledgeLibraryCommandActions != nil,
+      action: { commandRouter.knowledgeLibraryCommandActions?.importSources() }
+    )
+  }
+}

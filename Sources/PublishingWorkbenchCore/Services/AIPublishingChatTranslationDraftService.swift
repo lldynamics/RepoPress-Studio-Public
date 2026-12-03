@@ -101,14 +101,37 @@ public enum AIPublishingChatTranslationDraftService {
 
     do {
       let response = try parse(message.content)
+      let sourceDraft = request.unredactedBaselineDraft ?? request.draft
+      let redactionMap = request.outboundRedactionState?.map
+      let rehydrate: (String) -> String = { value in
+        redactionMap?.rehydrate(value) ?? value
+      }
+      let translatedTitle = rehydrate(response.title)
+      let translatedSummary = rehydrate(response.summary)
+      let translatedBody = rehydrate(response.bodyMarkdown)
+      let translatedSlug = response.slug.map(rehydrate)
+      let hasLeakedPlaceholder =
+        AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          translatedTitle, relativeTo: sourceDraft.title, redactionMap: redactionMap)
+        || AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          translatedSummary, relativeTo: sourceDraft.summary, redactionMap: redactionMap)
+        || AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+          translatedBody, relativeTo: sourceDraft.bodyMarkdown, redactionMap: redactionMap)
+        || (translatedSlug.map {
+          AIPublishingChatDirectEditService.containsIntroducedPrivacyPlaceholder(
+            $0, relativeTo: sourceDraft.slug, redactionMap: redactionMap)
+        } ?? false)
+      guard !hasLeakedPlaceholder else {
+        throw ParsingError.leakedPlaceholder
+      }
       let plan = try AITranslationDraftPlanningService.plan(
-        source: request.draft,
+        source: sourceDraft,
         profile: request.profile,
         targetLanguageCode: target.languageCode,
-        translatedTitle: response.title,
-        translatedSummary: response.summary,
-        translatedBodyMarkdown: response.bodyMarkdown,
-        translatedSlug: response.slug
+        translatedTitle: translatedTitle,
+        translatedSummary: translatedSummary,
+        translatedBodyMarkdown: translatedBody,
+        translatedSlug: translatedSlug
       )
       prepared.translationDraftPlan = plan
       prepared.content = CoreL10n.format(
@@ -133,9 +156,15 @@ public enum AIPublishingChatTranslationDraftService {
 
   private enum ParsingError: LocalizedError {
     case invalidJSON
+    case leakedPlaceholder
 
     var errorDescription: String? {
-      CoreL10n.text("翻译结果必须是符合约定的完整 JSON。")
+      switch self {
+      case .invalidJSON:
+        return CoreL10n.text("翻译结果必须是符合约定的完整 JSON。")
+      case .leakedPlaceholder:
+        return CoreL10n.text("翻译结果包含未还原的隐私脱敏占位符。")
+      }
     }
   }
 

@@ -447,57 +447,6 @@ final class MacLiveEditingControllerTests: MarkdownEditorAppKitInteractionTestCa
     XCTAssertFalse(fixture.controller.isEnabled)
   }
 
-  func testOptionalOffscreenCoeditingHistoryPreview() async throws {
-    guard let path = ProcessInfo.processInfo.environment["REPOPRESS_LIVE_HISTORY_PREVIEW_ROOT"]
-    else {
-      throw XCTSkip("Explicitly select the synthetic history component preview")
-    }
-    let root = URL(fileURLWithPath: path, isDirectory: true)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let time = Date(timeIntervalSince1970: 1_700_000_000)
-    let rows = [
-      MacLiveEditingHistoryRow(
-        id: UUID(), authorID: "assistant", authorName: "AI · Synthetic model",
-        isAssistant: true, timestamp: time, insertedCharacters: 10_000, removedCharacters: 9_876,
-        canUndo: true, isUndone: false, conflictReason: nil),
-      MacLiveEditingHistoryRow(
-        id: UUID(), authorID: "writer", authorName: "合成作者·这是用于窄栏检验的较长名称",
-        isAssistant: false, timestamp: time.addingTimeInterval(-1), insertedCharacters: 38,
-        removedCharacters: 2, canUndo: true, isUndone: false, conflictReason: nil),
-      MacLiveEditingHistoryRow(
-        id: UUID(), authorID: "assistant", authorName: "AI · Synthetic model",
-        isAssistant: true, timestamp: time.addingTimeInterval(-2), insertedCharacters: 2,
-        removedCharacters: 1, canUndo: false, isUndone: false,
-        conflictReason: "后续编辑与此处重叠，保留记录但不能安全撤销。", canReveal: false),
-    ]
-    var actionCount = 0
-    for dark in [false, true] {
-      for width in [320, 460] {
-        let view = MacLiveEditingHistoryView(
-          rows: rows, onUndo: { _ in actionCount += 1 },
-          onUndoAuthor: { _ in actionCount += 1 }, onReveal: { _ in actionCount += 1 }
-        )
-        .environment(\.colorScheme, dark ? .dark : .light)
-        .frame(width: CGFloat(width), height: 560, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
-        let host = NSHostingView(rootView: view)
-        host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        host.frame = NSRect(x: 0, y: 0, width: width, height: 560)
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(80))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertNil(host.window)
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try data.write(
-          to: root.appendingPathComponent("history-\(dark ? "dark" : "light")-\(width).png"),
-          options: .atomic)
-      }
-    }
-    XCTAssertEqual(actionCount, 0)
-  }
-
   private func makeControllerFixture(
     documentID: UUID = UUID(),
     delay: Duration? = Duration.milliseconds(2),

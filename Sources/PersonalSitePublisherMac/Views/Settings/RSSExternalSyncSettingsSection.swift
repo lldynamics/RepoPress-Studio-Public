@@ -1,3 +1,4 @@
+import Foundation
 import PublishingKnowledgeCore
 import Security
 import SwiftUI
@@ -5,6 +6,20 @@ import SwiftUI
 private enum RSSExternalSyncKeychainHelper {
   private static let service = "com.jinfang.PersonalSitePublisherMac.rss-sync"
   private static let account = "rss-external-sync-primary"
+  private static let bindingMarker = "RepoPress RSS credential v1\n"
+
+  private struct Binding: Codable {
+    let protocolKind: RSSExternalSyncProtocol
+    let endpoint: URL
+    let token: String
+  }
+
+  private static func endpoint(for configuration: RSSExternalSyncConfiguration) -> URL? {
+    RSSExternalSyncService.validatedBaseURL(
+      from: configuration.serverURLString,
+      allowsLoopbackHTTP: configuration.allowsLoopbackHTTP
+    )
+  }
 
   static func hasToken() -> Bool {
     let query: [CFString: Any] = [
@@ -17,7 +32,8 @@ private enum RSSExternalSyncKeychainHelper {
     return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
   }
 
-  static func loadToken() -> String? {
+  static func loadToken(for configuration: RSSExternalSyncConfiguration) -> String? {
+    guard let endpoint = endpoint(for: configuration) else { return nil }
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
@@ -29,11 +45,23 @@ private enum RSSExternalSyncKeychainHelper {
     guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
       let data = item as? Data
     else { return nil }
-    return String(decoding: data, as: UTF8.self)
+    guard data.starts(with: bindingMarker.utf8),
+      let binding = try? JSONDecoder().decode(
+        Binding.self, from: Data(data.dropFirst(bindingMarker.utf8.count))
+      ),
+      binding.protocolKind == configuration.protocolKind,
+      binding.endpoint == endpoint
+    else { return nil }
+    return binding.token
   }
 
-  static func saveToken(_ token: String) -> Bool {
-    let data = Data(token.utf8)
+  static func saveToken(_ token: String, for configuration: RSSExternalSyncConfiguration) -> Bool {
+    guard let endpoint = endpoint(for: configuration),
+      let binding = try? JSONEncoder().encode(
+        Binding(protocolKind: configuration.protocolKind, endpoint: endpoint, token: token)
+      )
+    else { return false }
+    let data = Data(bindingMarker.utf8) + binding
     let baseQuery: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
@@ -64,6 +92,9 @@ struct RSSExternalSyncSettingsSection: View {
   @State private var configuration = RSSExternalSyncConfiguration.load()
   @State private var tokenInput = ""
   @State private var hasStoredToken = false
+  @State private var hasMatchingToken = false
+  @State private var revealsToken = false
+  @State private var showsClearTokenConfirmation = false
   @State private var isSyncing = false
   @State private var statusMessage: String?
   @State private var statusIsError = false
@@ -100,35 +131,64 @@ struct RSSExternalSyncSettingsSection: View {
         .disabled(!configuration.isEnabled)
         .onChange(of: configuration.allowsLoopbackHTTP) { _, _ in persistConfiguration() }
 
-      HStack(spacing: WorkbenchSpacing.control) {
-        SecureField(
-          String(localized: "API Token"),
-          text: $tokenInput,
-          prompt: Text(
-            hasStoredToken
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
+        HStack(spacing: WorkbenchSpacing.control) {
+          let tokenPrompt = Text(
+            hasMatchingToken
               ? String(localized: "已保存在系统钥匙串中（留空保持不变）")
-              : String(localized: "输入 API Token")
+              : String(localized: "输入同步令牌")
           )
-        )
-        .textFieldStyle(.roundedBorder)
-        .disabled(!configuration.isEnabled)
-        .accessibilityLabel(String(localized: "外部 RSS 同步 API Token"))
-        .accessibilityIdentifier("rss-external-sync-token")
+          if revealsToken {
+            TextField(String(localized: "同步令牌"), text: $tokenInput, prompt: tokenPrompt)
+              .textFieldStyle(.roundedBorder)
+              .disabled(!configuration.isEnabled)
+              .onSubmit(saveToken)
+              .accessibilityLabel(String(localized: "外部 RSS 同步 API Token"))
+              .accessibilityIdentifier("rss-external-sync-token")
+          } else {
+            SecureField(String(localized: "同步令牌"), text: $tokenInput, prompt: tokenPrompt)
+              .textFieldStyle(.roundedBorder)
+              .disabled(!configuration.isEnabled)
+              .onSubmit(saveToken)
+              .accessibilityLabel(String(localized: "外部 RSS 同步 API Token"))
+              .accessibilityIdentifier("rss-external-sync-token")
+          }
 
-        Button(String(localized: "保存令牌")) {
-          saveToken()
-        }
-        .buttonStyle(.bordered)
-        .disabled(
-          !configuration.isEnabled
-            || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        )
+          Button {
+            revealsToken.toggle()
+          } label: {
+            Image(systemName: revealsToken ? "eye.slash" : "eye")
+              .frame(minWidth: 24, minHeight: 24)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle())
+          .disabled(!configuration.isEnabled)
+          .help(revealsToken ? String(localized: "隐藏令牌输入") : String(localized: "显示令牌输入"))
+          .accessibilityLabel(
+            revealsToken ? String(localized: "隐藏令牌输入") : String(localized: "显示令牌输入")
+          )
 
-        if hasStoredToken {
-          Button(String(localized: "清除"), role: .destructive) {
-            clearToken()
+          Button(String(localized: "保存令牌")) {
+            saveToken()
           }
           .buttonStyle(.bordered)
+          .disabled(
+            !configuration.isEnabled
+              || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          )
+
+          if hasStoredToken {
+            Button(String(localized: "清除"), role: .destructive) {
+              showsClearTokenConfirmation = true
+            }
+            .buttonStyle(.bordered)
+          }
+        }
+
+        if !tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          Text(String(localized: "待保存修改"))
+            .font(.workbenchMetadata.weight(.medium))
+            .foregroundStyle(WorkbenchTheme.warning)
         }
       }
 
@@ -171,20 +231,45 @@ struct RSSExternalSyncSettingsSection: View {
     }
     .onAppear {
       configuration = RSSExternalSyncConfiguration.load()
-      hasStoredToken = RSSExternalSyncKeychainHelper.hasToken()
+      refreshTokenStatus()
+    }
+    .confirmationDialog(
+      String(localized: "清除外部 RSS 同步令牌？"),
+      isPresented: $showsClearTokenConfirmation,
+      titleVisibility: .visible
+    ) {
+      Button(String(localized: "清除令牌"), role: .destructive) {
+        clearToken()
+      }
+      Button(String(localized: "取消"), role: .cancel) {}
+    } message: {
+      Text(String(localized: "清除后需要重新填写令牌才能从外部服务拉取订阅与状态。"))
     }
   }
 
   private func persistConfiguration() {
     configuration.save()
+    refreshTokenStatus()
+  }
+
+  private func refreshTokenStatus() {
+    hasStoredToken = RSSExternalSyncKeychainHelper.hasToken()
+    hasMatchingToken = RSSExternalSyncKeychainHelper.loadToken(for: configuration) != nil
   }
 
   private func saveToken() {
     let trimmed = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    if RSSExternalSyncKeychainHelper.saveToken(trimmed) {
+    guard RSSExternalSyncService.validatedBaseURL(
+      from: configuration.serverURLString, allowsLoopbackHTTP: configuration.allowsLoopbackHTTP
+    ) != nil else {
+      statusMessage = RSSExternalSyncError.invalidServerURL.localizedDescription
+      statusIsError = true
+      return
+    }
+    if RSSExternalSyncKeychainHelper.saveToken(trimmed, for: configuration) {
       tokenInput = ""
-      hasStoredToken = true
+      refreshTokenStatus()
       statusMessage = String(localized: "同步令牌已保存到系统钥匙串。")
       statusIsError = false
     } else {
@@ -197,6 +282,7 @@ struct RSSExternalSyncSettingsSection: View {
     if RSSExternalSyncKeychainHelper.deleteToken() {
       tokenInput = ""
       hasStoredToken = false
+      hasMatchingToken = false
       statusMessage = String(localized: "已清除外部 RSS 同步令牌。")
       statusIsError = false
     } else {
@@ -208,13 +294,18 @@ struct RSSExternalSyncSettingsSection: View {
   private func syncNow() {
     guard !isSyncing else { return }
     persistConfiguration()
+    let activeConfig = configuration
     let inline = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    let resolvedToken = inline.isEmpty ? (RSSExternalSyncKeychainHelper.loadToken() ?? "") : inline
+    if !inline.isEmpty, RSSExternalSyncKeychainHelper.saveToken(inline, for: activeConfig) {
+      tokenInput = ""
+      refreshTokenStatus()
+    }
+    let resolvedToken =
+      inline.isEmpty ? (RSSExternalSyncKeychainHelper.loadToken(for: activeConfig) ?? "") : inline
 
     isSyncing = true
     statusMessage = nil
     statusIsError = false
-    let activeConfig = configuration
     Task {
       do {
         let service = RSSExternalSyncService()

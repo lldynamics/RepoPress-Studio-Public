@@ -252,6 +252,25 @@ struct WorkspaceQuickSearchView: View {
         .accessibilityLabel("清除搜索")
         .accessibilityIdentifier("workspace-quick-search-clear")
       }
+
+      Button {
+        sceneCommandRouter.draftFullTextSearchAction?.open(
+          DraftFullTextSearchRequest(
+            query: normalizedQuery,
+            scope: .currentSite
+          )
+        )
+      } label: {
+        Image(systemName: "doc.text.magnifyingglass")
+          .foregroundStyle(.workbenchSecondary)
+          .padding(2)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .disabled(sceneCommandRouter.draftFullTextSearchAction == nil)
+      .help("在命令面板中搜索文章正文")
+      .accessibilityLabel("在命令面板中搜索文章正文")
+      .accessibilityIdentifier("workspace-quick-search-full-text")
     }
     .padding(.horizontal, WorkbenchSpacing.control)
     .frame(minHeight: 30)
@@ -426,11 +445,9 @@ struct WorkspaceQuickSearchView: View {
   }
 
   private var aiFixQueueLoadingState: some View {
-    VStack(spacing: 10) {
-      ProgressView()
-        .controlSize(.small)
-      Text("正在生成 AI 可修复队列")
-        .font(.workbenchItemTitle)
+    VStack(spacing: WorkbenchSpacing.content) {
+      ProgressView().controlSize(.small)
+      Text("正在生成 AI 可修复队列").font(.workbenchItemTitle)
       Text("内容健康快照完成后，这里只显示可由 AI 协助修复的文章。")
         .font(.workbenchSupporting)
         .foregroundStyle(.workbenchSecondary)
@@ -445,66 +462,42 @@ struct WorkspaceQuickSearchView: View {
   }
 
   private var aiFixQueueFailureState: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "exclamationmark.triangle")
-        .font(.workbenchTitle2)
-        .foregroundStyle(WorkbenchTheme.warning)
-        .accessibilityHidden(true)
-      Text("AI 可修复队列暂时不可用")
-        .font(.workbenchItemTitle)
-      Text("请在右侧重新检查内容健康快照。")
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .padding(.horizontal, WorkbenchSpacing.page)
-    .padding(.top, Self.emptyStateTopInset)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("content-health-sidebar-ai-fix-failure")
+    aiFixQueueStatusView(
+      "exclamationmark.triangle", WorkbenchTheme.warning,
+      "AI 可修复队列暂时不可用", "请在右侧重新检查内容健康快照。",
+      "content-health-sidebar-ai-fix-failure")
   }
 
   private var aiFixQueueCancelledState: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "pause.circle")
-        .font(.workbenchTitle2)
-        .foregroundStyle(.workbenchSecondary)
-        .accessibilityHidden(true)
-      Text("内容健康检查已取消")
-        .font(.workbenchItemTitle)
-      Text("请在内容健康页面点击“重新开始”，生成 AI 可修复队列。")
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .padding(.horizontal, WorkbenchSpacing.page)
-    .padding(.top, Self.emptyStateTopInset)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("content-health-sidebar-ai-fix-cancelled")
+    aiFixQueueStatusView(
+      "pause.circle", WorkbenchTheme.secondaryText,
+      "内容健康检查已取消", "请在内容健康页面点击“重新开始”，生成 AI 可修复队列。",
+      "content-health-sidebar-ai-fix-cancelled")
   }
 
   private var noAIFixableArticlesState: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "checkmark.circle")
-        .font(.workbenchTitle2)
-        .foregroundStyle(WorkbenchTheme.success)
+    aiFixQueueStatusView(
+      "checkmark.circle", WorkbenchTheme.success,
+      "当前没有可由 AI 修复的文章", "当前站点的摘要、标签和 Front Matter 暂无可由 AI 协助修复的问题。",
+      "content-health-sidebar-ai-fix-empty")
+  }
+
+  private func aiFixQueueStatusView(
+    _ systemImage: String, _ iconColor: Color,
+    _ title: LocalizedStringKey, _ subtitle: LocalizedStringKey, _ identifier: String
+  ) -> some View {
+    VStack(spacing: WorkbenchSpacing.content) {
+      Image(systemName: systemImage).font(.workbenchTitle2).foregroundStyle(iconColor)
         .accessibilityHidden(true)
-      Text("当前没有可由 AI 修复的文章")
-        .font(.workbenchItemTitle)
-      Text("当前站点的摘要、标签和 Front Matter 暂无可由 AI 协助修复的问题。")
-        .font(.workbenchSupporting)
-        .foregroundStyle(.workbenchSecondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
+      Text(title).font(.workbenchItemTitle)
+      Text(subtitle).font(.workbenchSupporting).foregroundStyle(.workbenchSecondary)
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .padding(.horizontal, WorkbenchSpacing.page)
     .padding(.top, Self.emptyStateTopInset)
     .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("content-health-sidebar-ai-fix-empty")
+    .accessibilityIdentifier(identifier)
   }
 
   private var normalizedQuery: String {

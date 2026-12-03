@@ -1,4 +1,4 @@
-import PublishingWorkbenchCore
+import PublishingCoreSupport
 import SwiftUI
 
 struct ContentHealthIssueCard: View {
@@ -51,5 +51,31 @@ extension PreflightIssue {
     default:
       return String(localized: "元数据")
     }
+  }
+}
+
+struct ContentHealthSiteNotesCard: View {
+  let notes: [PreflightIssue]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      Label("站点提示", systemImage: "info.circle")
+        .font(.workbenchSectionTitle)
+      ForEach(notes) { note in
+        Text(verbatim: [note.title, note.message].joined(separator: " · "))
+          .font(.workbenchSupporting)
+          .foregroundStyle(.workbenchSecondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(WorkbenchSpacing.card)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      WorkbenchBackgroundStyle.card,
+      in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("content-health-site-notes")
   }
 }

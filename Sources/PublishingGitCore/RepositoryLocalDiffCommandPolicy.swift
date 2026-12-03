@@ -8,10 +8,6 @@ import Foundation
 /// the filesystem path raw (without a `:(literal)` pathspec wrapper).
 public struct RepositoryLocalDiffCommandPlan: Hashable, Sendable {
   public let argumentsInExecutionOrder: [[String]]
-
-  init(argumentsInExecutionOrder: [[String]]) {
-    self.argumentsInExecutionOrder = argumentsInExecutionOrder
-  }
 }
 
 /// Plans local Git diff commands without executing Git or touching the

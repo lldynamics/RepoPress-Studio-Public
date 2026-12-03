@@ -167,6 +167,7 @@ struct RSSMaintenanceSettingsView: View {
             String(localized: "关闭后仍会保存阅读进度，但读到正文末尾不会改变已读状态。")
           )
           .accessibilityIdentifier("rss-automatic-mark-read-at-end")
+          .settingsControlAnchor(.rssMarkReadAtEnd)
 
           RSSMaintenanceSettingsToggle(
             title: String(localized: "默认加载远程图片"),
@@ -227,6 +228,7 @@ struct RSSMaintenanceSettingsView: View {
             ),
             accessibilityIdentifier: "rss-private-network-access"
           )
+          .settingsControlAnchor(.rssPrivateNetwork)
         } header: {
           Text(String(localized: "网络安全"))
             .settingsSubsectionAnchor(.rssOfflineNetwork)

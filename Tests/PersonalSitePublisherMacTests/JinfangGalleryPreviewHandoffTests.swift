@@ -22,4 +22,25 @@ final class JinfangGalleryPreviewHandoffTests: XCTestCase {
     XCTAssertNil(handoff.take(afterDismissingFor: UUID()))
     XCTAssertNil(handoff.take(afterDismissingFor: id))
   }
+
+  func testBatch16SnippetPlaceholderAndSitePageFilenameHelpers() {
+    XCTAssertEqual(
+      MarkdownCustomSnippetEditorPanel.appendingPlaceholder("{{title}}", to: ""),
+      "{{title}}"
+    )
+    XCTAssertEqual(
+      MarkdownCustomSnippetEditorPanel.appendingPlaceholder("{{date}}", to: "# Heading"),
+      "# Heading {{date}}"
+    )
+    XCTAssertEqual(
+      MarkdownCustomSnippetEditorPanel.appendingPlaceholder("{{slug}}", to: "path/\n"),
+      "path/\n{{slug}}"
+    )
+
+    XCTAssertEqual(
+      JinfangSitePageFilenameHelper.suggestedFilename(from: "Reading List 2026"),
+      "reading-list-2026.md"
+    )
+    XCTAssertNil(JinfangSitePageFilenameHelper.suggestedFilename(from: "关于我"))
+  }
 }

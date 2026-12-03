@@ -2,6 +2,10 @@ import Foundation
 import PublishingCoreSupport
 
 extension KnowledgeStore {
+  public func backlinks(for documentID: UUID) async throws -> [KnowledgeBacklink] {
+    try await service.backlinksAsync(documentID: documentID)
+  }
+
   @discardableResult
   public func recordBacklinks(
     citations: [KnowledgeCitation], target: KnowledgeBacklinkTarget

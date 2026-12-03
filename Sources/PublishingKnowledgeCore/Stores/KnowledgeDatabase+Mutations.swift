@@ -281,9 +281,12 @@ extension KnowledgeDatabase {
     try setAllowsRemoteAIUse(allowsAIUse, documentIDs: documentIDs)
   }
 
-  func moveToRecycleBin(documentIDs: Set<UUID>) throws {
-    guard !documentIDs.isEmpty else { return }
-    try withLock {
+  @discardableResult
+  func moveToRecycleBin(documentIDs: Set<UUID>) throws -> Date {
+    let now = Date().timeIntervalSince1970
+    let deletedAt = Date(timeIntervalSince1970: now)
+    guard !documentIDs.isEmpty else { return deletedAt }
+    return try withLock {
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
       do {
         let archiveSQL = """
@@ -296,7 +299,6 @@ extension KnowledgeDatabase {
           VALUES (?, ?)
           ON CONFLICT(document_id) DO UPDATE SET deleted_at = excluded.deleted_at;
           """
-        let now = Date().timeIntervalSince1970
         for documentID in documentIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
           try withCachedStatementUnlocked(archiveSQL) { archiveStatement in
             sqlite3_bind_double(archiveStatement, 1, now)
@@ -312,13 +314,14 @@ extension KnowledgeDatabase {
         }
         invalidateSemanticFlatVectorIndexesUnlocked()
         try executeUnlocked("COMMIT;")
+        return deletedAt
       } catch {
         try rethrowAfterRollbackUnlocked(error)
       }
     }
   }
 
-  func restoreFromRecycleBin(documentIDs: Set<UUID>) throws {
+  func restoreFromRecycleBin(documentIDs: Set<UUID>, deletedAt: [UUID: Date] = [:]) throws {
     guard !documentIDs.isEmpty else { return }
     try withLock {
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
@@ -328,7 +331,7 @@ extension KnowledgeDatabase {
           SET is_archived = 0, updated_at = ?
           WHERE id = ? AND is_archived = 1;
           """
-        let clearSQL = "DELETE FROM knowledge_recycle_bin WHERE document_id = ?;"
+        let clearSQL = "DELETE FROM knowledge_recycle_bin WHERE document_id = ?"
         let now = Date().timeIntervalSince1970
         for documentID in documentIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
           try withCachedStatementUnlocked(restoreSQL) { restoreStatement in
@@ -337,9 +340,15 @@ extension KnowledgeDatabase {
             guard sqlite3_step(restoreStatement) == SQLITE_DONE else { throw databaseError() }
             guard sqlite3_changes(handle) == 1 else { throw KnowledgeLibraryError.missingDocument }
           }
-          try withCachedStatementUnlocked(clearSQL) { clearStatement in
+          let date = deletedAt[documentID]
+          try withCachedStatementUnlocked(clearSQL + (date == nil ? "" : " AND deleted_at = ?")) {
+            clearStatement in
             bind(documentID.uuidString, at: 1, to: clearStatement)
+            if let date { sqlite3_bind_double(clearStatement, 2, date.timeIntervalSince1970) }
             guard sqlite3_step(clearStatement) == SQLITE_DONE else { throw databaseError() }
+            if date != nil && sqlite3_changes(handle) != 1 {
+              throw KnowledgeLibraryError.missingDocument
+            }
           }
         }
         invalidateSemanticFlatVectorIndexesUnlocked()
@@ -370,15 +379,26 @@ extension KnowledgeDatabase {
     }
   }
 
-  func deleteDocument(id: UUID) throws -> KnowledgeDatabaseDeletionOutcome {
+  func deleteDocument(id: UUID, ifRecycledAt date: Date? = nil) throws
+    -> KnowledgeDatabaseDeletionOutcome
+  {
     try withLock {
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
       do {
         let storageReferences = try storageReferencesUnlocked(documentID: id)
         try deleteSearchRows(documentID: id)
-        let sql = "DELETE FROM knowledge_documents WHERE id = ?;"
+        var sql = "DELETE FROM knowledge_documents WHERE id = ?"
+        if date != nil {
+          sql += """
+             AND is_archived = 1 AND EXISTS (
+               SELECT 1 FROM knowledge_recycle_bin
+               WHERE document_id = knowledge_documents.id AND deleted_at = ?
+             )
+            """
+        }
         let deletedCount = try withCachedStatementUnlocked(sql) { statement in
           bind(id.uuidString, at: 1, to: statement)
+          if let date { sqlite3_bind_double(statement, 2, date.timeIntervalSince1970) }
           guard sqlite3_step(statement) == SQLITE_DONE else {
             throw databaseError()
           }

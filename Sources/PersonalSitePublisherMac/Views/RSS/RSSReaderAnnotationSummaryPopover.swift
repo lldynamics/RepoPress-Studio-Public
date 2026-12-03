@@ -25,19 +25,26 @@ struct RSSReaderAnnotationSummaryPopover: View {
               .accessibilityLabel("勾选多篇文章高亮批注汇总成稿")
               .accessibilityIdentifier("rss-annotation-compile-draft")
           }
-          Button("关闭", systemImage: "xmark", action: onClose)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .accessibilityLabel("关闭标签与高亮")
-            .accessibilityIdentifier("rss-annotation-close")
+          Button {
+            onClose()
+          } label: {
+            Image(systemName: "xmark")
+              .frame(width: 24, height: 24)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .help("关闭标签与高亮")
+          .accessibilityLabel("关闭标签与高亮")
+          .accessibilityIdentifier("rss-annotation-close")
         }
         articleTagSummary
         Divider()
         if highlights.isEmpty {
-          ContentUnavailableView(
-            "暂无高亮与批注",
+          EmptyStateView(
+            title: "暂无高亮与批注",
+            message: "在正文中选择文字后，可以添加多色语义高亮或批注。",
             systemImage: "highlighter",
-            description: Text("在正文中选择文字后，可以添加多色语义高亮或批注。")
+            density: .compactPane
           )
         } else {
           highlightList

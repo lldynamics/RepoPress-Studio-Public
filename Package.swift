@@ -38,6 +38,10 @@ let package = Package(
       targets: ["PublishingSyncCore"]
     ),
     .library(
+      name: "PublishingBrowserWorkbenchCore",
+      targets: ["PublishingBrowserWorkbenchCore"]
+    ),
+    .library(
       name: "PublishingWorkbenchCore",
       targets: ["PublishingWorkbenchCore"]
     ),
@@ -163,6 +167,18 @@ let package = Package(
       ]
     ),
     .target(
+      name: "PublishingBrowserWorkbenchCore",
+      dependencies: [
+        "PublishingDomainContracts"
+      ],
+      swiftSettings: [
+        .swiftLanguageMode(.v6)
+      ],
+      linkerSettings: [
+        .linkedLibrary("z")
+      ]
+    ),
+    .target(
       name: "PublishingWorkbenchCore",
       dependencies: [
         .product(name: "RepoPressCore", package: "RepoPressShared"),
@@ -175,6 +191,7 @@ let package = Package(
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
       ],
       swiftSettings: [
         .swiftLanguageMode(.v6)
@@ -196,6 +213,7 @@ let package = Package(
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingWorkbenchCore",
         .product(name: "Sparkle", package: "Sparkle"),
       ],
@@ -300,6 +318,16 @@ let package = Package(
       ]
     ),
     .testTarget(
+      name: "PublishingBrowserWorkbenchCoreTests",
+      dependencies: [
+        "PublishingDomainContracts",
+        "PublishingBrowserWorkbenchCore",
+      ],
+      swiftSettings: [
+        .swiftLanguageMode(.v6)
+      ]
+    ),
+    .testTarget(
       name: "PublishingWorkbenchCoreTests",
       dependencies: [
         "PublishingAICore",
@@ -311,6 +339,7 @@ let package = Package(
         "PublishingPreviewCore",
         "PublishingBackupCore",
         "PublishingSyncCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingWorkbenchCore",
         "PublishingTestSupport",
       ],
@@ -330,6 +359,7 @@ let package = Package(
         "PublishingMarkdownCore",
         "PublishingPreviewCore",
         "PublishingBackupCore",
+        "PublishingBrowserWorkbenchCore",
         "PublishingWorkbenchCore",
         "PublishingTestSupport",
       ],

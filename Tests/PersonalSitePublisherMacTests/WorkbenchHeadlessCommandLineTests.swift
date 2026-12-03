@@ -6,19 +6,51 @@ import XCTest
 final class WorkbenchHeadlessCommandLineTests: XCTestCase {
   func testOptionsRequireExplicitAbsoluteRootAndRejectAmbiguousFlags() throws {
     let parsed = try WorkbenchHeadlessCommandLine.parse([
-      "--headless", "--data-root", "/tmp/example data", "--allow-writes",
+      "--headless", "--data-root", "/tmp/example data",
+      "--allow-writes", "--allow-local-build", "--exclude-private",
     ])
     XCTAssertEqual(parsed.root?.path, "/tmp/example data")
     XCTAssertTrue(parsed.writes)
+    XCTAssertTrue(parsed.localBuild)
+    XCTAssertTrue(parsed.excludePrivate)
     for arguments in [
       ["--headless"], ["--headless", "--data-root", "relative"],
       ["--headless", "--data-root"], ["--headless", "--unknown"],
       ["--headless", "--data-root", "/tmp/a", "--data-root", "/tmp/b"],
       ["--headless", "--allow-writes", "--allow-writes", "--data-root", "/tmp/a"],
+      ["--headless", "--allow-local-build", "--allow-local-build", "--data-root", "/tmp/a"],
+      ["--headless", "--exclude-private", "--exclude-private", "--data-root", "/tmp/a"],
       ["--data-root", "/tmp/a"],
     ] {
       XCTAssertThrowsError(try WorkbenchHeadlessCommandLine.parse(arguments), "\(arguments)")
     }
+  }
+
+  func testCapabilitiesPropagateLocalBuildAndExcludePrivateFlags() throws {
+    let request = #"{"version":1,"id":"caps","command":"capabilities"}"#
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("Unused-\(UUID())")
+    let headless = try run(
+      request + "\n",
+      arguments: [
+        "--headless", "--data-root", root.path,
+        "--allow-writes", "--allow-local-build", "--exclude-private",
+      ])
+    XCTAssertEqual(headless.status, 0)
+    let result = try XCTUnwrap(envelope(headless.output)["result"] as? [String: Any])
+    XCTAssertEqual(result["writesEnabled"] as? Bool, true)
+    XCTAssertEqual(result["localBuildEnabled"] as? Bool, true)
+    XCTAssertEqual(result["excludesPrivateDrafts"] as? Bool, true)
+
+    let mcpRequest = #"{"jsonrpc":"2.0","id":"1","method":"tools/list"}"#
+    let mcp = try run(
+      mcpRequest + "\n",
+      arguments: ["--mcp", "--data-root", root.path, "--allow-writes", "--allow-local-build"])
+    XCTAssertEqual(mcp.status, 0)
+    let mcpEnvelope = try envelope(mcp.output)
+    let mcpResult = try XCTUnwrap(mcpEnvelope["result"] as? [String: Any])
+    let tools = try XCTUnwrap(mcpResult["tools"] as? [[String: Any]])
+    XCTAssertTrue(tools.contains { $0["name"] as? String == "repopress_publish_build_check" })
+    XCTAssertTrue(tools.contains { $0["name"] as? String == "repopress_drafts_batch_update" })
   }
 
   func testJSONLinesContinuesAfterMalformedInputAndHandlesFinalLineWithoutNewline() throws {

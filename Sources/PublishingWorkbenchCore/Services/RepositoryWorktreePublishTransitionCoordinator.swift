@@ -74,7 +74,7 @@ struct RepositoryWorktreePublishTransitionCoordinator {
   }
 
   func recoverIfNeeded(profile: SiteProfile, root: URL) throws {
-    let root = root.standardizedFileURL
+    let root = root.standardizedFileURL.resolvingSymlinksInPath()
     let gitDirectory = try repositoryGitDirectory(root: root)
     let journalURL = gitDirectory.appendingPathComponent(Self.journalFileName)
     guard fileManager.fileExists(atPath: journalURL.path) else { return }
@@ -106,8 +106,10 @@ struct RepositoryWorktreePublishTransitionCoordinator {
       indexLockURL: URL(fileURLWithPath: indexURL.path + ".lock")
     )
     guard record.version == RepositoryWorktreePublishTransitionRecord.currentVersion,
-      record.repositoryRoot == root.path,
-      record.indexPath == indexURL.path,
+      URL(fileURLWithPath: record.repositoryRoot).standardizedFileURL.resolvingSymlinksInPath().path
+        == root.path,
+      URL(fileURLWithPath: record.indexPath).standardizedFileURL.resolvingSymlinksInPath().path
+        == indexURL.path,
       record.branch == profile.branch.trimmedForPublishing,
       isSHA(record.previousHeadSHA),
       isSHA(record.commitSHA),
@@ -167,7 +169,7 @@ struct RepositoryWorktreePublishTransitionCoordinator {
     previousIndexFingerprint: String,
     indexURL: URL
   ) throws -> RepositoryWorktreePublishTransition {
-    let root = root.standardizedFileURL
+    let root = root.standardizedFileURL.resolvingSymlinksInPath()
     let gitDirectory = try repositoryGitDirectory(root: root)
     let journalURL = gitDirectory.appendingPathComponent(Self.journalFileName)
     guard !fileManager.fileExists(atPath: journalURL.path) else {
@@ -360,6 +362,7 @@ struct RepositoryWorktreePublishTransitionCoordinator {
       throw recoveryFailure("无法定位 Git 元数据目录。")
     }
     return URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL
+      .resolvingSymlinksInPath()
   }
 
   private func repositoryIndexURL(root: URL) throws -> URL {
@@ -369,6 +372,7 @@ struct RepositoryWorktreePublishTransitionCoordinator {
       throw recoveryFailure("无法定位 Git index。")
     }
     return URL(fileURLWithPath: value, relativeTo: root).standardizedFileURL
+      .resolvingSymlinksInPath()
   }
 
   private func indexFingerprint(root: URL) throws -> String {

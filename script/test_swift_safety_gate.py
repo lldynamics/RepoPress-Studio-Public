@@ -260,6 +260,60 @@ def main() -> int:
         assert share_result.returncode != 0, share_result
         assert "ShareExtension/ShareExtensionFixture.swift:1" in share_result.stderr, share_result.stderr
 
+        # Verify extended and bare regex literal masking and division preservation,
+        # plus production conversion/risky-try? enforcement across extensions and Shared.
+        share_source.write_text("let safe = 1\n", encoding="utf-8")
+        source.write_text(
+            'let extRegex = #/"try!"/#\n'
+            'let doubleExt = ##/try! "#"/##\n'
+            'let bareRegex = /"try!"/\n'
+            'let bareForce = /try!/\n'
+            'let div1 = a / b\n'
+            'let div2 = a/2 + b/2\n'
+            'let afterRegex = "clean"\n',
+            encoding="utf-8",
+        )
+        assert run_gate(root, empty).returncode == 0, "regex literals and division should not trigger false positives"
+
+        source.write_text(
+            'let ratio = a / b\n'
+            'let stillScanned = value as! String\n',
+            encoding="utf-8",
+        )
+        div_result = run_gate(root, empty)
+        assert div_result.returncode != 0, "division must not mask subsequent lines"
+        assert "unreviewed as!" in div_result.stderr, div_result.stderr
+
+        source.write_text("struct Safe {}\n", encoding="utf-8")
+        share_source.write_text("let u = URL(string: rawValue)!\n", encoding="utf-8")
+        assert "unreviewed dynamic URL!" in run_gate(root, empty).stderr
+        share_source.write_text("struct Safe {}\n", encoding="utf-8")
+
+        shortcut_source = root / "ShortcutExtension" / "ShortcutFixture.swift"
+        shortcut_source.parent.mkdir(parents=True)
+        shortcut_source.write_text("let r = Range(nsRange, in: text)!\n", encoding="utf-8")
+        assert "unreviewed Range conversion!" in run_gate(root, empty).stderr
+        shortcut_source.write_text("struct Safe {}\n", encoding="utf-8")
+
+        shared_source = root / "Shared" / "RepoPressCoreContracts" / "swift" / "Sources" / "RepoPressCore" / "SharedFixture.swift"
+        shared_source.parent.mkdir(parents=True)
+        shared_source.write_text("func f() { _ = try? publisher.commit() }\n", encoding="utf-8")
+        shared_wildcard = {
+            "schemaVersion": 1,
+            "uncheckedSendable": [],
+            "forcedOperations": [],
+            "optionalOperations": [],
+            "optionalOperationRules": [
+                {
+                    "file": "Shared/*",
+                    "category": "parsing",
+                    "contains": "try?",
+                    "rationale": "Wildcard rule should not bypass risky markers in Shared production code.",
+                }
+            ],
+        }
+        assert "unreviewed try?" in run_gate(root, shared_wildcard).stderr
+
     print("swift safety gate test: passed")
     return 0
 

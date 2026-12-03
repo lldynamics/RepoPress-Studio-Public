@@ -229,3 +229,166 @@ final class RepositoryImageInventoryServiceTests: XCTestCase {
     return url
   }
 }
+
+extension RepositoryImageInventoryServiceTests {
+  @MainActor
+  func testBrowserMediaListsPublicFilesAndImportsWithoutOverwritingOrFollowingLinks() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = root.appendingPathComponent("site", isDirectory: true)
+    let folder = repository.appendingPathComponent("static/photos", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4x8j0HwAFAwIBZoWSIgAAAABJRU5ErkJggg=="
+    let data = try XCTUnwrap(Data(base64Encoded: png))
+    let hidden = folder.appendingPathComponent("hidden.png")
+    try data.write(to: hidden)
+    var profile = SiteProfile(name: "图片")
+    profile.localRepositoryRootPath = repository.path
+    profile.assetRoot = "static"
+    let privateDraft = ArticleDraft(
+      siteProfileID: profile.id, title: "Private", visibility: .private,
+      bodyMarkdown: "![私密图片](/photos/hidden.png)")
+    var otherSite = SiteProfile(name: "另一个站点")
+    otherSite.localRepositoryRootPath = repository.path
+    let snapshot = WorkbenchSnapshot(
+      profiles: [profile, otherSite], activeProfileID: profile.id, drafts: [privateDraft],
+      softwareGuideSeedVersion: ArticleDraft.currentSoftwareGuideSeedVersion, releaseRecords: [])
+    let store = WorkbenchStore(
+      persistence: WorkbenchPersistence(fileURL: root.appendingPathComponent("workspace.json")),
+      initialSnapshotSource: .preloaded(.init(snapshot: snapshot)),
+      knowledgeStartsAutomaticServices: false,
+      keychainTokenStore: .inMemoryAI(), repositoryTokenStore: .inMemoryRepository(),
+      deploymentTokenStore: .inMemoryDeployment())
+    let session = store.makeBrowserWorkbenchSession()
+    let list = try await session.handle(path: "/api/media/list", payload: [:])
+    XCTAssertEqual((list["images"] as? [[String: Any]])?.count, 0)
+    XCTAssertTrue((list["directories"] as? [String])?.contains("static/photos") == true)
+    let scope = try XCTUnwrap(list["scope"] as? String)
+    let payload: [String: Any] = [
+      "scope": scope, "directory": "static/photos", "name": "new.png", "data": png,
+    ]
+    let imported = try await session.handle(path: "/api/media/import", payload: payload)
+    let uploaded = folder.appendingPathComponent("new.png")
+    XCTAssertEqual(imported["path"] as? String, "static/photos/new.png")
+    XCTAssertEqual(try Data(contentsOf: uploaded), data)
+    do {
+      _ = try await session.handle(path: "/api/media/import", payload: payload)
+      XCTFail("A repeated import must not overwrite a gallery file")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 409) }
+
+    let refreshed = try await session.handle(path: "/api/media/list", payload: [:])
+    let images = try XCTUnwrap(refreshed["images"] as? [[String: Any]])
+    XCTAssertEqual(images.compactMap { $0["path"] as? String }, ["static/photos/new.png"])
+    let preview = try await session.handle(
+      path: "/api/media/preview",
+      payload: ["scope": scope, "path": "static/photos/new.png", "thumbnail": true])
+    let encoded = try XCTUnwrap(preview["image"] as? String)
+    XCTAssertEqual(try XCTUnwrap(Data(base64Encoded: encoded)).prefix(2), Data([0xFF, 0xD8]))
+
+    // The visible inventory is still cached, but a private editor can change before a thumbnail request.
+    let aSecond = folder.appendingPathComponent("second.png")
+    try data.write(to: aSecond)
+    _ = try await session.handle(path: "/api/media/list", payload: [:])
+    for _ in 0..<3 {
+      let read = try await session.handle(
+        path: "/api/media/preview",
+        payload: ["scope": scope, "path": "static/photos/second.png", "thumbnail": true])
+      XCTAssertNotNil(read["image"] as? String)
+    }
+    let pending = store.stageDraftBody(
+      privateDraft.bodyMarkdown + "\n![敏感](/photos/second.png)", for: privateDraft.id,
+      baseRevision: store.draftBodyEditorBuffer(for: privateDraft.id).revision)
+    XCTAssertEqual(pending?.wasAccepted, true)
+    do {
+      _ = try await session.handle(
+        path: "/api/media/preview", payload: ["scope": scope, "path": "static/photos/second.png"])
+      XCTFail("A cached gallery row must respect new private image references")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 404) }
+
+    let undone = store.stageDraftBody(
+      privateDraft.bodyMarkdown, for: privateDraft.id,
+      baseRevision: store.draftBodyEditorBuffer(for: privateDraft.id).revision)
+    XCTAssertEqual(undone?.wasAccepted, true)
+    let availableAfterUndo = try await session.handle(
+      path: "/api/media/preview", payload: ["scope": scope, "path": "static/photos/second.png"])
+    XCTAssertNotNil(availableAfterUndo["image"] as? String)
+    _ = store.createManualVersion(for: privateDraft.id)
+    let privateVersion = try XCTUnwrap(store.versions(for: privateDraft.id).first)
+    var publicNow = privateDraft
+    publicNow.visibility = .public
+    store.updateDraft(publicNow)
+    _ = try await session.handle(path: "/api/media/list", payload: [:])
+    do {
+      _ = try await session.handle(
+        path: "/api/media/preview", payload: ["scope": scope, "path": "static/photos/hidden.png"])
+      XCTFail("Private draft history must protect its image after the draft becomes public")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 404) }
+
+    XCTAssertTrue(store.restoreDraftVersion(privateVersion.id))
+    var changed = try XCTUnwrap(store.draft(for: privateDraft.id))
+    changed.bodyMarkdown = "![新引用](/photos/second.png)"
+    store.updateDraft(changed)
+    do {
+      _ = try await session.handle(
+        path: "/api/media/preview", payload: ["scope": scope, "path": "static/photos/second.png"])
+      XCTFail("A restored and edited private draft must invalidate a previously allowed photo")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 404) }
+
+    let moved = repository.appendingPathComponent("moved")
+    try FileManager.default.moveItem(at: folder, to: moved)
+    try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: moved)
+    do {
+      _ = try await session.handle(
+        path: "/api/media/preview", payload: ["scope": scope, "path": "static/photos/new.png"])
+      XCTFail("A symlink swapped into a listed path must not be read")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 404) }
+    var rejected = payload
+    rejected["name"] = "outside.png"
+    do {
+      _ = try await session.handle(path: "/api/media/import", payload: rejected)
+      XCTFail("A symlink swapped into a listed directory must not be written")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 409) }
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: moved.appendingPathComponent("outside.png").path))
+    let originalSite = root.appendingPathComponent("original-site")
+    try FileManager.default.moveItem(at: repository, to: originalSite)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let replacement = folder.appendingPathComponent("replacement.png")
+    try data.write(to: replacement)
+    let otherClientList = try await session.handle(path: "/api/media/list", payload: [:])
+    XCTAssertNotEqual(otherClientList["scope"] as? String, scope)
+    do {
+      _ = try await session.handle(
+        path: "/api/media/preview",
+        payload: [
+          "scope": scope, "path": "static/photos/replacement.png",
+        ])
+      XCTFail("The old gallery must not open a photo in the replacement project")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 409) }
+    do {
+      _ = try await session.handle(path: "/api/media/import", payload: payload)
+      XCTFail(
+        "A second client refreshing the replacement checkout must not rebind the old client's upload"
+      )
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 409) }
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: folder.appendingPathComponent("new.png").path))
+    // A new repository may declare its asset root before its first image is imported.
+    try FileManager.default.moveItem(
+      at: repository.appendingPathComponent("static"),
+      to: repository.appendingPathComponent("saved"))
+    let emptyList = try await session.handle(path: "/api/media/list", payload: [:])
+    var first = payload
+    first["scope"] = try XCTUnwrap(emptyList["scope"] as? String)
+    first["directory"] = "static"
+    let firstImage = try await session.handle(path: "/api/media/import", payload: first)
+    XCTAssertEqual(firstImage["path"] as? String, "static/new.png")
+    XCTAssertEqual(try Data(contentsOf: repository.appendingPathComponent("static/new.png")), data)
+    store.selectProfile(otherSite.id)
+    do {
+      _ = try await session.handle(path: "/api/media/list", payload: [:])
+      XCTFail("A session must not access another profile even when both point to the same checkout")
+    } catch let failure as BrowserWorkbenchFailure { XCTAssertEqual(failure.status, 401) }
+  }
+}

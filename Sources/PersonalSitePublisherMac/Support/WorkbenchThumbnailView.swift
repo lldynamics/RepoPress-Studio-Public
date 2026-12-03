@@ -405,6 +405,7 @@ struct WorkbenchThumbnailView: View {
   let fileURL: URL
   var maxPixelSize: Int = 256
   var cornerRadius: CGFloat = 8
+  var contentMode: ContentMode = .fill
 
   @State private var thumbnailImage: NSImage?
   @State private var isLoading = true
@@ -422,7 +423,7 @@ struct WorkbenchThumbnailView: View {
       if let thumbnailImage {
         Image(nsImage: thumbnailImage)
           .resizable()
-          .scaledToFill()
+          .aspectRatio(contentMode: contentMode)
       } else {
         ZStack {
           Rectangle()

@@ -69,10 +69,10 @@ struct KnowledgeMetadataEditorView: View {
 
       Divider()
 
-      HStack {
+      HStack(spacing: WorkbenchSpacing.control) {
+        Spacer()
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
-        Spacer()
         Button("保存") { save() }
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
@@ -80,7 +80,8 @@ struct KnowledgeMetadataEditorView: View {
       }
       .padding(WorkbenchSpacing.content)
     }
-    .frame(minWidth: 560, idealWidth: 640, minHeight: 500, idealHeight: 580)
+    .workbenchSheetSize(.detail)
+    .onExitCommand { dismiss() }
     .accessibilityIdentifier("knowledge-metadata-editor")
   }
 

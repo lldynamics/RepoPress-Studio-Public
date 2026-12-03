@@ -4,6 +4,12 @@ struct AppearanceSettingsView: View {
   let autoRunPreflightBinding: Binding<Bool>
   @Binding var scanRepositoryOnLaunch: Bool
   let masksPrivateContent: Binding<Bool>
+  var updateController: AppUpdateController? = nil
+  var revokeActiveBrowserSessions: (() -> Void)? = nil
+  @AppStorage(BrowserWorkbenchController.menuBarVisibleKey)
+  private var studioMenuBarVisible = true
+  @AppStorage(BrowserWorkbenchController.menuOnlyKey)
+  private var menuOnlyAtLaunch = false
   @AppStorage(WorkbenchAccentPalette.storageKey)
   private var accentPaletteRawValue = WorkbenchAccentPalette.emerald.rawValue
   @AppStorage(WorkbenchAppearanceMode.storageKey)
@@ -32,6 +38,9 @@ struct AppearanceSettingsView: View {
         scanRepositoryOnLaunch: $scanRepositoryOnLaunch,
         subsectionAnchor: .appearanceBehavior
       )
+      SettingsBrowserWorkbenchDevicesSection(
+        revokeActiveServerSessions: revokeActiveBrowserSessions
+      )
       Section {
         appearanceSection
       } header: {
@@ -44,6 +53,7 @@ struct AppearanceSettingsView: View {
         subsectionAnchor: .privacyMasking
       )
       SettingsPrivacySupportSection()
+      SettingsAboutAndUpdatesSection(updateController: updateController)
     }
     .formStyle(.grouped)
     .padding(WorkbenchSpacing.content)
@@ -52,7 +62,8 @@ struct AppearanceSettingsView: View {
       accentPaletteRawValue, appearanceModeRawValue, textScaleRawValue,
       String(moduleVisibility.rssEnabled), String(moduleVisibility.libraryEnabled),
       String(moduleVisibility.imagesEnabled), String(autoRunPreflightBinding.wrappedValue),
-      String(scanRepositoryOnLaunch),
+      String(scanRepositoryOnLaunch), String(masksPrivateContent.wrappedValue),
+      String(studioMenuBarVisible), String(menuOnlyAtLaunch),
     ])
     .onAppear {
       if accentPaletteRawValue != selectedPalette.rawValue {

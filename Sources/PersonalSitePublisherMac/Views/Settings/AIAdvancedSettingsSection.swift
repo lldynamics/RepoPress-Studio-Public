@@ -31,8 +31,8 @@ struct AIAdvancedSettingsSection: View {
   }
 
   private var networkProxyContent: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("网络代理 (Network Proxy)").font(.workbenchHeadline)
+    VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
+      Text("网络代理").font(.workbenchHeadline)
       Text("此代理仅对当前连接的 AI 网络请求生效。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
@@ -40,12 +40,12 @@ struct AIAdvancedSettingsSection: View {
         .accessibilityIdentifier("settings-ai-proxy-toggle")
       if settings.proxyURL != nil {
         TextField(
-          "代理地址 (如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890)",
+          "代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890）",
           text: proxyURLBinding
         )
         .font(.workbenchBody.monospaced())
         .accessibilityLabel(
-          String(localized: "代理地址 (如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890)")
+          String(localized: "代理地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890）")
         )
         .accessibilityIdentifier("settings-ai-proxy-url-input")
       }
@@ -58,7 +58,7 @@ struct AIAdvancedSettingsSection: View {
       Text("以下设置仅对当前连接的聊天生成生效。")
         .font(.workbenchMetadata)
         .foregroundStyle(.workbenchSecondary)
-      Picker("思考深度 (Reasoning Effort)", selection: $settings.reasoningPreference) {
+      Picker("思考深度", selection: $settings.reasoningPreference) {
         ForEach(AIProviderReasoningPreference.allCases) { preference in
           Text(verbatim: preference.localizedTitle).tag(preference)
         }
@@ -67,7 +67,7 @@ struct AIAdvancedSettingsSection: View {
       .accessibilityHint(reasoningAccessibilityHint)
 
       VStack(alignment: .leading, spacing: WorkbenchSpacing.tight) {
-        LabeledContent("Temperature (采样温度)") {
+        LabeledContent("采样温度") {
           HStack(spacing: WorkbenchSpacing.control) {
             Slider(value: temperatureBinding, in: 0...2, step: 0.1)
               .frame(minWidth: 160)
@@ -77,7 +77,8 @@ struct AIAdvancedSettingsSection: View {
                 : "默认 0.7"
             )
             .font(.workbenchBody.monospacedDigit())
-            .frame(width: 60, alignment: .trailing)
+            .frame(minWidth: 64, alignment: .trailing)
+            .fixedSize(horizontal: true, vertical: false)
 
             if settings.temperature != nil {
               Button {
@@ -86,12 +87,14 @@ struct AIAdvancedSettingsSection: View {
                 Image(systemName: "arrow.counterclockwise")
                   .font(.workbenchMetadata)
                   .foregroundStyle(.workbenchSecondary)
+                  .frame(width: 24, height: 24)
+                  .contentShape(Rectangle())
               }
               .buttonStyle(
                 WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
               )
-              .help("恢复默认 Temperature (0.7)")
-              .accessibilityLabel("恢复默认 Temperature")
+              .help("恢复默认采样温度（0.7）")
+              .accessibilityLabel("恢复默认采样温度")
             }
           }
         }
@@ -114,7 +117,7 @@ struct AIAdvancedSettingsSection: View {
             Text(
               settings.maximumOutputTokens != nil
                 ? "\(settings.normalizedMaximumOutputTokens ?? 4096)"
-                : "自动 (4,096)"
+                : "自动（4,096）"
             )
             .font(.workbenchBody.monospacedDigit())
           }
@@ -125,6 +128,8 @@ struct AIAdvancedSettingsSection: View {
               Image(systemName: "arrow.counterclockwise")
                 .font(.workbenchMetadata)
                 .foregroundStyle(.workbenchSecondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(
               WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
@@ -145,7 +150,7 @@ struct AIAdvancedSettingsSection: View {
               fallbackProfileID: settings.fallbackProfileID
             )
           }
-          .buttonStyle(.borderless)
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
         }
       }
     }

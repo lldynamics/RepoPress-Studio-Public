@@ -18,6 +18,7 @@ struct KnowledgeDocumentReader: View {
   let retry: () -> Void
   let onAnnotateBlock: (KnowledgeDocumentBlock) -> Void
   let onCopyBlockCitation: (KnowledgeDocumentBlock) -> Void
+  @State private var copiedCodeBlockID: KnowledgeDocumentBlock.ID?
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
@@ -114,7 +115,7 @@ struct KnowledgeDocumentReader: View {
       readerBodyText(
         block.text,
         isHighlighted: block.id == highlightedBlockID,
-        foregroundColor: .secondaryLabelColor
+        foregroundColor: NSColor(WorkbenchTheme.secondaryText)
       )
       .padding(.leading, WorkbenchSpacing.card)
       .overlay(alignment: .leading) {
@@ -159,15 +160,40 @@ struct KnowledgeDocumentReader: View {
         theme: codeHighlightTheme,
         colorScheme: colorScheme
       )
-      VStack(alignment: .leading, spacing: 6) {
-        if let language {
-          Text(language.uppercased())
-            .font(.workbenchMetadata.weight(.semibold))
-            .foregroundStyle(palette.comment)
+      VStack(alignment: .leading, spacing: WorkbenchSpacing.icon) {
+        HStack {
+          if let language, !language.isEmpty {
+            Text(language.uppercased())
+              .font(.workbenchMetadata.weight(.semibold))
+              .foregroundStyle(palette.comment)
+          }
+          Spacer()
+          Button {
+            ClipboardWriter.copy(block.text, successMessage: String(localized: "已复制代码块。")) {
+              EditorAccessibilityAnnouncementCenter.announce($0)
+            }
+            copiedCodeBlockID = block.id
+            Task { @MainActor in
+              do { try await Task.sleep(for: .seconds(1.5)) } catch {}
+              if copiedCodeBlockID == block.id { copiedCodeBlockID = nil }
+            }
+          } label: {
+            if copiedCodeBlockID == block.id {
+              Label("已复制", systemImage: "checkmark")
+                .foregroundStyle(WorkbenchTheme.success)
+            } else {
+              Label("复制代码", systemImage: "doc.on.doc")
+                .foregroundStyle(.workbenchSecondary)
+            }
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .font(.workbenchMetadata)
         }
-        codeText(block, language: language)
-          .font(.workbenchBody.monospaced())
-          .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollView(.horizontal, showsIndicators: true) {
+          codeText(block, language: language)
+            .font(fontFamily.swiftUIFont(size: max(12, normalizedFontSize - 1)).monospaced())
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
       }
       .padding(WorkbenchSpacing.card)
       .background(
@@ -177,7 +203,7 @@ struct KnowledgeDocumentReader: View {
         RoundedRectangle(cornerRadius: WorkbenchCornerRadius.card)
           .stroke(palette.border, lineWidth: 1)
       }
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: .contain)
       .accessibilityLabel("代码块：\(block.text)")
 
     case .locator:
@@ -199,15 +225,43 @@ struct KnowledgeDocumentReader: View {
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .inlineOnlyPreservingWhitespace
     )
-    let attributed =
-      (try? AttributedString(markdown: text, options: options))
-      ?? AttributedString(text)
-    guard isHighlighted else { return Text(attributed) }
-    return KnowledgeHighlightedText.highlightedText(
-      String(attributed.characters),
-      terms: highlightTerms,
-      accentColor: workbenchAccentColor
-    )
+    var attributed: AttributedString
+    do {
+      attributed = try AttributedString(markdown: text, options: options)
+    } catch {
+      attributed = AttributedString(text)
+    }
+    guard isHighlighted, !highlightTerms.isEmpty else { return Text(attributed) }
+    Self.applyHighlightTerms(highlightTerms, to: &attributed, accentColor: workbenchAccentColor)
+    return Text(attributed)
+  }
+
+  private static func applyHighlightTerms(
+    _ terms: [String],
+    to attributed: inout AttributedString,
+    accentColor: Color
+  ) {
+    let plain = String(attributed.characters)
+    for rawTerm in terms {
+      let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !term.isEmpty else { continue }
+      var remaining = plain.startIndex..<plain.endIndex
+      while let match = plain.range(
+        of: term,
+        options: [.caseInsensitive, .diacriticInsensitive],
+        range: remaining,
+        locale: .current
+      ) {
+        if let lower = AttributedString.Index(match.lowerBound, within: attributed),
+          let upper = AttributedString.Index(match.upperBound, within: attributed)
+        {
+          attributed[lower..<upper].backgroundColor = WorkbenchTheme.star.opacity(0.28)
+          attributed[lower..<upper].foregroundColor = accentColor
+        }
+        guard match.upperBound < plain.endIndex else { break }
+        remaining = match.upperBound..<plain.endIndex
+      }
+    }
   }
 
   @ViewBuilder
@@ -240,18 +294,16 @@ struct KnowledgeDocumentReader: View {
     _ block: KnowledgeDocumentBlock,
     language: String?
   ) -> Text {
-    if block.id == highlightedBlockID, !highlightTerms.isEmpty {
-      return KnowledgeHighlightedText.highlightedText(
-        block.text, terms: highlightTerms, accentColor: workbenchAccentColor)
-    }
-    return Text(
-      ReaderCodeSyntaxHighlighter.attributedString(
-        block.text,
-        language: language,
-        theme: codeHighlightTheme,
-        colorScheme: colorScheme
-      )
+    var highlighted = ReaderCodeSyntaxHighlighter.attributedString(
+      block.text,
+      language: language,
+      theme: codeHighlightTheme,
+      colorScheme: colorScheme
     )
+    if block.id == highlightedBlockID || !highlightTerms.isEmpty {
+      Self.applyHighlightTerms(highlightTerms, to: &highlighted, accentColor: workbenchAccentColor)
+    }
+    return Text(highlighted)
   }
 
   private func headingFont(_ level: Int) -> Font {

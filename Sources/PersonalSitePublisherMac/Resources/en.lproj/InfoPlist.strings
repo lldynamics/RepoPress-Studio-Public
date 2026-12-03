@@ -1,2 +1,4 @@
 "CFBundleDisplayName" = "RepoPress Studio";
 "CFBundleName" = "RepoPress Studio";
+"NSLocalNetworkUsageDescription" = "Allow your paired devices to edit the current site's articles over the local network.";
+"NSSpeechRecognitionUsageDescription" = "Transcribe the podcast audio you select on this Mac and add timestamps.";

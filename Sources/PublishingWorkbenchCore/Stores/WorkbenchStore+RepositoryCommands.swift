@@ -202,10 +202,14 @@ extension WorkbenchStore {
   /// repository, then freezes a review of only those files. Other worktree
   /// changes are neither reviewed nor committed.
   public func prepareArticleRepositoryPublish(
-    draftID: UUID, buildConsent: RepositoryPublishBuildConsentHandler? = nil
+    draftID: UUID, requiresCurrentSelection: Bool = true,
+    buildConsent: RepositoryPublishBuildConsentHandler? = nil
   ) async -> RepositoryPublishPreparation {
     let profile = activeProfile
-    guard selectedDraftID == draftID, let draft = draft(for: draftID),
+    func hasTargetContext() -> Bool {
+      activeProfile == profile && (!requiresCurrentSelection || selectedDraftID == draftID)
+    }
+    guard hasTargetContext(), let draft = draft(for: draftID),
       !draft.isGeneralDraft, draft.belongs(toSiteProfileID: profile.id)
     else {
       return .unavailable(message: CoreL10n.text("请选择当前站点的文章后再发布。"))
@@ -214,8 +218,8 @@ extension WorkbenchStore {
       return .unavailable(message: CoreL10n.text("请先在站点设置中选择本地仓库，并确认已配置 origin。"))
     }
     await waitForPendingSiteDraftFileWrites(draftIDs: [draftID])
-    guard !Task.isCancelled, selectedDraftID == draftID, activeProfileID == profile.id,
-      let package = publishingStore.publishPackageForSelectedDraft(store: self)
+    guard !Task.isCancelled, hasTargetContext(),
+      let package = publishingStore.publishPackage(for: draftID, store: self)
     else {
       return .unavailable(message: CoreL10n.text("文章或站点已切换，请重新发布。"))
     }
@@ -226,13 +230,13 @@ extension WorkbenchStore {
     guard issues.isEmpty else { return .blocked(draftID: draftID, issues: issues) }
 
     if !preview.changedFileDiffs.isEmpty {
-      let written = await writeSelectedDraftToLocalRepository()
+      let written = await publishingStore.writeDraftToLocalRepository(package: package, store: self)
       if case .failed(let message) = written { return .unavailable(message: message) }
       if case .writtenButRecordSaveFailed(_, let message) = written {
         return .unavailable(message: message)
       }
     }
-    guard !Task.isCancelled, selectedDraftID == draftID, activeProfileID == profile.id else {
+    guard !Task.isCancelled, hasTargetContext() else {
       return .unavailable(message: CoreL10n.text("文章或站点已切换，请重新发布。"))
     }
     var paths = package.files.map { $0.repositoryPath.normalizedRelativePath() }
@@ -266,14 +270,15 @@ extension WorkbenchStore {
       return .unavailable(
         message: publishActionMessage ?? CoreL10n.text("无法准备发布，请稍后重试。"))
     }
-    guard !Task.isCancelled, selectedDraftID == draftID, activeProfileID == profile.id,
+    guard !Task.isCancelled, hasTargetContext(),
       self.draft(for: draftID)?.repositoryContentFingerprint
         == currentDraft.repositoryContentFingerprint,
       !draftBodyEditorBuffer(for: draftID).isDirty,
-      activeProfile.localRepositoryRootURL == profile.localRepositoryRootURL,
+      activeProfile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath().path
+        == profile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath().path,
       DraftRepositoryIdentity(profile: activeProfile) == DraftRepositoryIdentity(profile: profile),
       confirmation.snapshot.repositoryRoot
-        == profile.localRepositoryRootURL?.standardizedFileURL.path
+        == profile.localRepositoryRootURL?.standardizedFileURL.resolvingSymlinksInPath().path
     else {
       return .unavailable(message: CoreL10n.text("文章或站点已切换，请重新发布。"))
     }
@@ -313,5 +318,14 @@ extension WorkbenchStore {
   ) async -> RepositoryWorktreePublishResult? {
     await repositoryStore.publishRepositoryWorktree(
       confirmation, store: self, buildConsent: buildConsent)
+  }
+
+  func publishRepositoryWorktree(
+    _ confirmation: RepositoryWorktreePublishConfirmation,
+    receiptID: UUID,
+    buildConsent: RepositoryPublishBuildConsentHandler?
+  ) async -> RepositoryWorktreePublishResult? {
+    await repositoryStore.publishRepositoryWorktree(
+      confirmation, store: self, buildConsent: buildConsent, receiptID: receiptID)
   }
 }

@@ -237,19 +237,9 @@ extension WorkbenchStore {
       guard !FileManager.default.fileExists(atPath: pendingURL.path) else {
         throw WorkspaceBackupError.stagingFailed(CoreL10n.text("已有待处理恢复包，请先完成或取消它"))
       }
-      let stagingURL = persistenceFileURL.deletingLastPathComponent()
-        .appendingPathComponent(
-          ".WorkspaceBackupCategoryStage-\(UUID().uuidString).psworkspacebackup",
-          isDirectory: true)
       let staged = try service.stageSelectiveRestore(
-        from: preview.backupPreview.backupURL, categories: categories, to: stagingURL,
+        from: preview.backupPreview.backupURL, categories: categories, to: pendingURL,
         currentApplicationVersion: appVersion, expectedManifest: preview.manifest
-      )
-      defer { try? FileManager.default.removeItem(at: staged.stagedPackageURL) }
-      _ = try service.stageRestore(
-        from: staged.stagedPackageURL,
-        persistenceFileURL: persistenceFileURL,
-        currentApplicationVersion: appVersion
       )
       return staged.preview
     }

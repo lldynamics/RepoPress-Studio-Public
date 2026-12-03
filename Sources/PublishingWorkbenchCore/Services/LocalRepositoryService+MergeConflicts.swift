@@ -182,7 +182,8 @@ extension LocalRepositoryService {
       throw RepositoryMergeConflictError.writeFailed(error.localizedDescription)
     }
 
-    let stageResult = runGitCommand(["add", "--", conflict.repositoryPath], rootURL: rootURL)
+    let stageResult = runGitCommand(
+      ["--literal-pathspecs", "add", "--", conflict.repositoryPath], rootURL: rootURL)
     guard stageResult.terminationStatus == 0 else {
       throw RepositoryMergeConflictError.stageFailed(
         terminated: stageResult.terminationStatus,
@@ -199,7 +200,8 @@ extension LocalRepositoryService {
       throw RepositoryMergeConflictError.deleteNotAllowed
     }
 
-    let stageResult = runGitCommand(["rm", "--", conflict.repositoryPath], rootURL: rootURL)
+    let stageResult = runGitCommand(
+      ["--literal-pathspecs", "rm", "--", conflict.repositoryPath], rootURL: rootURL)
     guard stageResult.terminationStatus == 0 else {
       throw RepositoryMergeConflictError.deleteFailed(
         terminated: stageResult.terminationStatus,

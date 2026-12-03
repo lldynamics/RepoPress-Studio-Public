@@ -288,22 +288,25 @@ extension RSSArticleList {
 
   @ViewBuilder
   func batchSelectionControls(visibleArticles: [RSSArticleHeader]) -> some View {
-    HStack(spacing: 8) {
+    WorkbenchFlowLayout(spacing: WorkbenchSpacing.control, lineSpacing: WorkbenchSpacing.tight) {
       Text(String(format: String(localized: "已选择 %lld 篇"), selectedBatchArticleIDs.count))
-        .font(.workbenchBody.weight(.semibold))
+        .font(.workbenchMetadata.weight(.semibold))
         .foregroundStyle(.workbenchSecondary)
+        .fixedSize()
         .accessibilityLabel("已选择 \(selectedBatchArticleIDs.count) 篇文章")
 
       Button("全选当前显示文章", systemImage: "checklist.checked") {
         selectedBatchArticleIDs.formUnion(visibleArticles.map(\.id))
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .fixedSize()
       .disabled(visibleArticles.isEmpty)
 
       Button("清除选择", systemImage: "xmark.circle") {
         selectedBatchArticleIDs.removeAll()
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .fixedSize()
       .disabled(selectedBatchArticleIDs.isEmpty)
 
       if moduleVisibility.libraryEnabled {
@@ -311,6 +314,7 @@ extension RSSArticleList {
           onBatchSaveToKnowledge(Array(selectedBatchArticleIDs))
         }
         .workbenchProminentActionStyle()
+        .fixedSize()
         .disabled(selectedBatchArticleIDs.isEmpty || workflowIsBusy)
         .accessibilityLabel("将已选择的 \(selectedBatchArticleIDs.count) 篇文章保存到资料库")
       }
@@ -318,7 +322,8 @@ extension RSSArticleList {
       Button("退出批量选择（Esc）", systemImage: "escape") {
         endBatchSelection()
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+      .fixedSize()
     }
     .controlSize(.small)
     .padding(.top, 2)

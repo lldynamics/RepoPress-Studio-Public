@@ -3,6 +3,7 @@ import PublishingCoreSupport
 
 public struct MarkdownSplitPreviewTheme: Equatable, Sendable {
   public var isDark: Bool
+  public var isHighContrast: Bool
   public var usesWarmPaper: Bool
   public var fontSize: Double
   public var lineSpacing: Double
@@ -10,12 +11,14 @@ public struct MarkdownSplitPreviewTheme: Equatable, Sendable {
 
   public init(
     isDark: Bool = false,
+    isHighContrast: Bool = false,
     usesWarmPaper: Bool = true,
     fontSize: Double = 16,
     lineSpacing: Double = 6,
     usesSerifBody: Bool = false
   ) {
     self.isDark = isDark
+    self.isHighContrast = isHighContrast
     self.usesWarmPaper = usesWarmPaper
     self.fontSize = min(max(fontSize.isFinite ? fontSize : 16, 12), 28)
     self.lineSpacing = min(max(lineSpacing.isFinite ? lineSpacing : 6, 0), 24)
@@ -232,19 +235,35 @@ public enum MarkdownSplitPreviewDocumentService {
     let secondary: String
     let border: String
     let accent: String
-    if theme.isDark {
+    if theme.isHighContrast {
+      if theme.isDark {
+        background = "#121314"
+        surface = "#1c1e1f"
+        foreground = "#f6f7f6"
+        secondary = "#d7ddd9"
+        border = "rgba(255,255,255,0.34)"
+        accent = "#9be0c4"
+      } else {
+        background = "#ffffff"
+        surface = "#f2f4f5"
+        foreground = "#111312"
+        secondary = "#343936"
+        border = "rgba(17,19,18,0.32)"
+        accent = "#1d4d3a"
+      }
+    } else if theme.isDark {
       background = theme.usesWarmPaper ? "#20211d" : "#1b1c1d"
       surface = "#282a26"
       foreground = "#e7e8e5"
-      secondary = "#a3a7a0"
-      border = "rgba(255,255,255,0.13)"
+      secondary = "#b2b6af"
+      border = "rgba(255,255,255,0.16)"
       accent = "#7ac7a9"
     } else {
       background = theme.usesWarmPaper ? "#fbfaf7" : "#ffffff"
       surface = theme.usesWarmPaper ? "#f3f1eb" : "#f5f6f7"
       foreground = "#1f2321"
-      secondary = "#5e6661"
-      border = "rgba(31,35,33,0.13)"
+      secondary = "#575f5a"
+      border = "rgba(31,35,33,0.16)"
       accent = "#29634d"
     }
     let fontStack =
@@ -383,6 +402,19 @@ public enum MarkdownSplitPreviewDocumentService {
       .math-fraction { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; padding: 0 2px; }
       .math-numerator { border-bottom: 1px solid currentColor; padding: 0 2px; font-size: 0.85em; }
       .math-denominator { padding: 0 2px; font-size: 0.85em; }
+      @media (prefers-contrast: more) {
+        :root {
+          --bg: \(theme.isDark ? "#121314" : "#ffffff");
+          --surface: \(theme.isDark ? "#1c1e1f" : "#f2f4f5");
+          --fg: \(theme.isDark ? "#f6f7f6" : "#111312");
+          --muted: \(theme.isDark ? "#d7ddd9" : "#343936");
+          --border: \(theme.isDark ? "rgba(255,255,255,0.34)" : "rgba(17,19,18,0.32)");
+          --accent: \(theme.isDark ? "#9be0c4" : "#1d4d3a");
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; scroll-behavior: auto !important; }
+      }
       """
   }
 }

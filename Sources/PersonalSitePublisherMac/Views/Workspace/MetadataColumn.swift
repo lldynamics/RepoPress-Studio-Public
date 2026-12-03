@@ -69,21 +69,45 @@ struct MetadataColumn: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Picker("详情栏", selection: $selectedTab) {
-        ForEach(visibleTabs) { tab in
-          if tab == .publish, pendingCount > 0 {
-            Text("发布检查 · \(pendingCount)").tag(tab)
-          } else {
-            Text(tabTitle(for: tab)).tag(tab)
+      Group {
+        if WorkbenchTextScale.current > 1.15 && visibleTabs.count >= 3 {
+          WorkbenchScaledMenuPicker(
+            title: String(localized: "详情栏标签"),
+            selection: Binding(
+              get: { selectedTab.rawValue },
+              set: { rawValue in
+                if let resolved = WorkspaceInspectorTab(rawValue: rawValue) {
+                  selectedTab = resolved
+                }
+              }
+            ),
+            options: visibleTabs.map { tab in
+              let label =
+                (tab == .publish && pendingCount > 0)
+                ? String(localized: "发布检查 · \(pendingCount)")
+                : tabTitle(for: tab)
+              return .init(value: tab.rawValue, title: label)
+            },
+            accessibilityIdentifier: "workspace-inspector-tabs"
+          )
+        } else {
+          Picker("详情栏", selection: $selectedTab) {
+            ForEach(visibleTabs) { tab in
+              if tab == .publish, pendingCount > 0 {
+                Text("发布检查 · \(pendingCount)").tag(tab)
+              } else {
+                Text(tabTitle(for: tab)).tag(tab)
+              }
+            }
           }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .accessibilityLabel("详情栏标签")
+          .accessibilityValue(tabTitle(for: selectedTab))
+          .accessibilityIdentifier("workspace-inspector-tabs")
         }
       }
-      .labelsHidden()
-      .pickerStyle(.segmented)
       .padding(WorkbenchSpacing.control)
-      .accessibilityLabel("详情栏标签")
-      .accessibilityValue(tabTitle(for: selectedTab))
-      .accessibilityIdentifier("workspace-inspector-tabs")
       .onChange(of: selectedSection, initial: true) { _, _ in
         if !visibleTabs.contains(selectedTab) {
           selectedTab = .information

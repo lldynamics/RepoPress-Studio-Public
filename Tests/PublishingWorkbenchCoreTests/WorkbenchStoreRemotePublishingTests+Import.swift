@@ -170,6 +170,87 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
     XCTAssertEqual(store.publishActionMessage, "已从远端文章变更导入 2 篇、更新 0 篇。")
   }
 
+  func testRemoteImportSynchronizesOpenDraftBodyEditorBuffer() async throws {
+    let rootURL = try temporaryDirectoryURL()
+    defer {
+      do {
+        try FileManager.default.removeItem(at: rootURL)
+      } catch {}
+    }
+    try FileManager.default.createDirectory(
+      at: rootURL.appendingPathComponent("content/posts", isDirectory: true),
+      withIntermediateDirectories: true
+    )
+
+    try git(["init", "-b", "main"], rootURL: rootURL)
+    try git(["config", "user.email", "tests@example.com"], rootURL: rootURL)
+    try git(["config", "user.name", "Tests"], rootURL: rootURL)
+    try remoteArticle(title: "Synced Draft", slug: "synced-draft", body: "Initial body.")
+      .write(
+        to: rootURL.appendingPathComponent("content/posts/synced-draft.md"),
+        atomically: true,
+        encoding: .utf8
+      )
+    try git(["add", "content/posts/synced-draft.md"], rootURL: rootURL)
+    try git(["commit", "-m", "Initial"], rootURL: rootURL)
+
+    try git(["switch", "-c", "remote-work"], rootURL: rootURL)
+    try remoteArticle(title: "Synced Draft", slug: "synced-draft", body: "Updated upstream body.")
+      .write(
+        to: rootURL.appendingPathComponent("content/posts/synced-draft.md"),
+        atomically: true,
+        encoding: .utf8
+      )
+    try git(["add", "content/posts/synced-draft.md"], rootURL: rootURL)
+    try git(["commit", "-m", "Upstream update"], rootURL: rootURL)
+    let remoteCommit = try git(["rev-parse", "HEAD"], rootURL: rootURL)
+
+    try git(["switch", "main"], rootURL: rootURL)
+    try git(["remote", "add", "origin", "https://github.com/owner/site.git"], rootURL: rootURL)
+    try git(["update-ref", "refs/remotes/origin/main", remoteCommit], rootURL: rootURL)
+    try git(["config", "branch.main.remote", "origin"], rootURL: rootURL)
+    try git(["config", "branch.main.merge", "refs/heads/main"], rootURL: rootURL)
+
+    let store = try TestWorkbenchFactory.makeStore()
+    var profile = store.activeProfile
+    profile.repositoryProvider = .github
+    profile.repositoryBaseURL = "https://api.github.com"
+    profile.repoOwner = "owner"
+    profile.repoName = "site"
+    profile.rememberLocalRepositoryRoot(rootURL)
+    profile.contentRoot = "content"
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    store.updateActiveProfile(profile)
+
+    let localSummary = await store.importDraftsFromLocalRepositoryAsync()
+    XCTAssertEqual(localSummary.insertedCount, 1)
+    let existing = try XCTUnwrap(
+      store.drafts.first { $0.repositoryPath == "content/posts/synced-draft.md" }
+    )
+    let staged = try XCTUnwrap(
+      store.stageDraftBody("Open buffer edit.", for: existing.id, baseRevision: 0)
+    )
+    XCTAssertTrue(staged.wasAccepted)
+    store.flushDraftBodyEditorBuffer(for: existing.id)
+    let priorRevision = store.draftBodyEditorBuffer(for: existing.id).revision
+
+    let summary = await store.importRemoteArticleDraftsFromRepository(
+      repositoryPaths: ["content/posts/synced-draft.md"],
+      expectedTarget: SiteOperationConfirmationTarget(profile: store.activeProfile)
+    )
+
+    XCTAssertEqual(summary.updatedCount, 1)
+    let syncedBuffer = store.draftBodyEditorBuffer(for: existing.id)
+    XCTAssertEqual(syncedBuffer.bodyMarkdown, "Updated upstream body.")
+    XCTAssertFalse(syncedBuffer.isDirty)
+    XCTAssertGreaterThan(syncedBuffer.revision, priorRevision)
+    XCTAssertEqual(
+      store.stageDraftBody("Stale write", for: existing.id, baseRevision: priorRevision)?
+        .wasAccepted,
+      false
+    )
+  }
+
   #if DEBUG
     func testRemoteImportReportsSkippedCandidateWhenSlugDoesNotRoundTrip() async throws {
       let rootURL = try temporaryDirectoryURL()

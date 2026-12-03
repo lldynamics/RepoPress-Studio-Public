@@ -137,7 +137,20 @@ public struct ContentMigrationPlan: Sendable {
   }
 
   public var redirectTableCSV: String {
-    (["source,target"] + redirects.map { "\($0.sourcePath),\($0.targetPath)" }).joined(separator: "\n")
+    (["source,target"] + redirects.map {
+      Self.csvCell($0.sourcePath) + "," + Self.csvCell($0.targetPath)
+    }).joined(separator: "\n")
+  }
+
+  private static func csvCell(_ value: String) -> String {
+    let first = value.trimmingCharacters(in: .whitespacesAndNewlines).first
+    let mayBeFormula = first.map { "=+-@＝＋－＠".contains($0) } == true
+      || value.unicodeScalars.first.map { [9, 10, 13].contains($0.value) } == true
+    let safe = mayBeFormula ? "'" + value : value
+    guard safe.unicodeScalars.contains(where: { [10, 13, 34, 44].contains($0.value) }) else {
+      return safe
+    }
+    return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
   }
 }
 
@@ -286,33 +299,15 @@ public struct ContentMigrationService: Sendable {
       try Task.checkCancellation()
       let baseSlug = record.slug?.nilIfEmpty ?? SlugService.slug(from: record.title)
       let slug = uniqueSlug(baseSlug, existing: &slugs)
-      let transformed = transformImages(in: record.body)
+      let transformed = transformImages(
+        in: record.body,
+        convertHTMLToMarkdown: kind != .markdownFolder
+      )
       for mapping in transformed.mappings where mappingKeys.insert(mapping.sourcePath).inserted {
         imageMappings.append(mapping)
       }
-      let date = record.date ?? Date()
-      var draft = ArticleDraft(
-        siteProfileID: profile.id,
-        title: record.title,
-        date: date,
-        articleDateIsTrusted: record.date != nil,
-        slug: slug,
-        tags: record.tags,
-        categories: record.categories,
-        authors: record.authors.isEmpty ? profile.defaultAuthor.nilIfEmpty.map { [$0] } ?? [] : record.authors,
-        draft: record.isDraft,
-        summary: record.summary,
-        bodyMarkdown: transformed.body,
-        status: record.isDraft ? .draft : .published,
-        createdAt: date,
-        updatedAt: record.updatedAt ?? date
-      )
-      let repositoryPath = profile.markdownPath(for: draft)
-      draft.recordProjectFile(
-        profile: profile,
-        repositoryPath: repositoryPath,
-        renderedContentDigest: draft.renderedRepositoryContentDigest(profile: profile)
-      )
+      let draft = makeMigratedArticleDraft(
+        record: record, slug: slug, bodyMarkdown: transformed.body, profile: profile)
       drafts.append(draft)
 
       if let sourcePath = normalizedSourcePath(record.link), !sourcePath.isEmpty {
@@ -500,7 +495,10 @@ public struct ContentMigrationService: Sendable {
     return collector.records
   }
 
-  private func transformImages(in body: String) -> (body: String, mappings: [ContentMigrationImageMapping]) {
+  private func transformImages(
+    in body: String,
+    convertHTMLToMarkdown: Bool
+  ) -> (body: String, mappings: [ContentMigrationImageMapping]) {
     var mappings: [ContentMigrationImageMapping] = []
     let body = htmlImagesAsMarkdown(body)
     let imagePattern = try? NSRegularExpression(pattern: MarkdownPatterns.imagePattern)
@@ -518,7 +516,7 @@ public struct ContentMigrationService: Sendable {
       let alt = altRange.map { String(body[$0]) } ?? ""
       rewritten.replaceSubrange(fullRange, with: "![\(alt)](\(target))")
     }
-    return (htmlToMarkdown(rewritten), mappings)
+    return (convertHTMLToMarkdown ? htmlToMarkdown(rewritten) : rewritten, mappings)
   }
 
   private func htmlImagesAsMarkdown(_ body: String) -> String {
@@ -639,123 +637,4 @@ public struct ContentMigrationService: Sendable {
     return nil
   }
 
-}
-
-fileprivate struct ContentMigrationRecord {
-  var title: String
-  var slug: String?
-  var link: String?
-  var body: String
-  var summary: String
-  var date: Date?
-  var updatedAt: Date?
-  var tags: [String]
-  var categories: [String]
-  var authors: [String]
-  var isDraft: Bool
-}
-
-fileprivate func parseMigrationDate(_ value: String?) -> Date? {
-  guard let value = value?.trimmedForPublishing.nilIfEmpty else { return nil }
-  if let date = ISO8601DateFormatter().date(from: value) { return date }
-  let formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "EEE, dd MMM yyyy HH:mm:ss Z"]
-  for format in formats {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = format
-    if let date = formatter.date(from: value) { return date }
-  }
-  return nil
-}
-
-private final class XMLItemCollector: NSObject, XMLParserDelegate {
-  private let sourceKind: ContentMigrationSourceKind
-  private let maximumRecordCount: Int
-  private var currentItem: [String: String] = [:]
-  private var currentElement = ""
-  private var text = ""
-  private var categories: [String] = []
-  private var tags: [String] = []
-  var records: [ContentMigrationRecord] = []
-  private(set) var didExceedRecordLimit = false
-  private(set) var wasCancelled = false
-
-  init(sourceKind: ContentMigrationSourceKind, maximumRecordCount: Int) {
-    self.sourceKind = sourceKind
-    self.maximumRecordCount = maximumRecordCount
-  }
-
-  func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-    guard !Task.isCancelled else {
-      wasCancelled = true
-      parser.abortParsing()
-      return
-    }
-    currentElement = qName ?? elementName
-    text = ""
-    if currentElement == "item" || currentElement == "entry" {
-      currentItem = [:]
-      categories = []
-      tags = []
-    }
-    if currentElement == "link", let href = attributeDict["href"]?.nilIfEmpty {
-      currentItem["link"] = href
-    }
-    if currentElement == "category", let domain = attributeDict["domain"]?.lowercased(), domain.contains("tag") {
-      currentItem["category-domain"] = "tag"
-    } else if currentElement == "category", let term = attributeDict["term"]?.nilIfEmpty {
-      categories.append(term)
-    }
-  }
-
-  func parser(_ parser: XMLParser, foundCharacters string: String) {
-    text += string
-  }
-
-  func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-    text += String(data: CDATABlock, encoding: .utf8) ?? ""
-  }
-
-  func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-    let element = qName ?? elementName
-    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if element == "category", !value.isEmpty {
-      if currentItem["category-domain"] == "tag" { tags.append(value) } else { categories.append(value) }
-      currentItem["category-domain"] = nil
-    } else if !value.isEmpty {
-      currentItem[element] = value
-    }
-    if element == "item" || element == "entry" {
-      guard sourceKind != .wordpressWXR || currentItem["wp:post_type"] == "post" else {
-        currentElement = ""
-        text = ""
-        return
-      }
-      let title = currentItem["title"] ?? ""
-      guard records.count < maximumRecordCount else {
-        didExceedRecordLimit = true
-        parser.abortParsing()
-        currentElement = ""
-        text = ""
-        return
-      }
-      let status = currentItem["wp:status"]?.lowercased()
-      let body = currentItem["content:encoded"] ?? currentItem["content"] ?? currentItem["description"] ?? ""
-      records.append(ContentMigrationRecord(
-        title: title,
-        slug: currentItem["wp:post_name"],
-        link: currentItem["link"],
-        body: body,
-        summary: currentItem["excerpt:encoded"] ?? currentItem["summary"] ?? currentItem["description"] ?? "",
-        date: parseMigrationDate(currentItem["wp:post_date"] ?? currentItem["pubDate"] ?? currentItem["published"]),
-        updatedAt: parseMigrationDate(currentItem["wp:post_date_gmt"] ?? currentItem["updated"]),
-        tags: tags,
-        categories: categories,
-        authors: [currentItem["dc:creator"] ?? currentItem["author"]].compactMap { $0?.nilIfEmpty },
-        isDraft: status == "draft" || status == "private"
-      ))
-    }
-    currentElement = ""
-    text = ""
-  }
 }

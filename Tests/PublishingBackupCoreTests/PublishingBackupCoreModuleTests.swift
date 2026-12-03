@@ -4,6 +4,51 @@ import PublishingBackupCore
 import XCTest
 
 final class PublishingBackupCoreModuleTests: XCTestCase {
+  func testRestoreFilesystemRejectsExcessiveTraversalWithoutDeletingContents() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recoveryTree = root.appendingPathComponent("recovery")
+    let deepestDirectory = (0..<66).reduce(recoveryTree) { path, _ in
+      path.appendingPathComponent("level", isDirectory: true)
+    }
+    try FileManager.default.createDirectory(at: deepestDirectory, withIntermediateDirectories: true)
+    let retainedFile = deepestDirectory.appendingPathComponent("draft.md")
+    let contents = Data("Retain this draft".utf8)
+    try contents.write(to: retainedFile)
+    let fileSystem = try WorkspaceRestoreFileSystem(rootURL: root)
+
+    XCTAssertThrowsError(try fileSystem.kind(at: retainedFile)) {
+      XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadInvalidFileName)
+    }
+    XCTAssertThrowsError(
+      try fileSystem.validate(recoveryTree, expecting: .directory, recursive: true)
+    ) {
+      XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadCorruptFile)
+    }
+    XCTAssertThrowsError(try fileSystem.remove(recoveryTree)) {
+      XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadCorruptFile)
+    }
+    XCTAssertEqual(try Data(contentsOf: retainedFile), contents)
+  }
+
+  func testRestoreFilesystemRejectsHardlinkedDraftWithoutEditingEitherCopy() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("draft.md")
+    let link = root.appendingPathComponent("copy.md")
+    let contents = Data("Keep this draft intact".utf8)
+    try contents.write(to: original)
+    try FileManager.default.linkItem(at: original, to: link)
+    let fileSystem = try WorkspaceRestoreFileSystem(rootURL: root)
+
+    XCTAssertThrowsError(try fileSystem.validate(link, expecting: .file)) {
+      XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadCorruptFile)
+    }
+    XCTAssertEqual(try Data(contentsOf: original), contents)
+    XCTAssertEqual(try Data(contentsOf: link), contents)
+  }
+
   func testSafeRelativePublishPathRejectsTraversalAbsoluteAndControlCharacters() {
     XCTAssertTrue(WorkspaceExchangeCodec.isSafeRelativePublishPath("images/2026/cover.png"))
     XCTAssertTrue(WorkspaceExchangeCodec.isSafeRelativePublishPath("assets/diagram.svg"))
