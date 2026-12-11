@@ -9,6 +9,19 @@ final class MarkdownOutlineServiceTests: XCTestCase {
     XCTAssertEqual(outline.map(\.title), ["C#", "C#", "Topic###"])
   }
 
+  func testMovingAndDuplicatingAtEOFKeepCRLFAndUTF16Selection() throws {
+    let service = MarkdownOutlineService()
+    let source = "## A\r\n😀\r\n## B\r\n尾"
+    let outline = service.outline(in: source, scansPublicRisk: false)
+    let move = try XCTUnwrap(
+      service.moveSectionEdit(in: source, item: outline[0], direction: .down))
+    let moved = applying(move, to: source)
+    XCTAssertEqual(moved, "## B\r\n尾\r\n\r\n## A\r\n😀\r\n")
+    XCTAssertEqual(move.selectedRange.location, (moved as NSString).range(of: "## A").location)
+    let copy = try XCTUnwrap(service.duplicateSectionEdit(in: source, item: outline[1]))
+    XCTAssertEqual(applying(copy, to: source), source + "\r\n\r\n## B\r\n尾")
+  }
+
   func testParsesH1ThroughH3Headings() {
     let outline = MarkdownOutlineService().outline(
       in: """

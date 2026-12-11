@@ -253,6 +253,69 @@ final class MarkdownThreeWayMergeServiceTests: XCTestCase {
     )
   }
 
+  func testMergesLargeDocumentWithLocalizedTwoLineEdits() throws {
+    let baseLines = (0..<798).map { "line-\($0)" }
+    var localLines = baseLines
+    localLines[120] = "local-edit-120"
+    var remoteLines = baseLines
+    remoteLines[640] = "remote-edit-640"
+
+    let plan = try ready(
+      base: baseLines.joined(separator: "\n") + "\n",
+      local: localLines.joined(separator: "\n") + "\n",
+      remote: remoteLines.joined(separator: "\n") + "\n"
+    )
+
+    XCTAssertTrue(plan.bodyConflicts.isEmpty)
+    XCTAssertEqual(plan.autoMergedBodyHunkCount, 2)
+    var expectedLines = baseLines
+    expectedLines[120] = "local-edit-120"
+    expectedLines[640] = "remote-edit-640"
+    XCTAssertEqual(
+      plan.resolvedDocument(frontMatterChoices: [:], bodyChoices: [:]),
+      expectedLines.joined(separator: "\n") + "\n"
+    )
+  }
+
+  func testPureInsertDeleteDuplicateLinesAndOverlappingMultiHunkConflicts() throws {
+    let insertPlan = try ready(
+      base: "dup\ndup\nend\n",
+      local: "dup\ninserted\ndup\nend\n",
+      remote: "dup\ndup\nend\n"
+    )
+    XCTAssertEqual(
+      insertPlan.resolvedDocument(frontMatterChoices: [:], bodyChoices: [:]),
+      "dup\ninserted\ndup\nend\n"
+    )
+
+    let deletePlan = try ready(
+      base: "alpha\nbeta\ngamma\n",
+      local: "alpha\ngamma\n",
+      remote: "alpha\nbeta\ngamma\n"
+    )
+    XCTAssertEqual(
+      deletePlan.resolvedDocument(frontMatterChoices: [:], bodyChoices: [:]),
+      "alpha\ngamma\n"
+    )
+
+    let overlapPlan = try ready(
+      base: "a\nb\nc\nd\ne\nf\n",
+      local: "a\nb-local\nc\nd\ne-local\nf\n",
+      remote: "a\nb-remote\nc\nd\ne-remote\nf\n"
+    )
+    XCTAssertEqual(overlapPlan.bodyConflicts.count, 2)
+    XCTAssertEqual(
+      overlapPlan.resolvedDocument(
+        frontMatterChoices: [:],
+        bodyChoices: [
+          overlapPlan.bodyConflicts[0].id: .local,
+          overlapPlan.bodyConflicts[1].id: .remote,
+        ]
+      ),
+      "a\nb-local\nc\nd\ne-remote\nf\n"
+    )
+  }
+
   private func ready(base: String, local: String, remote: String) throws
     -> MarkdownThreeWayMergePlan
   {

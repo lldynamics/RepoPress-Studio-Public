@@ -101,6 +101,25 @@ final class GitWorkingTreeOutputParserTests: XCTestCase {
     XCTAssertTrue(result.changedFiles.allSatisfy { $0.lineDiff == nil })
   }
 
+  func testCombiningMarkAtStartOfGitPathPreservesStatusAndRenameEndpoints() throws {
+    let path = "\u{0301}draft.md"
+    let original = "\u{0300}old.md"
+    let output = "R  \(path)\0\(original)\0"
+    let readOnly = try XCTUnwrap(parser.parsePorcelainV1Status(output).changedFiles.first)
+    XCTAssertEqual(readOnly.changedPath, .sourceAndDestination(source: original, destination: path))
+    let records = try GitPorcelainStatusRecord.parseChanges(output) { _ in
+      CocoaError(.fileReadCorruptFile)
+    }
+    XCTAssertEqual(records.map(\.status), ["R "])
+    XCTAssertEqual(records.map(\.path), [path])
+    XCTAssertEqual(records.compactMap(\.sourcePath), [original])
+    for malformed in [" M ", " Mwithout-separator", "R  renamed\0\0?? later\0"] {
+      XCTAssertThrowsError(
+        try GitPorcelainStatusRecord.parseChanges(malformed) { _ in CocoaError(.fileReadCorruptFile)
+        })
+    }
+  }
+
   func testEmptyAndBranchOnlyInputsProduceSafeEmptyResults() {
     XCTAssertEqual(parser.parsePorcelainV1Status(""), GitWorkingTreeParseResult())
     XCTAssertEqual(

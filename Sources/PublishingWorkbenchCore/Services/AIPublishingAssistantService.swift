@@ -2,6 +2,15 @@ import Foundation
 import PublishingAICore
 import PublishingCoreSupport
 
+protocol AIChatModelSelectionRequest {
+  var messages: [AIPublishingChatMessage] { get }
+  var selectedModel: String? { get }
+  var modelGrade: AIChatModelGrade { get }
+}
+
+extension AIChatRequest: AIChatModelSelectionRequest {}
+extension AIPublishingChatRequest: AIChatModelSelectionRequest {}
+
 /// A task-resolved, privacy-bound transport. The request and its prepared
 /// client seal are intentionally exposed to Core callers so an authorization gate
 /// and a later agent round can reuse the exact normalized body without a
@@ -281,63 +290,21 @@ public struct AIPublishingAssistantService: Sendable {
   }
 
   private func chatTaskConfig(
-    for request: AIPublishingChatRequest,
+    for request: some AIChatModelSelectionRequest,
     config: AIProviderConfig,
     apiKey: String?
   ) throws -> AIProviderConfig {
     if config.requiresAPIKey && apiKey?.nilIfEmpty == nil {
       throw AIPublishingAssistantError.missingAPIKey
     }
-    guard let latestUserMessage = request.messages.last(where: { $0.role == .user }),
-      latestUserMessage.content.nilIfEmpty != nil || !latestUserMessage.imageAttachments.isEmpty
-    else {
-      throw AIPublishingAssistantError.emptyChatMessage
-    }
-    if request.messages.contains(where: { !$0.imageAttachments.isEmpty }),
-      !config.supportsImageInput
-    {
-      throw AIPublishingAssistantError.unsupportedImageAttachments(config.normalizedDisplayName)
-    }
-
-    var taskConfig = config
-    let currentModel = request.selectedModel?.nilIfEmpty ?? config.normalizedModel
-    taskConfig.model = AIChatModelCatalog.model(
-      for: request.modelGrade,
-      config: config,
-      currentModel: currentModel
-    )
-    return taskConfig
+    return try resolvedChatTaskConfig(for: request, config: config)
   }
 
   /// Resolves the final task model without reading credentials. Preview and
   /// agent callers use this before authorization so capability selection and model
   /// binding are identical to the eventual interactive request.
   func resolvedChatTaskConfig(
-    for request: AIPublishingChatRequest,
-    config: AIProviderConfig
-  ) throws -> AIProviderConfig {
-    guard let latestUserMessage = request.messages.last(where: { $0.role == .user }),
-      latestUserMessage.content.nilIfEmpty != nil || !latestUserMessage.imageAttachments.isEmpty
-    else {
-      throw AIPublishingAssistantError.emptyChatMessage
-    }
-    if request.messages.contains(where: { !$0.imageAttachments.isEmpty }),
-      !config.supportsImageInput
-    {
-      throw AIPublishingAssistantError.unsupportedImageAttachments(config.normalizedDisplayName)
-    }
-    var taskConfig = config
-    let currentModel = request.selectedModel?.nilIfEmpty ?? config.normalizedModel
-    taskConfig.model = AIChatModelCatalog.model(
-      for: request.modelGrade,
-      config: config,
-      currentModel: currentModel
-    )
-    return taskConfig
-  }
-
-  func resolvedChatTaskConfig(
-    for request: AIChatRequest,
+    for request: some AIChatModelSelectionRequest,
     config: AIProviderConfig
   ) throws -> AIProviderConfig {
     guard let latestUserMessage = request.messages.last(where: { $0.role == .user }),
@@ -397,35 +364,6 @@ public struct AIPublishingAssistantService: Sendable {
       thinking: reasoningOptions?.thinking,
       reasoningEffort: reasoningOptions?.reasoningEffort
     )
-  }
-
-  private func chatTaskConfig(
-    for request: AIChatRequest,
-    config: AIProviderConfig,
-    apiKey: String?
-  ) throws -> AIProviderConfig {
-    if config.requiresAPIKey && apiKey?.nilIfEmpty == nil {
-      throw AIPublishingAssistantError.missingAPIKey
-    }
-    guard let latestUserMessage = request.messages.last(where: { $0.role == .user }),
-      latestUserMessage.content.nilIfEmpty != nil || !latestUserMessage.imageAttachments.isEmpty
-    else {
-      throw AIPublishingAssistantError.emptyChatMessage
-    }
-    if request.messages.contains(where: { !$0.imageAttachments.isEmpty }),
-      !config.supportsImageInput
-    {
-      throw AIPublishingAssistantError.unsupportedImageAttachments(config.normalizedDisplayName)
-    }
-
-    var taskConfig = config
-    let currentModel = request.selectedModel?.nilIfEmpty ?? config.normalizedModel
-    taskConfig.model = AIChatModelCatalog.model(
-      for: request.modelGrade,
-      config: config,
-      currentModel: currentModel
-    )
-    return taskConfig
   }
 
   var actionSystemPrompt: String {

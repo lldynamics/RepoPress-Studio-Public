@@ -5,23 +5,6 @@ import PublishingGitCore
 /// Guarded implementation of the common "stash, rebase, restore" workflow.
 /// It never pulls, pushes, resets, cleans, aborts, or force-updates a ref.
 public struct RepositoryRebaseSyncService: Sendable {
-  private struct Context: Sendable {
-    let branch: String
-    let upstream: String
-    let originURL: String
-    let commonDirectory: String
-  }
-
-  private struct RawStatus: Sendable {
-    let status: String
-    let path: String
-    let sourcePath: String?
-  }
-
-  private struct IndexEntry: Sendable {
-    let mode: String
-    let blobOID: String
-  }
   let git: GitCommandRunner
   private let recoveryRecorder: (@Sendable (RepositoryRebaseRecoveryContext) throws -> Void)?
   public init(
@@ -35,8 +18,10 @@ public struct RepositoryRebaseSyncService: Sendable {
   public func prepare(profile: any RepositorySyncProfile) throws -> RepositoryRebaseSyncPreparation
   {
     try profile.requireAutomaticRebaseAllowed()
-    let root = try requiredRoot(profile)
-    let context = try validateContext(profile: profile, root: root)
+    let context = try RepositorySyncContext(
+      validating: profile, git: git, errors: RepositoryRebaseSyncError.self
+    ) { try output($0, root: $1) }
+    let root = context.root
     try requireNoOperationInProgress(context: context)
     try limitedFetch(branch: context.branch, root: root)
     let snapshot = try inspect(
@@ -62,8 +47,10 @@ public struct RepositoryRebaseSyncService: Sendable {
     confirmation: RepositoryRebaseSyncConfirmation
   ) throws -> RepositoryRebaseSyncResult {
     try profile.requireAutomaticRebaseAllowed()
-    let root = try requiredRoot(profile)
-    let context = try validateContext(profile: profile, root: root)
+    let context = try RepositorySyncContext(
+      validating: profile, git: git, errors: RepositoryRebaseSyncError.self
+    ) { try output($0, root: $1) }
+    let root = context.root
     try requireNoOperationInProgress(context: context)
     let current = try inspect(
       profile: profile,
@@ -231,8 +218,10 @@ public struct RepositoryRebaseSyncService: Sendable {
     profile: any RepositorySyncProfile,
     recovery: RepositoryRebaseRecoveryContext
   ) throws -> RepositoryRebaseRecoveryResult {
-    let root = try requiredRoot(profile)
-    let context = try validateContext(profile: profile, root: root)
+    let context = try RepositorySyncContext(
+      validating: profile, git: git, errors: RepositoryRebaseSyncError.self
+    ) { try output($0, root: $1) }
+    let root = context.root
     try requireNoOperationInProgress(context: context)
     guard [.stashedBeforeRebase, .rebaseConflict, .rebaseCompleted].contains(recovery.phase)
     else {
@@ -327,7 +316,7 @@ public struct RepositoryRebaseSyncService: Sendable {
   private func inspect(
     profile: any RepositorySyncProfile,
     root: URL,
-    context: Context,
+    context: RepositorySyncContext,
     requireRemoteTrackingMatch: Bool
   ) throws -> RepositoryRebaseSyncSnapshot {
     try requireNoOperationInProgress(context: context)
@@ -355,7 +344,8 @@ public struct RepositoryRebaseSyncService: Sendable {
       root: root,
       preserveWhitespace: true
     )
-    let statuses = try parseStatus(rawStatus)
+    let statuses = try GitPorcelainStatusRecord.parseChanges(
+      rawStatus, invalidRepository: RepositoryRebaseSyncError.invalidRepository)
     let unsafe = statuses.filter { !isSupported($0.status) }.flatMap {
       [$0.path, $0.sourcePath].compactMap { $0 }
     }
@@ -423,7 +413,7 @@ public struct RepositoryRebaseSyncService: Sendable {
   private func validateRecovery(
     _ recovery: RepositoryRebaseRecoveryContext,
     root: URL,
-    context: Context
+    context: RepositorySyncContext
   ) throws {
     guard recovery.repositoryRoot == root.path,
       recovery.gitCommonDirectory == context.commonDirectory,
@@ -557,7 +547,7 @@ public struct RepositoryRebaseSyncService: Sendable {
     return currentStash
   }
 
-  private func freezeChange(_ raw: RawStatus, root: URL) throws
+  private func freezeChange(_ raw: GitPorcelainStatusRecord, root: URL) throws
     -> RepositoryRebaseSyncChange
   {
     try validatePath(raw.path, root: root)
@@ -623,36 +613,6 @@ public struct RepositoryRebaseSyncService: Sendable {
     return IndexEntry(mode: mode, blobOID: blob)
   }
 
-  private func parseStatus(_ text: String) throws -> [RawStatus] {
-    let fields = text.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
-    var records: [RawStatus] = []
-    var index = 0
-    while index < fields.count {
-      let field = fields[index]
-      guard field.count >= 3 else {
-        throw RepositoryRebaseSyncError.invalidRepository("Git 状态记录不完整。")
-      }
-      let status = String(field.prefix(2))
-      let separator = field.index(field.startIndex, offsetBy: 2)
-      guard field[separator] == " " else {
-        throw RepositoryRebaseSyncError.invalidRepository("Git 状态记录格式无效。")
-      }
-      let path = String(field[field.index(after: separator)...])
-      let hasSecondPath = status.contains("R") || status.contains("C")
-      var sourcePath: String?
-      if hasSecondPath {
-        index += 1
-        guard index < fields.count else {
-          throw RepositoryRebaseSyncError.invalidRepository("Git 重命名记录不完整。")
-        }
-        sourcePath = fields[index]
-      }
-      records.append(RawStatus(status: status, path: path, sourcePath: sourcePath))
-      index += 1
-    }
-    return records
-  }
-
   private func isSupported(_ status: String) -> Bool {
     if status == "??" { return true }
     guard status.count == 2 else { return false }
@@ -677,80 +637,15 @@ public struct RepositoryRebaseSyncService: Sendable {
       root: root,
       preserveWhitespace: true
     )
-    return try parseStatus(raw).map(\.path).sorted()
+    return try GitPorcelainStatusRecord.parseChanges(
+      raw, invalidRepository: RepositoryRebaseSyncError.invalidRepository
+    ).map(\.path).sorted()
   }
 
-  private func requireNoOperationInProgress(context: Context) throws {
-    let common = URL(fileURLWithPath: context.commonDirectory, isDirectory: true)
-    let markers: [(String, String)] = [
-      ("rebase-apply", "rebase"), ("rebase-merge", "rebase"),
-      ("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"),
-      ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"), ("sequencer", "sequencer"),
-    ]
-    for (path, name) in markers
-    where FileManager.default.fileExists(
-      atPath: common.appendingPathComponent(path).path
-    ) {
+  private func requireNoOperationInProgress(context: RepositorySyncContext) throws {
+    if let name = context.operationInProgress {
       throw RepositoryRebaseSyncError.operationInProgress(name)
     }
-  }
-
-  private func requiredRoot(_ profile: any RepositorySyncProfile) throws -> URL {
-    guard let root = profile.localRepositoryRootURL else {
-      throw RepositoryRebaseSyncError.missingRepositoryRoot
-    }
-    let standard = root.standardizedFileURL.resolvingSymlinksInPath()
-    guard FileManager.default.fileExists(atPath: standard.path) else {
-      throw RepositoryRebaseSyncError.invalidRepository("本地仓库目录不存在。")
-    }
-    return standard
-  }
-
-  private func validateContext(profile: any RepositorySyncProfile, root: URL) throws -> Context {
-    let top = try output(["rev-parse", "--show-toplevel"], root: root).trimmedForPublishing
-    let topURL = URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL
-    guard topURL.resolvingSymlinksInPath().path == root.path else {
-      throw RepositoryRebaseSyncError.invalidRepository("配置目录不是 Git 工作树根目录。")
-    }
-    let commonRaw = try output(["rev-parse", "--git-common-dir"], root: root)
-      .trimmedForPublishing
-    let common = URL(fileURLWithPath: commonRaw, relativeTo: root).standardizedFileURL
-    guard !commonRaw.isEmpty, FileManager.default.fileExists(atPath: common.path) else {
-      throw RepositoryRebaseSyncError.invalidRepository("无法确认 Git 共用元数据目录。")
-    }
-    let branchResult = git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], rootURL: root)
-    guard branchResult.terminationStatus == 0 else { throw RepositoryRebaseSyncError.detachedHead }
-    let branch = branchResult.standardOutput.trimmedForPublishing
-    let expectedBranch = profile.branch.trimmedForPublishing
-    guard !expectedBranch.isEmpty, branch == expectedBranch else {
-      throw RepositoryRebaseSyncError.branchMismatch(expected: expectedBranch, actual: branch)
-    }
-    let originRaw = try output(["remote", "get-url", "--all", "origin"], root: root)
-    let origin = try validatedOrigin(originRaw, profile: profile, root: root)
-    let upstream = try output(
-      ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-      root: root
-    ).trimmedForPublishing
-    let expectedUpstream = "origin/\(branch)"
-    guard upstream == expectedUpstream else {
-      throw RepositoryRebaseSyncError.upstreamMismatch(expected: expectedUpstream, actual: upstream)
-    }
-    return Context(
-      branch: branch,
-      upstream: upstream,
-      originURL: origin,
-      commonDirectory: common.path
-    )
-  }
-
-  private func limitedFetch(branch: String, root: URL) throws {
-    _ = try output(
-      [
-        "fetch", "--no-tags", "--recurse-submodules=no", "origin",
-        "refs/heads/\(branch):refs/remotes/origin/\(branch)",
-      ],
-      root: root
-    )
   }
 
   private func aheadBehind(local: String, remote: String, root: URL) throws -> (
@@ -832,39 +727,4 @@ public struct RepositoryRebaseSyncService: Sendable {
     else { throw RepositoryRebaseSyncError.unsupportedLocalChanges([path]) }
   }
 
-  private func validatedOrigin(_ raw: String, profile: any RepositorySyncProfile, root: URL) throws
-    -> String
-  {
-    do {
-      return try GitOriginAuthorizationPolicy.validateOrigin(
-        rawOrigins: raw.split(whereSeparator: \.isNewline).map(String.init),
-        provider: profile.repositoryProvider,
-        repositoryBaseURL: profile.repositoryBaseURL,
-        repoOwner: profile.repoOwner,
-        repoName: profile.repoName,
-        root: root
-      )
-    } catch GitOriginAuthorizationPolicy.ValidationError.mismatch(let detail) {
-      throw RepositoryRebaseSyncError.originMismatch(detail)
-    }
-  }
-
-  private func makeFingerprint(
-    context: Context,
-    head: String,
-    remote: String,
-    ahead: Int,
-    behind: Int,
-    rawStatus: String,
-    stagedDiff: String,
-    unstagedDiff: String,
-    changes: [RepositoryRebaseSyncChange]
-  ) -> String {
-    let pieces = [
-      context.commonDirectory, context.branch, context.upstream, context.originURL,
-      head, remote, String(ahead), String(behind), rawStatus, stagedDiff, unstagedDiff,
-      changes.map(\.id).joined(separator: "\u{1E}"),
-    ]
-    return Data(pieces.joined(separator: "\u{1D}").utf8).base64EncodedString()
-  }
 }

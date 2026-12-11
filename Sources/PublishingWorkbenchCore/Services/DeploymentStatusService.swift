@@ -7,14 +7,16 @@ public struct DeploymentStatusService: Sendable {
     transport: RemoteRepositoryHTTPTransport? = nil,
     decoder: JSONDecoder = JSONDecoder()
   ) {
-    self.transport = transport ?? URLSessionRemoteRepositoryHTTPTransport(makeSession: {
-      let configuration = URLSessionConfiguration.ephemeral
-      configuration.httpCookieStorage = nil
-      configuration.urlCredentialStorage = nil
-      return URLSession(
-        configuration: configuration, delegate: DeploymentStatusRedirectDelegate(),
-        delegateQueue: nil)
-    })
+    self.transport =
+      transport
+      ?? URLSessionRemoteRepositoryHTTPTransport(makeSession: {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return URLSession(
+          configuration: configuration, delegate: DeploymentStatusRedirectDelegate(),
+          delegateQueue: nil)
+      })
     self.decoder = DeploymentStatusJSONDecoder(decoder)
   }
 

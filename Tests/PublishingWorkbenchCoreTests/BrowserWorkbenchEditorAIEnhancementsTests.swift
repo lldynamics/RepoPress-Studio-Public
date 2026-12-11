@@ -751,6 +751,12 @@ final class BrowserWorkbenchEditorAIEnhancementsTests: XCTestCase {
         payload: ["bodyMarkdown": "abc", "location": 10, "text": "A\tB\n1\t2"])
     }
 
+    await expectFailureStatus(400) {
+      try await session.handle(
+        path: "/api/editor/table-paste",
+        payload: ["bodyMarkdown": "abc", "location": 1, "length": Int.max, "text": "A\tB\n1\t2"])
+    }
+
     let health = try await session.handle(path: "/api/site/health", payload: [:])
     XCTAssertNotNil(health["score"])
     XCTAssertNotNil(health["status"])
@@ -767,6 +773,102 @@ final class BrowserWorkbenchEditorAIEnhancementsTests: XCTestCase {
       let secondaryRow = try XCTUnwrap(sites.first { ($0["name"] as? String) == "Secondary Blog" })
       XCTAssertEqual(secondaryRow["url"] as? String, "https://secondary.example.com")
     }
+  }
+
+  func testBrowserAIChatKnowledgePolicyAndExplicitContextPrivacy() async throws {
+    let stubTransport = StubAIChatTransport(reply: "根据资料 [K1] 的说明回答完成。")
+    let env = try makeAIStore(transport: stubTransport, remote: false, grantConsent: true)
+    defer {
+      UserDefaults(suiteName: env.suiteName)?.removePersistentDomain(forName: env.suiteName)
+      removeTemporaryItem(env.rootURL)
+    }
+
+    let docsDir = env.rootURL.appendingPathComponent("secret-local-docs", isDirectory: true)
+    try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+    let coreFile = docsDir.appendingPathComponent("core-guide.md")
+    let searchableFile = docsDir.appendingPathComponent("extra-guide.md")
+    let personalFile = docsDir.appendingPathComponent("private-diary.md")
+    let longTailBody =
+      "# 长文参考\n\n"
+      + String(repeating: "无关背景铺垫段落用于拉长全文长度。\n\n", count: 1_100)
+      + "核心检索锚点：量子码头部署协议要求先完成校验签名。\n\n"
+      + String(repeating: "尾部补充说明内容。\n\n", count: 400)
+    try longTailBody.write(to: coreFile, atomically: true, encoding: .utf8)
+    try "# 扩展指南\n\n量子码头部署协议的辅助说明。".write(
+      to: searchableFile, atomically: true, encoding: .utf8)
+    try "# 私人日记\n\n量子码头部署协议绝密私密备忘。".write(
+      to: personalFile, atomically: true, encoding: .utf8)
+
+    let coreCommit = try await env.store.knowledge.commit(
+      try await env.store.knowledge.makeImportPreview(sourceURL: coreFile))
+    let searchableCommit = try await env.store.knowledge.commit(
+      try await env.store.knowledge.makeImportPreview(sourceURL: searchableFile))
+    let personalCommit = try await env.store.knowledge.commit(
+      try await env.store.knowledge.makeImportPreview(sourceURL: personalFile))
+    let coreID = try XCTUnwrap(coreCommit.documentIDs.first)
+    let searchableID = try XCTUnwrap(searchableCommit.documentIDs.first)
+    let personalID = try XCTUnwrap(personalCommit.documentIDs.first)
+
+    await env.store.knowledge.setCorpusRole(.core, documentIDs: [coreID])
+    await env.store.knowledge.setCorpusRole(.aiSearchable, documentIDs: [searchableID])
+    await env.store.knowledge.setCorpusRole(.personal, documentIDs: [personalID])
+    await env.store.knowledge.reload()
+
+    let session = env.store.makeBrowserWorkbenchSession()
+    let autoRes = try await session.handle(
+      path: "/api/ai/chat",
+      payload: [
+        "prompt": "请说明量子码头部署协议的要求",
+        "knowledgePolicy": "automatic",
+      ]
+    )
+    let autoCitations = try XCTUnwrap(autoRes["citations"] as? [[String: Any]])
+    let autoDocIDs = Set(autoCitations.compactMap { $0["documentID"] as? String })
+    XCTAssertTrue(autoDocIDs.contains(coreID.uuidString))
+    XCTAssertTrue(autoDocIDs.contains(searchableID.uuidString))
+    XCTAssertFalse(autoDocIDs.contains(personalID.uuidString))
+    XCTAssertTrue(autoCitations.allSatisfy { $0["sourceURL"] == nil })
+
+    let pinnedRes = try await session.handle(
+      path: "/api/ai/chat",
+      payload: [
+        "prompt": "请说明量子码头部署协议的要求",
+        "knowledgePolicy": "pinnedOnly",
+      ]
+    )
+    let pinnedCitations = try XCTUnwrap(pinnedRes["citations"] as? [[String: Any]])
+    XCTAssertEqual(
+      Set(pinnedCitations.compactMap { $0["documentID"] as? String }),
+      [coreID.uuidString]
+    )
+
+    let offRes = try await session.handle(
+      path: "/api/ai/chat",
+      payload: ["prompt": "请说明量子码头部署协议的要求", "knowledgePolicy": "off"]
+    )
+    XCTAssertNil(offRes["citations"])
+
+    await expectFailureStatus(400) {
+      try await session.handle(
+        path: "/api/ai/chat",
+        payload: ["prompt": "hi", "knowledgePolicy": "unsupported"]
+      )
+    }
+
+    // Explicit @ knowledge reference must strip local file:// path and find query-matching paragraph in long docs.
+    let explicitRef = AIContextReference.knowledgeEntry(
+      documentID: coreID,
+      title: "长文参考",
+      characterCount: longTailBody.count
+    )
+    let explicitSnapshot = await env.store.aiStore.explicitGeneralAIChatContextPromptSnapshot(
+      references: [explicitRef],
+      query: "量子码头部署协议"
+    )
+    let promptText = try XCTUnwrap(explicitSnapshot?.prompt)
+    XCTAssertFalse(promptText.contains("file://"))
+    XCTAssertFalse(promptText.contains("secret-local-docs"))
+    XCTAssertTrue(promptText.contains("量子码头部署协议要求先完成校验签名"))
   }
 }
 

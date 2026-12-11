@@ -8,12 +8,6 @@ import PublishingGitCore
 public struct RepositoryWorktreePublishService: Sendable {
   private static let maximumBlobByteCount: Int64 = 100 * 1_024 * 1_024
 
-  private struct RawStatusEntry: Sendable {
-    let status: String
-    let path: String
-    let sourcePath: String?
-  }
-
   private struct StagedEntry: Sendable {
     let mode: String
     let blobOID: String
@@ -400,7 +394,8 @@ public struct RepositoryWorktreePublishService: Sendable {
       ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
       root: standardizedRoot
     )
-    let repositoryEntries = try parseStatus(status)
+    let repositoryEntries = try GitPorcelainStatusRecord.parseChanges(
+      status, invalidRepository: RepositoryWorktreePublishError.invalidRepository)
     guard !repositoryEntries.isEmpty || outgoingHistory != nil else {
       throw RepositoryWorktreePublishError.noChanges
     }
@@ -425,7 +420,7 @@ public struct RepositoryWorktreePublishService: Sendable {
       throw RepositoryWorktreePublishError.dirtyIndex(staged)
     }
 
-    let rawEntries: [RawStatusEntry]
+    let rawEntries: [GitPorcelainStatusRecord]
     let statusFingerprint: String
     if let pathScope {
       let scopedPaths = Set(pathScope)
@@ -496,7 +491,7 @@ public struct RepositoryWorktreePublishService: Sendable {
   }
 
   private func frozenEntry(
-    _ rawEntry: RawStatusEntry,
+    _ rawEntry: GitPorcelainStatusRecord,
     root: URL,
     respectsFileMode: Bool
   ) throws -> RepositoryWorktreePublishEntry {
@@ -661,46 +656,6 @@ public struct RepositoryWorktreePublishService: Sendable {
     )
     let fields = output.split(separator: "\0", omittingEmptySubsequences: false)
     return fields.count >= 3 && fields[2].lowercased() == "lfs"
-  }
-
-  private func parseStatus(_ text: String) throws -> [RawStatusEntry] {
-    let fields = text.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
-    var entries: [RawStatusEntry] = []
-    var index = 0
-    while index < fields.count {
-      let field = fields[index]
-      guard field.count >= 3 else {
-        throw RepositoryWorktreePublishError.invalidRepository(
-          "Git 状态记录不完整。"
-        )
-      }
-      let status = String(field.prefix(2))
-      let separatorIndex = field.index(field.startIndex, offsetBy: 2)
-      guard field[separatorIndex] == " " else {
-        throw RepositoryWorktreePublishError.invalidRepository(
-          "Git 状态记录格式无效。"
-        )
-      }
-      let path = String(field[field.index(after: separatorIndex)...])
-      let isRenameOrCopy = status.contains("R") || status.contains("C")
-      let sourcePath: String?
-      if isRenameOrCopy {
-        index += 1
-        guard index < fields.count else {
-          throw RepositoryWorktreePublishError.invalidRepository(
-            "Git 重命名状态缺少源路径。"
-          )
-        }
-        sourcePath = fields[index]
-      } else {
-        sourcePath = nil
-      }
-      entries.append(
-        RawStatusEntry(status: status, path: path, sourcePath: sourcePath)
-      )
-      index += 1
-    }
-    return entries
   }
 
   private func parseStagedEntries(_ text: String) -> [StagedEntry] {

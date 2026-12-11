@@ -26,7 +26,7 @@
   <script defer src="/workbench.js"></script>
   <script defer src="/workbench-ai.js"></script>
 </head>
-<body>
+<body data-writing-connect="manual">
   <header id="workbench-toolbar" class="window-toolbar" hidden>
     <div class="site-context">
       <svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
@@ -112,13 +112,22 @@
             <button id="new" class="icon-button" type="button" aria-label="新建站点文章" title="新建站点文章"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
           </div>
         </div>
-        <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
+        <div class="writing-filter-pills" id="writing-filter-pills" role="group" aria-label="文章筛选">
+          <button type="button" class="library-kind-pill is-active" data-filter-scope="all" aria-pressed="true">全部</button>
+          <button type="button" class="library-kind-pill" data-filter-scope="siteDraft" aria-pressed="false">网站草稿</button>
+          <button type="button" class="library-kind-pill" data-filter-scope="article" aria-pressed="false">正式文章</button>
+        </div>
         <div class="list-filters">
           <select id="article-filter" aria-label="文章类型">
             <option value="all">全部文章</option><option value="siteDraft">网站草稿</option><option value="article">正式文章</option>
           </select>
           <div class="list-options">
             <label class="include-local-option"><input type="checkbox" id="includeLocalToggle"> 显示本地草稿</label>
+            <select id="draft-sort" aria-label="排序方式">
+              <option value="updatedDesc">最近更新</option>
+              <option value="dateDesc">发布日期</option>
+              <option value="titleAsc">标题排序</option>
+            </select>
             <select id="listGroupBy" aria-label="列表分组">
               <option value="none">不分组</option>
               <option value="folder">按目录</option>
@@ -131,9 +140,12 @@
           <details id="compact-article-filters"><summary>筛选</summary></details>
           <details id="compact-list-tools"><summary>列表工具</summary></details>
         </div>
-        <button type="button" id="show-calendar">写作日历</button>
         <ul id="drafts"></ul><p id="empty-list" class="muted" role="status" hidden>还没有文章。</p>
         <button id="search-retry" class="text-button" type="button" hidden>重试</button>
+        <div class="writing-sidebar-footer">
+          <button type="button" id="show-calendar">写作日历</button>
+          <details id="recycled-drafts"><summary>回收站</summary><div id="recycled-list"></div></details>
+        </div>
       </aside>
       <div id="librarySplitter" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文章列表宽度"></div>
       <section class="desk" aria-label="写作">
@@ -142,7 +154,7 @@
         <nav id="pinned-tabs" aria-label="固定文章" hidden></nav>
         <div id="empty-editor" class="empty-editor"><p>选择一篇文章，或新建草稿开始写作。</p><button id="empty-new" type="button">新建站点文章</button></div>
         <article id="editor" hidden aria-labelledby="article-title">
-          <header class="document-heading"><h1 id="article-title"></h1>
+          <header class="document-heading"><h1 id="article-title" tabindex="0" title="点击修改文章标题"></h1><input id="article-title-inline" class="article-title-inline" maxlength="500" aria-label="文章标题" hidden>
             <div class="document-meta"><span id="article-kind"></span><span id="publication-stage" hidden></span>
               <button id="transfer-draft" type="button" hidden>加入当前站点</button>
               <button id="focus-writing" type="button" aria-pressed="false">专注模式</button><button id="split-preview" class="tool" type="button" aria-pressed="false">并排预览</button><button id="pin-article" type="button">固定标签页</button><button id="show-outline" type="button" aria-haspopup="dialog">文章大纲</button><button id="article-info" type="button" aria-controls="inspector">文章信息</button></div>
@@ -173,6 +185,7 @@
             <button class="icon-button" data-format="link" type="button" aria-label="插入链接" title="插入链接"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m10 14 4-4m-5 5-2 2a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 1 2-2a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0"/></svg></button>
             <button id="upload" class="icon-button" type="button" aria-label="插入图片" title="插入图片"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
             <button class="icon-button" data-action="outline" type="button" aria-label="大纲" title="大纲" aria-controls="outlinePanel" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+            <button id="open-find" class="icon-button" data-action="find" type="button" aria-label="查找与替换" title="查找与替换" aria-controls="editor-find-bar" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button>
             <button id="format-more" type="button" aria-controls="format-toolbar" aria-expanded="false">更多格式</button>
             <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,image/png,image/jpeg,image/webp,image/heic,image/heif" hidden>
           </div>
@@ -206,6 +219,23 @@
             <button type="button" id="match-next">下一处</button>
             <button type="button" id="match-close">关闭</button>
           </div>
+          <div id="editor-find-bar" class="editor-find-bar" hidden role="search" aria-label="查找与替换">
+            <div class="editor-find-row">
+              <input id="editor-find-input" type="search" placeholder="在正文内查找…" aria-label="查找">
+              <button type="button" id="editor-find-case" class="editor-find-opt" aria-pressed="false" title="区分大小写">Aa</button>
+              <button type="button" id="editor-find-regex" class="editor-find-opt" aria-pressed="false" title="正则表达式">.*</button>
+              <span id="editor-find-count" class="library-find-count muted" role="status"></span>
+              <button type="button" id="editor-find-prev">上一处</button>
+              <button type="button" id="editor-find-next">下一处</button>
+              <button type="button" id="editor-find-replace-toggle" aria-expanded="false">替换</button>
+              <button type="button" id="editor-find-close">关闭</button>
+            </div>
+            <div id="editor-replace-row" class="editor-find-row" hidden>
+              <input id="editor-replace-input" type="text" placeholder="替换为…" aria-label="替换为">
+              <button type="button" id="editor-replace-one">替换当前</button>
+              <button type="button" id="editor-replace-all" class="primary">全部替换</button>
+            </div>
+          </div>
           <div class="editor-pages">
             <label class="sr" for="body">Markdown 正文</label>
             <div id="tableToolbar" class="table-toolbar hidden" role="toolbar" aria-label="表格工具栏">
@@ -218,6 +248,11 @@
               <button type="button" data-table-cmd="alignLeft">左对齐</button>
               <button type="button" data-table-cmd="alignCenter">居中对齐</button>
               <button type="button" data-table-cmd="alignRight">右对齐</button>
+              <button type="button" data-table-cmd="alignNone">清除对齐</button>
+              <button type="button" data-table-cmd="moveRowUp">上移行</button>
+              <button type="button" data-table-cmd="moveRowDown">下移行</button>
+              <button type="button" data-table-cmd="moveColumnLeft">左移列</button>
+              <button type="button" data-table-cmd="moveColumnRight">右移列</button>
               <button type="button" data-table-cmd="format">对齐表格</button>
             </div>
             <div class="source-editor"><pre id="source-colors" aria-hidden="true"></pre>
@@ -238,9 +273,9 @@
             </section>
           </div>
           <footer class="editor-status">
-            <span id="save-state" role="status" aria-live="polite"></span><span id="project-save-state" role="status" hidden>项目文件待写入</span>
+            <span id="save-dot" class="save-dot" aria-hidden="true"></span><span id="save-state" role="status" aria-live="polite"></span><span id="project-save-state" role="status" hidden>项目文件待写入</span>
             <button id="review-copy" type="button" hidden>对比离线修改</button><button id="save" type="button">保存</button>
-            <span id="word-count"></span><span id="cursor-position"></span>
+            <span id="word-count"></span><span id="reading-time" class="reading-time"></span><span id="cursor-position"></span>
           </footer>
         </article>
       </section>
@@ -254,51 +289,61 @@
         </div>
         <div id="inspectorPanelInfo" class="inspector-panel" role="tabpanel" aria-labelledby="inspectorTabInfo">
           <div class="detail-actions">
-            <details open><summary>编辑文章信息</summary><div class="area-form">
-              <label>标题<input id="edit-title" maxlength="500"></label>
-              <label>摘要<textarea id="edit-summary" rows="3"></textarea></label>
-              <label>网址别名<input id="edit-slug" maxlength="240"></label>
-              <fieldset class="taxonomy-editor" data-taxonomy="categories"><legend>分类</legend>
-              <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="categories-suggestions" aria-label="添加分类" placeholder="添加分类"><button type="button">添加</button></div>
-              <datalist id="categories-suggestions"></datalist><textarea id="edit-categories" hidden></textarea></fieldset>
-              <fieldset class="taxonomy-editor" data-taxonomy="tags"><legend>标签</legend>
-              <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="tags-suggestions" aria-label="添加标签" placeholder="添加标签"><button type="button">添加</button></div>
-              <datalist id="tags-suggestions"></datalist><textarea id="edit-tags" hidden></textarea></fieldset>
-              <label>发布日期<input id="metaDate" type="hidden"><input id="date-local" type="datetime-local" step="1" aria-describedby="date-zone"></label><small id="date-zone"></small>
-              <label>作者<input id="metaAuthors" type="text" placeholder="多位作者用逗号分隔"></label>
-              <label>封面附件<select id="metaCover"><option value="">无封面</option></select></label>
-            </div></details>
-            <details><summary>编辑器显示</summary><div class="area-form">
-              <label>正文字号<select id="editor-size"><option>14</option><option selected>16</option><option>18</option><option>20</option></select></label>
-              <label>正文行距<select id="editor-leading"><option>1.5</option><option selected>1.75</option><option>2</option></select></label>
-            </div></details>
-          <label class="save-preference"><input type="checkbox" id="autosave-mac" checked> 自动保存到 Mac</label>
-          <button id="trash-draft" type="button">移到回收站</button>
-          <button id="second-window" type="button">在新窗口编辑</button>
-          <button id="export-md" type="button">导出完整文章</button>
-          <button id="export-body" type="button">仅导出正文</button>
-          <section class="detail-group" aria-label="文章信息">
-            <dl>
-              <dt>标题</dt><dd id="detail-title"></dd>
-              <dt>字数</dt><dd id="detail-length"></dd>
-              <dt>更新时间</dt><dd id="detail-date"></dd>
-              <dt>标签</dt><dd id="detail-tags"></dd>
-              <dt>摘要</dt><dd id="detail-summary"></dd>
-            </dl>
-          </section>
-            <details><summary>查找与替换</summary><div class="area-form">
-              <label>查找<input id="find-text"></label><label>替换为<input id="replace-text"></label>
-              <button type="button" id="replace-all">替换本文中的全部匹配</button>
-              <details><summary>跨文章替换</summary><div id="replace-targets"></div>
-                <button id="replace-batch" type="button">预览所选文章的替换</button></details></div></details>
-            <details id="version-panel"><summary>本文版本历史</summary>
-              <button type="button" id="load-versions">查看 Mac 已保存版本</button>
-              <button type="button" id="create-version">保存版本快照</button>
-              <select id="version-list" aria-label="选择版本" hidden></select>
-              <button type="button" id="restore-version" hidden>用所选版本替换本文</button>
-              <pre id="version-diff"></pre></details>
-            <label class="site-draft-option" id="site-draft-option"><input id="site-draft" type="checkbox"> 网站草稿（暂不上线）</label>
-            <button id="site-preview" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>站点实景</span></button>
+            <section class="detail-group detail-card-stack" aria-label="发布状态与预览">
+              <label class="site-draft-option" id="site-draft-option"><input id="site-draft" type="checkbox"> 网站草稿（暂不上线）</label>
+              <label class="save-preference"><input type="checkbox" id="autosave-mac" checked> 自动保存到 Mac</label>
+              <div class="inspector-btn-grid">
+                <button id="site-preview" type="button"><svg class="icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg><span>站点实景</span></button>
+                <button id="second-window" type="button">在新窗口编辑</button>
+                <button id="export-md" type="button">导出完整文章</button>
+                <button id="export-body" type="button">仅导出正文</button>
+              </div>
+              <button id="trash-draft" type="button" class="danger-outline-btn">移到回收站</button>
+            </section>
+            <section class="detail-group detail-card-stack">
+              <details open><summary>编辑文章信息</summary><div class="area-form">
+                <label>标题<input id="edit-title" maxlength="500"></label>
+                <label>摘要<textarea id="edit-summary" rows="3"></textarea></label>
+                <label>网址别名<input id="edit-slug" maxlength="240"></label>
+                <fieldset class="taxonomy-editor" data-taxonomy="categories"><legend>分类</legend>
+                <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="categories-suggestions" aria-label="添加分类" placeholder="添加分类"><button type="button">添加</button></div>
+                <datalist id="categories-suggestions"></datalist><textarea id="edit-categories" hidden></textarea></fieldset>
+                <fieldset class="taxonomy-editor" data-taxonomy="tags"><legend>标签</legend>
+                <div class="taxonomy-values"></div><div class="taxonomy-entry"><input type="text" list="tags-suggestions" aria-label="添加标签" placeholder="添加标签"><button type="button">添加</button></div>
+                <datalist id="tags-suggestions"></datalist><textarea id="edit-tags" hidden></textarea></fieldset>
+                <label>发布日期<input id="metaDate" type="hidden"><input id="date-local" type="datetime-local" step="1" aria-describedby="date-zone"></label><small id="date-zone"></small>
+                <label>作者<input id="metaAuthors" type="text" placeholder="多位作者用逗号分隔"></label>
+                <label>封面附件<select id="metaCover"><option value="">无封面</option></select></label>
+              </div></details>
+            </section>
+            <section class="detail-group" aria-label="文章信息">
+              <dl>
+                <dt>标题</dt><dd id="detail-title"></dd>
+                <dt>字数</dt><dd id="detail-length"></dd>
+                <dt>更新时间</dt><dd id="detail-date"></dd>
+                <dt>标签</dt><dd id="detail-tags"></dd>
+                <dt>摘要</dt><dd id="detail-summary"></dd>
+              </dl>
+            </section>
+            <section class="detail-group detail-card-stack">
+              <details><summary>编辑器显示</summary><div class="area-form">
+                <label>正文字号<select id="editor-size"><option>14</option><option selected>16</option><option>18</option><option>20</option></select></label>
+                <label>正文行距<select id="editor-leading"><option>1.5</option><option selected>1.75</option><option>2</option></select></label>
+              </div></details>
+              <details><summary>查找与替换</summary><div class="area-form">
+                <label>查找<input id="find-text"></label><label>替换为<input id="replace-text"></label>
+                <button type="button" id="replace-all">替换本文中的全部匹配</button>
+                <details><summary>跨文章替换</summary><div id="replace-targets"></div>
+                  <button id="replace-batch" type="button">预览所选文章的替换</button></details></div></details>
+              <details id="version-panel"><summary>本文版本历史</summary>
+                <div class="inspector-btn-grid">
+                  <button type="button" id="load-versions">查看 Mac 已保存版本</button>
+                  <button type="button" id="create-version">保存版本快照</button>
+                </div>
+                <select id="version-list" aria-label="选择版本" hidden></select>
+                <button type="button" id="restore-version" hidden>用所选版本替换本文</button>
+                <pre id="version-diff"></pre></details>
+            </section>
           </div>
           <section class="detail-group" aria-label="多语言译文建稿">
             <h3>多语言译文建稿</h3>
@@ -343,6 +388,7 @@
           <div class="area-actions"><label>对话<select id="ai-conversation"></select></label><button type="button" id="ai-new">新对话</button><button type="button" id="ai-load-history">载入 Mac 对话</button>
           <label>模型<select id="ai-grade"><option value="fast">快速</option><option value="standard" selected>标准</option><option value="highQuality">高质量</option></select></label></div>
           <label><input id="ai-context" type="checkbox" checked> 附上当前文章上下文</label>
+          <label id="ai-knowledge-wrap" class="ai-knowledge-control">资料库语料<select id="ai-knowledge-policy"><option value="off">不使用资料库</option><option value="automatic" selected>自动检索 AI 语料</option><option value="pinnedOnly">仅核心语料</option></select></label>
           <div id="aiChatLog" class="ai-chat-log" aria-live="polite"></div>
           <form id="aiChatForm" class="ai-chat-form">
             <label class="sr" for="aiChatInput">向 AI 提问</label>

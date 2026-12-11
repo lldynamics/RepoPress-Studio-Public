@@ -72,7 +72,7 @@ public enum MarkdownEmbeddedHTMLService {
     "thead", "tr", "video"
   ]
 
-  private static let voidTags: Set<String> = [
+  static let voidTags: Set<String> = [
     "br", "col", "hr", "img", "source", "track"
   ]
 
@@ -102,17 +102,21 @@ public enum MarkdownEmbeddedHTMLService {
   private static let URLAttributes: Set<String> = ["href", "poster", "src"]
 
   public static func prepare(markdown: String) -> MarkdownEmbeddedHTMLPreparation {
-    let source = markdown as NSString
-    guard source.length <= maximumInputUTF16Length else {
+    guard containsASCII(UInt8(ascii: "<"), in: markdown),
+      markdown.utf16.count <= maximumInputUTF16Length
+    else {
       return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
     }
-    let protectedRanges = MarkdownCodeRangeScanner.scan(markdown).allRanges
+    let source = markdown as NSString
+    let protectedRanges = MarkdownCodeRangeScanner.scan(source).allRanges
     guard let scannedTokens = htmlTokens(in: markdown) else {
       return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
     }
-    let tokens = scannedTokens.filter { token in
-      !protectedRanges.contains { NSIntersectionRange($0, token.range).length > 0 }
-    }
+    let tokens = filterUnprotected(
+      scannedTokens,
+      rangeOf: \.range,
+      excluding: protectedRanges
+    )
     guard !tokens.isEmpty else {
       return MarkdownEmbeddedHTMLPreparation(markdown: markdown, replacements: [], issues: [])
     }
@@ -212,10 +216,7 @@ public enum MarkdownEmbeddedHTMLService {
       }
     }
 
-    var prepared = markdown
-    for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
-      prepared = (prepared as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
-    }
+    let prepared = applyingNonOverlappingEdits(edits, to: source)
     issues.append(contentsOf: unsupportedIssues(
       tokens: tokens,
       excluding: consumedTokenIndices,
@@ -228,23 +229,28 @@ public enum MarkdownEmbeddedHTMLService {
     )
   }
 
+  static func htmlTagRanges(in markdown: String) -> [NSRange] {
+    guard containsASCII(UInt8(ascii: "<"), in: markdown),
+      markdown.utf16.count <= maximumInputUTF16Length,
+      let tokens = htmlTokens(in: markdown)
+    else { return [] }
+    return tokens.map(\.range)
+  }
+
   public static func restore(
     renderedHTML: String,
     replacements: [MarkdownEmbeddedHTMLReplacement]
   ) -> String {
-    var restored = renderedHTML
-    for replacement in replacements where replacement.isBlock {
-      restored = restored
-        .replacingOccurrences(of: "<p>\(replacement.token)</p>\n", with: "\(replacement.html)\n")
-        .replacingOccurrences(of: "<p>\(replacement.token)</p>", with: replacement.html)
-      if restored.contains(replacement.token) {
-        restored = replacingStandaloneBlockToken(
-          replacement.token,
-          with: replacement.html,
-          in: restored
-        )
-      }
-    }
+    let blockMap = Dictionary(
+      replacements.filter(\.isBlock).map { ($0.token, $0.html) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    let restored = restoringBlockTokens(
+      blockMap,
+      prefix: "PSPHTMLBLOCK",
+      suffix: "TOKEN",
+      in: renderedHTML
+    )
     return restoreInlineTokens(
       in: restored,
       replacements: replacements.filter { !$0.isBlock }
@@ -256,60 +262,22 @@ public enum MarkdownEmbeddedHTMLService {
     replacements: [MarkdownEmbeddedHTMLReplacement]
   ) -> String {
     guard !replacements.isEmpty else { return renderedHTML }
-    let source = renderedHTML as NSString
-    var result = ""
-    result.reserveCapacity(renderedHTML.utf8.count)
-    var cursor = 0
+    let replacementMap = Dictionary(
+      replacements.map { ($0.token, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
     var ancestors: [String] = []
-
-    while cursor < source.length {
-      let remaining = NSRange(location: cursor, length: source.length - cursor)
-      let opener = source.range(of: "<", options: [], range: remaining)
-      guard opener.location != NSNotFound else {
-        result += replacingInlineTokens(
-          in: source.substring(from: cursor),
-          replacements: replacements,
-          mode: textRestoreMode(ancestors: ancestors)
-        )
-        break
-      }
-
-      if opener.location > cursor {
-        result += replacingInlineTokens(
-          in: source.substring(with: NSRange(
-            location: cursor,
-            length: opener.location - cursor
-          )),
-          replacements: replacements,
-          mode: textRestoreMode(ancestors: ancestors)
+    return mapRenderedHTMLSegments(in: renderedHTML) { segment, insideTag in
+      if insideTag {
+        updateAncestors(from: segment, ancestors: &ancestors)
+        return replacingInlineTokens(
+          in: segment, replacementMap: replacementMap, mode: .attribute
         )
       }
-
-      guard let tagEnd = renderedTagEnd(
-        from: opener.location + 1,
-        source: source
-      ) else {
-        result += replacingInlineTokens(
-          in: source.substring(from: opener.location),
-          replacements: replacements,
-          mode: textRestoreMode(ancestors: ancestors)
-        )
-        break
-      }
-      let tagRange = NSRange(
-        location: opener.location,
-        length: tagEnd + 1 - opener.location
+      return replacingInlineTokens(
+        in: segment, replacementMap: replacementMap, mode: textRestoreMode(ancestors: ancestors)
       )
-      let rawTag = source.substring(with: tagRange)
-      result += replacingInlineTokens(
-        in: rawTag,
-        replacements: replacements,
-        mode: .attribute
-      )
-      updateAncestors(from: rawTag, ancestors: &ancestors)
-      cursor = NSMaxRange(tagRange)
     }
-    return result
   }
 
   private enum InlineTokenRestoreMode {
@@ -326,92 +294,22 @@ public enum MarkdownEmbeddedHTMLService {
 
   private static func replacingInlineTokens(
     in source: String,
-    replacements: [MarkdownEmbeddedHTMLReplacement],
+    replacementMap: [String: MarkdownEmbeddedHTMLReplacement],
     mode: InlineTokenRestoreMode
   ) -> String {
-    replacements.reduce(source) { partial, replacement in
-      let value: String
+    replacingTokensByPrefix("PSPHTMLINLINE", suffix: "TOKEN", in: source) { token in
+      guard let replacement = replacementMap[token] else { return nil }
       switch mode {
       case let .trustedText(insideAnchor):
-        value = insideAnchor && rootTagName(in: replacement.html) == "a"
+        return insideAnchor && rootTagName(in: replacement.html) == "a"
           ? MarkupEscaping.htmlText(replacement.html)
           : replacement.html
       case .literalText:
-        value = MarkupEscaping.htmlText(replacement.html)
+        return MarkupEscaping.htmlText(replacement.html)
       case .attribute:
-        value = MarkupEscaping.htmlDoubleQuotedAttribute(replacement.html)
+        return MarkupEscaping.htmlDoubleQuotedAttribute(replacement.html)
       }
-      return partial.replacingOccurrences(of: replacement.token, with: value)
     }
-  }
-
-  private static func rootTagName(in html: String) -> String? {
-    let source = html as NSString
-    guard source.length > 2, source.character(at: 0) == 60 else { return nil }
-    var cursor = 1
-    let start = cursor
-    while cursor < source.length, isNameCharacter(source.character(at: cursor)) {
-      cursor += 1
-    }
-    guard cursor > start else { return nil }
-    return source.substring(with: NSRange(location: start, length: cursor - start)).lowercased()
-  }
-
-  private static func renderedTagEnd(from start: Int, source: NSString) -> Int? {
-    var quote: unichar?
-    var cursor = start
-    while cursor < source.length {
-      let character = source.character(at: cursor)
-      if let activeQuote = quote {
-        if character == activeQuote { quote = nil }
-      } else if character == 34 || character == 39 {
-        quote = character
-      } else if character == 62 {
-        return cursor
-      }
-      cursor += 1
-    }
-    return nil
-  }
-
-  private static func updateAncestors(
-    from rawTag: String,
-    ancestors: inout [String]
-  ) {
-    let source = rawTag as NSString
-    guard source.length >= 3,
-          source.character(at: 0) == 60 else { return }
-    var cursor = 1
-    if source.character(at: cursor) == 33 || source.character(at: cursor) == 63 {
-      return
-    }
-    var isClosing = false
-    if source.character(at: cursor) == 47 {
-      isClosing = true
-      cursor += 1
-    }
-    while cursor < source.length,
-          (source.character(at: cursor) == 32 || source.character(at: cursor) == 9) {
-      cursor += 1
-    }
-    let nameStart = cursor
-    while cursor < source.length, isNameCharacter(source.character(at: cursor)) {
-      cursor += 1
-    }
-    guard cursor > nameStart else { return }
-    let name = source.substring(with: NSRange(
-      location: nameStart,
-      length: cursor - nameStart
-    )).lowercased()
-    if isClosing {
-      if let matchingIndex = ancestors.lastIndex(of: name) {
-        ancestors.removeSubrange(matchingIndex...)
-      }
-      return
-    }
-    let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.hasSuffix("/>"), !voidTags.contains(name) else { return }
-    ancestors.append(name)
   }
 
   private static func matchingClosingIndices(in tokens: [HTMLToken]) -> [Int: Int] {
@@ -443,7 +341,7 @@ public enum MarkdownEmbeddedHTMLService {
     tokenIndices: ClosedRange<Int>,
     issues: inout [MarkdownEmbeddedHTMLIssue]
   ) -> (html: String, didRecognizeEveryTag: Bool) {
-    var fragment = source.substring(with: range)
+    let fragment = source.substring(with: range)
     var edits: [(range: NSRange, replacement: String)] = []
     var recognizedEveryTag = true
     if containsUnparsedTagOpener(
@@ -483,10 +381,8 @@ public enum MarkdownEmbeddedHTMLService {
       }
     }
     guard recognizedEveryTag else { return (fragment, false) }
-    for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
-      fragment = (fragment as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
-    }
-    return (fragment, true)
+    let subSource = fragment as NSString
+    return (applyingNonOverlappingEdits(edits, to: subSource), true)
   }
 
   private static func sanitize(
@@ -741,13 +637,14 @@ public enum MarkdownEmbeddedHTMLService {
         index += 1
         continue
       }
-      if matches(Array("<!--".utf16), at: index, in: characters),
-         let end = find(
-           Array("-->".utf16),
-           from: index + 4,
-           in: characters,
-           scanBudget: &scanBudget
-         ) {
+      if matches(commentOpener, at: index, in: characters),
+        let end = find(
+          commentCloser,
+          from: index + 4,
+          in: characters,
+          scanBudget: &scanBudget
+        )
+      {
         result.append(HTMLToken(
           kind: .comment,
           name: "comment",
@@ -885,46 +782,6 @@ public enum MarkdownEmbeddedHTMLService {
       } else if character == 60 {
         return nil
       }
-      index += 1
-    }
-    return nil
-  }
-
-  private static func skipWhitespace(_ source: NSString, cursor: inout Int) {
-    while cursor < source.length {
-      guard let scalar = UnicodeScalar(source.character(at: cursor)),
-            CharacterSet.whitespacesAndNewlines.contains(scalar) else { break }
-      cursor += 1
-    }
-  }
-
-  private static func isNameCharacter(_ value: unichar) -> Bool {
-    guard let scalar = UnicodeScalar(value) else { return false }
-    return CharacterSet.alphanumerics.contains(scalar) || value == 45 || value == 58
-  }
-
-  private static func isAttributeNameCharacter(_ value: unichar) -> Bool {
-    guard let scalar = UnicodeScalar(value) else { return false }
-    return CharacterSet.alphanumerics.contains(scalar)
-      || value == 45 || value == 95 || value == 58
-  }
-
-  private static func matches(_ needle: [UInt16], at index: Int, in haystack: [UInt16]) -> Bool {
-    guard index + needle.count <= haystack.count else { return false }
-    return Array(haystack[index..<(index + needle.count)]) == needle
-  }
-
-  private static func find(
-    _ needle: [UInt16],
-    from start: Int,
-    in haystack: [UInt16],
-    scanBudget: inout Int
-  ) -> Int? {
-    guard !needle.isEmpty, start < haystack.count else { return nil }
-    var index = start
-    while index + needle.count <= haystack.count, scanBudget > 0 {
-      scanBudget -= 1
-      if matches(needle, at: index, in: haystack) { return index }
       index += 1
     }
     return nil

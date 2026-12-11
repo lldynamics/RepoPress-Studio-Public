@@ -359,8 +359,8 @@ extension KnowledgeLibraryService {
     var warnings: [String] = []
     var totalBytes = 0
     let supportedExtensions = Set([
-      "md", "markdown", "mdx", "txt", "text", "html", "htm", "pdf", "jpg", "jpeg", "png",
-      "heic", "heif", "webp", "epub", "docx", "rtf", "bib", "bibtex", "ris",
+      "md", "markdown", "mdx", "txt", "text", "html", "htm", "mhtml", "mht", "pdf", "jpg", "jpeg",
+      "png", "heic", "heif", "webp", "epub", "docx", "rtf", "bib", "bibtex", "ris",
     ])
 
     for case let fileURL as URL in enumerator {
@@ -459,14 +459,42 @@ extension KnowledgeLibraryService {
     execution: KnowledgeImportExecution? = nil
   ) throws -> KnowledgeImportCandidate {
     let lowerExtension = fileExtension.lowercased()
-    let extraction = try contentExtractionService.extract(
+    let originalHash = KnowledgeChunkingService.contentHash(for: data)
+    let isImageExtension = ["jpg", "jpeg", "png", "heic", "heif", "webp"].contains(lowerExtension)
+    let isOCREligibleExtension = isImageExtension || lowerExtension == "pdf"
+    var effectiveOptions = options
+    var precheckedDuplicateDocument: KnowledgeDocument?
+    if isOCREligibleExtension,
+      let precheck = try database().existingDocument(
+        sourceURL: isImageExtension ? nil : sourceURL,
+        originalHash: originalHash,
+        normalizedHash: "",
+        parserVersion: Self.parserVersion,
+        kind: isImageExtension ? .image : .pdf
+      ),
+      precheck.identical,
+      !precheck.document.isArchived
+    {
+      precheckedDuplicateDocument = precheck.document
+      effectiveOptions.performsPDFOCR = false
+      effectiveOptions.performsImageOCR = false
+    }
+
+    var extraction = try contentExtractionService.extract(
       data: data,
       sourceName: sourceName,
       fileExtension: lowerExtension,
       preferredKind: preferredKind,
-      options: options,
+      options: effectiveOptions,
       execution: execution
     )
+    if let duplicate = precheckedDuplicateDocument,
+      extraction.sections.isEmpty || (extraction.kind == .image && extraction.capturedText == nil),
+      let storedText = try normalizedText(documentID: duplicate.id).nilIfEmpty
+    {
+      extraction.sections = [KnowledgeExtractedSection(text: storedText)]
+      extraction.warnings = []
+    }
     let normalizedImageExtension: String?
     if extraction.kind == .image {
       guard let metadata = extraction.imageMetadata,
@@ -485,7 +513,6 @@ extension KnowledgeLibraryService {
       throw KnowledgeLibraryError.emptyContent(sourceName)
     }
 
-    let originalHash = KnowledgeChunkingService.contentHash(for: data)
     let normalizedHash = KnowledgeChunkingService.contentHash(for: normalizedText)
     let existing = try database().existingDocument(
       sourceURL: extraction.kind == .image ? nil : sourceURL,

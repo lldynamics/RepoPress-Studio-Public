@@ -195,7 +195,8 @@ extension AIChatCompletionClient {
       )
     }
 
-    if let eventType = anthropicEventType(from: data),
+    if payload.contains("\"type\"") || payload.contains("\\u"),
+      let eventType = anthropicEventType(from: data),
       isAnthropicStreamEventType(eventType)
     {
       return try emitAnthropicSSEPayload(
@@ -382,6 +383,13 @@ extension AIChatCompletionClient {
   }
 
   private func normalizedSSEPayloads(from dataLines: [String]) -> [String] {
+    if dataLines.count == 1 {
+      let trimmed = dataLines[0].trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return [] }
+      if !trimmed.contains(where: \.isNewline) {
+        return [trimmed]
+      }
+    }
     let payload = dataLines.joined(separator: "\n")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !payload.isEmpty else {

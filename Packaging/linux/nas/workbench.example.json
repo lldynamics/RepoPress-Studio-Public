@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "edition": "nas",
+  "dataDir": "/data",
+  "readingRefreshMinutes": 0,
+  "sites": [
+    {
+      "id": "1c98e115-b794-4df8-9980-a7af9088aa07",
+      "name": "NAS 写作站",
+      "repoPath": "/site",
+      "capabilities": {
+        "allowGitPush": false,
+        "allowPublishAll": false,
+        "allowBuildCheck": false
+      }
+    }
+  ]
+}

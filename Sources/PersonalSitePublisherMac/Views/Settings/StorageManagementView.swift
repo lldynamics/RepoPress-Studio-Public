@@ -82,7 +82,7 @@ struct StorageManagementView: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
-      backupScheduler.refreshCloudUploadStatus()
+      Task { await backupScheduler.refreshLatestBackupStatus() }
     }
     .alert(
       String(localized: "清空资料库回收站？"),

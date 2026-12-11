@@ -46,10 +46,29 @@ extension KnowledgeLibraryService {
     }
     for target in receipt.targets {
       guard let document = try database.document(id: target.documentID), !document.isArchived,
-        try database.revisions(documentID: target.documentID).contains(where: {
+        let revision = try database.revisions(documentID: target.documentID).first(where: {
           $0.id == target.revisionID
         })
       else { throw KnowledgeLibraryError.missingDocument }
+      let artifacts: [(String?, String?)] = [
+        (revision.originalStorageReference, revision.originalContentHash),
+        (revision.normalizedStorageReference, revision.normalizedContentHash),
+        (revision.capturedTextStorageReference, nil),
+      ]
+      for (reference, expectedHash) in artifacts {
+        guard let reference else { continue }
+        guard let url = safeStorageFileURL(for: reference),
+          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+          fileManager.isReadableFile(atPath: url.path)
+        else { throw KnowledgeLibraryError.unreadableSource(reference) }
+        if let expectedHash {
+          let digest = try BoundedFileReader.sha256(
+            at: url, maximumByteCount: KnowledgeLibraryFileReadLimits.binaryDocumentByteCount)
+          guard digest.map({ String(format: "%02x", $0) }).joined() == expectedHash else {
+            throw KnowledgeLibraryError.unreadableSource(reference)
+          }
+        }
+      }
     }
     return receipt
   }

@@ -112,4 +112,50 @@ final class KnowledgeStoragePathSafetyTests: XCTestCase {
       }
     }
   }
+
+  func testMaintainDatabaseSweepsOrphanBlobsAndStaleStagingWithoutDeletingReferencedFiles()
+    async throws
+  {
+    let manager = FileManager.default
+    let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("knowledge-gc-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? manager.removeItem(at: base) }
+    try manager.createDirectory(at: base, withIntermediateDirectories: true)
+
+    let root = base.appendingPathComponent("library", isDirectory: true)
+    let sourceFile = base.appendingPathComponent("kept.md")
+    try "# Kept Document\n\nThis body must survive maintenance GC.".write(
+      to: sourceFile, atomically: true, encoding: .utf8)
+
+    let service = KnowledgeLibraryService(rootURL: root)
+    let preview = try await service.makeImportPreview(sourceURL: sourceFile)
+    let result = try await service.commit(preview)
+    let docID = try XCTUnwrap(result.documentIDs.first)
+
+    // Create an unreferenced orphan blob and a stale staging directory plus a fresh staging dir.
+    let orphanDir = root.appendingPathComponent("blobs/sha256/ff", isDirectory: true)
+    try manager.createDirectory(at: orphanDir, withIntermediateDirectories: true)
+    let orphanFile = orphanDir.appendingPathComponent("deadbeef-orphan.bin")
+    try Data("orphan".utf8).write(to: orphanFile)
+
+    let staleStaging = root.appendingPathComponent(
+      ".import-staging-stale-\(UUID().uuidString)", isDirectory: true)
+    try manager.createDirectory(at: staleStaging, withIntermediateDirectories: true)
+    try Data("stale".utf8).write(to: staleStaging.appendingPathComponent("part.tmp"))
+    let twoHoursAgo = Date().addingTimeInterval(-7_200)
+    try manager.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: staleStaging.path)
+
+    let freshStaging = root.appendingPathComponent(
+      ".note-staging-fresh-\(UUID().uuidString)", isDirectory: true)
+    try manager.createDirectory(at: freshStaging, withIntermediateDirectories: true)
+
+    try await service.maintainDatabase()
+
+    XCTAssertFalse(manager.fileExists(atPath: orphanFile.path))
+    XCTAssertFalse(manager.fileExists(atPath: orphanDir.path))
+    XCTAssertFalse(manager.fileExists(atPath: staleStaging.path))
+    XCTAssertTrue(manager.fileExists(atPath: freshStaging.path))
+    let keptText = try service.normalizedText(documentID: docID)
+    XCTAssertTrue(keptText.contains("This body must survive maintenance GC."))
+  }
 }

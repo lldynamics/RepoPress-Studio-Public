@@ -138,6 +138,95 @@ final class KnowledgeExtendedDocumentExtractionTests: XCTestCase {
       epubResult.sections.contains(where: { $0.text.contains("RepoPress EPUB import") }))
   }
 
+  func testExtractRTFDecodesGBKCodepageAndUC2SkipCounts() throws {
+    let gbkRTF =
+      #"{\rtf1\ansi\ansicpg936 {\fonttbl\f0 SimSun;}\'d6\'d0\'ce\'c4测试\par \uc2\u20013\'d6\'d0\u25991\'ce\'c4结束}"#
+    let result = try extractionService.extract(
+      data: Data(gbkRTF.utf8),
+      sourceName: "chinese-gbk.rtf",
+      fileExtension: "rtf",
+      preferredKind: nil,
+      options: KnowledgeImportOptions()
+    )
+    XCTAssertEqual(result.sections.count, 2)
+    XCTAssertEqual(result.sections[0].text, "中文测试")
+    XCTAssertEqual(result.sections[1].text, "中文结束")
+  }
+
+  func testExtractDOCXSupportsBreaksTabsOutlineLvlAndEPUBPreservesBookAsideAndMHTML() throws {
+    let docxData = makeStoredZIP([
+      (
+        "word/document.xml",
+        Data(
+          #"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>第一章 总览</w:t></w:r></w:p><w:p><w:r><w:t>第一行</w:t><w:br/><w:t>第二行</w:t><w:tab/><w:t>制表列</w:t></w:r></w:p></w:body></w:document>"#
+            .utf8)
+      )
+    ])
+    let docxResult = try extractionService.extract(
+      data: docxData,
+      sourceName: "outline.docx",
+      fileExtension: "docx",
+      preferredKind: nil,
+      options: KnowledgeImportOptions()
+    )
+    XCTAssertEqual(docxResult.sections.first?.headingPath, "第一章 总览")
+    XCTAssertEqual(docxResult.sections.first?.text, "第一行\n第二行\t制表列")
+
+    var epubEntries: [(String, Data)] = [
+      (
+        "META-INF/container.xml",
+        Data(
+          #"<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#
+            .utf8)
+      ),
+      (
+        "OEBPS/content.opf",
+        Data(
+          #"<?xml version="1.0"?><package><metadata><dc:title>Book With Aside</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#
+            .utf8)
+      ),
+      (
+        "OEBPS/ch1.xhtml",
+        Data(
+          #"<html><body><h1>Chapter</h1><p>Main body paragraph.</p><aside class="sidebar"><p>Important book callout preserved.</p></aside></body></html>"#
+            .utf8)
+      ),
+    ]
+    for idx in 0..<280 {
+      epubEntries.append(("OEBPS/assets/dummy-\(idx).txt", Data("x".utf8)))
+    }
+    let epubResult = try extractionService.extract(
+      data: makeStoredZIP(epubEntries),
+      sourceName: "large-book.epub",
+      fileExtension: "epub",
+      preferredKind: nil,
+      options: KnowledgeImportOptions()
+    )
+    let epubCombined = epubResult.sections.map(\.text).joined(separator: "\n")
+    XCTAssertTrue(epubCombined.contains("Important book callout preserved."))
+
+    let mhtml = """
+      MIME-Version: 1.0
+      Content-Type: multipart/related; boundary="BOUNDARY"
+
+      --BOUNDARY
+      Content-Type: text/html; charset="utf-8"
+      Content-Transfer-Encoding: quoted-printable
+
+      <html><body><article><h1>MHTML =E6=AD=A3=E6=96=87</h1><p>Local archive import works.</p></article></body></html>
+      --BOUNDARY--
+      """
+    let mhtmlResult = try extractionService.extract(
+      data: Data(mhtml.utf8),
+      sourceName: "saved.mhtml",
+      fileExtension: "mhtml",
+      preferredKind: nil,
+      options: KnowledgeImportOptions()
+    )
+    XCTAssertEqual(mhtmlResult.kind, .webpage)
+    XCTAssertTrue(mhtmlResult.sections.contains { $0.text.contains("Local archive import works.") })
+  }
+
   /// Minimal valid uncompressed (method 0) ZIP builder for deterministic offline tests.
   private func makeStoredZIP(_ entries: [(String, Data)]) -> Data {
     var body = Data()

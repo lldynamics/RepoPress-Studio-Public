@@ -8,12 +8,15 @@ import Foundation
 /// their durable lifecycle records.
 @MainActor
 public final class DocumentStore: ObservableObject {
-  @Published public internal(set) var drafts: [ArticleDraft]
+  @Published public internal(set) var drafts: [ArticleDraft] {
+    didSet { rebuildDraftIndex() }
+  }
   @Published public internal(set) var customMarkdownSnippets: [MarkdownSnippet]
   @Published public internal(set) var draftVersions: [DraftVersionSnapshot]
   @Published public internal(set) var recycledDrafts: [RecycledDraft]
   @Published public internal(set) var draftRepositoryCleanupRequests:
     [DraftRepositoryCleanupRequest]
+  private var draftIndexByID: [UUID: Int] = [:]
 
   init(
     drafts: [ArticleDraft],
@@ -27,9 +30,23 @@ public final class DocumentStore: ObservableObject {
     self.draftVersions = draftVersions
     self.recycledDrafts = recycledDrafts
     self.draftRepositoryCleanupRequests = draftRepositoryCleanupRequests
+    rebuildDraftIndex()
   }
 
   public func draft(for draftID: UUID) -> ArticleDraft? {
-    drafts.first(where: { $0.id == draftID })
+    guard let index = draftIndexByID[draftID],
+      drafts.indices.contains(index),
+      drafts[index].id == draftID
+    else { return nil }
+    return drafts[index]
+  }
+
+  private func rebuildDraftIndex() {
+    var index: [UUID: Int] = [:]
+    index.reserveCapacity(drafts.count)
+    for (offset, draft) in drafts.enumerated() where index[draft.id] == nil {
+      index[draft.id] = offset
+    }
+    draftIndexByID = index
   }
 }

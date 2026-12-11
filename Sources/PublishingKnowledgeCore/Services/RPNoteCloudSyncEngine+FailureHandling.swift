@@ -62,9 +62,22 @@ extension RPNoteCloudSyncEngine {
   }
 
   func releaseAllInFlight() async {
-    let entries = Array(inFlight.values)
+    let entries = Array(inFlight)
     inFlight.removeAll()
-    for entry in entries { await finishAssets(entry.assetURLs) }
+    for (recordName, entry) in entries {
+      if let id = UUID(uuidString: recordName) {
+        await adapter.abandonPreparedSend(id: id, revision: entry.revision)
+      }
+      await finishAssets(entry.assetURLs)
+    }
+  }
+
+  func resetEngineStateForRetry() async {
+    lifecycleGeneration &+= 1
+    engine = nil
+    resetBatchLimitsToDefaults()
+    discardBufferedRemoteChanges()
+    await releaseAllInFlight()
   }
 
   func handleFetchedRecordZoneChanges<
@@ -125,6 +138,9 @@ extension RPNoteCloudSyncEngine {
       case .remove: persistentState.attachmentBaselines.removeValue(forKey: name)
       }
     }
+    guard isEnabled, isCurrentSyncEngine(syncEngine) else { return }
+    zoneReady = true
+    persistentState.zoneEstablished = true
   }
 
   func handleFailedRecordSave<
@@ -155,13 +171,15 @@ extension RPNoteCloudSyncEngine {
         if let applyResult = try await applyServerRecord(serverRecord, syncEngine: syncEngine) {
           var pending: [CKSyncEngine.PendingRecordZoneChange] = [.saveRecord(recordID)]
           if applyResult == .keptLocalWithConflictCopy {
-            let localChanges = try await adapter.localChanges()
-            for change in localChanges where change.id != id {
-              pending.append(.saveRecord(Self.recordID(change.id, zoneID: zoneID)))
+            let ids = try await adapter.localChangeIDs()
+            for changeID in ids where changeID != id {
+              pending.append(.saveRecord(Self.recordID(changeID, zoneID: zoneID)))
             }
           }
           syncEngine.state.add(pendingRecordZoneChanges: pending)
           status = .conflict
+        } else if case .failed = status {
+          break
         } else {
           status = .syncing
         }
@@ -226,11 +244,12 @@ extension RPNoteCloudSyncEngine {
       return try await applyRemoteNote(
         id: id, envelopeURL: stagedURL, sha256: sha256, systemFields: fields)
     } catch SyncError.missingRemoteAttachment {
-      Task {
-        do {
-          try await syncEngine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .all))
-        } catch {
-          _ = error
+      do {
+        try await syncEngine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .all))
+      } catch {
+        if isEnabled, isCurrentSyncEngine(syncEngine) {
+          status = .failed(
+            "Could not fetch missing iCloud note attachments: \(error.localizedDescription)")
         }
       }
       return nil

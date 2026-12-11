@@ -361,7 +361,7 @@ struct ArticleInspectorTabs: View {
           draft: draft,
           store: store,
           onOpenSource: { result in
-            store.knowledge.selectSearchResult(result)
+            _ = store.knowledge.revealSearchResult(result, query: "")
             navigateToSection(.library)
           },
           onSearch: { query in
@@ -373,7 +373,7 @@ struct ArticleInspectorTabs: View {
           draft: draft,
           knowledge: store.knowledge,
           onOpenDocument: { documentID in
-            store.knowledge.selectDocument(documentID)
+            _ = store.knowledge.revealDocument(documentID)
             navigateToSection(.library)
           }
         )

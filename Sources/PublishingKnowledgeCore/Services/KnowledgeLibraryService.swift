@@ -161,4 +161,80 @@ public final class KnowledgeLibraryService: @unchecked Sendable {
       isEnabled, generation: generation
     )
   }
+
+  @discardableResult
+  public func createFolder(
+    name: String,
+    parentID: UUID?,
+    defaultCorpusRole: KnowledgeCorpusRole? = nil
+  ) throws -> KnowledgeFolder {
+    try database().createFolder(
+      name: name,
+      parentID: parentID,
+      defaultCorpusRole: defaultCorpusRole
+    )
+  }
+
+  public func createFolderAsync(
+    name: String,
+    parentID: UUID?,
+    defaultCorpusRole: KnowledgeCorpusRole? = nil
+  ) async throws -> KnowledgeFolder {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.createFolder(
+        name: name,
+        parentID: parentID,
+        defaultCorpusRole: defaultCorpusRole
+      )
+    }
+  }
+
+  @discardableResult
+  public func moveFolder(id: UUID, parentID: UUID?) throws -> KnowledgeFolder {
+    try database().updateFolder(id: id, parentID: parentID, updateParent: true)
+  }
+
+  public func moveFolderAsync(id: UUID, parentID: UUID?) async throws -> KnowledgeFolder {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.moveFolder(id: id, parentID: parentID)
+    }
+  }
+
+  @discardableResult
+  public func setFolderDefaultCorpusRole(
+    _ role: KnowledgeCorpusRole?,
+    folderID: UUID
+  ) throws -> KnowledgeFolder {
+    try database().updateFolder(
+      id: folderID,
+      defaultCorpusRole: role,
+      updateDefaultCorpusRole: true
+    )
+  }
+
+  public func setFolderDefaultCorpusRoleAsync(
+    _ role: KnowledgeCorpusRole?,
+    folderID: UUID
+  ) async throws -> KnowledgeFolder {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.setFolderDefaultCorpusRole(role, folderID: folderID)
+    }
+  }
+
+  public func setCorpusRole(_ role: KnowledgeCorpusRole, documentIDs: Set<UUID>) throws {
+    try database().setCorpusRole(role, documentIDs: documentIDs)
+    if role.allowsRemoteAIUse {
+      invalidateSemanticBackfillCache()
+    }
+  }
+
+  public func setCorpusRoleAsync(_ role: KnowledgeCorpusRole, documentIDs: Set<UUID>) async throws {
+    let service = self
+    try await performKnowledgeLibraryIO {
+      try service.setCorpusRole(role, documentIDs: documentIDs)
+    }
+  }
 }

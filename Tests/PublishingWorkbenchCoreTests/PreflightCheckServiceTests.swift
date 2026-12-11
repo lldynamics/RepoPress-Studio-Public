@@ -168,15 +168,20 @@ final class PreflightCheckServiceTests: XCTestCase {
     XCTAssertTrue(summary.blockingIssues.isEmpty)
     XCTAssertEqual(draft.slug, "2026-10-11-1404")
     XCTAssertEqual(SlugService.slug(from: draft.title), "a-readable-article-title")
+    XCTAssertEqual(SlugService.slug(from: "日本語 테스트"), "日本語-테스트")
   }
 
   func testFallbackSlugRecognitionDoesNotTreatOrdinaryOrDatePrefixedSlugsAsProvisional() {
     XCTAssertTrue(
       SlugService.isFallbackSlug(SlugService.fallbackSlug(date: Date(timeIntervalSince1970: 0))))
     XCTAssertTrue(SlugService.isFallbackSlug(" 2026-10-11-1404 "))
+    XCTAssertTrue(SlugService.isFallbackSlug("post-20261011-1404"))
     for slug in ["my-article", "2026-10-11-article", "2026-10-11-1404-notes", "", "2026-10-11"] {
       XCTAssertFalse(SlugService.isFallbackSlug(slug), slug)
     }
+    XCTAssertFalse(SlugService.isValid("-", rule: .relaxed))
+    XCTAssertFalse(SlugService.isValid("--", rule: .relaxed))
+    XCTAssertTrue(SlugService.isValid("Zola_中文-테스트", rule: .relaxed))
   }
 
   func testReportsDuplicateRenderedPublishPath() {

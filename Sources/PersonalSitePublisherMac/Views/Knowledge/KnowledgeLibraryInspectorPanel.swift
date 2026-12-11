@@ -59,21 +59,41 @@ struct KnowledgeLibraryInsertionActions: View {
           .accessibilityIdentifier("knowledge-insert-current-article")
         }
 
-        Button {
-          _ = KnowledgeArticleInsertionService.insertCitation(
-            document: document,
-            selectedResult: activeSearchResult,
-            fallbackText: knowledge.selectedDocumentText,
-            into: store
-          )
-        } label: {
-          Label("插入引用", systemImage: "quote.opening")
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: WorkbenchSpacing.control) {
+          Button {
+            _ = KnowledgeArticleInsertionService.insertCitation(
+              document: document,
+              selectedResult: activeSearchResult,
+              fallbackText: knowledge.selectedDocumentText,
+              style: .blockquote,
+              into: store
+            )
+          } label: {
+            Label("插入引用", systemImage: "quote.opening")
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .buttonStyle(.bordered)
+          .disabled(knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy)
+          .help("将当前选中片段作为引用块插入正在编辑的文章")
+          .accessibilityIdentifier("knowledge-insert-citation")
+
+          Button {
+            _ = KnowledgeArticleInsertionService.insertCitation(
+              document: document,
+              selectedResult: activeSearchResult,
+              fallbackText: knowledge.selectedDocumentText,
+              style: .footnote,
+              into: store
+            )
+          } label: {
+            Label("脚注参考", systemImage: "text.badge.star")
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .buttonStyle(.bordered)
+          .disabled(knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy)
+          .help("将当前资料作为脚注参考插入正在编辑的文章")
+          .accessibilityIdentifier("knowledge-insert-footnote")
         }
-        .buttonStyle(.bordered)
-        .disabled(knowledge.selectedDocumentText.trimmedForPublishing.isEmpty || knowledge.isBusy)
-        .help("将当前选中片段作为引用插入正在编辑的文章")
-        .accessibilityIdentifier("knowledge-insert-citation")
       }
       .controlSize(.regular)
     }
@@ -98,6 +118,7 @@ struct KnowledgeLibraryInspectorPanel: View {
 
   @State private var showsInsights = true
   @State private var showsRelatedContent = true
+  @State private var showsIndexStatus = false
   @State private var showsQualityActions = false
   @State private var showsAllRelatedContent = false
 
@@ -116,15 +137,16 @@ struct KnowledgeLibraryInspectorPanel: View {
           .accessibilityLabel("编辑资料元数据")
         }
 
+        KnowledgeWritingContextView(store: store)
+
+        KnowledgeCorpusRoleControlView(knowledge: knowledge, document: document)
+
         KnowledgeLibraryInsertionActions(
           store: store,
           knowledge: knowledge,
           document: document,
           activeSearchResult: activeSearchResult
         )
-
-        KnowledgeLibraryIndexStatusView(knowledge: knowledge, document: document)
-          .id(document.currentRevisionID)
 
         Divider()
 
@@ -151,6 +173,7 @@ struct KnowledgeLibraryInspectorPanel: View {
             onAddAnnotation: onAddAnnotation,
             onEditAnnotation: onEditAnnotation,
             onDeleteAnnotation: onDeleteAnnotation,
+            onOpenBacklinkTarget: openBacklinkTarget,
             showsHeader: false
           )
           .padding(.top, WorkbenchSpacing.control)
@@ -204,6 +227,17 @@ struct KnowledgeLibraryInspectorPanel: View {
 
         Divider()
 
+        DisclosureGroup(isExpanded: $showsIndexStatus) {
+          KnowledgeLibraryIndexStatusView(knowledge: knowledge, document: document)
+            .id(document.currentRevisionID)
+            .padding(.top, WorkbenchSpacing.control)
+        } label: {
+          Label("索引与技术状态", systemImage: "cpu")
+            .font(.workbenchBody.weight(.semibold))
+        }
+
+        Divider()
+
         DisclosureGroup(isExpanded: $showsQualityActions) {
           VStack(alignment: .leading, spacing: 9) {
             if document.kind == .webpage {
@@ -241,6 +275,13 @@ struct KnowledgeLibraryInspectorPanel: View {
   private var relatedTitle: String {
     document.kind == .book ? "相关章节" : "相关内容"
   }
+
+  private func openBacklinkTarget(_ group: KnowledgeBacklinkGroup) {
+    guard group.targetKind == .articleDraft,
+      let draftID = UUID(uuidString: group.targetID)
+    else { return }
+    _ = store.focusDraft(draftID, section: .writing)
+  }
 }
 
 struct KnowledgeLibraryMetadataSummaryView: View {
@@ -248,6 +289,7 @@ struct KnowledgeLibraryMetadataSummaryView: View {
   let folderName: String?
   let readingStats: String
   @Binding var isExpanded: Bool
+  var onSelectTag: ((String) -> Void)? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: WorkbenchSpacing.control) {
@@ -260,7 +302,28 @@ struct KnowledgeLibraryMetadataSummaryView: View {
         Text(readingStats)
         if !document.tags.isEmpty {
           Text("·").foregroundStyle(.workbenchSecondary)
-          Label(document.tags.joined(separator: "、"), systemImage: "tag").lineLimit(1)
+          if let onSelectTag {
+            HStack(spacing: 4) {
+              ForEach(Array(document.tags.prefix(4)), id: \.self) { tag in
+                Button {
+                  onSelectTag(tag)
+                } label: {
+                  Text(verbatim: "#\(tag)")
+                    .font(.workbenchMetadata)
+                    .padding(.horizontal, WorkbenchSpacing.tight)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(
+                  WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge)
+                )
+                .help("按标签“\(tag)”筛选资料")
+                .accessibilityLabel("按标签 \(tag) 筛选")
+              }
+            }
+          } else {
+            Label(document.tags.joined(separator: "、"), systemImage: "tag").lineLimit(1)
+          }
         }
         Spacer(minLength: WorkbenchSpacing.control)
         Button {

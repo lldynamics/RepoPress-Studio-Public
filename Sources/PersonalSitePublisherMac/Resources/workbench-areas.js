@@ -5,21 +5,29 @@ let languagePreference = '';
 try { languagePreference = localStorage.getItem('repopress.language') || ''; } catch {}
 const preferredLanguage = languagePreference || navigator.language || 'zh-Hans';
 document.documentElement.lang = /^zh\b/i.test(preferredLanguage) ? 'zh-Hans' : 'en';
-const workbenchSourceOnly = document.documentElement.dataset.workbenchHost === 'linux';
+const workbenchHost = document.documentElement.dataset.workbenchHost || 'mac';
+const workbenchIsLinux = workbenchHost === 'linux';
+const workbenchIsNAS = workbenchIsLinux && document.documentElement.dataset.workbenchEdition === 'nas';
+const workbenchSourceOnly = document.documentElement.dataset.workbenchMode === 'source-only' ||
+  (workbenchIsLinux && !document.documentElement.dataset.workbenchMode);
 
 function ui(key) {
   const english = document.documentElement.lang === 'en';
   const label = english && Object.hasOwn(window.RepoPressEnglish || {}, key) ? window.RepoPressEnglish[key] : key;
-  if (!workbenchSourceOnly) return label;
-  if (key === 'Markdown 正文') return ui("Markdown 源文件");
-  if (key === '搜索文章、资料和订阅') return ui("搜索文章");
-  return label.replaceAll('Mac menu bar', () => ui("Linux 服务终端"))
-    .replaceAll('Mac 菜单栏', () => ui("Linux 服务终端")).replaceAll('Mac', 'Linux');
+  if (!workbenchIsLinux) return label;
+  if (workbenchIsNAS && (key === '工作台 · RepoPress Studio' || key === 'RepoPress Studio')) return 'RepoPress NAS';
+  if (workbenchSourceOnly) {
+    if (key === 'Markdown 正文') return ui("Markdown 源文件");
+    if (key === '搜索文章、资料和订阅') return ui("搜索文章");
+  }
+  const terminal = () => workbenchIsNAS ? ui("NAS 容器终端") : ui("Linux 服务终端");
+  return label.replaceAll('Mac menu bar', terminal)
+    .replaceAll('Mac 菜单栏', terminal).replaceAll('Mac', workbenchIsNAS ? 'NAS' : 'Linux');
 }
 
 // Use only on the authored HTML shell, before any workspace content is inserted.
 function localizeWorkbenchShell(root) {
-  if (document.documentElement.lang !== 'en' && !workbenchSourceOnly) return;
+  if (document.documentElement.lang !== 'en' && !workbenchIsLinux) return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const text = walker.currentNode;
@@ -43,6 +51,9 @@ window.RepoPressAreas = (() => {
   let activeController = null;
 
   window.workbenchAreas = {
+    select(name, options) {
+      return activeController ? activeController.select(name, options) : Promise.resolve(null);
+    },
     refreshAreas(options) {
       return activeController ? activeController.refreshAreas(options) : Promise.resolve(null);
     },

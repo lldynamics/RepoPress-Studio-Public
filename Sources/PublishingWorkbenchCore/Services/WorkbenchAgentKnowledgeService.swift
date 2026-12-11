@@ -199,7 +199,10 @@ public struct WorkbenchAgentKnowledgeService: Sendable {
       guard let document = try library.document(id: documentID) else {
         throw WorkbenchAgentKnowledgeError.missingDocument
       }
-      guard !document.isArchived, document.allowsRemoteAIUse else {
+      let noteIsArchived =
+        document.kind == .note
+        ? (try library.note(documentID: documentID)?.isArchived ?? false) : false
+      guard !document.isArchived, !noteIsArchived, document.allowsRemoteAIUse else {
         throw WorkbenchAgentKnowledgeError.notAllowed
       }
       try checkCancellation()
@@ -222,7 +225,12 @@ public struct WorkbenchAgentKnowledgeService: Sendable {
       guard let currentDocument = try library.document(id: documentID) else {
         throw WorkbenchAgentKnowledgeError.missingDocument
       }
-      guard !currentDocument.isArchived, currentDocument.allowsRemoteAIUse else {
+      let currentNoteIsArchived =
+        currentDocument.kind == .note
+        ? (try library.note(documentID: documentID)?.isArchived ?? false)
+        : false
+      guard !currentDocument.isArchived, !currentNoteIsArchived, currentDocument.allowsRemoteAIUse
+      else {
         throw WorkbenchAgentKnowledgeError.notAllowed
       }
       guard currentDocument.currentRevisionID == document.currentRevisionID else {
@@ -340,17 +348,17 @@ public struct WorkbenchAgentKnowledgeService: Sendable {
     var output: [WorkbenchAgentKnowledgeSearchHit] = []
     var totalCharacters = 0
 
-    // Fused semantic and lexical rankings can return the same chunk more than
-    // once. Sorting the projection by both IDs gives the Agent stable output
-    // even when the storage query's insertion order changes.
+    // Preserve lexical relevance order (BM25 and LIKE scores are negative,
+    // where smaller values indicate stronger matches) and use stable IDs only
+    // as a deterministic tie-breaker.
     let sortedResults = results.sorted {
+      if $0.score != $1.score {
+        return $0.score < $1.score
+      }
       if $0.document.id != $1.document.id {
         return $0.document.id.uuidString < $1.document.id.uuidString
       }
-      if $0.chunk.id != $1.chunk.id {
-        return $0.chunk.id.uuidString < $1.chunk.id.uuidString
-      }
-      return $0.score > $1.score
+      return $0.chunk.id.uuidString < $1.chunk.id.uuidString
     }
 
     for result in sortedResults {

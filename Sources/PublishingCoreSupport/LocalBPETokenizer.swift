@@ -184,8 +184,13 @@ public struct LocalBPETokenizer: Sendable {
   }
 
   private func encodeChunk(_ chunk: String, vocabulary: Vocabulary) -> [Int]? {
-    var nodes = chunk.utf8.map { MergeNode(bytes: Data([$0])) }
-    guard !nodes.isEmpty else { return [] }
+    let chunkBytes = Array(chunk.utf8)
+    guard !chunkBytes.isEmpty else { return [] }
+    let chunkData = Data(chunkBytes)
+    if let exactRank = vocabulary.ranks[chunkData] {
+      return [exactRank]
+    }
+    var nodes = chunkBytes.map { MergeNode(bytes: Data([$0])) }
 
     var heap = MergeMinHeap()
     for index in nodes.indices {

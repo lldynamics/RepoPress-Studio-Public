@@ -66,8 +66,10 @@ final class RepositoryRemotePublicationEvidenceTests: XCTestCase {
   func testLocalMirrorCannotProveHostedPublication() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
+    var hostedProfile = fixture.profile
+    hostedProfile.repositoryBaseURL = "https://github.com"
     XCTAssertThrowsError(
-      try RepositoryRemotePublicationEvidenceService().verify(profile: fixture.profile)
+      try RepositoryRemotePublicationEvidenceService().verify(profile: hostedProfile)
     ) { error in
       guard case RepositoryRemotePublicationEvidenceError.originMismatch = error else {
         return XCTFail("Expected hosted origin rejection")
@@ -79,19 +81,33 @@ final class RepositoryRemotePublicationEvidenceTests: XCTestCase {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.baseURL) }
     let sha = try git(["rev-parse", "HEAD"], at: fixture.worktreeURL)
-    try FileManager.default.removeItem(at: fixture.remoteURL.appendingPathComponent("HEAD"))
+    var profile = fixture.profile
+    profile.repositoryBaseURL = "https://github.com"
+    _ = try git(
+      ["remote", "set-url", "origin", "https://github.com/owner/site.git"], at: fixture.worktreeURL)
+    // Make ls-remote fail before connecting so the injected API transport supplies the branch tip.
+    let offlineGit = fixture.baseURL.appendingPathComponent("offline-git")
+    try """
+    #!/bin/sh
+    for argument do
+      if [ "$argument" = "ls-remote" ]; then exit 128; fi
+    done
+    exec /usr/bin/git "$@"
+    """.write(to: offlineGit, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: offlineGit.path)
     let tokens = KeychainTokenStore(
       service: "remote-evidence-test", accountPrefix: "test", inMemory: true)
-    try tokens.saveRepositoryToken("fixture-token", for: fixture.profile)
-    let service = RepositoryRemotePublicationEvidenceService(localFixtureRunner: GitCommandRunner())
+    try tokens.saveRepositoryToken("fixture-token", for: profile)
+    let service = RepositoryRemotePublicationEvidenceService(
+      gitCommandRunner: GitCommandRunner(executableURL: offlineGit))
     let evidence = try await service.verifyAvailableRemote(
-      profile: fixture.profile, suppliedCommitSHAs: [sha], tokenStore: tokens,
+      profile: profile, suppliedCommitSHAs: [sha], tokenStore: tokens,
       remoteService: RemoteRepositoryPublishService(transport: EvidenceBranchTransport(sha: sha)))
     XCTAssertEqual(evidence.remoteSHA, sha)
     XCTAssertEqual(evidence.reachableCommitSHAs, [sha])
     do {
       _ = try await service.verifyAvailableRemote(
-        profile: fixture.profile, tokenStore: tokens,
+        profile: profile, tokenStore: tokens,
         remoteService: RemoteRepositoryPublishService(
           transport: EvidenceBranchTransport(sha: String(repeating: "f", count: 40))))
       XCTFail("An API response cannot substitute for a missing local commit object")
@@ -200,7 +216,8 @@ final class RepositoryRemotePublicationEvidenceTests: XCTestCase {
     _ = try git(["commit", "-m", "baseline"], at: worktree)
     _ = try git(["push", "origin", "HEAD:main"], at: worktree)
     let profile = SiteProfile(
-      name: "Test", repositoryBaseURL: "https://github.com", localRepositoryRootPath: worktree.path,
+      name: "Test", repositoryBaseURL: remote.absoluteString,
+      localRepositoryRootPath: worktree.path,
       repoOwner: "owner", repoName: "site", branch: "main")
     return Fixture(baseURL: base, worktreeURL: worktree, remoteURL: remote, profile: profile)
   }

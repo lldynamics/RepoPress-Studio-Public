@@ -474,8 +474,9 @@ private final class KnowledgePinnedHTTPSOperation: @unchecked Sendable {
     idleTimer = nil
     connection.cancel()
     if case .failure(let error) = result, !(error is CancellationError) {
-      continuation?.resume(throwing: Failure(
-        underlying: error, requestMayHaveBeenSent: didSendRequest))
+      continuation?.resume(
+        throwing: Failure(
+          underlying: error, requestMayHaveBeenSent: didSendRequest))
     } else {
       continuation?.resume(with: result)
     }
@@ -563,14 +564,13 @@ package enum KnowledgePinnedHTTPSClient {
     let method = request.httpMethod?.uppercased() ?? "GET"
     let body = request.httpBody
     guard request.httpBodyStream == nil,
-      (kind == .rssSync && ["GET", "POST", "PUT"].contains(method) || method == "GET"),
+      method == "GET" || kind == .rssSync && ["POST", "PUT"].contains(method),
       body.map({ kind == .rssSync && method != "GET" && $0.count <= 2 * 1_024 * 1_024 }) ?? true
     else { throw KnowledgeWebDownloadError.invalidURL }
     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          components.user == nil, components.password == nil,
-          let rawHost = components.encodedHost,
-          let scheme = components.scheme?.lowercased(),
-          scheme == "http" || scheme == "https" else {
+      components.user == nil, components.password == nil, let rawHost = components.encodedHost,
+      let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https"
+    else {
       throw KnowledgeWebDownloadError.invalidURL
     }
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -599,7 +599,7 @@ package enum KnowledgePinnedHTTPSClient {
       "Accept-Encoding: identity",
     ]
     var headerNames = [
-      "Accept", "Accept-Language", "User-Agent", "If-None-Match", "If-Modified-Since"
+      "Accept", "Accept-Language", "User-Agent", "If-None-Match", "If-Modified-Since",
     ]
     if kind == .audio { headerNames.append("Range") }
     if kind == .rssSync {

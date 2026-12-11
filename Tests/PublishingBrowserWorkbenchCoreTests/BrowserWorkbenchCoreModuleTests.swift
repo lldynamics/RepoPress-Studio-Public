@@ -364,10 +364,14 @@ final class BrowserWorkbenchCoreModuleTests: XCTestCase {
       "POST /api/save HTTP/1.1\r\nHost: x",
       "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 4",
       "POST /api/image HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000",
+      "POST /api/library/source-check HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000",
       "BAD_REQUEST_LINE",
     ] {
       XCTAssertThrowsError(try BrowserWorkbenchRequestHead(Data(raw.utf8)))
     }
+    let sourceCheckUpload = try? BrowserWorkbenchRequestHead(
+      Data("POST /api/library/source-check HTTP/1.1\r\nHost: x\r\nContent-Length: 8388608".utf8))
+    XCTAssertEqual(sourceCheckUpload?.bodySize, 8_388_608)
     let failureResponse = BrowserWorkbenchHTTPResponse.failure(
       BrowserWorkbenchFailure(status: 418, message: "teapot"))
     XCTAssertEqual(failureResponse.status, 418)
@@ -377,6 +381,19 @@ final class BrowserWorkbenchCoreModuleTests: XCTestCase {
     let genericFailure = BrowserWorkbenchHTTPResponse.failure(
       NSError(domain: "test", code: 1))
     XCTAssertEqual(genericFailure.status, 500)
+  }
+
+  func testSVGValidatorRejectsCSSBackslashAndCommentObfuscation() {
+    let escapedURL = Data(
+      #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="u\72 l(https://evil.example/a.svg#p)"/></svg>"#
+        .utf8
+    )
+    let commentedURL = Data(
+      #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="u/**/rl(https://evil.example/a.svg#p)"/></svg>"#
+        .utf8
+    )
+    XCTAssertFalse(BrowserWorkbenchSVGValidator.isSafeStaticSVG(escapedURL))
+    XCTAssertFalse(BrowserWorkbenchSVGValidator.isSafeStaticSVG(commentedURL))
   }
 
   private func make1x1ImageData(type: UTType) throws -> Data {

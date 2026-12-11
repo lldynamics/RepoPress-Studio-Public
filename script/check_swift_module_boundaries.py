@@ -139,7 +139,10 @@ EXPECTED_PRODUCTS = {
 }
 EXPECTED_EXTERNAL_PRODUCTS: dict[str, dict[str, str]] = {
     "PublishingCoreSupport": {"RepoPressCore": "RepoPressShared"},
-    "PublishingDomainContracts": {},
+    "PublishingDomainContracts": {
+        "RepoPressCore": "RepoPressShared",
+        "RepoPressAppleSupport": "RepoPressShared",
+    },
     "PublishingMarkdownCore": {
         "SwiftTreeSitter": "swift-tree-sitter",
         "SwiftTreeSitterLayer": "swift-tree-sitter",
@@ -149,10 +152,13 @@ EXPECTED_EXTERNAL_PRODUCTS: dict[str, dict[str, str]] = {
     "PublishingAICore": {},
     "PublishingKnowledgeCore": {"RepoPressAppleSupport": "RepoPressShared"},
     "PublishingPreviewCore": {},
-    "PublishingBackupCore": {},
+    "PublishingBackupCore": {"RepoPressAppleSupport": "RepoPressShared"},
     "PublishingSyncCore": {},
     "PublishingBrowserWorkbenchCore": {},
-    "PublishingWorkbenchCore": {"RepoPressCore": "RepoPressShared"},
+    "PublishingWorkbenchCore": {
+        "RepoPressCore": "RepoPressShared",
+        "RepoPressAppleSupport": "RepoPressShared",
+    },
     "PersonalSitePublisherMac": {"Sparkle": "Sparkle"},
 }
 EXPECTED_EXTERNAL_PRODUCTS.update(

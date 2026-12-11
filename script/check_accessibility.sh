@@ -706,8 +706,8 @@ require_literal \
   "command palette article search must close with Escape"
 
 require_literal \
-  "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceCommandPalette.swift" \
-  ".accessibilityAddTraits(selectedResultID == id ? .isSelected : [])" \
+  "Sources/PersonalSitePublisherMac/Views/Workspace/WorkspaceCommandPaletteArticleControls.swift" \
+  ".accessibilityAddTraits(isSelected ? .isSelected : [])" \
   "command palette article search must expose keyboard selection to accessibility"
 
 require_literal \

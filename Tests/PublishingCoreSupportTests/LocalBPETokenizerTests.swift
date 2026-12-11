@@ -46,4 +46,20 @@ final class LocalBPETokenizerTests: XCTestCase {
       XCTAssertGreaterThan(tokenizer.tokenCount(text), 0)
     }
   }
+
+  func testSingleTokenFastPathMatchesMixedEnglishChineseCodeAndNoWhitespace() {
+    let tokenizer = LocalBPETokenizer(encoding: .o200kBase)
+    let cl100k = LocalBPETokenizer(encoding: .cl100kBase)
+    let samples = [
+      "function parseDocument(input: string) { return input.trim(); }",
+      "在 Swift 6 中通过 vDSP_mmul 提升向量检索吞吐量，保留 100% 精度。",
+      "supercalifragilisticexpialidocious_and_extremely_long_identifier_without_spaces_1234567890",
+      "a b c d e f g h i j k l m n o p q r s t u v w x y z",
+    ]
+    for sample in samples {
+      XCTAssertEqual(tokenizer.encode(sample).count, tokenizer.tokenCount(sample))
+      XCTAssertEqual(cl100k.encode(sample).count, cl100k.tokenCount(sample))
+      XCTAssertGreaterThan(tokenizer.tokenCount(sample), 0)
+    }
+  }
 }

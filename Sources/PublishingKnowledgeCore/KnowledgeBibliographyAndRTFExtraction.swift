@@ -271,7 +271,8 @@ package enum KnowledgeBibliographyAndRTFExtraction {
           venue: currentVenue,
           doi: currentDOI,
           url: currentURL,
-          abstractText: currentAbstractLines.isEmpty ? nil : currentAbstractLines.joined(separator: "\n"),
+          abstractText: currentAbstractLines.isEmpty
+            ? nil : currentAbstractLines.joined(separator: "\n"),
           keywords: currentKeywords
         )
       )
@@ -329,25 +330,65 @@ package enum KnowledgeBibliographyAndRTFExtraction {
     return entries
   }
 
+  private struct RTFGroupState {
+    var skipping: Bool
+    var unicodeSkipCount: Int
+  }
+
   private static func parseRTFPlainText(_ rtf: String) -> String {
     let skipDestinations: Set<String> = [
       "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer",
       "listtable", "listoverridetable", "revtbl", "rsidtbl", "generator", "xmlnstbl",
     ]
     var output = ""
-    var stack: [Bool] = []
+    var stack: [RTFGroupState] = []
     var skipping = false
+    var unicodeSkipCount = 1
+    var remainingUnicodeSkips = 0
+    var codePage: UInt32 = 1252
+    var pendingHexBytes: [UInt8] = []
+    var pendingHighSurrogate: UInt16?
     var index = rtf.startIndex
+
+    func flushHexBytes() {
+      guard !pendingHexBytes.isEmpty else { return }
+      let bytes = Data(pendingHexBytes)
+      pendingHexBytes.removeAll(keepingCapacity: true)
+      if let decoded = decodeRTFBytes(bytes, codePage: codePage) {
+        output.append(decoded)
+      }
+    }
+
+    func flushPendingSurrogate() {
+      if let high = pendingHighSurrogate {
+        pendingHighSurrogate = nil
+        if let scalar = UnicodeScalar(Int(high)) {
+          output.unicodeScalars.append(scalar)
+        }
+      }
+    }
 
     while index < rtf.endIndex {
       let ch = rtf[index]
       if ch == "{" {
-        stack.append(skipping)
+        flushHexBytes()
+        flushPendingSurrogate()
+        remainingUnicodeSkips = 0
+        stack.append(RTFGroupState(skipping: skipping, unicodeSkipCount: unicodeSkipCount))
         index = rtf.index(after: index)
         continue
       }
       if ch == "}" {
-        skipping = stack.popLast() ?? false
+        flushHexBytes()
+        flushPendingSurrogate()
+        remainingUnicodeSkips = 0
+        if let previous = stack.popLast() {
+          skipping = previous.skipping
+          unicodeSkipCount = previous.unicodeSkipCount
+        } else {
+          skipping = false
+          unicodeSkipCount = 1
+        }
         index = rtf.index(after: index)
         continue
       }
@@ -356,12 +397,27 @@ package enum KnowledgeBibliographyAndRTFExtraction {
         guard index < rtf.endIndex else { break }
         let next = rtf[index]
         if next == "*" {
+          flushHexBytes()
+          flushPendingSurrogate()
           skipping = true
           index = rtf.index(after: index)
           continue
         }
         if next == "\\" || next == "{" || next == "}" {
-          if !skipping { output.append(next) }
+          flushHexBytes()
+          flushPendingSurrogate()
+          if remainingUnicodeSkips > 0 {
+            remainingUnicodeSkips -= 1
+          } else if !skipping {
+            output.append(next)
+          }
+          index = rtf.index(after: index)
+          continue
+        }
+        if next == "~" {
+          flushHexBytes()
+          flushPendingSurrogate()
+          if !skipping { output.append(" ") }
           index = rtf.index(after: index)
           continue
         }
@@ -370,8 +426,11 @@ package enum KnowledgeBibliographyAndRTFExtraction {
           if let hexEnd = rtf.index(hexStart, offsetBy: 2, limitedBy: rtf.endIndex),
             let byte = UInt8(rtf[hexStart..<hexEnd], radix: 16)
           {
-            if !skipping, let scalar = UnicodeScalar(Int(byte)) {
-              output.unicodeScalars.append(scalar)
+            if remainingUnicodeSkips > 0 {
+              remainingUnicodeSkips -= 1
+            } else if !skipping {
+              flushPendingSurrogate()
+              pendingHexBytes.append(byte)
             }
             index = hexEnd
             continue
@@ -394,21 +453,40 @@ package enum KnowledgeBibliographyAndRTFExtraction {
         if index < rtf.endIndex, rtf[index] == " " {
           index = rtf.index(after: index)
         }
+        if word != "u" {
+          flushHexBytes()
+          flushPendingSurrogate()
+        }
         if skipDestinations.contains(word) {
           skipping = true
+        } else if word == "ansicpg", let parsed = UInt32(param) {
+          codePage = parsed
+        } else if word == "uc", let parsed = Int(param) {
+          unicodeSkipCount = max(0, parsed)
         } else if !skipping {
           switch word {
           case "par", "line": output.append("\n\n")
           case "tab": output.append("\t")
           case "u":
+            flushHexBytes()
             if let rawCode = Int(param) {
-              let code = rawCode < 0 ? rawCode + 65_536 : rawCode
-              if let scalar = UnicodeScalar(code) {
-                output.unicodeScalars.append(scalar)
+              let unit = UInt16(truncatingIfNeeded: rawCode < 0 ? rawCode + 65_536 : rawCode)
+              if (0xD800...0xDBFF).contains(unit) {
+                flushPendingSurrogate()
+                pendingHighSurrogate = unit
+              } else if (0xDC00...0xDFFF).contains(unit), let high = pendingHighSurrogate {
+                pendingHighSurrogate = nil
+                let scalarValue = 0x10000 + ((Int(high) - 0xD800) << 10) + (Int(unit) - 0xDC00)
+                if let scalar = UnicodeScalar(scalarValue) {
+                  output.unicodeScalars.append(scalar)
+                }
+              } else {
+                flushPendingSurrogate()
+                if let scalar = UnicodeScalar(Int(unit)) {
+                  output.unicodeScalars.append(scalar)
+                }
               }
-              if index < rtf.endIndex, rtf[index] != "\\", rtf[index] != "{", rtf[index] != "}" {
-                index = rtf.index(after: index)
-              }
+              remainingUnicodeSkips = unicodeSkipCount
             }
           default:
             break
@@ -416,12 +494,44 @@ package enum KnowledgeBibliographyAndRTFExtraction {
         }
         continue
       }
-      if ch != "\r", ch != "\n", !skipping {
+      if ch == "\r" || ch == "\n" {
+        index = rtf.index(after: index)
+        continue
+      }
+      if remainingUnicodeSkips > 0 {
+        remainingUnicodeSkips -= 1
+      } else if !skipping {
+        flushHexBytes()
+        flushPendingSurrogate()
         output.append(ch)
       }
       index = rtf.index(after: index)
     }
+    flushHexBytes()
+    flushPendingSurrogate()
     return output
+  }
+
+  private static func decodeRTFBytes(_ data: Data, codePage: UInt32) -> String? {
+    if codePage == 65_001, let utf8 = String(data: data, encoding: .utf8) {
+      return utf8
+    }
+    let cfEncoding: CFStringEncoding
+    switch codePage {
+    case 936:
+      cfEncoding = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+    default:
+      cfEncoding = CFStringConvertWindowsCodepageToEncoding(codePage)
+    }
+    if cfEncoding != kCFStringEncodingInvalidId {
+      let nsEncoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
+      if let decoded = String(data: data, encoding: String.Encoding(rawValue: nsEncoding)) {
+        return decoded
+      }
+    }
+    return String(data: data, encoding: .utf8)
+      ?? String(data: data, encoding: .windowsCP1252)
+      ?? String(data: data, encoding: .isoLatin1)
   }
 
   private static func humanizedFilename(_ sourceName: String) -> String {

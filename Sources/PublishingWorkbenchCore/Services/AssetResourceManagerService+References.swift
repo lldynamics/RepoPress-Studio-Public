@@ -3,6 +3,38 @@ import PublishingDomainContracts
 import PublishingMarkdownCore
 
 extension AssetResourceManagerService {
+  private static let inlineReferenceRegex = try? NSRegularExpression(
+    pattern: #"(?m)(!?)\[[^\]]*\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))"#
+  )
+  private static let definitionReferenceRegex = try? NSRegularExpression(
+    pattern: #"(?m)^\s*(!?)\[[^\]\r\n]+\]:\s*(?:<([^>\r\n]+)>|([^\s\r\n]+))"#
+  )
+  private static let attributeReferenceRegex = try? NSRegularExpression(
+    pattern: #"(?i)\b(src|href|poster)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#
+  )
+  private static let quotedStringPattern = #""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"#
+  private static let quotedStringRegex = try? NSRegularExpression(pattern: quotedStringPattern)
+  private static let yamlMappingLineRegex = try? NSRegularExpression(
+    pattern: "^[\\t ]*(?:[\\w.-]+|\(quotedStringPattern))[\\t ]*:"
+  )
+  private static let frontMatterFieldNames: Set<String> = Set(
+    SiteKind.allCases.map { $0.coverFrontMatterFieldName.lowercased() }
+      + ["cover", "image", "thumbnail", "heroimage", "ogimage"]
+  )
+  private static let frontMatterFieldsPattern: String =
+    frontMatterFieldNames
+    .sorted()
+    .map(NSRegularExpression.escapedPattern(for:))
+    .joined(separator: "|")
+  private static let frontMatterYAMLRegex = try? NSRegularExpression(
+    pattern:
+      "(?im)^[\\t ]*(?:(?:[\\w-]+|\(quotedStringPattern))[\\t ]*\\.[\\t ]*)*((?:\(frontMatterFieldsPattern))|\(quotedStringPattern))[\\t ]*:[\\t ]*([^\\r\\n]*)"
+  )
+  private static let frontMatterTOMLRegex = try? NSRegularExpression(
+    pattern:
+      "(?im)^[\\t ]*(?:(?:[\\w-]+|\(quotedStringPattern))[\\t ]*\\.[\\t ]*)*((?:\(frontMatterFieldsPattern))|\(quotedStringPattern))[\\t ]*=[\\t ]*([^\\r\\n]*)"
+  )
+
   struct ExtractedReference {
     let rawPath: String
     let lineNumber: Int
@@ -13,23 +45,28 @@ extension AssetResourceManagerService {
 
   func extractReferences(text: String, documentPath: String) throws -> [ExtractedReference] {
     let source = text as NSString
+    let lineStarts = utf16LineStarts(in: source)
     let protectedRanges = MarkdownCodeRangeScanner.scan(text).allRanges
     var references: [ExtractedReference] = []
-    let inlinePattern = #"(?m)(!?)\[[^\]]*\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))"#
-    let definitionPattern = #"(?m)^\s*(!?)\[[^\]\r\n]+\]:\s*(?:<([^>\r\n]+)>|([^\s\r\n]+))"#
-    let attributePattern = #"(?i)\b(src|href|poster)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#
 
-    for (pattern, isAttribute) in [
-      (inlinePattern, false),
-      (definitionPattern, false),
-      (attributePattern, true),
+    for (regex, isAttribute) in [
+      (Self.inlineReferenceRegex, false),
+      (Self.definitionReferenceRegex, false),
+      (Self.attributeReferenceRegex, true),
     ] {
-      guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+      guard let regex else { continue }
       let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
+      var protectedIndex = 0
       for match in matches {
         try Task.checkCancellation()
-        guard !protectedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
-        else {
+        while protectedIndex < protectedRanges.count,
+          NSMaxRange(protectedRanges[protectedIndex]) <= match.range.location
+        {
+          protectedIndex += 1
+        }
+        if protectedIndex < protectedRanges.count,
+          protectedRanges[protectedIndex].location < NSMaxRange(match.range)
+        {
           continue
         }
         let pathCaptureIndexes: [Int] = isAttribute ? [2, 3, 4] : [2, 3]
@@ -47,7 +84,7 @@ extension AssetResourceManagerService {
             match.range(at: 1).location != NSNotFound
             && source.substring(with: match.range(at: 1)) == "!"
         }
-        let lineNumber = lineNumber(in: source, atUTF16Offset: match.range.location)
+        let lineNumber = lineNumber(atUTF16Offset: match.range.location, lineStarts: lineStarts)
         references.append(
           ExtractedReference(
             rawPath: rawPath,
@@ -60,31 +97,54 @@ extension AssetResourceManagerService {
       }
     }
 
-    references.append(contentsOf: try frontMatterReferences(in: text))
+    references.append(contentsOf: try frontMatterReferences(in: text, lineStarts: lineStarts))
     return references
   }
 
-  private func lineNumber(in source: NSString, atUTF16Offset offset: Int) -> Int {
-    guard offset > 0 else { return 1 }
-    let prefix = source.substring(with: NSRange(location: 0, length: min(offset, source.length)))
-    return prefix.utf8.reduce(into: 1) { result, byte in
-      if byte == 0x0a { result += 1 }
+  private func utf16LineStarts(in source: NSString) -> [Int] {
+    var starts = [0]
+    let length = source.length
+    var cursor = 0
+    while cursor < length {
+      let hit = source.range(
+        of: "\n",
+        options: [],
+        range: NSRange(location: cursor, length: length - cursor)
+      )
+      guard hit.location != NSNotFound else { break }
+      let nextStart = NSMaxRange(hit)
+      starts.append(nextStart)
+      cursor = nextStart
     }
+    return starts
   }
 
-  private func frontMatterReferences(in text: String) throws -> [ExtractedReference] {
-    guard let document = DelimitedFrontMatterParser().split(text) else { return [] }
+  private func lineNumber(atUTF16Offset offset: Int, lineStarts: [Int]) -> Int {
+    guard offset > 0 else { return 1 }
+    var low = 0
+    var high = lineStarts.count
+    while low < high {
+      let mid = (low + high) / 2
+      if lineStarts[mid] <= offset {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    return max(1, low)
+  }
+
+  private func frontMatterReferences(
+    in text: String,
+    lineStarts: [Int]
+  ) throws -> [ExtractedReference] {
+    guard let document = DelimitedFrontMatterParser().split(text),
+      let regex = document.delimiter == .yaml
+        ? Self.frontMatterYAMLRegex : Self.frontMatterTOMLRegex,
+      let quotedStringRegex = Self.quotedStringRegex
+    else { return [] }
     let source = text as NSString
-    let fieldNames = Set(
-      SiteKind.allCases.map { $0.coverFrontMatterFieldName.lowercased() }
-        + ["cover", "image", "thumbnail", "heroimage", "ogimage"])
-    let fields = fieldNames.sorted().map(NSRegularExpression.escapedPattern(for:)).joined(
-      separator: "|")
-    let separator = document.delimiter == .yaml ? ":" : "="
-    let quotedString = #""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"#
-    let pattern =
-      "(?im)^[\\t ]*(?:(?:[\\w-]+|\(quotedString))[\\t ]*\\.[\\t ]*)*((?:\(fields))|\(quotedString))[\\t ]*\(separator)[\\t ]*([^\\r\\n]*)"
-    let regex = try NSRegularExpression(pattern: pattern)
+    let fieldNames = Self.frontMatterFieldNames
     let matches = regex.matches(
       in: text, range: NSRange(location: 0, length: document.bodyUTF16Offset))
     var references: [ExtractedReference] = []
@@ -112,12 +172,9 @@ extension AssetResourceManagerService {
             let indentation = source.substring(with: match.range).prefix { $0 == " " || $0 == "\t" }
               .count
             let nextIndentation = nextLine.prefix { $0 == " " || $0 == "\t" }.count
-            let mapping = try NSRegularExpression(
-              pattern:
-                "^[\\t ]*(?:[\\w.-]+|\(quotedString))[\\t ]*:")
             let nextSource = nextLine as NSString
             let isMapping =
-              mapping.firstMatch(
+              Self.yamlMappingLineRegex?.firstMatch(
                 in: nextLine, range: NSRange(location: 0, length: nextSource.length)) != nil
             var isKnownNestedField = false
             if let nested = regex.firstMatch(
@@ -142,8 +199,7 @@ extension AssetResourceManagerService {
         throw AssetResourceManagerError.cleanupReviewChanged
       }
       if rawValue.hasPrefix("[") {
-        let strings = try NSRegularExpression(pattern: #""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"#)
-        let tokens = strings.matches(in: text, range: valueRange)
+        let tokens = quotedStringRegex.matches(in: text, range: valueRange)
         let remaining = NSMutableString(string: source.substring(with: valueRange))
         for token in tokens.reversed() {
           remaining.replaceCharacters(
@@ -158,14 +214,15 @@ extension AssetResourceManagerService {
           throw AssetResourceManagerError.cleanupReviewChanged
         }
         for token in tokens {
-          references.append(try frontMatterReference(source: source, token: token.range))
+          references.append(
+            try frontMatterReference(source: source, token: token.range, lineStarts: lineStarts))
         }
       } else if rawValue.hasPrefix("\"") || rawValue.hasPrefix("'") {
-        let strings = try NSRegularExpression(pattern: #""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"#)
-        guard let token = strings.firstMatch(in: text, range: valueRange) else {
+        guard let token = quotedStringRegex.firstMatch(in: text, range: valueRange) else {
           throw AssetResourceManagerError.cleanupReviewChanged
         }
-        references.append(try frontMatterReference(source: source, token: token.range))
+        references.append(
+          try frontMatterReference(source: source, token: token.range, lineStarts: lineStarts))
       } else {
         let value = source.substring(with: valueRange)
         let scalar = String(value.prefix { $0 != "#" }).trimmingCharacters(in: .whitespaces)
@@ -175,7 +232,8 @@ extension AssetResourceManagerService {
         let offset = (value as NSString).range(of: scalar).location
         references.append(
           ExtractedReference(
-            rawPath: scalar, lineNumber: lineNumber(in: source, atUTF16Offset: valueRange.location),
+            rawPath: scalar,
+            lineNumber: lineNumber(atUTF16Offset: valueRange.location, lineStarts: lineStarts),
             isImageSyntax: true, tokenUTF16Location: valueRange.location + offset,
             tokenUTF16Length: (scalar as NSString).length))
       }
@@ -183,11 +241,15 @@ extension AssetResourceManagerService {
     return references
   }
 
-  private func frontMatterReference(source: NSString, token: NSRange) throws -> ExtractedReference {
+  private func frontMatterReference(
+    source: NSString,
+    token: NSRange,
+    lineStarts: [Int]
+  ) throws -> ExtractedReference {
     let quoted = source.substring(with: token)
     let path = try frontMatterString(quoted)
     return ExtractedReference(
-      rawPath: path, lineNumber: lineNumber(in: source, atUTF16Offset: token.location),
+      rawPath: path, lineNumber: lineNumber(atUTF16Offset: token.location, lineStarts: lineStarts),
       isImageSyntax: true, tokenUTF16Location: token.location + 1,
       tokenUTF16Length: max(0, token.length - 2))
   }

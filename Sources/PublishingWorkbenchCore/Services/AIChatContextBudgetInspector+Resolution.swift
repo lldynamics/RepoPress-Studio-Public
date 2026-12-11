@@ -275,8 +275,7 @@ extension WorkbenchAIStore {
         let snapshot = await store.explicitKnowledgeContextSnapshot(documentID: documentID)
       else { return nil }
       let hitCap = snapshot.text.count > Self.explicitKnowledgeCap
-      let source =
-        document.sourceURL?.absoluteString.nilIfEmpty ?? document.sourceName.nilIfEmpty ?? "本地资料库"
+      let source = document.publicSourceLabel ?? "本地资料库"
       let section = """
         <explicit_knowledge_entry title="\(privacy.sanitize(document.title).text)">
         来源：\(privacy.sanitize(source).text)

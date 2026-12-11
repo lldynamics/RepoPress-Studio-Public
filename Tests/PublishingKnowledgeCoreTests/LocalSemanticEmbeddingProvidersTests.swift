@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import XCTest
 import os
@@ -199,5 +200,123 @@ final class LocalSemanticEmbeddingProvidersTests: XCTestCase {
     let crTokens = crProvider.tokenize("repopress")
     XCTAssertEqual(Array(crTokens.inputIDs.prefix(3)), [2, 4, 3])
     XCTAssertEqual(Array(crTokens.attentionMask.prefix(4)), [1, 1, 1, 0])
+  }
+
+  func testLoopbackProviderBatchesInputsAndTripsCircuitBreakerOnFailures() throws {
+    let batchPayload = try JSONSerialization.data(withJSONObject: [
+      "data": [
+        ["index": 1, "embedding": [0.0, 5.0]],
+        ["index": 0, "embedding": [3.0, 4.0]],
+      ]
+    ])
+    final class BatchMockTransport: LocalLoopbackEmbeddingTransport, Sendable {
+      let capturedRequests = OSAllocatedUnfairLock<[URLRequest]>(initialState: [])
+      let payload: Data
+      let statusCode: Int
+      init(payload: Data, statusCode: Int) {
+        self.payload = payload
+        self.statusCode = statusCode
+      }
+      func send(request: URLRequest, timeout: TimeInterval) -> (Data, HTTPURLResponse)? {
+        capturedRequests.withLock { $0.append(request) }
+        guard let url = request.url,
+          let response = HTTPURLResponse(
+            url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: nil)
+        else { return nil }
+        return (payload, response)
+      }
+    }
+
+    let okTransport = BatchMockTransport(payload: batchPayload, statusCode: 200)
+    let okProvider = try XCTUnwrap(
+      LocalLoopbackEmbeddingProvider(
+        baseURLString: "http://127.0.0.1:11434/v1",
+        modelName: "bge-m3",
+        dimension: 2,
+        transport: okTransport
+      )
+    )
+    let batched = okProvider.vectors(for: [
+      KnowledgeSemanticEmbeddingInput(text: "第一段", role: .passage),
+      KnowledgeSemanticEmbeddingInput(text: "第二段", role: .passage),
+    ])
+    XCTAssertEqual(okTransport.capturedRequests.withLock(\.count), 1)
+    XCTAssertEqual(batched.count, 2)
+    XCTAssertEqual(try XCTUnwrap(batched[0]).values[0], 0.6, accuracy: 0.001)
+    XCTAssertEqual(try XCTUnwrap(batched[1]).values[1], 1.0, accuracy: 0.001)
+
+    let failingTransport = BatchMockTransport(payload: Data(), statusCode: 500)
+    let failingProvider = try XCTUnwrap(
+      LocalLoopbackEmbeddingProvider(
+        baseURLString: "http://127.0.0.1:11434/v1",
+        modelName: "bge-m3",
+        dimension: 2,
+        circuitBreakerCooldown: 60,
+        transport: failingTransport
+      )
+    )
+    for _ in 0..<5 {
+      XCTAssertNil(
+        failingProvider.vector(
+          for: KnowledgeSemanticEmbeddingInput(text: "offline", role: .passage)
+        )
+      )
+    }
+    XCTAssertEqual(failingTransport.capturedRequests.withLock(\.count), 3)
+  }
+
+  func testCoreMLProviderExtractsFloat32AndFloat16PooledVectorsWithDirectPointers() throws {
+    let float32Array = try MLMultiArray(shape: [1, 3, 2], dataType: .float32)
+    let f32Ptr = float32Array.dataPointer.assumingMemoryBound(to: Float.self)
+    let f32TokenStride = float32Array.strides[1].intValue
+    let f32DimStride = float32Array.strides[2].intValue
+    f32Ptr[0 * f32TokenStride + 0 * f32DimStride] = 2.0
+    f32Ptr[0 * f32TokenStride + 1 * f32DimStride] = 4.0
+    f32Ptr[1 * f32TokenStride + 0 * f32DimStride] = 6.0
+    f32Ptr[1 * f32TokenStride + 1 * f32DimStride] = 8.0
+    f32Ptr[2 * f32TokenStride + 0 * f32DimStride] = 100.0
+    f32Ptr[2 * f32TokenStride + 1 * f32DimStride] = 100.0
+
+    let pooledF32 = try XCTUnwrap(
+      CoreMLTextEmbeddingProvider.extractPooledVector(
+        from: float32Array,
+        attentionMask: [1, 1, 0]
+      )
+    )
+    XCTAssertEqual(pooledF32[0], 4.0, accuracy: 0.001)
+    XCTAssertEqual(pooledF32[1], 6.0, accuracy: 0.001)
+
+    let float16Array = try MLMultiArray(shape: [1, 2], dataType: .float16)
+    let f16Ptr = float16Array.dataPointer.assumingMemoryBound(to: Float16.self)
+    f16Ptr[0] = Float16(1.5)
+    f16Ptr[float16Array.strides[1].intValue] = Float16(2.5)
+    let pooledF16 = try XCTUnwrap(
+      CoreMLTextEmbeddingProvider.extractPooledVector(
+        from: float16Array,
+        attentionMask: [1]
+      )
+    )
+    XCTAssertEqual(pooledF16[0], 1.5, accuracy: 0.01)
+    XCTAssertEqual(pooledF16[1], 2.5, accuracy: 0.01)
+  }
+
+  func testEmbeddingServiceCachesQueryVectorsAndInvalidatesOnProviderChange() throws {
+    let transport = MockLoopbackTransport(embedding: [1.0, 0.0])
+    let provider = try XCTUnwrap(
+      LocalLoopbackEmbeddingProvider(
+        baseURLString: "http://127.0.0.1:11434/v1",
+        modelName: "cache-test",
+        dimension: 2,
+        transport: transport
+      )
+    )
+    let service = KnowledgeSemanticEmbeddingService(providers: [provider])
+    _ = service.vectors(for: "重复查询缓存", role: .query)
+    _ = service.vectors(for: "重复查询缓存", role: .query)
+    XCTAssertEqual(transport.capturedRequests.withLock(\.count), 1)
+
+    service.updateProviders([provider])
+    _ = service.vectors(for: "重复查询缓存", role: .query)
+    XCTAssertEqual(transport.capturedRequests.withLock(\.count), 2)
   }
 }

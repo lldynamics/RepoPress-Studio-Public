@@ -1,5 +1,6 @@
 import Foundation
 import PublishingDomainContracts
+import RepoPressCore
 
 public struct SiteProfile: Codable, Hashable, Identifiable, Sendable {
   public static let defaultProfileID = UUID(

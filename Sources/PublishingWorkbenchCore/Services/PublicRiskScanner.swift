@@ -5,27 +5,31 @@ public struct PublicRiskScanner: Sendable {
     let title: String
     let message: String
     let severity: PreflightSeverity
-    let pattern: String
-    let optionsRawValue: UInt
-
-    init(
-      title: String,
-      message: String,
-      severity: PreflightSeverity,
-      pattern: String,
-      options: NSRegularExpression.Options
-    ) {
-      self.title = title
-      self.message = message
-      self.severity = severity
-      self.pattern = pattern
-      optionsRawValue = options.rawValue
-    }
-
-    var options: NSRegularExpression.Options {
-      NSRegularExpression.Options(rawValue: optionsRawValue)
-    }
+    let regex: NSRegularExpression?
   }
+
+  private static let secretAssignmentRegex = try? NSRegularExpression(
+    pattern:
+      #"\b(api[_-]?key|secret|token|password|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*["']?[A-Za-z0-9_./+=-]{12,}"#,
+    options: [.caseInsensitive]
+  )
+  private static let serviceTokenRegex = try? NSRegularExpression(
+    pattern: #"\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"#,
+    options: []
+  )
+  private static let privateKeyRegex = try? NSRegularExpression(
+    pattern: #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"#,
+    options: [.caseInsensitive]
+  )
+  private static let privateAddressRegex = try? NSRegularExpression(
+    pattern:
+      #"\b(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"#,
+    options: [.caseInsensitive]
+  )
+  private static let localPathRegex = try? NSRegularExpression(
+    pattern: #"(/Users/\S+|/Volumes/\S+|[A-Za-z]:\\Users\\\S+)"#,
+    options: []
+  )
 
   private struct ScannedField {
     var key: String
@@ -41,38 +45,31 @@ public struct PublicRiskScanner: Sendable {
         title: CoreL10n.text("疑似密钥泄露"),
         message: CoreL10n.text("包含疑似 API Key、Token、Secret 或密码，请移除后再公开发布。"),
         severity: .error,
-        pattern:
-          #"\b(api[_-]?key|secret|token|password|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*["']?[A-Za-z0-9_./+=-]{12,}"#,
-        options: [.caseInsensitive]
+        regex: Self.secretAssignmentRegex
       ),
       Rule(
         title: CoreL10n.text("疑似密钥泄露"),
         message: CoreL10n.text("包含疑似服务访问 Token，请改用占位符或环境变量说明。"),
         severity: .error,
-        pattern: #"\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"#,
-        options: []
+        regex: Self.serviceTokenRegex
       ),
       Rule(
         title: CoreL10n.text("私钥块疑似泄露"),
         message: CoreL10n.text("包含 private key 标记，请确认没有把证书或私钥写入公开文章。"),
         severity: .error,
-        pattern: #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"#,
-        options: [.caseInsensitive]
+        regex: Self.privateKeyRegex
       ),
       Rule(
         title: CoreL10n.text("内网地址疑似泄露"),
         message: CoreL10n.text("包含 localhost 或内网 IP，公开前请确认不是调试地址、家庭网络或公司内网信息。"),
         severity: .warning,
-        pattern:
-          #"\b(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"#,
-        options: [.caseInsensitive]
+        regex: Self.privateAddressRegex
       ),
       Rule(
         title: CoreL10n.text("本机路径疑似泄露"),
         message: CoreL10n.text("包含本机绝对路径，公开前建议改成相对路径或脱敏说明。"),
         severity: .warning,
-        pattern: #"(/Users/\S+|/Volumes/\S+|[A-Za-z]:\\Users\\\S+)"#,
-        options: []
+        regex: Self.localPathRegex
       ),
     ]
   }
@@ -122,15 +119,7 @@ public struct PublicRiskScanner: Sendable {
   }
 
   private func matches(rule: Rule, in value: String) -> Bool {
-    guard
-      let regex = try? NSRegularExpression(
-        pattern: rule.pattern,
-        options: rule.options
-      )
-    else {
-      return false
-    }
     let range = NSRange(value.startIndex..<value.endIndex, in: value)
-    return regex.firstMatch(in: value, range: range) != nil
+    return rule.regex?.firstMatch(in: value, range: range) != nil
   }
 }

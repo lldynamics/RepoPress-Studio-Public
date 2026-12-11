@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "dataDir": "/var/lib/repopress-workbench",
+  "controlSocket": "/var/lib/repopress-workbench/workbench.sock",
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 18461,
+    "origin": "https://write.example.com",
+    "allowPlainLanHttp": false
+  },
+  "modules": {
+    "library": true,
+    "reading": true,
+    "images": true,
+    "site": true,
+    "ai": true
+  },
+  "tools": {
+    "git": "git",
+    "imageProcessor": "auto",
+    "pdftotext": "auto"
+  },
+  "ai": {
+    "defaultProfile": "openai-default",
+    "grades": {
+      "fast": "local-ollama",
+      "standard": "openai-default",
+      "highQuality": "anthropic-claude"
+    },
+    "profiles": [
+      {
+        "id": "openai-default",
+        "name": "OpenAI Compatible",
+        "provider": "openai-compatible",
+        "baseURL": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "apiKeyEnv": "REPOPRESS_OPENAI_API_KEY",
+        "maxContextTokens": 32768
+      },
+      {
+        "id": "anthropic-claude",
+        "name": "Anthropic Claude",
+        "provider": "anthropic",
+        "baseURL": "https://api.anthropic.com",
+        "model": "claude-3-7-sonnet-latest",
+        "apiKeyEnv": "REPOPRESS_ANTHROPIC_API_KEY",
+        "maxContextTokens": 65536
+      },
+      {
+        "id": "gemini-default",
+        "name": "Google Gemini",
+        "provider": "gemini",
+        "baseURL": "https://generativelanguage.googleapis.com",
+        "model": "gemini-2.5-flash",
+        "apiKeyEnv": "REPOPRESS_GEMINI_API_KEY",
+        "maxContextTokens": 65536
+      },
+      {
+        "id": "local-ollama",
+        "name": "Local Ollama",
+        "provider": "openai-compatible",
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "model": "qwen2.5:14b",
+        "isLocal": true,
+        "maxContextTokens": 32768
+      }
+    ]
+  },
+  "sites": [
+    {
+      "name": "My Blog",
+      "url": "https://blog.example.com",
+      "repoPath": "/srv/sites/my-blog",
+      "ssg": "auto",
+      "capabilities": {
+        "allowGitPush": true,
+        "allowPublishAll": false,
+        "allowSiteSwitch": true,
+        "allowBuildCheck": true,
+        "buildCommand": ["hugo", "--gc", "--minify"]
+      }
+    }
+  ]
+}

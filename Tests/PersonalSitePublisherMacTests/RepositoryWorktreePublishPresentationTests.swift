@@ -1,4 +1,5 @@
 import Foundation
+import PublishingGitCore
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -183,5 +184,51 @@ final class RepositoryWorktreePublishConfirmationPresentationPolicyTests: XCTest
       requiresAcknowledgement: requiresAcknowledgement,
       acknowledgementGiven: acknowledgementGiven
     )
+  }
+}
+
+@MainActor
+final class RepositoryFullDiffInteractionTests: XCTestCase {
+  func testUntrackedFileCanBeFilteredAndRestoredInDiffSheet() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try "Café revision\nSecond line\n".write(
+      to: directory.appendingPathComponent("draft.md"), atomically: true, encoding: .utf8)
+    var profile = SiteProfile.defaultProfile
+    profile.localRepositoryRootPath = directory.path
+    let sheet = RepositoryFullDiffSheet(
+      file: .init(status: "??", path: "draft.md", kind: .untracked), profile: profile,
+      source: .local, upstreamName: nil)
+    let ui = EditorAccessibilityFixture(sheet)
+    defer { ui.tearDown() }
+
+    let searchID = "repository-full-diff-search"
+    try await ui.wait { ui.element(identifier: searchID) != nil }
+    XCTAssertNotNil(ui.element(identifier: "repository-full-diff-copy-diff"))
+    XCTAssertNotNil(ui.element(identifier: "repository-full-diff-reveal-in-finder"))
+    try ui.press(label: "自动换行")
+    let input = try XCTUnwrap(ui.element(identifier: searchID))
+    try input.enterText("absent term")
+    try await ui.wait { ui.element(identifier: "repository-full-diff-search-clear") != nil }
+    XCTAssertNil(ui.element(identifier: "repository-full-diff-content"))
+    try ui.press(identifier: "repository-full-diff-search-clear")
+    try await ui.wait { ui.element(identifier: "repository-full-diff-content") != nil }
+  }
+
+  func testRemoteDiffWithoutUpstreamExplainsFailureAndOffersNoDiffToCopy() async throws {
+    let ui = EditorAccessibilityFixture(
+      RepositoryFullDiffSheet(
+        file: .init(status: "M", path: "unavailable.md", kind: .modified),
+        profile: .defaultProfile, source: .remote, upstreamName: nil))
+    defer { ui.tearDown() }
+    let expected = RepositoryFullDiffError.unavailable.localizedDescription
+    try await ui.wait {
+      ui.elements().contains {
+        $0.accessibilityLabel() == expected || $0.accessibilityValue() as? String == expected
+      }
+    }
+    XCTAssertNil(ui.element(identifier: "repository-full-diff-copy-diff"))
+    XCTAssertNotNil(ui.element(identifier: "repository-full-diff-copy-path"))
   }
 }

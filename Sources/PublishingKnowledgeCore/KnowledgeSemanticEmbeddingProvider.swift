@@ -95,4 +95,15 @@ package struct KnowledgeSemanticEmbeddingDescriptor: Sendable, Hashable {
 package protocol KnowledgeSemanticEmbeddingProvider: Sendable {
   var descriptor: KnowledgeSemanticEmbeddingDescriptor { get }
   func vector(for input: KnowledgeSemanticEmbeddingInput) -> KnowledgeSemanticVector?
+  func vectors(for inputs: [KnowledgeSemanticEmbeddingInput]) -> [KnowledgeSemanticVector?]
+}
+
+extension KnowledgeSemanticEmbeddingProvider {
+  package func vectors(for inputs: [KnowledgeSemanticEmbeddingInput]) -> [KnowledgeSemanticVector?]
+  {
+    inputs.map { input in
+      guard !Task.isCancelled else { return nil }
+      return vector(for: input)
+    }
+  }
 }

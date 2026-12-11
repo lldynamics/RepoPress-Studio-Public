@@ -224,7 +224,8 @@ struct KnowledgeImageDocumentView: View {
         Label("缩小", systemImage: "minus.magnifyingglass")
       }
       .labelStyle(.iconOnly)
-      .help("缩小图片")
+      .help("缩小图片（⌘-）")
+      .keyboardShortcut("-", modifiers: .command)
       .disabled(image == nil || zoom <= KnowledgeImageViewportPolicy.minimumZoom)
 
       Text("\(Int((zoom * 100).rounded()))%")
@@ -239,14 +240,17 @@ struct KnowledgeImageDocumentView: View {
         Label("放大", systemImage: "plus.magnifyingglass")
       }
       .labelStyle(.iconOnly)
-      .help("放大图片")
+      .help("放大图片（⌘+）")
+      .keyboardShortcut("=", modifiers: .command)
       .disabled(image == nil || zoom >= KnowledgeImageViewportPolicy.maximumZoom)
 
       Button("适合") {
         zoom = 1
         gestureStartZoom = 1
+        viewportRevision &+= 1
       }
-      .help("恢复 100% 显示比例")
+      .help("恢复 100% 显示比例（⌘0）")
+      .keyboardShortcut("0", modifiers: .command)
       .disabled(image == nil || zoom == 1)
 
       Divider().frame(height: 18)
@@ -369,10 +373,6 @@ struct KnowledgeImageDocumentView: View {
           }
           .onEnded { _ in gestureStartZoom = zoom }
       )
-      .onChange(of: proxy.size) { _, _ in
-        // Recreate the viewport so a resize never leaves an unreachable offset.
-        viewportRevision &+= 1
-      }
     }
   }
 
@@ -393,6 +393,9 @@ struct KnowledgeImageDocumentView: View {
   @MainActor
   private func loadImage(requestURL: URL?) async {
     image = nil
+    zoom = 1
+    gestureStartZoom = 1
+    viewportRevision &+= 1
     guard let requestURL else {
       isLoading = false
       return

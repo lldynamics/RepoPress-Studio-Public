@@ -520,6 +520,58 @@ def test_pr_workflow_contract() -> None:
             path.write_text(original)
 
 
+def test_sharded_coverage_pruning_and_profraw_cleanup(gate: object) -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-coverage-prune.") as temporary:
+        fixture = Path(temporary).resolve()
+        source = fixture / "Sources/TargetA/Feature.swift"
+        source.parent.mkdir(parents=True)
+        source.write_text("let value = 1\n", encoding="utf-8")
+        (fixture / "Package.swift").write_text("// stub\n", encoding="utf-8")
+
+        output_dir = fixture / ".build/swift-test-shards"
+        coverage_root = output_dir / "coverage"
+        coverage_root.mkdir(parents=True)
+        for index in range(4):
+            stale = coverage_root / f"stale-run-{index}"
+            stale.mkdir()
+            (stale / "coverage.json").write_text("{}", encoding="utf-8")
+            ts = 1_700_000_000 + index * 100
+            os.utime(stale, (ts, ts))
+
+        state = gate.prepare_sharded_coverage(fixture, output_dir)
+        remaining = sorted(entry.name for entry in coverage_root.iterdir() if entry.is_dir())
+        assert len(remaining) == gate.COVERAGE_RUN_RETENTION_LIMIT, remaining
+        assert state["runID"] in remaining and "stale-run-3" in remaining, remaining
+        assert "stale-run-0" not in remaining and "stale-run-1" not in remaining, remaining
+
+        run_dir = Path(state["runDirectory"])
+        raw_profile = run_dir / "shard-0001-attempt-1-000.profraw"
+        raw_profile.write_bytes(b"fake-profraw")
+        state["profiles"] = [str(raw_profile)]
+        state["testBinary"] = str(fixture / "stub-test-binary")
+
+        fake_xcrun = fixture / "fake-xcrun.sh"
+        expected_json = json.dumps(coverage_payload(fixture))
+        fake_xcrun.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"llvm-profdata\" ]; then\n"
+            "  while [ \"$#\" -gt 0 ]; do\n"
+            "    if [ \"$1\" = \"-o\" ]; then shift; printf 'profdata' > \"$1\"; exit 0; fi\n"
+            "    shift\n"
+            "  done\n"
+            "fi\n"
+            f"printf '%s\\n' '{expected_json}'\n",
+            encoding="utf-8",
+        )
+        fake_xcrun.chmod(0o755)
+        gate.finish_sharded_coverage(fixture, state, {**os.environ, "XCRUN_BIN": str(fake_xcrun)})
+
+        coverage_json = Path(state["coverageJSON"])
+        assert coverage_json.is_file(), "coverage.json must be preserved"
+        assert not raw_profile.exists(), "raw .profraw should be removed after export"
+        assert not coverage_json.with_suffix(".profdata").exists(), "merged .profdata should be removed"
+
+
 def main() -> int:
     # Each fixture owns its Git history and explicit comparison policy.
     for key in ("QUALITY_DIFF_BASE", "GITHUB_BASE_REF", "SWIFT_COVERAGE_TEST_RESULT",
@@ -527,6 +579,7 @@ def main() -> int:
         os.environ.pop(key, None)
     gate = load_gate_module()
     test_sharded_coverage_configuration_paths(gate)
+    test_sharded_coverage_pruning_and_profraw_cleanup(gate)
     test_reused_coverage(gate)
     test_automatic_coverage_collection(gate)
     test_pr_workflow_contract()

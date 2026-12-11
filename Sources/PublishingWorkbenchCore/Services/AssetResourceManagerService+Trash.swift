@@ -122,7 +122,10 @@ extension AssetResourceManagerService {
 
   private func openTrashDirectory(for file: Int32, device: dev_t, override: URL?) throws -> Int32 {
     func openIfSuitable(_ url: URL) -> Int32? {
-      guard let descriptor = try? openCleanupDirectory(url.path, relativeTo: AT_FDCWD) else {
+      let descriptor: Int32
+      do {
+        descriptor = try openCleanupDirectory(url.path, relativeTo: AT_FDCWD)
+      } catch {
         return nil
       }
       var state = stat()
@@ -141,10 +144,14 @@ extension AssetResourceManagerService {
       }
       return descriptor
     }
-    if let homeTrash = try? fileManager.url(
-      for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: true),
-      let descriptor = openIfSuitable(homeTrash)
-    {
+    let homeTrash: URL?
+    do {
+      homeTrash = try fileManager.url(
+        for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    } catch {
+      homeTrash = nil
+    }
+    if let homeTrash, let descriptor = openIfSuitable(homeTrash) {
       return descriptor
     }
     // Foundation returns the user's usual Trash. For a different device,

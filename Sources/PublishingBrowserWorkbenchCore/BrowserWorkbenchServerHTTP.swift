@@ -116,7 +116,7 @@ public struct BrowserWorkbenchRequestHead: Sendable {
       else { throw badRequest }
       let fileUpload = [
         "/api/image", "/api/media/import", "/api/library/import-preview",
-        "/api/site/migration-preview",
+        "/api/library/source-check", "/api/site/migration-preview",
       ].contains(
         path)
       let limit = (fileUpload ? 10 : 4) * 1_024 * 1_024

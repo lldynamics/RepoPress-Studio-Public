@@ -380,10 +380,9 @@ package enum RSSNetworkHTTPClient {
       // Optional caller scope applies BEFORE connecting, including redirects.
       // History backfill uses it for same-origin and robots restrictions.
       try additionalURLValidation?(currentURL)
-      let sameOrigin = currentURL.scheme?.lowercased() == originalURL.scheme?.lowercased()
-        && currentURL.host?.lowercased() == originalURL.host?.lowercased()
-        && currentURL.port == originalURL.port
-      let permitsPrivateDestination = allowsPrivateNetworkAccess
+      let sameOrigin = RSSNetworkURLPolicy.sameOrigin(currentURL, originalURL)
+      let permitsPrivateDestination =
+        allowsPrivateNetworkAccess
         && (redirectCount == 0 || (initialDestinationWasPrivate && sameOrigin))
       let endpoint = try RSSNetworkURLPolicy.validatedEndpoint(
         currentURL,

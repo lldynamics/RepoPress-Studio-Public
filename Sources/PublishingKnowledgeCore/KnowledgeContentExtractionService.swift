@@ -66,7 +66,7 @@ package struct KnowledgeContentExtractionService {
       return try extractMarkdown(data: data, sourceName: sourceName)
     case "txt", "text":
       return try extractPlainText(data: data, sourceName: sourceName)
-    case "html", "htm":
+    case "html", "htm", "mhtml", "mht":
       return try htmlExtractor(data, sourceName)
     case "pdf":
       return try extractPDF(
@@ -78,7 +78,13 @@ package struct KnowledgeContentExtractionService {
       return try KnowledgeExtendedDocumentExtraction.extractEPUB(
         data: data,
         sourceName: sourceName,
-        htmlExtractor: htmlExtractor
+        htmlExtractor: { chapterData, chapterName in
+          try KnowledgeContentExtractionHTMLAdapter.extract(
+            data: chapterData,
+            sourceName: chapterName,
+            stripWebBoilerplate: false
+          )
+        }
       )
     case "docx":
       return try KnowledgeExtendedDocumentExtraction.extractDOCX(

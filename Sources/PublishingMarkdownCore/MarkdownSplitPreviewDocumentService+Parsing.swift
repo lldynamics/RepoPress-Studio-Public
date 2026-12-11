@@ -436,42 +436,4 @@ extension MarkdownSplitPreviewDocumentService {
         with: "<li class=\"task-list-item\"><input type=\"checkbox\" disabled>"
       )
   }
-
-  static func extractMathSources(in markdown: String) -> [(source: String, isBlock: Bool)] {
-    let ns = markdown as NSString
-    guard ns.length > 0 else { return [] }
-    let protected = MarkdownCodeRangeScanner.scan(markdown).allRanges
-    let patterns: [(NSRegularExpression, Bool)]
-    do {
-      patterns = try [
-        (NSRegularExpression(pattern: #"(?s)(?<!\\)\$\$(.+?)(?<!\\)\$\$"#), true),
-        (NSRegularExpression(pattern: #"(?s)(?<!\\)\\\[(.+?)(?<!\\)\\\]"#), true),
-        (NSRegularExpression(pattern: #"(?<!\\)\$(?!\$)([^$\n]+?)(?<!\\)\$(?!\$)"#), false),
-        (NSRegularExpression(pattern: #"(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)"#), false),
-      ]
-    } catch {
-      return []
-    }
-    var candidates: [(range: NSRange, source: String, isBlock: Bool)] = []
-    for (regex, isBlock) in patterns {
-      for match in regex.matches(in: markdown, range: NSRange(location: 0, length: ns.length))
-      where !protected.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
-        guard match.numberOfRanges > 1 else { continue }
-        let formula = ns.substring(with: match.range(at: 1))
-        guard !formula.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-        candidates.append((match.range, formula, isBlock))
-      }
-    }
-    var selected: [(range: NSRange, source: String, isBlock: Bool)] = []
-    for candidate in candidates.sorted(by: {
-      $0.range.location == $1.range.location
-        ? $0.range.length > $1.range.length
-        : $0.range.location < $1.range.location
-    }) {
-      guard !selected.contains(where: { NSIntersectionRange($0.range, candidate.range).length > 0 })
-      else { continue }
-      selected.append(candidate)
-    }
-    return selected.sorted { $0.range.location > $1.range.location }.map { ($0.source, $0.isBlock) }
-  }
 }

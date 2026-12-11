@@ -221,8 +221,7 @@ extension WorkbenchAIStore {
     switch knowledgeContextAssembly {
     case .derive:
       let explicitSnapshot = await explicitGeneralAIChatContextPromptSnapshot(
-        references: explicitReferences
-      )
+        references: explicitReferences, query: latestUserMessage?.content)
       explicitPrompt = explicitSnapshot?.prompt
       let query = latestUserMessage?.content.trimmedForPublishing ?? ""
       let automaticContext: KnowledgeContextSnapshot?
@@ -243,8 +242,7 @@ extension WorkbenchAIStore {
       )
     case .frozenKnowledge(let frozenContext):
       let explicitSnapshot = await explicitGeneralAIChatContextPromptSnapshot(
-        references: explicitReferences
-      )
+        references: explicitReferences, query: latestUserMessage?.content)
       explicitPrompt = explicitSnapshot?.prompt
       knowledgeContext = mergedAIKnowledgeContext(
         automatic: frozenContext,
@@ -523,22 +521,22 @@ extension WorkbenchAIStore {
       switch attempt.transport.preparedRequest.mode {
       case .streaming:
         reply = try await generateStreamingGeneralAIChatReply(
-          attempt: attempt,
-          conversationID: conversationID,
-          operationID: operationID,
-          apiKey: token,
-          retry: retry
-        )
+          attempt: attempt, conversationID: conversationID, operationID: operationID,
+          apiKey: token, retry: retry)
       case .nonStreaming:
         reply = try await generateCompleteGeneralAIChatReply(
-          attempt: attempt,
-          conversationID: conversationID,
-          operationID: operationID,
-          apiKey: token,
-          retry: retry
-        )
+          attempt: attempt, conversationID: conversationID, operationID: operationID,
+          apiKey: token, retry: retry)
       }
       if let retry { try commitGeneralChatRetryReply(reply, retry: retry) }
+      if !reply.knowledgeCitations.isEmpty {
+        await store.recordKnowledgeBacklinks(
+          citations: reply.knowledgeCitations,
+          target: KnowledgeBacklinkTarget(
+            kind: .aiResponse, id: reply.id.uuidString,
+            title: "AI 通用回复：\(conversation.title?.nilIfEmpty ?? "通用对话")",
+            location: reply.createdAt.formatted(date: .abbreviated, time: .shortened)))
+      }
       completed = true
       store.setAIChatMessage(
         reply.isTruncated ? AIPublishingTruncationNotice.marker : "AI 已回复。")

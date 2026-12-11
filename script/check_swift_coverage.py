@@ -261,11 +261,38 @@ def coverage_source_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+COVERAGE_RUN_RETENTION_LIMIT = 2
+
+
+def prune_stale_coverage_runs(
+    output_directory: Path, *, keep_names: set[str] | None = None, retain: int = COVERAGE_RUN_RETENTION_LIMIT
+) -> int:
+    coverage_root = output_directory / "coverage"
+    if not coverage_root.is_dir() or coverage_root.is_symlink():
+        return 0
+    resolved_root = coverage_root.resolve()
+    if not resolved_root.is_relative_to(output_directory.resolve()):
+        return 0
+    protected = keep_names or set()
+    candidates = [
+        entry for entry in coverage_root.iterdir()
+        if entry.is_dir() and not entry.is_symlink() and entry.name not in protected
+    ]
+    candidates.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    removed = 0
+    for stale in candidates[max(0, retain):]:
+        if stale.resolve().parent == resolved_root:
+            shutil.rmtree(stale, ignore_errors=True)
+            removed += 1
+    return removed
+
+
 def prepare_sharded_coverage(root: Path, output_directory: Path) -> dict[str, object]:
     run_id = str(uuid.uuid4())
     directory = output_directory / "coverage" / run_id
     if not directory.resolve().is_relative_to(output_directory.resolve()):
         raise QualityGateError("coverage output directory escapes the test result directory")
+    prune_stale_coverage_runs(output_directory, keep_names={run_id}, retain=COVERAGE_RUN_RETENTION_LIMIT - 1)
     directory.mkdir(parents=True)
     return {
         "schemaVersion": 1, "enabled": True, "status": "collecting", "runID": run_id,
@@ -378,6 +405,22 @@ def finish_sharded_coverage(
         "status": "passed", "coverageJSON": str(coverage_path),
         "coverageJSONSHA256": file_digest(coverage_path),
     })
+    # Raw .profraw files can total 6+ GiB per sharded run; remove them once the
+    # verified coverage.json export and its SHA-256 digest have been persisted.
+    run_dir = Path(str(coverage["runDirectory"])).resolve()
+    for raw_profile in coverage.get("profiles", []):
+        profile_path = Path(str(raw_profile))
+        try:
+            if profile_path.is_file() and profile_path.resolve().parent == run_dir:
+                profile_path.unlink()
+        except OSError:
+            pass
+    merged_profile = coverage_path.with_suffix(".profdata")
+    try:
+        if merged_profile.is_file() and merged_profile.resolve().parent == run_dir:
+            merged_profile.unlink()
+    except OSError:
+        pass
 
 
 def coverage_from_test_result(

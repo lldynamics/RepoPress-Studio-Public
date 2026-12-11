@@ -7,6 +7,10 @@ extension KnowledgeNoteCloudSyncAdapter {
       .joined()
   }
 
+  static func revisionForUpload(_ note: RPNote) -> String {
+    do { return try revision(for: note) } catch { return fallbackRevision(for: note) }
+  }
+
   static func deterministicUUID(namespace: UUID, name: String) -> UUID {
     var digest = Array(
       SHA256.hash(data: Data("\(namespace.uuidString.lowercased())|\(name)".utf8)).prefix(16))

@@ -373,6 +373,40 @@ final class MarkdownFindReplaceServiceTests: XCTestCase {
     )
     XCTAssertEqual(trMatches.count, 2)
   }
+
+  func testCatastrophicBacktrackingRegexAbortsPromptlyOnCancellationAndTimeout() throws {
+    let adversarialText = String(repeating: "a", count: 40) + "!"
+    let regexOptions = MarkdownFindOptions(usesRegularExpression: true)
+    let cancelCounter = MarkdownFindCancellationCounter(cancelAfter: 3)
+    let cancelService = MarkdownFindReplaceService(maximumRegexMatchDuration: .seconds(5))
+
+    XCTAssertThrowsError(
+      try cancelService.matches(
+        in: adversarialText,
+        query: "(a+)+b",
+        options: regexOptions,
+        shouldCancel: { cancelCounter.shouldCancel() }
+      )
+    ) { error in
+      XCTAssertTrue(error is CancellationError)
+    }
+    XCTAssertGreaterThanOrEqual(cancelCounter.checkCount, 3)
+
+    let timeoutService = MarkdownFindReplaceService(maximumRegexMatchDuration: .milliseconds(35))
+    let start = ContinuousClock.now
+    XCTAssertThrowsError(
+      try timeoutService.matches(
+        in: adversarialText,
+        query: "(a+)+b",
+        options: regexOptions
+      )
+    ) { error in
+      guard case MarkdownFindReplaceError.invalidRegularExpression = error else {
+        return XCTFail("Expected timeout invalidRegularExpression error, got \(error)")
+      }
+    }
+    XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+  }
 }
 
 private final class MarkdownFindCancellationCounter: Sendable {

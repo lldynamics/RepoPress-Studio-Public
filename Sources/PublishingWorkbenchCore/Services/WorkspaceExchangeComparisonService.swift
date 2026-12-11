@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import PublishingBackupCore
 import PublishingCoreSupport
+import RepoPressAppleSupport
 
 /// Identity is provenance evidence, never permission to replace an existing draft.
 public enum WorkspaceExchangeComparisonService {
@@ -134,60 +135,45 @@ public enum WorkspaceExchangeComparisonService {
   }
 
   public static func contentDigest(_ source: WorkspaceExchangeDraft) throws -> String {
-    var normalized = source
-    let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    normalized.id = zero
-    normalized.origin = nil
-    normalized.sourceProfileID = nil
-    normalized.createdAt = Date(timeIntervalSince1970: 0)
-    normalized.updatedAt = Date(timeIntervalSince1970: 0)
-    normalized.attachments.sort { $0.relativePublishPath < $1.relativePublishPath }
-    normalized.coverAttachmentID = nil
-    for index in normalized.attachments.indices {
-      let isCover = normalized.attachments[index].id == source.coverAttachmentID
-      normalized.attachments[index].id = zero
-      if isCover { normalized.coverAttachmentID = zero }
-      normalized.attachments[index].bytes = Data()
-      normalized.attachments[index].altText = normalized.attachments[index].altText ?? ""
-      normalized.attachments[index].caption = normalized.attachments[index].caption ?? ""
-    }
-    if normalized.customFrontMatterPresetFields?.isEmpty == true {
-      normalized.customFrontMatterPresetFields = nil
-    }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    encoder.dateEncodingStrategy = .iso8601
-    return SHA256.hash(data: try encoder.encode(normalized))
-      .map { String(format: "%02x", $0) }.joined()
+    try RPWorkspaceExchangeComparisonCore.contentDigest(source)
   }
 
   private static func changedFields(
     _ incoming: WorkspaceExchangeDraft, _ local: WorkspaceExchangeDraft
   ) -> [String] {
-    var values: [String] = []
-    if incoming.title != local.title { values.append(CoreL10n.text("标题")) }
-    if incoming.slug != local.slug { values.append(CoreL10n.text("Slug")) }
-    if incoming.date != local.date { values.append(CoreL10n.text("日期")) }
-    if incoming.tags != local.tags { values.append(CoreL10n.text("标签")) }
-    if incoming.categories != local.categories { values.append(CoreL10n.text("分类")) }
-    if incoming.authors != local.authors { values.append(CoreL10n.text("作者")) }
-    if incoming.visibility != local.visibility { values.append(CoreL10n.text("可见性")) }
-    if incoming.summary != local.summary { values.append(CoreL10n.text("摘要")) }
-    if incoming.scope != local.scope { values.append(CoreL10n.text("草稿归属")) }
-    if incoming.sourceDraft != local.sourceDraft { values.append(CoreL10n.text("导入草稿状态")) }
-    if incoming.targetWordCount != local.targetWordCount { values.append(CoreL10n.text("写作目标")) }
-    if incoming.customFrontMatterPresetFields != local.customFrontMatterPresetFields {
-      values.append(CoreL10n.text("自定义字段"))
-    }
-    if incoming.frontMatter != local.frontMatter { values.append(CoreL10n.text("原始 Front Matter")) }
-    if incoming.bodyMarkdown != local.bodyMarkdown { values.append(CoreL10n.text("正文")) }
-    // Attachment identities are deliberately excluded; contentDigest also checks actual bytes.
-    if incoming.attachments.map(\.sha256).sorted() != local.attachments.map(\.sha256).sorted()
-      || incoming.attachments.map(\.relativePublishPath).sorted()
-        != local.attachments.map(\.relativePublishPath).sorted()
-    {
-      values.append(CoreL10n.text("附件"))
-    }
+    let values = RPWorkspaceExchangeComparisonCore.changedFields(incoming: incoming, local: local)
+      .compactMap { localizedFieldName($0, incoming: incoming, local: local) }
     return values.isEmpty ? [CoreL10n.text("附件说明或封面关联")] : values
+  }
+
+  private static func localizedFieldName(
+    _ field: RPWorkspaceExchangeChangedField,
+    incoming: WorkspaceExchangeDraft,
+    local: WorkspaceExchangeDraft
+  ) -> String? {
+    switch field {
+    case .title: CoreL10n.text("标题")
+    case .slug: CoreL10n.text("Slug")
+    case .date: CoreL10n.text("日期")
+    case .tags: CoreL10n.text("标签")
+    case .categories: CoreL10n.text("分类")
+    case .authors: CoreL10n.text("作者")
+    case .visibility: CoreL10n.text("可见性")
+    case .summary: CoreL10n.text("摘要")
+    case .scope: CoreL10n.text("草稿归属")
+    case .sourceDraft: CoreL10n.text("导入草稿状态")
+    case .targetWordCount: CoreL10n.text("写作目标")
+    case .customFrontMatterPresetFields: CoreL10n.text("自定义字段")
+    case .frontMatter: CoreL10n.text("原始 Front Matter")
+    case .bodyMarkdown: CoreL10n.text("正文")
+    case .editingActivity: CoreL10n.text("编辑记录")
+    case .attachments:
+      // Preserve Mac distinction between attachment file/path edits and alt/caption/cover-only edits.
+      (incoming.attachments.map(\.sha256).sorted() != local.attachments.map(\.sha256).sorted()
+        || incoming.attachments.map(\.relativePublishPath).sorted()
+          != local.attachments.map(\.relativePublishPath).sorted())
+        ? CoreL10n.text("附件")
+        : nil
+    }
   }
 }

@@ -334,6 +334,41 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
     XCTAssertNoThrow(try JSONDecoder().decode(AIOutboundPayloadPreview.self, from: data))
   }
 
+  func testCompiledRegexCacheReusesExpressionAndHandlesInvalidPatternGracefully() {
+    let first = AIOutboundPayloadPrivacyService.compiledRegex(
+      for: AIOutboundPayloadPrivacyService.basicAuthURLPattern
+    )
+    let second = AIOutboundPayloadPrivacyService.compiledRegex(
+      for: AIOutboundPayloadPrivacyService.basicAuthURLPattern
+    )
+    XCTAssertNotNil(first)
+    XCTAssertTrue(first === second)
+    XCTAssertNil(AIOutboundPayloadPrivacyService.compiledRegex(for: "[unclosed"))
+
+    let service = AIOutboundPayloadPrivacyService()
+    XCTAssertEqual(
+      service.replacingMatches(in: "unchanged", pattern: "[unclosed", replacement: "x") { _ in },
+      "unchanged"
+    )
+    XCTAssertEqual(
+      service.replacingMatches(
+        in: "unchanged",
+        pattern: "[unclosed",
+        replacementForMatch: { _ in "x" }
+      ) { _ in },
+      "unchanged"
+    )
+    XCTAssertEqual(
+      service.replacingCaptureGroupMatches(
+        in: "unchanged",
+        pattern: "[unclosed",
+        captureGroup: 1,
+        replacement: "x"
+      ) { _ in },
+      "unchanged"
+    )
+  }
+
   @MainActor
   func testRemoteBrokerAutomaticallyAuthorizesWithoutPendingContinuationAndKeepsScopeIsolation()
     async throws
@@ -526,6 +561,36 @@ final class AIOutboundPayloadPrivacyServiceTests: XCTestCase {
       XCTAssertTrue(redacted.text.contains("[[RP_REDACTED_1]]"), testCase.input)
       XCTAssertEqual(mappings.count, 1, testCase.input)
       XCTAssertEqual(map.rehydrate(redacted.text), testCase.input, testCase.input)
+    }
+  }
+
+  func testTruncatedPEMPrivateKeysAndNonHTTPCredentialedURLsAreRedacted() throws {
+    let service = AIOutboundPayloadPrivacyService()
+    let pemLabel = "OPENSSH PRIVATE KEY"
+    let firstPayloadLine =
+      Data("synthetic-openssh-key-v1-fixture-header-bytes".utf8).base64EncodedString()
+    let secondPayloadLine = "QyNTUxOQAAACBtruncatedSecretPayloadLineWithoutFooter"
+    let truncatedKey = [
+      "-----BEGIN \(pemLabel)-----",
+      firstPayloadLine,
+      secondPayloadLine,
+    ].joined(separator: "\n")
+    let urlCases = [
+      "postgres://admin:s3cr3tPass@db.internal:5432/prod",
+      "redis://default:redisSecret@cache.internal:6379/0",
+    ]
+    let pemPrepared = service.prepare(descriptor(text: truncatedKey))
+    let pemJSON = String(decoding: try JSONEncoder().encode(pemPrepared.messages), as: UTF8.self)
+    XCTAssertFalse(pemJSON.contains(firstPayloadLine))
+    XCTAssertFalse(pemJSON.contains(secondPayloadLine))
+    XCTAssertTrue(pemPrepared.preview.strippedFields.contains(.credentialLikeSecret))
+
+    for urlInput in urlCases {
+      let prepared = service.prepare(descriptor(text: urlInput))
+      let json = String(decoding: try JSONEncoder().encode(prepared.messages), as: UTF8.self)
+      XCTAssertFalse(json.contains("s3cr3tPass"), urlInput)
+      XCTAssertFalse(json.contains("redisSecret"), urlInput)
+      XCTAssertTrue(prepared.preview.strippedFields.contains(.credentialLikeSecret), urlInput)
     }
   }
 

@@ -17,6 +17,7 @@ public enum KnowledgeLibraryError: LocalizedError, Sendable {
   case invalidFolderName
   case duplicateFolderName(String)
   case missingFolder
+  case invalidFolderHierarchy
   case invalidMetadata(String)
   case invalidNoteSourceURL
   case staleNoteRevision
@@ -45,6 +46,7 @@ public enum KnowledgeLibraryError: LocalizedError, Sendable {
     case .invalidFolderName: CoreL10n.text("文件夹名称不能为空，且最多使用 80 个字符。")
     case .duplicateFolderName(let name): CoreL10n.format("已经存在名为“%@”的资料文件夹。", name)
     case .missingFolder: CoreL10n.text("找不到这个资料文件夹。")
+    case .invalidFolderHierarchy: CoreL10n.text("不能将文件夹移动到自身或其子文件夹下。")
     case .invalidMetadata(let message): CoreL10n.format("资料元数据无效：%@", message)
     case .invalidNoteSourceURL:
       CoreL10n.text("笔记来源必须是包含站点域名的 HTTP(S) 地址，且不能包含用户名或密码。")

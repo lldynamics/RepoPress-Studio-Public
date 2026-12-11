@@ -46,13 +46,14 @@ public final class WorkspaceBackupScheduler: ObservableObject {
 
   private let source: any WorkspaceBackupSource
   private let defaults: UserDefaults
-  private let fileManagerDependency: SendableFileManager
+  let fileManagerDependency: SendableFileManager
   private var fileManager: FileManager { fileManagerDependency.value }
   private let defaultDestinationFolderURL: URL?
   private var hasStarted = false
   private var backgroundActivity: WorkspaceBackupActivityLease?
   private var inventoryGeneration: UInt64 = 0
   private var inventoryTask: Task<WorkspaceBackupInventoryResult, Never>?
+  private var startupTask: Task<Void, Never>?
   // Tests can model delayed or failed uploads without contacting iCloud.
   var cloudUploadStatusReader: ((URL) -> WorkspaceBackupCloudUploadStatus)?
 
@@ -97,11 +98,13 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     // Disabled automation must be inert at launch. The storage-management
     // screen and its explicit refresh action still call refreshRecentBackups.
     guard settings.frequency != .off else { return }
-    Task { @MainActor [weak self] in
+    startupTask?.cancel()
+    startupTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      guard self.hasStarted, self.settings.frequency != .off else { return }
+      defer { self.startupTask = nil }
+      guard self.hasStarted, self.settings.frequency != .off, !Task.isCancelled else { return }
       await self.refreshRecentBackups()
-      guard self.hasStarted, self.settings.frequency != .off else { return }
+      guard self.hasStarted, self.settings.frequency != .off, !Task.isCancelled else { return }
       await self.runIfDue()
     }
   }
@@ -109,19 +112,23 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   public func stop() {
     hasStarted = false
     inventoryGeneration &+= 1
+    startupTask?.cancel()
+    startupTask = nil
     inventoryTask?.cancel()
     inventoryTask = nil
     backgroundActivity?.invalidate()
     backgroundActivity = nil
   }
 
-  /// Stops future scheduling and waits until the cancelled inventory worker
-  /// has left every synchronous FileManager operation. Data-root relocation
-  /// uses this stronger boundary before it starts copying the managed root.
+  /// Stops future scheduling and waits until the cancelled inventory and startup
+  /// workers have left every synchronous FileManager operation. Data-root
+  /// relocation uses this stronger boundary before copying the managed root.
   public func stopAndWaitForBackgroundWork() async {
+    let pendingStartup = startupTask
     let pendingInventory = inventoryTask
     stop()
     _ = await pendingInventory?.value
+    await pendingStartup?.value
   }
 
   /// The simplified settings switch starts a complete daily schedule only on
@@ -237,8 +244,16 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     await performBackup(isAutomatic: false)
   }
 
+  public func refreshLatestBackupStatus() async {
+    let targetPath = settings.lastBackupPath
+    let status = await evaluatedCloudUploadStatus(forBackupPath: targetPath)
+    if !Task.isCancelled, settings.lastBackupPath == targetPath {
+      cloudUploadStatus = status
+    }
+  }
+
   public func refreshRecentBackups() async {
-    refreshCloudUploadStatus()
+    await refreshLatestBackupStatus()
     let folderURL = resolvedDestinationFolderURL()
     inventoryGeneration &+= 1
     let generation = inventoryGeneration
@@ -323,7 +338,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   private var shouldRunNow: Bool {
     guard let interval = settings.frequency.interval else { return false }
     if let lastBackupPath = settings.lastBackupPath,
-      backupPathState(at: URL(fileURLWithPath: lastBackupPath)) == .missing
+      Self.backupPathState(at: URL(fileURLWithPath: lastBackupPath)) == .missing
     {
       return true
     }
@@ -421,7 +436,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       {
         try fileManager.removeItem(at: verifiedPreview.backupURL)
         transientCandidateURL = nil
-        cloudUploadStatus = cloudUploadStatus(for: existingURL)
+        cloudUploadStatus = await evaluatedCloudUploadStatus(for: existingURL)
         let removed = try await pruneAfterValidatedBackup(
           in: folderURL, keeping: existingURL, preservesHistory: preservesHistory
         )
@@ -443,7 +458,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       var committedPreview = verifiedPreview
       committedPreview.backupURL = finalBackupURL
       recordCompletedBackup(committedPreview, isAutomatic: isAutomatic)
-      cloudUploadStatus = cloudUploadStatus(for: finalBackupURL)
+      cloudUploadStatus = await evaluatedCloudUploadStatus(for: finalBackupURL)
 
       if settings.destinationPath != nil && !isICloudDestination {
         try validateSelectedBackupVolume(folderURL)
@@ -500,7 +515,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     else { return nil }
     let existingURL = URL(fileURLWithPath: path).standardizedFileURL
     guard existingURL.deletingLastPathComponent().path == folderURL.standardizedFileURL.path,
-      backupPathState(at: existingURL) == .available
+      Self.backupPathState(at: existingURL) == .available
     else {
       return nil
     }
@@ -526,9 +541,8 @@ public final class WorkspaceBackupScheduler: ObservableObject {
   ) async throws -> [URL] {
     // Inventory is read-only. Destructive retention requires a validated
     // replacement, and iCloud additionally requires confirmed upload.
-    guard !preservesHistory,
-      !isICloudDestination || cloudUploadStatus(for: backupURL) == .uploadConfirmed
-    else {
+    guard !preservesHistory else { return [] }
+    if isICloudDestination, await evaluatedCloudUploadStatus(for: backupURL) != .uploadConfirmed {
       return []
     }
     if settings.destinationPath != nil && !isICloudDestination {
@@ -631,7 +645,7 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     settings.destinationPath != nil && !isICloudDestination && !isCloudFileProviderDestination
   }
 
-  private var isICloudDestination: Bool {
+  var isICloudDestination: Bool {
     if settings.destinationIsICloud { return true }
     guard let path = settings.destinationPath else { return false }
     let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -687,17 +701,21 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     WorkspaceBackupService.manifestContentFingerprint(at: packageURL)
   }
 
-  private func cloudUploadStatus(for packageURL: URL) -> WorkspaceBackupCloudUploadStatus {
+  nonisolated static func evaluateCloudUploadStatus(
+    for packageURL: URL,
+    isICloudDestination: Bool,
+    destinationFolderURL: URL,
+    fileManager: FileManager
+  ) -> WorkspaceBackupCloudUploadStatus {
     switch backupPathState(at: packageURL) {
     case .missing: return .noBackup
     case .unavailable: return .backupUnavailable
     case .available: break
     }
-    if let cloudUploadStatusReader { return cloudUploadStatusReader(packageURL) }
     let isCurrentICloudTarget =
       isICloudDestination
       && packageURL.deletingLastPathComponent().standardizedFileURL.path
-        == resolvedDestinationFolderURL().standardizedFileURL.path
+        == destinationFolderURL.standardizedFileURL.path
     let packageValues: URLResourceValues
     do {
       packageValues = try packageURL.resourceValues(forKeys: [
@@ -731,6 +749,14 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       if isUbiquitousPackage || isCurrentICloudTarget { return .waitingForUpload }
       return errno == ENOENT ? .manifestCorrupt : .backupUnavailable
     }
+    if !isUbiquitousPackage && !isCurrentICloudTarget {
+      do {
+        _ = try service.inspectBackup(at: packageURL)
+        return .localCopyComplete
+      } catch {
+        return .manifestCorrupt
+      }
+    }
     guard data.count <= service.limits.maximumManifestByteCount else { return .manifestCorrupt }
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
@@ -751,7 +777,6 @@ public final class WorkspaceBackupScheduler: ObservableObject {
     } catch {
       return .manifestCorrupt
     }
-    guard isUbiquitousPackage || isCurrentICloudTarget else { return .localCopyComplete }
     guard isUbiquitousPackage else { return .iCloudFileUnrecognized }
     var uploadErrors: [String] = []
     let uploadStates = declaredPaths.map { relativePath -> Bool? in
@@ -771,41 +796,6 @@ public final class WorkspaceBackupScheduler: ObservableObject {
       declaredFileUploadStates: uploadStates,
       uploadErrorDescriptions: uploadErrors
     )
-  }
-
-  private enum BackupPathState {
-    case available
-    case missing
-    case unavailable
-  }
-
-  private func backupPathState(at url: URL) -> BackupPathState {
-    var metadata = stat()
-    let result = url.path.withCString { lstat($0, &metadata) }
-    if result == 0 {
-      return (metadata.st_mode & S_IFMT) == S_IFDIR ? .available : .unavailable
-    }
-    guard errno == ENOENT else { return .unavailable }
-    var parentMetadata = stat()
-    let parent = url.deletingLastPathComponent()
-    let parentResult = parent.path.withCString { lstat($0, &parentMetadata) }
-    return parentResult == 0 && (parentMetadata.st_mode & S_IFMT) == S_IFDIR
-      ? .missing : .unavailable
-  }
-
-  static func confirmedCloudUploadStatus(
-    isUbiquitousPackage: Bool,
-    declaredFileUploadStates: [Bool?],
-    uploadErrorDescriptions: [String] = []
-  ) -> WorkspaceBackupCloudUploadStatus {
-    guard isUbiquitousPackage else { return .iCloudFileUnrecognized }
-    if let error = uploadErrorDescriptions.first { return .uploadFailed(error) }
-    guard !declaredFileUploadStates.isEmpty,
-      declaredFileUploadStates.allSatisfy({ $0 == true })
-    else {
-      return .waitingForUpload
-    }
-    return .uploadConfirmed
   }
 
   private func automaticBackupFilename() -> String {
@@ -997,7 +987,7 @@ extension WorkspaceBackupScheduler {
       ?? "development"
   }
 
-  private func resolvedDestinationFolderURL() -> URL {
+  func resolvedDestinationFolderURL() -> URL {
     if let destinationPath = settings.destinationPath?.nilIfEmpty {
       let destinationURL = URL(fileURLWithPath: destinationPath).standardizedFileURL
       return injectedDestinationReplacingLegacyDefault(destinationURL) ?? destinationURL

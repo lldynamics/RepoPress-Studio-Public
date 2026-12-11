@@ -253,6 +253,23 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     XCTAssertEqual(scheduler.cloudUploadStatus, .localCopyComplete)
   }
 
+  func testLocalCopyWithMissingPayloadIsInvalid() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    let scheduler = makeScheduler(harness)
+    await scheduler.runBackupNow()
+    let package = URL(fileURLWithPath: try XCTUnwrap(scheduler.settings.lastBackupPath))
+    let data = try Data(
+      contentsOf: package.appendingPathComponent(WorkspaceBackupService.manifestFileName))
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let manifest = try decoder.decode(WorkspaceBackupManifest.self, from: data)
+    let payload = try XCTUnwrap(manifest.files.first)
+    try FileManager.default.removeItem(at: package.appendingPathComponent(payload.relativePath))
+    scheduler.refreshCloudUploadStatus()
+    XCTAssertEqual(scheduler.cloudUploadStatus, .manifestCorrupt)
+  }
+
   func testMissingOrNonDirectoryBackupDoesNotReportLocalCompletion() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
@@ -982,6 +999,38 @@ final class WorkspaceBackupSchedulerTests: XCTestCase {
     )
     scheduler.setSelectedCategories([.operationHistory])
     return scheduler
+  }
+
+  func testStartupRunsBackupWhenLastBackupMissingAndStopWaitsForStartupTask() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    try FileManager.default.createDirectory(
+      at: harness.injectedBackupURL, withIntermediateDirectories: true)
+    let missingPath = harness.injectedBackupURL
+      .appendingPathComponent("missing-previous.psworkspacebackup").path
+    let initial = WorkspaceBackupScheduleSettings(
+      frequency: .daily,
+      destinationPath: nil,
+      lastBackupAt: Date(),
+      lastBackupPath: missingPath,
+      selectedCategoryIDs: [WorkspaceBackupCategory.operationHistory.rawValue]
+    )
+    try persist(initial, in: harness.defaults)
+    let scheduler = WorkspaceBackupScheduler(
+      store: harness.store, defaults: harness.defaults,
+      defaultDestinationFolderURL: harness.injectedBackupURL
+    )
+    scheduler.start()
+    let deadline = ContinuousClock.now + .seconds(10)
+    while scheduler.settings.lastBackupPath == missingPath && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    XCTAssertNotEqual(scheduler.settings.lastBackupPath, missingPath)
+    await scheduler.stopAndWaitForBackgroundWork()
+
+    scheduler.start()
+    await scheduler.stopAndWaitForBackgroundWork()
+    XCTAssertFalse(scheduler.isRunning)
   }
 
   private func makeHarness() throws -> WorkspaceBackupSchedulerHarness {

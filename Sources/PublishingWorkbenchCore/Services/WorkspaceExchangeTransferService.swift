@@ -196,7 +196,6 @@ enum WorkspaceExchangeTransferService {
         visibility: draft.visibility.rawValue,
         summary: draft.summary,
         bodyMarkdown: draft.bodyMarkdown,
-        targetWordCount: formatVersion >= 2 ? draft.targetWordCount : nil,
         sourceDraft: formatVersion >= 2 ? draft.draft : nil,
         origin: formatVersion >= 2
           ? draft.workspaceExchangeMetadata?.origin
@@ -206,6 +205,7 @@ enum WorkspaceExchangeTransferService {
             draft, profile: profiles.first { $0.id == draft.siteProfileID }) : nil,
         customFrontMatterPresetFields: formatVersion >= 2
           ? draft.customFrontMatterPresetFields : nil,
+        targetWordCount: formatVersion >= 2 ? draft.targetWordCount : nil,
         editingActivity: formatVersion >= 3
           ? try DraftEditingActivityTransport.exported(draft) : nil,
         coverAttachmentID: draft.coverAttachmentID,

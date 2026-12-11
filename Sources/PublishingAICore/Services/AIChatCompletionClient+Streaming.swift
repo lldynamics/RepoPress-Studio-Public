@@ -603,7 +603,7 @@ extension AIChatCompletionClient {
       try Task.checkCancellation()
       return
     }
-    let nanoseconds = UInt64(min(seconds * 1_000_000_000, Double(UInt64.max)))
+    let nanoseconds = UInt64(min(seconds * 1_000_000_000, 9_000_000_000_000_000_000))
     try await Task.sleep(nanoseconds: nanoseconds)
   }
 

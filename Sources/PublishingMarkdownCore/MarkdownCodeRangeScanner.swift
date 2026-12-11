@@ -298,12 +298,8 @@ public enum MarkdownCodeRangeScanner {
     }
   }
 
-  private struct DelimiterRun {
-    var range: NSRange
-    var length: Int
-  }
-
-  private static func blockRanges(in source: NSString) -> [NSRange] {
+  /// Ordered, disjoint fenced-code ranges in UTF-16 coordinates.
+  public static func blockRanges(in source: NSString) -> [NSRange] {
     blockRanges(in: source, within: nil)
   }
 
@@ -368,7 +364,7 @@ public enum MarkdownCodeRangeScanner {
           length: max(0, upperBound - fence.start)
         ))
     }
-    return merged(ranges)
+    return ranges
   }
 
   private static func openingFence(
@@ -445,96 +441,78 @@ public enum MarkdownCodeRangeScanner {
     return false
   }
 
-  private static func inlineRanges(
+  static func inlineRanges(
     in source: NSString,
-    excluding blockRanges: [NSRange]
+    excluding blocks: [NSRange],
+    within requestedRange: NSRange? = nil
   ) -> [NSRange] {
-    inlineRanges(in: source, excluding: blockRanges, within: nil)
-  }
-
-  private static func inlineRanges(
-    in source: NSString,
-    excluding blockRanges: [NSRange],
-    within requestedRange: NSRange?
-  ) -> [NSRange] {
-    var runsByLength: [Int: [DelimiterRun]] = [:]
+    let range = requestedRange ?? NSRange(location: 0, length: source.length)
+    guard source.range(of: "`", options: .literal, range: range).location != NSNotFound else {
+      return []
+    }
+    var result: [NSRange] = []
+    var delimiters: [NSRange] = []
     var blockIndex = 0
-    let upperBound = requestedRange.map(NSMaxRange) ?? source.length
-    var cursor = requestedRange?.location ?? 0
 
+    func finishParagraph() {
+      defer { delimiters.removeAll(keepingCapacity: true) }
+      guard delimiters.count >= 2 else { return }
+      // An opener uses the next complete run of its own length. A backslash
+      // can escape an opening backtick, but is literal inside a code span.
+      var nextByLength: [Int: Int] = [:]
+      var spans = [NSRange?](repeating: nil, count: delimiters.count)
+      for index in delimiters.indices.reversed() {
+        let run = delimiters[index]
+        var start = run.location
+        while start > range.location, source.character(at: start - 1) == 92 { start -= 1 }
+        let escaped = (run.location - start) % 2
+        if let close = nextByLength[run.length - escaped] {
+          let opening = run.location + escaped
+          spans[index] = NSRange(location: opening, length: close - opening)
+        }
+        nextByLength[run.length] = NSMaxRange(run)
+      }
+      var end = 0
+      for case let span? in spans where span.location >= end {
+        result.append(span)
+        end = NSMaxRange(span)
+      }
+    }
+
+    let upperBound = NSMaxRange(range)
+    var cursor = range.location
     while cursor < upperBound {
-      while blockIndex < blockRanges.count,
-        NSMaxRange(blockRanges[blockIndex]) <= cursor
-      {
+      if blockIndex < blocks.count, blocks[blockIndex].location <= cursor {
+        finishParagraph()
+        cursor = max(cursor, NSMaxRange(blocks[blockIndex]))
         blockIndex += 1
+        continue
       }
-      if blockIndex < blockRanges.count,
-        blockRanges[blockIndex].location <= cursor
+      var lineEnd = 0
+      var contentsEnd = 0
+      source.getLineStart(
+        nil, end: &lineEnd, contentsEnd: &contentsEnd,
+        for: NSRange(location: cursor, length: 0))
+      let end = min(contentsEnd, upperBound)
+      while cursor < end
+        && (source.character(at: cursor) == 32 || source.character(at: cursor) == 9)
       {
-        cursor = NSMaxRange(blockRanges[blockIndex])
-        continue
-      }
-      guard source.character(at: cursor) == 96 else {
-        cursor += 1
-        continue
-      }
-      let start = cursor
-      while cursor < upperBound, source.character(at: cursor) == 96 {
         cursor += 1
       }
-      let length = cursor - start
-      runsByLength[length, default: []].append(
-        DelimiterRun(
-          range: NSRange(location: start, length: length),
-          length: length
-        ))
-    }
-
-    var candidates: [NSRange] = []
-    for runs in runsByLength.values {
-      var index = 0
-      while index + 1 < runs.count {
-        let opening = runs[index]
-        let closing = runs[index + 1]
-        candidates.append(
-          NSRange(
-            location: opening.range.location,
-            length: NSMaxRange(closing.range) - opening.range.location
-          ))
-        index += 2
+      if cursor >= end {
+        finishParagraph()
       }
-    }
-
-    candidates.sort {
-      if $0.location == $1.location { return $0.length > $1.length }
-      return $0.location < $1.location
-    }
-    var result: [NSRange] = []
-    var consumedUntil = 0
-    for candidate in candidates where candidate.location >= consumedUntil {
-      result.append(candidate)
-      consumedUntil = NSMaxRange(candidate)
-    }
-    return result
-  }
-
-  private static func merged(_ ranges: [NSRange]) -> [NSRange] {
-    let ordered = ranges.sorted { $0.location < $1.location }
-    var result: [NSRange] = []
-    for range in ordered where range.length > 0 {
-      guard let last = result.last else {
-        result.append(range)
-        continue
+      while cursor < end {
+        let remaining = NSRange(location: cursor, length: end - cursor)
+        let start = source.range(of: "`", options: .literal, range: remaining).location
+        guard start != NSNotFound else { break }
+        cursor = start + 1
+        while cursor < end, source.character(at: cursor) == 96 { cursor += 1 }
+        delimiters.append(NSRange(location: start, length: cursor - start))
       }
-      if range.location < NSMaxRange(last) {
-        result[result.count - 1] = NSRange(
-          location: last.location,
-          length: max(NSMaxRange(last), NSMaxRange(range)) - last.location
-        )
-      } else {
-        result.append(range)
-      }
+      cursor = lineEnd
     }
+    finishParagraph()
     return result
   }
 }

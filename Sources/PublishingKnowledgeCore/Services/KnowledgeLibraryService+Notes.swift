@@ -21,7 +21,10 @@ extension KnowledgeLibraryService {
     documentID: UUID, includeText: Bool, excludesPrivateNotes: Bool, includeAttachments: Bool = true
   ) throws -> (note: KnowledgeNote, attachments: [KnowledgeStoredNoteAttachment])? {
     guard let document = try database().document(id: documentID), document.kind == .note,
-      !excludesPrivateNotes || !document.tags.contains(where: { $0.lowercased() == "private" })
+      !document.isArchived,
+      !excludesPrivateNotes
+        || (document.allowsRemoteAIUse
+          && !document.tags.contains(where: { $0.lowercased() == "private" }))
     else { return nil }
     let note = KnowledgeNote(
       id: document.id,
@@ -30,10 +33,11 @@ extension KnowledgeLibraryService {
       createdAt: document.importedAt,
       updatedAt: document.updatedAt,
       isArchived: try database().noteIsArchived(documentID: documentID),
-      sourceURL: document.sourceURL,
+      sourceURL: document.sourceURL.flatMap { $0.isFileURL ? nil : $0 },
       markdown: includeText ? try normalizedText(documentID: documentID) : ""
     )
-    let attachments = includeAttachments ? try database().noteAttachments(documentID: documentID) : []
+    let attachments =
+      includeAttachments ? try database().noteAttachments(documentID: documentID) : []
     return (note, attachments)
   }
 

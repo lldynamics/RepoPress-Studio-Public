@@ -1,10 +1,14 @@
 # RepoPress Studio
 
-RepoPress Studio is a native macOS writing, knowledge, and repository workbench
-for authors who publish Git-driven static sites.
+RepoPress Studio helps static site authors write Markdown, manage research,
+and publish with Git. Use the native Mac app or host the browser workspace on
+a Linux server or Docker-capable NAS.
 
-This repository contains the macOS app and the standalone Linux writing
-workbench. RepoPress also has a separately
+With NAS hosting, the articles and workspace database live on the NAS. Save
+an article in your Mac browser, turn off the Mac, and continue in a paired
+phone or tablet browser. [Write from a NAS](docs/quick-start.en.md#write-from-a-nas)
+
+RepoPress also has a separately
 maintained iOS app for iPhone and iPad that is available on the App Store. Each
 app is designed for its platform and keeps its own UI, data model, entitlements,
 and release lifecycle.
@@ -17,8 +21,11 @@ and release lifecycle.
   Images and Site over HTTPS or trusted LAN HTTP. The Mac menu bar app hosts the workspace,
   saves changes and runs Git.
   [Write from another device](docs/quick-start.en.md#write-from-another-device)
-- The standalone Linux workbench opens, searches, creates, and saves Markdown
-  articles in one site directory while the Mac is off.
+- The standalone Linux workbench runs on Node.js 24 with zero third-party
+  dependencies, supporting multi-workspace Writing, Library (including `.rpnotes`
+  v1 interchange), RSS Reading, Images, Site health and local Git publishing,
+  plus optional BYOK AI—as well as a lightweight single-directory source mode
+  and systemd / Docker deployment templates under `Packaging/linux/`.
   [Run the workbench on Linux](docs/quick-start.en.md#run-the-writing-workbench-on-linux)
 - Repository-aware publishing for Zola, Hugo, Astro, Jekyll, and Hexo, including
   GitHub and GitLab imports and two publish actions: one article with its
@@ -45,10 +52,11 @@ refreshes, and update checks contact their respective services. Enabling RSS
 background refresh, automatic repository sync, iCloud note sync, or automatic
 update checks also allows the corresponding background network activity.
 
-RepoPress does not include service credentials. Repository and deployment keys
+RepoPress does not include service credentials. In the Mac app, repository and deployment keys
 are stored in macOS Keychain. AI keys default to Keychain; users can explicitly
 choose a restricted local file or session-only storage. Switching sources does
 not copy keys automatically, and workspace backups exclude all these credentials.
+On a NAS, the administrator configures Git credentials and optional AI keys on the server.
 Never add credentials to this repository. The AI settings show the selected credential
 storage mode; note sync settings describe the CloudKit scope.
 The macOS codebase does not include in-app purchases or a
@@ -57,7 +65,9 @@ released iOS app.
 
 ## Requirements
 
-- macOS 14 or later
+- macOS 14 or later for the native Mac app
+- Node.js 24 for the standalone Linux service, or Docker on a compatible NAS.
+  Client devices only need a browser.
 - Full Xcode with a toolchain compatible with `Package.swift` for app-bundle workflows
 - A Swift 6-compatible toolchain for SwiftPM-only builds and tests
 - Python 3 and the macOS development tools for quality scripts
@@ -132,6 +142,8 @@ are separate release evidence; a successful unit-test run does not prove them.
   compatibility adapters, and the temporary umbrella export surface.
 - `Sources/PersonalSitePublisherMac/`: the macOS app, SwiftUI views, and narrow
   AppKit adapters.
+- `Sources/RepoPressWorkbenchServer/`: the zero-dependency Node.js 24 standalone
+  Linux workbench server that reuses the browser workbench frontend.
 - `Shared/RepoPressCoreContracts/swift/`: the checked-in RepoPress shared Swift
   package; `source-lock.json` and `verify-source.py` keep its exported snapshot
   reviewable.

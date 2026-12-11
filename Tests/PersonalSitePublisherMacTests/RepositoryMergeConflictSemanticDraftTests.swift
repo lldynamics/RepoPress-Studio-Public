@@ -1,5 +1,6 @@
 import PublishingGitCore
 import PublishingMarkdownCore
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -299,5 +300,34 @@ final class RepositoryMergeConflictSemanticDraftTests: XCTestCase {
       stage: stage,
       repositoryPath: path
     )
+  }
+}
+
+extension RepositoryMergeConflictSemanticDraftTests {
+  @MainActor
+  func testMaximizedQuickChoicesPrepareExactTextWithoutApplyingIt() throws {
+    let conflict = markdownConflict(path: "notes.txt", ours: "local\n", theirs: "remote\n")
+    var draft = RepositoryMergeConflictSemanticDraft(conflict: conflict)
+    var steps: [Int] = []
+    var applyCount = 0
+    let sheet = RepositoryMergeMaximizedSheet(
+      conflict: conflict, conflictCount: 2, layoutMode: .constant(.threeWay),
+      dualColumnSource: .constant(.ours),
+      semanticDraft: Binding(get: { draft }, set: { draft = $0 }), resolvingPath: nil,
+      onStepConflict: { steps.append($0) }, onChoose: { draft.prepareQuickChoice($0) },
+      onChooseDeletion: { draft.selectDeletion() }, onResolve: { applyCount += 1 })
+    let ui = EditorAccessibilityFixture(sheet, width: 1100, height: 780)
+    defer { ui.tearDown() }
+    XCTAssertFalse(draft.canApply)
+    try ui.press(identifier: "repository-merge-choose-ours")
+    XCTAssertEqual(draft.resolvedDocument, "local\n")
+    try ui.press(identifier: "repository-merge-choose-theirs")
+    XCTAssertEqual(draft.resolvedDocument, "remote\n")
+    XCTAssertTrue(draft.canApply)
+    XCTAssertEqual(applyCount, 0)
+    try ui.press(label: "下一个冲突文件")
+    try ui.press(label: "上一个冲突文件")
+    XCTAssertEqual(steps, [1, -1])
+    XCTAssertNotNil(ui.element(label: "应用最终版本并暂存"))
   }
 }

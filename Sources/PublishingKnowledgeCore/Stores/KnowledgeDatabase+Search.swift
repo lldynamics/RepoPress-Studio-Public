@@ -15,7 +15,7 @@ struct KnowledgeSemanticRepairScanPage {
 /// A bounded min-heap whose root is the worst retained candidate.  This keeps
 /// memory and ranking work proportional to the requested limit instead of the
 /// number of stored embeddings.
-private struct KnowledgeSemanticTopKHeap {
+struct KnowledgeSemanticTopKHeap {
   private var values: [KnowledgeSemanticTopKCandidate] = []
   private let capacity: Int
   private let index: KnowledgeSemanticVectorFlatIndex
@@ -232,30 +232,9 @@ extension KnowledgeDatabase {
     onlyRemoteAIAllowed: Bool,
     documentIDs: Set<UUID>? = nil
   ) throws -> [KnowledgeSearchResult] {
-    try Task.checkCancellation()
-    let trimmed = query.trimmedForPublishing
-    guard !trimmed.isEmpty, limit > 0 else { return [] }
-
-    return try withCancellableLock {
-      try withCancellationProgressHandler {
-        let ftsResults = try searchFTS(
-          query: trimmed,
-          limit: limit,
-          onlyRemoteAIAllowed: onlyRemoteAIAllowed,
-          documentIDs: documentIDs
-        )
-        if !ftsResults.isEmpty {
-          return ftsResults
-        }
-        try Task.checkCancellation()
-        return try searchLike(
-          query: trimmed,
-          limit: limit,
-          onlyRemoteAIAllowed: onlyRemoteAIAllowed,
-          documentIDs: documentIDs
-        )
-      }
-    }
+    try searchWithCJKFallback(
+      query: query, limit: limit, onlyRemoteAIAllowed: onlyRemoteAIAllowed, documentIDs: documentIDs
+    )
   }
 
   func semanticIndexRecords() throws -> [KnowledgeSemanticIndexRecord] {
@@ -340,6 +319,7 @@ extension KnowledgeDatabase {
           var output: [KnowledgeSemanticIndexRecord] = []
           var scannedCount = 0
           var lastScannedChunkID: UUID?
+          var vectorScratch = [Float](repeating: 0, count: expectedDimension)
           while sqlite3_step(statement) == SQLITE_ROW {
             try Task.checkCancellation()
             scannedCount += 1
@@ -351,20 +331,25 @@ extension KnowledgeDatabase {
               field: "knowledge_chunk_embeddings.revision_id"
             )
             let storedDimension = Int(sqlite3_column_int64(statement, 28))
-            let storedVector = KnowledgeSemanticVectorStorage.decodeVector(
-              statement, index: 29, dimension: expectedDimension)
+            let storedEncodingVersion = text(statement, 31) ?? ""
+            if storedRevisionID != chunk.revisionID
+              || storedDimension != expectedDimension
+              || storedEncodingVersion != expectedEncodingVersion
+            {
+              output.append(
+                KnowledgeSemanticIndexRecord(
+                  document: try decodeDocument(statement, offset: 0), chunk: chunk
+                ))
+              continue
+            }
             let record = KnowledgeSemanticIndexRecord(
               document: try decodeDocument(statement, offset: 0), chunk: chunk
             )
             let storedInputHash = text(statement, 30) ?? ""
-            let storedEncodingVersion = text(statement, 31) ?? ""
             let needsRepair =
-              storedRevisionID != chunk.revisionID
-              || storedDimension != expectedDimension
-              || storedInputHash != record.searchableTextHash
-              || storedEncodingVersion != expectedEncodingVersion
-              || !KnowledgeSemanticVectorStorage.isValidStoredSemanticVector(
-                storedVector, expectedDimension: expectedDimension)
+              storedInputHash != record.searchableTextHash
+              || !KnowledgeSemanticVectorStorage.decodeAndValidateVector(
+                statement, index: 29, dimension: expectedDimension, into: &vectorScratch)
             guard needsRepair else { continue }
             output.append(record)
           }
@@ -412,77 +397,6 @@ extension KnowledgeDatabase {
     }
   }
 
-  func upsertSemanticEmbeddings(_ embeddings: [KnowledgeChunkEmbedding]) throws {
-    guard !embeddings.isEmpty else { return }
-    try Task.checkCancellation()
-    try withCancellableLock {
-      try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
-      do {
-        try upsertSemanticEmbeddingsUnlocked(embeddings)
-        try executeUnlocked("COMMIT;")
-      } catch {
-        try rethrowAfterRollbackUnlocked(error)
-      }
-    }
-  }
-
-  func replaceSemanticEmbeddings(
-    documentIDs: Set<UUID>,
-    embeddings: [KnowledgeChunkEmbedding],
-    preservingModelIdentifiers: Set<String> = []
-  ) throws {
-    guard !documentIDs.isEmpty else { return }
-    try Task.checkCancellation()
-    try withCancellableLock {
-      try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
-      do {
-        try deleteSemanticEmbeddingsUnlocked(
-          documentIDs: documentIDs,
-          preservingModelIdentifiers: preservingModelIdentifiers
-        )
-        try Task.checkCancellation()
-        try upsertSemanticEmbeddingsUnlocked(embeddings)
-        try Task.checkCancellation()
-        try executeUnlocked("COMMIT;")
-      } catch {
-        try rethrowAfterRollbackUnlocked(error)
-      }
-    }
-  }
-
-  func replaceAllSemanticEmbeddings(
-    _ embeddings: [KnowledgeChunkEmbedding],
-    preservingModelIdentifiers: Set<String> = []
-  ) throws {
-    try Task.checkCancellation()
-    try withCancellableLock {
-      try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
-      do {
-        if preservingModelIdentifiers.isEmpty {
-          try executeUnlocked("DELETE FROM knowledge_chunk_embeddings;")
-        } else {
-          let placeholders = Array(repeating: "?", count: preservingModelIdentifiers.count).joined(
-            separator: ", ")
-          try withCachedStatementUnlocked(
-            "DELETE FROM knowledge_chunk_embeddings WHERE model_id NOT IN (\(placeholders));"
-          ) { statement in
-            for (offset, identifier) in preservingModelIdentifiers.sorted().enumerated() {
-              bind(identifier, at: Int32(offset + 1), to: statement)
-            }
-            guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
-          }
-        }
-        invalidateSemanticFlatVectorIndexesUnlocked()
-        try Task.checkCancellation()
-        try upsertSemanticEmbeddingsUnlocked(embeddings)
-        try Task.checkCancellation()
-        try executeUnlocked("COMMIT;")
-      } catch {
-        try rethrowAfterRollbackUnlocked(error)
-      }
-    }
-  }
-
   func semanticSearch(
     queryVector: KnowledgeSemanticVector,
     limit: Int,
@@ -490,37 +404,28 @@ extension KnowledgeDatabase {
     documentIDs: Set<UUID>? = nil
   ) throws -> [KnowledgeSearchResult] {
     guard !queryVector.isEmpty, limit > 0 else { return [] }
+    if let documentIDs, documentIDs.isEmpty { return [] }
     try Task.checkCancellation()
-    return try withCancellableLock {
+    let index = try withCancellableLock {
       try withCancellationProgressHandler {
-        let index = try semanticFlatVectorIndex(
+        try semanticFlatVectorIndex(
           modelIdentifier: queryVector.modelIdentifier,
           dimension: queryVector.values.count,
           encodingVersion: queryVector.encodingVersion
         )
-        var heap = KnowledgeSemanticTopKHeap(capacity: limit, index: index)
-        let hasDocumentFilter = documentIDs.map { !$0.isEmpty } ?? false
-
-        for row in index.entries.indices {
-          try Task.checkCancellation()
-          let entry = index.entries[row]
-          guard !entry.isArchived,
-            entry.allowsLocalSemanticIndex,
-            !onlyRemoteAIAllowed || entry.allowsRemoteAIUse,
-            !hasDocumentFilter || documentIDs?.contains(entry.documentID) == true
-          else { continue }
-
-          let similarity = index.similarity(to: queryVector.values, row: row)
-          guard similarity.isFinite, similarity >= queryVector.minimumSimilarity else {
-            continue
-          }
-          heap.insert(KnowledgeSemanticTopKCandidate(row: row, score: similarity))
-        }
-
-        try Task.checkCancellation()
-        let winners = heap.sortedCandidates()
-        guard !winners.isEmpty else { return [] }
-        return try fetchSemanticSearchResults(
+      }
+    }
+    let winners = try index.topKSimilarRows(
+      to: queryVector,
+      onlyRemoteAIAllowed: onlyRemoteAIAllowed,
+      documentIDs: documentIDs,
+      limit: limit,
+      cancellationCheck: { try Task.checkCancellation() }
+    )
+    guard !winners.isEmpty else { return [] }
+    return try withCancellableLock {
+      try withCancellationProgressHandler {
+        try fetchSemanticSearchResults(
           winners: winners,
           index: index,
           onlyRemoteAIAllowed: onlyRemoteAIAllowed,
@@ -563,8 +468,7 @@ extension KnowledgeDatabase {
         AND (d.kind <> 'note' OR NOT EXISTS (
           SELECT 1 FROM knowledge_note_metadata m
           WHERE m.document_id = d.id AND m.is_archived = 1
-        ))
-      ORDER BY d.updated_at DESC, c.ordinal ASC, c.id ASC;
+        ));
       """
     ) { statement in
       bind(modelIdentifier, at: 1, to: statement)
@@ -572,22 +476,17 @@ extension KnowledgeDatabase {
       bind(encodingVersion, at: 3, to: statement)
 
       var entries: [KnowledgeSemanticVectorIndexEntry] = []
+      entries.reserveCapacity(1_024)
       var vectors: [Float] = []
+      vectors.reserveCapacity(1_024 * dimension)
+      var scratch = [Float](repeating: 0, count: dimension)
       while sqlite3_step(statement) == SQLITE_ROW {
         try Task.checkCancellation()
-        let vector = KnowledgeSemanticVectorStorage.decodeVector(
-          statement,
-          index: 8,
-          dimension: dimension
-        )
         guard
-          KnowledgeSemanticVectorStorage.isValidStoredSemanticVector(
-            vector,
-            expectedDimension: dimension
+          KnowledgeSemanticVectorStorage.decodeAndValidateVector(
+            statement, index: 8, dimension: dimension, into: &scratch
           )
-        else {
-          continue
-        }
+        else { continue }
 
         let chunkID = try requiredUUID(statement, 0, field: "knowledge_chunk_embeddings.chunk_id")
         let revisionID = try requiredUUID(
@@ -607,7 +506,7 @@ extension KnowledgeDatabase {
             allowsLocalSemanticIndex: sqlite3_column_int(statement, 6) != 0,
             isArchived: sqlite3_column_int(statement, 7) != 0
           ))
-        vectors.append(contentsOf: vector)
+        vectors.append(contentsOf: scratch)
       }
       try Task.checkCancellation()
       try checkStatementCompletion(statement)
@@ -670,7 +569,10 @@ extension KnowledgeDatabase {
         AND (? = 0 OR d.allows_ai_use = 1)
         \(idClause.sql)
       """
-    return try withCachedStatementUnlocked(sql) { statement in
+    let winnerByChunkID = Dictionary(
+      uniqueKeysWithValues: winners.map { (index.entries[$0.row].chunkID, $0) }
+    )
+    return try withUncachedStatementUnlocked(sql) { statement in
       var parameter: Int32 = 1
       for id in winnerIDs {
         bind(id.uuidString, at: parameter, to: statement)
@@ -687,13 +589,7 @@ extension KnowledgeDatabase {
       while sqlite3_step(statement) == SQLITE_ROW {
         try Task.checkCancellation()
         let chunkID = try requiredUUID(statement, 17, field: "knowledge_chunks.id")
-        guard
-          let winner = winners.first(where: {
-            index.entries[$0.row].chunkID == chunkID
-          })
-        else {
-          continue
-        }
+        guard let winner = winnerByChunkID[chunkID] else { continue }
         let entry = index.entries[winner.row]
         let revisionID = try requiredUUID(
           statement,
@@ -733,11 +629,11 @@ extension KnowledgeDatabase {
       """
     let ftsSQL = """
       INSERT INTO knowledge_chunks_fts (
-        chunk_id, document_id, title, authors, heading, content
-      ) VALUES (?, ?, ?, ?, ?, ?);
+        rowid, chunk_id, document_id, title, authors, heading, content
+      ) VALUES (?, ?, ?, ?, ?, ?, ?);
       """
     for chunk in chunks {
-      try withCachedStatementUnlocked(chunkSQL) { chunkStatement in
+      let chunkRowID: Int64 = try withCachedStatementUnlocked(chunkSQL) { chunkStatement in
         bind(chunk.id.uuidString, at: 1, to: chunkStatement)
         bind(chunk.documentID.uuidString, at: 2, to: chunkStatement)
         bind(chunk.revisionID.uuidString, at: 3, to: chunkStatement)
@@ -749,32 +645,29 @@ extension KnowledgeDatabase {
         bind(chunk.contentHash, at: 9, to: chunkStatement)
         bindOptional(visualAnchorJSON(chunk.visualAnchor), at: 10, to: chunkStatement)
         guard sqlite3_step(chunkStatement) == SQLITE_DONE else { throw databaseError() }
+        return sqlite3_last_insert_rowid(handle)
       }
       try withCachedStatementUnlocked(ftsSQL) { ftsStatement in
-        bind(chunk.id.uuidString, at: 1, to: ftsStatement)
-        bind(chunk.documentID.uuidString, at: 2, to: ftsStatement)
-        bind(document.title, at: 3, to: ftsStatement)
-        bind(document.authors.joined(separator: " "), at: 4, to: ftsStatement)
-        bind(chunk.headingPath ?? "", at: 5, to: ftsStatement)
-        bind(chunk.content, at: 6, to: ftsStatement)
+        sqlite3_bind_int64(ftsStatement, 1, chunkRowID)
+        bind(chunk.id.uuidString, at: 2, to: ftsStatement)
+        bind(chunk.documentID.uuidString, at: 3, to: ftsStatement)
+        bind(document.title, at: 4, to: ftsStatement)
+        bind(document.authors.joined(separator: " "), at: 5, to: ftsStatement)
+        bind(chunk.headingPath ?? "", at: 6, to: ftsStatement)
+        bind(chunk.content, at: 7, to: ftsStatement)
         guard sqlite3_step(ftsStatement) == SQLITE_DONE else { throw databaseError() }
       }
     }
   }
 
-  func insertSearchRows(
-    revisionID: UUID,
-    document: KnowledgeDocument
-  ) throws {
+  func insertSearchRows(revisionID: UUID, document: KnowledgeDocument) throws {
     try withCachedStatementUnlocked(
       """
       INSERT INTO knowledge_chunks_fts (
-        chunk_id, document_id, title, authors, heading, content
+        rowid, chunk_id, document_id, title, authors, heading, content
       )
-      SELECT id, document_id, ?, ?, COALESCE(heading_path, ''), content
-      FROM knowledge_chunks
-      WHERE document_id = ? AND revision_id = ?
-      ORDER BY ordinal ASC;
+      SELECT rowid, id, document_id, ?, ?, COALESCE(heading_path, ''), content
+      FROM knowledge_chunks WHERE document_id = ? AND revision_id = ? ORDER BY ordinal ASC;
       """
     ) { statement in
       bind(document.title, at: 1, to: statement)
@@ -787,9 +680,10 @@ extension KnowledgeDatabase {
 
   func deleteSemanticEmbeddingsUnlocked(
     documentIDs: Set<UUID>,
-    preservingModelIdentifiers: Set<String> = []
+    preservingModelIdentifiers: Set<String> = [],
+    invalidateAllModels: Bool = true
   ) throws {
-    invalidateSemanticFlatVectorIndexesUnlocked()
+    if invalidateAllModels { invalidateSemanticFlatVectorIndexesUnlocked() }
     guard !documentIDs.isEmpty else { return }
     if documentIDs.count > Self.maxSQLiteParameterBatchSize {
       try deleteBatchedSemanticEmbeddingsUnlocked(
@@ -830,8 +724,11 @@ extension KnowledgeDatabase {
     }
   }
 
-  func upsertSemanticEmbeddingsUnlocked(_ embeddings: [KnowledgeChunkEmbedding]) throws {
-    invalidateSemanticFlatVectorIndexesUnlocked()
+  func upsertSemanticEmbeddingsUnlocked(
+    _ embeddings: [KnowledgeChunkEmbedding],
+    invalidateAllModels: Bool = true
+  ) throws {
+    if invalidateAllModels { invalidateSemanticFlatVectorIndexesUnlocked() }
     guard !embeddings.isEmpty else { return }
     try withCachedStatementUnlocked(
       """
@@ -868,7 +765,7 @@ extension KnowledgeDatabase {
 
   func deleteSearchRows(documentID: UUID) throws {
     try withCachedStatementUnlocked(
-      "DELETE FROM knowledge_chunks_fts WHERE document_id = ?;"
+      "DELETE FROM knowledge_chunks_fts WHERE rowid IN (SELECT rowid FROM knowledge_chunks WHERE document_id = ?);"
     ) { statement in
       bind(documentID.uuidString, at: 1, to: statement)
       guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }

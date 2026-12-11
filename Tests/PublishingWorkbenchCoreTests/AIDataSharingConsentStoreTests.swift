@@ -240,4 +240,24 @@ final class AIDataSharingConsentStoreTests: XCTestCase {
     XCTAssertTrue(store.grant(for: config))
     XCTAssertTrue(store.presentation(for: config).isGranted)
   }
+
+  func testConcurrentGrantsAndPresentationsRemainConsistent() {
+    let store = AIDataSharingConsentStore(defaults: defaults)
+    let configs = (0..<8).map { index in
+      AIProviderConfig(
+        preset: .custom,
+        baseURL: "https://provider-\(index).example.com/v1",
+        model: "model-\(index)",
+        requiresAPIKey: true
+      )
+    }
+    DispatchQueue.concurrentPerform(iterations: configs.count) { index in
+      _ = store.grant(for: configs[index])
+      _ = store.presentation(for: configs[index])
+    }
+    XCTAssertTrue(store.isRemoteAIEnabled)
+    for config in configs {
+      XCTAssertTrue(store.presentation(for: config).isGranted)
+    }
+  }
 }

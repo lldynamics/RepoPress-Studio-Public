@@ -4,41 +4,72 @@ import SwiftUI
 struct KnowledgeCollectionNavigationView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @ObservedObject var knowledge: KnowledgeStore
-  let onCreateFolder: () -> Void
+  let onCreateFolder: (_ parentID: UUID?) -> Void
   let onRenameFolder: (KnowledgeFolder) -> Void
   let onDeleteFolder: (KnowledgeFolder) -> Void
+  let onCreateNoteInFolder: (UUID?) -> Void
+  let onImportIntoFolder: (UUID?) -> Void
 
-  @AppStorage("knowledgeSavedCollectionsV1") private var savedCollectionsJSON = "[]"
-  @AppStorage("knowledgeFavoriteCollectionIDsV1") private var favoriteIDsJSON = "[]"
-  @AppStorage("knowledgeFavoriteCollectionOrderV1") private var favoriteOrderJSON = "[]"
-  @AppStorage("knowledgeCollectionNavigationExpandedV2") private var isNavigationExpanded = false
+  @AppStorage("knowledgeSavedCollectionsV1") var savedCollectionsJSON = "[]"
+  @AppStorage("knowledgeFavoriteCollectionIDsV1") var favoriteIDsJSON = "[]"
+  @AppStorage("knowledgeFavoriteCollectionOrderV1") var favoriteOrderJSON = "[]"
+  @AppStorage("knowledgeCollectionNavigationExpandedV3") private var isNavigationExpanded = true
   @State private var isCollectionBuilderPresented = false
+  @State private var isSmartCollectionsExpanded = false
   @State private var expandedSmartKinds = Set<String>()
+  @State private var collapsedFolderIDs = Set<UUID>()
   @State private var hoveredCollectionItemID: String?
+  @State private var dropTargetedItemID: String?
 
   var body: some View {
     let savedCollections = decodedSavedCollections
     let navigationSnapshot = knowledge.navigationSnapshot(savedCollections: savedCollections)
     let allItem = CollectionNavigationItem(
       id: "all",
-      title: "全部资料",
+      title: String(localized: "全部资料"),
       systemImage: "books.vertical",
       count: navigationSnapshot.documentCount,
       scope: .all
     )
     let unfiledItem = CollectionNavigationItem(
       id: "unfiled",
-      title: "未分类",
+      title: String(localized: "未分类"),
       systemImage: "tray",
       count: navigationSnapshot.unfiledDocumentCount,
-      scope: .unfiled
+      scope: .unfiled,
+      acceptsDocumentDrop: true
+    )
+    let coreCorpusItem = CollectionNavigationItem(
+      id: "corpus:core",
+      title: String(localized: "核心语料"),
+      systemImage: "star.fill",
+      count: navigationSnapshot.documentCount(for: .core),
+      scope: .corpusRole(.core),
+      accentIconColor: WorkbenchTheme.star
+    )
+    let aiSearchableItem = CollectionNavigationItem(
+      id: "corpus:ai",
+      title: String(localized: "AI 可检索"),
+      systemImage: "sparkles",
+      count: navigationSnapshot.documentCount(for: .aiSearchable),
+      scope: .corpusRole(.aiSearchable),
+      accentIconColor: WorkbenchTheme.info
+    )
+    let baseItems = [allItem, unfiledItem, coreCorpusItem, aiSearchableItem]
+    let folderTreeEntries = KnowledgeFolder.flattenedTree(
+      from: knowledge.folders,
+      collapsedFolderIDs: collapsedFolderIDs
     )
     let allNavigationItems = makeNavigationItems(
       snapshot: navigationSnapshot,
       savedCollections: savedCollections,
-      baseItems: [allItem, unfiledItem]
+      baseItems: baseItems
     )
-    let folderItems = allNavigationItems.filter { $0.folder != nil }
+    let folderItemsByID = Dictionary(
+      uniqueKeysWithValues: allNavigationItems.compactMap { item in
+        item.folder.map { ($0.id, item) }
+      }
+    )
     let savedItems = allNavigationItems.filter { $0.savedCollection != nil }
     let smartItemsByKind = Dictionary(
       uniqueKeysWithValues: visibleSmartCollectionKinds.map {
@@ -56,7 +87,7 @@ struct KnowledgeCollectionNavigationView: View {
         } label: {
           VStack(alignment: .leading, spacing: 2) {
             Label(
-              "资料整理",
+              "资料文件夹",
               systemImage: isNavigationExpanded ? "chevron.down" : "chevron.right"
             )
             .font(.workbenchBody.weight(.semibold))
@@ -72,15 +103,17 @@ struct KnowledgeCollectionNavigationView: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
-        .help(isNavigationExpanded ? "收起资料整理" : "展开资料整理")
-        .accessibilityLabel(isNavigationExpanded ? "收起资料整理" : "展开资料整理")
+        .help(isNavigationExpanded ? "收起资料文件夹" : "展开资料文件夹")
+        .accessibilityLabel(isNavigationExpanded ? "收起资料文件夹" : "展开资料文件夹")
         .accessibilityValue(
           String(
             localized: "当前范围：\(selectedNavigationItem.title)，\(selectedNavigationItem.count) 条资料"
           )
         )
         Spacer()
-        Button(action: onCreateFolder) {
+        Button {
+          onCreateFolder(nil)
+        } label: {
           Image(systemName: "folder.badge.plus")
             .font(.system(size: WorkbenchIconSize.toolbar, weight: .medium))
             .frame(width: 28, height: 28)
@@ -118,11 +151,53 @@ struct KnowledgeCollectionNavigationView: View {
               }
             }
 
-            collectionSectionTitle("文件夹", systemImage: "folder")
             collectionRow(allItem, favoriteItems: favorites)
             collectionRow(unfiledItem, favoriteItems: favorites)
-            ForEach(folderItems) { item in
-              collectionRow(item, favoriteItems: favorites)
+            collectionRow(coreCorpusItem, favoriteItems: favorites)
+            collectionRow(aiSearchableItem, favoriteItems: favorites)
+
+            HStack(spacing: 4) {
+              collectionSectionTitle("文件夹", systemImage: "folder")
+              Spacer(minLength: 4)
+              Button {
+                onCreateFolder(nil)
+              } label: {
+                Image(systemName: "plus")
+                  .font(.workbenchMetadata.weight(.semibold))
+                  .foregroundStyle(.workbenchSecondary)
+                  .frame(width: 20, height: 20)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+              .padding(.trailing, WorkbenchSpacing.control)
+              .help("新建顶层文件夹")
+              .accessibilityLabel("新建顶层文件夹")
+            }
+
+            if folderTreeEntries.isEmpty {
+              Button {
+                onCreateFolder(nil)
+              } label: {
+                Label("创建第一个文件夹…", systemImage: "folder.badge.plus")
+                  .font(.workbenchSupporting)
+                  .foregroundStyle(.workbenchSecondary)
+                  .padding(.horizontal, WorkbenchSpacing.control)
+                  .padding(.vertical, WorkbenchSpacing.tight)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .buttonStyle(
+                WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+            } else {
+              ForEach(folderTreeEntries) { entry in
+                if let item = folderItemsByID[entry.folder.id] {
+                  collectionRow(
+                    item,
+                    favoriteItems: favorites,
+                    treeDepth: entry.depth,
+                    hasChildFolders: entry.hasChildren
+                  )
+                }
+              }
             }
 
             if !savedItems.isEmpty {
@@ -134,34 +209,41 @@ struct KnowledgeCollectionNavigationView: View {
 
             if visibleSmartCollectionKinds.contains(where: { !(smartItemsByKind[$0] ?? []).isEmpty }
             ) {
-              collectionSectionTitle("智能集合", systemImage: "line.3.horizontal.decrease.circle")
-              ForEach(visibleSmartCollectionKinds) { kind in
-                let items = smartItemsByKind[kind] ?? []
-                if !items.isEmpty {
-                  DisclosureGroup(
-                    isExpanded: Binding(
-                      get: { expandedSmartKinds.contains(kind.id) },
-                      set: { isExpanded in
-                        if isExpanded {
-                          expandedSmartKinds.insert(kind.id)
-                        } else {
-                          expandedSmartKinds.remove(kind.id)
+              DisclosureGroup(isExpanded: $isSmartCollectionsExpanded) {
+                ForEach(visibleSmartCollectionKinds) { kind in
+                  let items = smartItemsByKind[kind] ?? []
+                  if !items.isEmpty {
+                    DisclosureGroup(
+                      isExpanded: Binding(
+                        get: { expandedSmartKinds.contains(kind.id) },
+                        set: { isExpanded in
+                          if isExpanded {
+                            expandedSmartKinds.insert(kind.id)
+                          } else {
+                            expandedSmartKinds.remove(kind.id)
+                          }
                         }
+                      )
+                    ) {
+                      ForEach(items) { item in
+                        collectionRow(item, favoriteItems: favorites, treeDepth: 1)
                       }
-                    )
-                  ) {
-                    ForEach(items) { item in
-                      collectionRow(item, favoriteItems: favorites, isIndented: true)
+                    } label: {
+                      Label(kind.localizedDisplayName, systemImage: kind.systemImage)
+                        .font(.workbenchBody)
+                        .foregroundStyle(.workbenchSecondary)
                     }
-                  } label: {
-                    Label(kind.localizedDisplayName, systemImage: kind.systemImage)
-                      .font(.workbenchBody)
-                      .foregroundStyle(.workbenchSecondary)
+                    .padding(.horizontal, WorkbenchSpacing.control)
+                    .padding(.vertical, 2)
                   }
-                  .padding(.horizontal, WorkbenchSpacing.control)
-                  .padding(.vertical, 2)
                 }
+              } label: {
+                Label("智能集合", systemImage: "line.3.horizontal.decrease.circle")
+                  .font(.workbenchMetadata.weight(.semibold))
+                  .foregroundStyle(.workbenchSecondary)
               }
+              .padding(.horizontal, WorkbenchSpacing.control)
+              .padding(.top, WorkbenchSpacing.tight)
             }
           }
           .padding(.vertical, WorkbenchSpacing.tight)
@@ -169,9 +251,9 @@ struct KnowledgeCollectionNavigationView: View {
       }
     }
     .frame(
-      minHeight: isNavigationExpanded ? 110 : 38,
-      idealHeight: isNavigationExpanded ? 160 : nil,
-      maxHeight: isNavigationExpanded ? 190 : nil
+      minHeight: isNavigationExpanded ? 150 : 38,
+      idealHeight: isNavigationExpanded ? 240 : nil,
+      maxHeight: isNavigationExpanded ? 310 : nil
     )
     .sheet(isPresented: $isCollectionBuilderPresented) {
       KnowledgeSavedCollectionBuilderView(
@@ -197,53 +279,100 @@ struct KnowledgeCollectionNavigationView: View {
     _ item: CollectionNavigationItem,
     favoriteItems: [CollectionNavigationItem],
     favoriteIndex: Int? = nil,
-    isIndented: Bool = false,
+    treeDepth: Int = 0,
+    hasChildFolders: Bool = false,
     hoverIdentity: String? = nil
   ) -> some View {
     let rowHoverID = hoverIdentity ?? item.id
     let isHovered = hoveredCollectionItemID == rowHoverID
-    Button {
-      knowledge.setFolderScope(item.scope)
-    } label: {
-      HStack(spacing: 7) {
-        Image(systemName: item.systemImage)
-          .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
-          .foregroundStyle(
-            knowledge.folderScope == item.scope
-              ? workbenchAccentColor : WorkbenchTheme.secondaryText
+    let isSelected = knowledge.folderScope == item.scope
+    let isDropTarget = dropTargetedItemID == rowHoverID
+    let rowContent = HStack(spacing: 4) {
+      if let folder = item.folder {
+        if hasChildFolders {
+          Button {
+            toggleFolderExpansion(folder.id)
+          } label: {
+            Image(
+              systemName: collapsedFolderIDs.contains(folder.id) ? "chevron.right" : "chevron.down"
+            )
+            .font(.system(size: WorkbenchIconSize.indicator, weight: .semibold))
+            .foregroundStyle(.workbenchSecondary)
+            .frame(width: 14, height: 18)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .accessibilityLabel(
+            collapsedFolderIDs.contains(folder.id)
+              ? "展开文件夹 \(folder.name)"
+              : "收起文件夹 \(folder.name)"
           )
-          .frame(width: 18)
-          .accessibilityHidden(true)
-        Text(item.title)
-          .font(.workbenchBody)
-          .lineLimit(1)
-        Spacer(minLength: 2)
-        Text(item.count.formatted())
-          .font(.workbenchMetadata.monospacedDigit())
-          .foregroundStyle(.workbenchSecondary)
-        if isFavorite(item.id) {
-          Image(systemName: "star.fill")
-            .font(.workbenchMetadata)
-            .foregroundStyle(WorkbenchTheme.star)
-            .accessibilityHidden(true)
+        } else {
+          Spacer().frame(width: 14)
         }
       }
-      .padding(.leading, isIndented ? 14 : 0)
-      .padding(.horizontal, WorkbenchSpacing.control)
-      .padding(.vertical, KnowledgeSidebarMetrics.collectionRowVerticalPadding)
-      .frame(minHeight: KnowledgeSidebarMetrics.collectionRowMinimumHeight)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background {
-        RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
-          .fill(
-            knowledge.folderScope == item.scope
-              ? workbenchAccentColor.opacity(0.12)
-              : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
-          )
+
+      Button {
+        knowledge.setFolderScope(item.scope)
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: item.systemImage)
+            .font(.system(size: WorkbenchIconSize.inline, weight: .medium))
+            .foregroundStyle(
+              isSelected
+                ? workbenchAccentColor
+                : (item.accentIconColor ?? WorkbenchTheme.secondaryText)
+            )
+            .frame(width: 16)
+            .accessibilityHidden(true)
+          Text(item.title)
+            .font(.workbenchBody)
+            .lineLimit(1)
+          if let role = item.folder?.defaultCorpusRole {
+            Image(systemName: role.systemImage)
+              .font(.system(size: WorkbenchIconSize.indicator))
+              .foregroundStyle(role.badgeColor)
+              .help("文件夹默认语料角色：\(role.localizedDisplayName)")
+              .accessibilityLabel("默认\(role.localizedDisplayName)")
+          }
+          Spacer(minLength: 2)
+          Text(item.count.formatted())
+            .font(.workbenchMetadata.monospacedDigit())
+            .foregroundStyle(.workbenchSecondary)
+          if isFavorite(item.id) {
+            Image(systemName: "star.fill")
+              .font(.workbenchMetadata)
+              .foregroundStyle(WorkbenchTheme.star)
+              .accessibilityHidden(true)
+          }
+        }
+        .padding(.vertical, KnowledgeSidebarMetrics.collectionRowVerticalPadding)
+        .frame(minHeight: KnowledgeSidebarMetrics.collectionRowMinimumHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
       }
-      .contentShape(Rectangle())
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .accessibilityLabel("\(item.title)，\(item.count) 条资料")
+      .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
-    .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+    .padding(.leading, CGFloat(treeDepth) * 14)
+    .padding(.horizontal, WorkbenchSpacing.control)
+    .background {
+      RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+        .fill(
+          isDropTarget
+            ? workbenchAccentColor.opacity(0.2)
+            : (isSelected
+              ? workbenchAccentColor.opacity(0.12)
+              : (isHovered ? Color.primary.opacity(0.05) : Color.clear))
+        )
+        .overlay {
+          if isDropTarget {
+            RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control)
+              .stroke(workbenchAccentColor, lineWidth: 1.5)
+          }
+        }
+    }
     .onHover { hovering in
       if hovering {
         hoveredCollectionItemID = rowHoverID
@@ -252,281 +381,105 @@ struct KnowledgeCollectionNavigationView: View {
       }
     }
     .contextMenu {
-      Button(isFavorite(item.id) ? "取消收藏" : "加入收藏") {
-        toggleFavorite(item.id)
-      }
-      if let favoriteIndex {
-        Button("上移") {
-          moveFavorite(at: favoriteIndex, offset: -1, items: favoriteItems)
+      collectionContextMenu(item, favoriteItems: favoriteItems, favoriteIndex: favoriteIndex)
+    }
+
+    if item.acceptsDocumentDrop {
+      rowContent.dropDestination(for: String.self) { droppedItems, _ in
+        let documentIDs = KnowledgeDocumentDragPayload.decode(droppedItems)
+        guard !documentIDs.isEmpty else { return false }
+        let targetFolderID = item.folder?.id
+        Task {
+          await knowledge.moveDocuments(documentIDs, to: targetFolderID)
+          EditorAccessibilityAnnouncementCenter.announce(
+            "已将 \(documentIDs.count) 条资料移动到“\(item.title)”。",
+            priority: .medium
+          )
         }
-        .disabled(favoriteIndex == 0)
-        Button("下移") {
-          moveFavorite(at: favoriteIndex, offset: 1, items: favoriteItems)
-        }
-        .disabled(favoriteIndex == favoriteItems.count - 1)
-      }
-      if let folder = item.folder {
-        Divider()
-        Button("重命名文件夹…") { onRenameFolder(folder) }
-        Button("删除文件夹…", role: .destructive) { onDeleteFolder(folder) }
-      }
-      if let savedCollection = item.savedCollection {
-        Divider()
-        Button("删除已存集合", role: .destructive) {
-          deleteSavedCollection(savedCollection)
+        return true
+      } isTargeted: { targeted in
+        if targeted {
+          dropTargetedItemID = rowHoverID
+        } else if dropTargetedItemID == rowHoverID {
+          dropTargetedItemID = nil
         }
       }
-    }
-    .accessibilityLabel("\(item.title)，\(item.count) 条资料")
-    .accessibilityAddTraits(knowledge.folderScope == item.scope ? [.isSelected] : [])
-  }
-
-  private func makeNavigationItems(
-    snapshot: KnowledgeNavigationSnapshot,
-    savedCollections: [KnowledgeSavedCollection],
-    baseItems: [CollectionNavigationItem]
-  ) -> [CollectionNavigationItem] {
-    let folderItems = knowledge.folders.map { folder in
-      CollectionNavigationItem(
-        id: "folder:\(folder.id.uuidString)",
-        title: folder.name,
-        systemImage: "folder",
-        count: snapshot.documentCount(forFolderID: folder.id),
-        scope: .folder(folder.id),
-        folder: folder
-      )
-    }
-    let savedItems = savedCollections.map { collection in
-      CollectionNavigationItem(
-        id: "saved:\(collection.id.uuidString)",
-        title: collection.name,
-        systemImage: "bookmark",
-        count: snapshot.documentCount(for: collection),
-        scope: .savedCollection(collection),
-        savedCollection: collection
-      )
-    }
-    return baseItems + folderItems
-      + visibleSmartCollectionKinds.flatMap { smartItems(kind: $0, snapshot: snapshot) }
-      + savedItems
-  }
-
-  private func smartItems(
-    kind: KnowledgeSmartCollectionKind,
-    snapshot: KnowledgeNavigationSnapshot
-  ) -> [CollectionNavigationItem] {
-    snapshot.smartCollections.filter { $0.rule.kind == kind }.map { collection in
-      CollectionNavigationItem(
-        id: "smart:\(collection.rule.id)",
-        title: collection.rule.localizedDisplayName,
-        systemImage: collection.rule.systemImage,
-        count: collection.documentCount,
-        scope: .smartCollection(collection.rule)
-      )
-    }
-  }
-
-  private var visibleSmartCollectionKinds: [KnowledgeSmartCollectionKind] {
-    KnowledgeSmartCollectionKind.allCases
-  }
-
-  private func favoriteItems(
-    in allItems: [CollectionNavigationItem]
-  ) -> [CollectionNavigationItem] {
-    let itemsByID = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
-    let ordered = favoriteOrder.compactMap { itemsByID[$0] }
-    let orderedIDs = Set(ordered.map(\.id))
-    let remainder = allItems.filter {
-      favoriteIDs.contains($0.id) && !orderedIDs.contains($0.id)
-    }
-    .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    return ordered + remainder
-  }
-
-  private var decodedSavedCollections: [KnowledgeSavedCollection] {
-    decode([KnowledgeSavedCollection].self, from: savedCollectionsJSON) ?? []
-  }
-
-  private var favoriteIDs: Set<String> {
-    Set(decode([String].self, from: favoriteIDsJSON) ?? [])
-  }
-
-  private var favoriteOrder: [String] {
-    decode([String].self, from: favoriteOrderJSON) ?? []
-  }
-
-  private func isFavorite(_ id: String) -> Bool {
-    favoriteIDs.contains(id)
-  }
-
-  private func toggleFavorite(_ id: String) {
-    var ids = favoriteIDs
-    var order = favoriteOrder
-    if ids.remove(id) != nil {
-      order.removeAll { $0 == id }
     } else {
-      ids.insert(id)
-      order.append(id)
-    }
-    favoriteIDsJSON = encode(Array(ids).sorted())
-    favoriteOrderJSON = encode(order)
-  }
-
-  private func moveFavorite(
-    at index: Int,
-    offset: Int,
-    items: [CollectionNavigationItem]
-  ) {
-    var ids = items.map(\.id)
-    let destination = index + offset
-    guard ids.indices.contains(index), ids.indices.contains(destination) else { return }
-    ids.swapAt(index, destination)
-    favoriteOrderJSON = encode(ids)
-  }
-
-  private func saveCollection(
-    name: String,
-    rules: [KnowledgeSmartCollectionRule],
-    matchMode: KnowledgeSmartCollectionMatchMode
-  ) {
-    let collection = KnowledgeSavedCollection(name: name, rules: rules, matchMode: matchMode)
-    var collections = decodedSavedCollections
-    collections.append(collection)
-    savedCollectionsJSON = encode(collections)
-    knowledge.setFolderScope(.savedCollection(collection))
-  }
-
-  private func deleteSavedCollection(_ collection: KnowledgeSavedCollection) {
-    var collections = decodedSavedCollections
-    collections.removeAll { $0.id == collection.id }
-    savedCollectionsJSON = encode(collections)
-    let itemID = "saved:\(collection.id.uuidString)"
-    if isFavorite(itemID) { toggleFavorite(itemID) }
-    if case .savedCollection(let selected) = knowledge.folderScope,
-      selected.id == collection.id
-    {
-      knowledge.setFolderScope(.all)
+      rowContent
     }
   }
 
-  private func decode<Value: Decodable>(_ type: Value.Type, from value: String) -> Value? {
-    try? JSONDecoder().decode(type, from: Data(value.utf8))
-  }
-
-  private func encode<Value: Encodable>(_ value: Value) -> String {
-    guard let data = try? JSONEncoder().encode(value) else { return "[]" }
-    return String(decoding: data, as: UTF8.self)
-  }
-}
-
-private struct CollectionNavigationItem: Identifiable {
-  let id: String
-  let title: String
-  let systemImage: String
-  let count: Int
-  let scope: KnowledgeFolderScope
-  var folder: KnowledgeFolder? = nil
-  var savedCollection: KnowledgeSavedCollection? = nil
-}
-
-private struct KnowledgeSavedCollectionBuilderView: View {
-  @Environment(\.dismiss) private var dismiss
-  let collections: [KnowledgeSmartCollection]
-  let onSave: (String, [KnowledgeSmartCollectionRule], KnowledgeSmartCollectionMatchMode) -> Void
-  @State private var name = ""
-  @State private var matchMode = KnowledgeSmartCollectionMatchMode.all
-  @State private var selectedRuleIDs = Set<String>()
-
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Label("新建组合智能集合", systemImage: "line.3.horizontal.decrease.circle")
-          .font(.workbenchHeadline)
-        Spacer()
+  @ViewBuilder
+  private func collectionContextMenu(
+    _ item: CollectionNavigationItem,
+    favoriteItems: [CollectionNavigationItem],
+    favoriteIndex: Int?
+  ) -> some View {
+    if let folder = item.folder {
+      Button {
+        onCreateFolder(folder.id)
+      } label: {
+        Label("新建子文件夹…", systemImage: "folder.badge.plus")
       }
-      .padding(WorkbenchSpacing.content)
+      Button {
+        onCreateNoteInFolder(folder.id)
+      } label: {
+        Label("在此新建笔记", systemImage: "note.text.badge.plus")
+      }
+      Button {
+        onImportIntoFolder(folder.id)
+      } label: {
+        Label("导入资料到此文件夹…", systemImage: "square.and.arrow.down")
+      }
       Divider()
-
-      VStack(alignment: .leading, spacing: 14) {
-        TextField("集合名称", text: $name)
-          .textFieldStyle(.roundedBorder)
-          .accessibilityLabel("智能集合名称")
-
-        Picker("规则关系", selection: $matchMode) {
-          Text("同时满足全部规则").tag(KnowledgeSmartCollectionMatchMode.all)
-          Text("满足任一规则").tag(KnowledgeSmartCollectionMatchMode.any)
-        }
-        .pickerStyle(.segmented)
-
-        Text("选择规则")
-          .font(.workbenchBody.weight(.semibold))
-
-        List {
-          ForEach(visibleSmartCollectionKinds) { kind in
-            let kindCollections = collections.filter { $0.rule.kind == kind }
-            if !kindCollections.isEmpty {
-              Section(kind.localizedDisplayName) {
-                ForEach(kindCollections) { collection in
-                  Toggle(isOn: ruleSelection(collection.rule)) {
-                    HStack {
-                      Label(
-                        collection.rule.localizedDisplayName,
-                        systemImage: collection.rule.systemImage)
-                      Spacer()
-                      Text("\(collection.documentCount)")
-                        .foregroundStyle(.workbenchSecondary)
-                        .monospacedDigit()
-                    }
-                  }
-                  .toggleStyle(.checkbox)
-                }
-              }
-            }
-          }
-        }
-        .listStyle(.inset)
-
-        Text("组合集合会随作者、标签、来源和时间变化自动更新。")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-      }
-      .padding(WorkbenchSpacing.content)
-
+      folderDefaultRoleMenu(folder)
+      folderReparentMenu(folder)
       Divider()
-      HStack {
-        Button("取消") { dismiss() }
-          .keyboardShortcut(.cancelAction)
-        Spacer()
-        Button("保存集合") {
-          let selectedRules = collections.map(\.rule).filter { selectedRuleIDs.contains($0.id) }
-          onSave(name, selectedRules, matchMode)
-          dismiss()
-        }
-        .workbenchProminentActionStyle()
-        .keyboardShortcut(.defaultAction)
-        .disabled(
-          name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedRuleIDs.isEmpty)
+    } else if item.scope == .unfiled {
+      Button {
+        onCreateNoteInFolder(nil)
+      } label: {
+        Label("新建未分类笔记", systemImage: "note.text.badge.plus")
       }
-      .padding(WorkbenchSpacing.content)
+      Button {
+        onImportIntoFolder(nil)
+      } label: {
+        Label("导入资料到未分类…", systemImage: "square.and.arrow.down")
+      }
+      Divider()
     }
-    .frame(minWidth: 560, idealWidth: 680, minHeight: 520, idealHeight: 650)
-    .accessibilityIdentifier("knowledge-saved-collection-builder")
-  }
 
-  private func ruleSelection(_ rule: KnowledgeSmartCollectionRule) -> Binding<Bool> {
-    Binding(
-      get: { selectedRuleIDs.contains(rule.id) },
-      set: { isSelected in
-        if isSelected {
-          selectedRuleIDs.insert(rule.id)
-        } else {
-          selectedRuleIDs.remove(rule.id)
-        }
+    Button(isFavorite(item.id) ? "取消收藏" : "加入收藏") {
+      toggleFavorite(item.id)
+    }
+    if let favoriteIndex {
+      Button("上移") {
+        moveFavorite(at: favoriteIndex, offset: -1, items: favoriteItems)
       }
-    )
+      .disabled(favoriteIndex == 0)
+      Button("下移") {
+        moveFavorite(at: favoriteIndex, offset: 1, items: favoriteItems)
+      }
+      .disabled(favoriteIndex == favoriteItems.count - 1)
+    }
+    if let folder = item.folder {
+      Divider()
+      Button("重命名文件夹…") { onRenameFolder(folder) }
+      Button("删除文件夹…", role: .destructive) { onDeleteFolder(folder) }
+    }
+    if let savedCollection = item.savedCollection {
+      Divider()
+      Button("删除已存集合", role: .destructive) {
+        deleteSavedCollection(savedCollection)
+      }
+    }
   }
 
-  private var visibleSmartCollectionKinds: [KnowledgeSmartCollectionKind] {
-    KnowledgeSmartCollectionKind.allCases
+  private func toggleFolderExpansion(_ folderID: UUID) {
+    if collapsedFolderIDs.contains(folderID) {
+      collapsedFolderIDs.remove(folderID)
+    } else {
+      collapsedFolderIDs.insert(folderID)
+    }
   }
 }

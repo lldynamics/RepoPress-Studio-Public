@@ -43,3 +43,26 @@ final class FirstRunPublishingRehearsalTests: XCTestCase {
     XCTAssertTrue(preview.contains("default-src 'none'"))
   }
 }
+
+extension FirstRunPublishingRehearsalTests {
+  @MainActor
+  func testWriterCanReturnFromPreviewAndReviewTheSampleDiff() async throws {
+    var didClose = false
+    let ui = EditorAccessibilityFixture(FirstRunPublishingRehearsalView { didClose = true })
+    defer { ui.tearDown() }
+
+    try ui.press(label: "预览文章")
+    try await ui.wait { ui.element(label: "返回修改") != nil }
+    try ui.press(label: "返回修改")
+    try await ui.wait { ui.element(label: "预览文章") != nil }
+    try ui.press(label: "预览文章")
+    try await ui.wait { ui.element(label: "审阅 Git 改动") != nil }
+    try ui.press(label: "审阅 Git 改动")
+    try await ui.wait(timeout: .seconds(10)) { ui.element(label: "模拟发布") != nil }
+    XCTAssertFalse(didClose)
+    try ui.press(label: "上一步")
+    try await ui.wait { ui.element(label: "审阅 Git 改动") != nil }
+    try ui.press(label: "返回开始方式")
+    XCTAssertTrue(didClose)
+  }
+}

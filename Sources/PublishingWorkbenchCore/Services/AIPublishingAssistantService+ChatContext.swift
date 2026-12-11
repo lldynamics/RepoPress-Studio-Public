@@ -243,6 +243,12 @@ extension AIPublishingAssistantService {
     )
   }
 
+  static func isProtectedChatEdit(latestUserText: String) -> Bool {
+    AIPublishingChatReformatService.isReformatRequest(latestUserText)
+      || AIPublishingChatDirectEditService.kind(for: latestUserText) != nil
+      || AIPublishingChatTranslationDraftService.target(for: latestUserText) != nil
+  }
+
   private struct ProtectedChatEdit {
     let isReformatRequest: Bool
     let directEditKind: AIPublishingChatDirectEditKind?

@@ -33,6 +33,7 @@ WEB_CONTENT_SECURITY_SUITE = "WebContentNetworkSecurityTests"
 # strand an entire multi-suite batch.
 CORE_CASE_ISOLATED_SUITES = (
     "AIModelDiscoveryServiceTests",
+    "RepositoryAutoSyncUpstreamAuthorizationTests",
 )
 MAC_BATCH_MAX_SUITES = 4
 MAC_BATCH_MAX_TESTS = 60

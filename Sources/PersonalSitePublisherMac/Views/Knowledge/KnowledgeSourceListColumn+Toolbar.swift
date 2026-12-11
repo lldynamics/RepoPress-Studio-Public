@@ -14,6 +14,29 @@ extension KnowledgeSourceListColumn {
       }
     } actions: {
       Button {
+        isQuickCapturePresented = true
+      } label: {
+        WorkspaceSidebarHeaderIcon("tray.and.arrow.down")
+      }
+      .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.control))
+      .fixedSize()
+      .help("速收网页、摘录或本地文件")
+      .accessibilityLabel("速收资料")
+      .accessibilityIdentifier("knowledge-quick-capture")
+      .disabled(knowledge.isBusy)
+      .popover(isPresented: $isQuickCapturePresented, arrowEdge: .bottom) {
+        KnowledgeQuickCapturePopover(
+          knowledge: knowledge,
+          initialFolderID: activeFolderID,
+          onOpenFileImport: { folderID in
+            beginImportingIntoFolder(folderID)
+          },
+          onDismiss: {
+            isQuickCapturePresented = false
+          }
+        )
+      }
+      Button {
         beginQuickNote()
       } label: {
         Label("新建笔记", systemImage: "note.text.badge.plus")
@@ -110,6 +133,7 @@ extension KnowledgeSourceListColumn {
       )
 
       if searchText.trimmedForPublishing.isEmpty {
+        kindFilterBar
         savedCollectionRuleBar
       } else {
         searchFilterControls
@@ -195,6 +219,36 @@ extension KnowledgeSourceListColumn {
         }
       }
     }
+  }
+
+  private var kindFilterBar: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 5) {
+        ForEach(KnowledgeDocumentKindFilter.allCases) { kind in
+          let isSelected = knowledge.kindFilter == kind
+          Button {
+            knowledge.setKindFilter(kind)
+          } label: {
+            Text(kind.localizedDisplayName)
+              .font(.workbenchMetadata.weight(isSelected ? .semibold : .regular))
+              .padding(.horizontal, WorkbenchSpacing.control)
+              .padding(.vertical, WorkbenchSpacing.tight)
+              .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
+              .background(
+                isSelected
+                  ? workbenchAccentColor.opacity(0.14)
+                  : Color.primary.opacity(0.05),
+                in: Capsule()
+              )
+          }
+          .buttonStyle(WorkbenchFocusRingButtonStyle(cornerRadius: WorkbenchCornerRadius.badge))
+          .accessibilityLabel("筛选类型：\(kind.localizedDisplayName)")
+          .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        }
+      }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("按资料类型筛选")
   }
 
   @ViewBuilder

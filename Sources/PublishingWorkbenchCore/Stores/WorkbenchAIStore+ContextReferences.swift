@@ -64,9 +64,7 @@ extension WorkbenchAIStore {
         .filter { !$0.isArchived && $0.allowsRemoteAIUse }
         .prefix(30)
         .map { document in
-          let source =
-            document.sourceURL?.absoluteString.nilIfEmpty
-            ?? document.sourceName.nilIfEmpty
+          let source = document.publicSourceLabel
           return .knowledgeEntry(
             documentID: document.id,
             title: source.map { "\(document.title) · \($0)" } ?? document.title,
@@ -129,7 +127,8 @@ extension WorkbenchAIStore {
   }
 
   func explicitGeneralAIChatContextPromptSnapshot(
-    references: [AIContextReference]
+    references: [AIContextReference],
+    query: String? = nil
   ) async -> AIContextPromptSnapshot? {
     let approved = approvedGeneralAIChatContextReferences(references)
     guard !approved.isEmpty else { return nil }
@@ -203,8 +202,8 @@ extension WorkbenchAIStore {
         appendSection(
           """
           <explicit_knowledge_entry title="\(document.title)">
-          来源：\(document.sourceURL?.absoluteString.nilIfEmpty ?? document.sourceName.nilIfEmpty ?? "本地资料库")
-          \(String(snapshot.text.prefix(Self.explicitKnowledgeCap)))
+          来源：\(document.publicSourceLabel ?? "本地资料库")
+          \(explicitKnowledgeExcerpt(from: snapshot.text, query: query))
           </explicit_knowledge_entry>
           """,
           authorizationBinding: snapshot.authorizationBinding
@@ -291,9 +290,7 @@ extension WorkbenchAIStore {
         .filter { !$0.isArchived && $0.allowsRemoteAIUse }
         .prefix(30)
         .map { document in
-          let source =
-            document.sourceURL?.absoluteString.nilIfEmpty
-            ?? document.sourceName.nilIfEmpty
+          let source = document.publicSourceLabel
           let displayName =
             source.map { "\(document.title) · \($0)" }
             ?? document.title
@@ -360,7 +357,8 @@ extension WorkbenchAIStore {
 
   func explicitAIChatContextPromptSnapshot(
     references: [AIContextReference],
-    draft: ArticleDraft
+    draft: ArticleDraft,
+    query: String? = nil
   ) async -> AIContextPromptSnapshot? {
     let approved = approvedAIChatContextReferences(references, for: draft)
     guard !approved.isEmpty else { return nil }
@@ -433,8 +431,8 @@ extension WorkbenchAIStore {
         appendSection(
           """
           <explicit_knowledge_entry title="\(document.title)">
-          来源：\(document.sourceURL?.absoluteString.nilIfEmpty ?? document.sourceName.nilIfEmpty ?? "本地资料库")
-          \(String(snapshot.text.prefix(Self.explicitKnowledgeCap)))
+          来源：\(document.publicSourceLabel ?? "本地资料库")
+          \(explicitKnowledgeExcerpt(from: snapshot.text, query: query))
           </explicit_knowledge_entry>
           """,
           authorizationBinding: snapshot.authorizationBinding
@@ -456,6 +454,58 @@ extension WorkbenchAIStore {
       prompt: prompt,
       authorizationBindings: authorizationBindings
     )
+  }
+
+  func explicitKnowledgeExcerpt(from text: String, query: String?) -> String {
+    guard text.count > Self.explicitKnowledgeCap else { return text }
+    guard let query = query?.trimmedForPublishing.nilIfEmpty else {
+      return String(text.prefix(Self.explicitKnowledgeCap))
+    }
+    let terms = query.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
+      $0.count >= 2
+    }
+    guard !terms.isEmpty else { return String(text.prefix(Self.explicitKnowledgeCap)) }
+    let paragraphs = text.components(separatedBy: "\n\n").map {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines)
+    }.filter { !$0.isEmpty }
+    guard paragraphs.count >= 2 else { return String(text.prefix(Self.explicitKnowledgeCap)) }
+    let scored = paragraphs.indices.compactMap { index -> (Int, Int)? in
+      let body = paragraphs[index].folding(
+        options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+      let hits = terms.count {
+        body.contains(
+          $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current))
+      }
+      return hits > 0 ? (index, hits) : nil
+    }
+    guard !scored.isEmpty else { return String(text.prefix(Self.explicitKnowledgeCap)) }
+    var chosen = Set<Int>()
+    var budget = Self.explicitKnowledgeCap
+    if paragraphs[0].count <= Self.explicitKnowledgeCap / 4 {
+      chosen.insert(0)
+      budget -= paragraphs[0].count
+    }
+    for (index, _) in scored.sorted(by: { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }) {
+      for candidate in [index, index - 1, index + 1] where paragraphs.indices.contains(candidate) {
+        guard !chosen.contains(candidate) else { continue }
+        let cost = paragraphs[candidate].count + 4
+        if cost <= budget {
+          chosen.insert(candidate)
+          budget -= cost
+        }
+      }
+    }
+    if chosen.isEmpty, let best = scored.max(by: { $0.1 < $1.1 })?.0 {
+      return String(paragraphs[best].prefix(Self.explicitKnowledgeCap))
+    }
+    var out = ""
+    var previous: Int?
+    for index in chosen.sorted() {
+      if let previous { out += index == previous + 1 ? "\n\n" : "\n…\n" }
+      out += paragraphs[index]
+      previous = index
+    }
+    return String(out.prefix(Self.explicitKnowledgeCap))
   }
 
   func articleContext(_ article: ArticleDraft, tag: String) -> String {

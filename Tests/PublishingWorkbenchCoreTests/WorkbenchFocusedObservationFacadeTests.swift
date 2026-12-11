@@ -155,6 +155,17 @@ final class WorkbenchFocusedObservationFacadeTests: XCTestCase {
     documents.drafts = [draft]
     XCTAssertEqual(publishing.drafts, [draft])
     XCTAssertEqual(store.drafts, [draft])
+    XCTAssertEqual(documents.draft(for: draft.id), draft)
+    XCTAssertNil(documents.draft(for: UUID()))
+
+    var secondDraft = ArticleDraft.empty(profile: store.activeProfile)
+    secondDraft.title = "第二篇"
+    documents.drafts = [secondDraft, draft]
+    XCTAssertEqual(documents.draft(for: draft.id), draft)
+    XCTAssertEqual(documents.draft(for: secondDraft.id), secondDraft)
+    documents.drafts = [secondDraft]
+    XCTAssertNil(documents.draft(for: draft.id))
+    documents.drafts = [draft]
 
     let staged = DraftBodyEditorBuffer(
       draftID: draft.id,

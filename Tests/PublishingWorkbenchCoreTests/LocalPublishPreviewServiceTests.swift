@@ -1053,8 +1053,7 @@ final class LocalPublishPreviewServiceTests: XCTestCase {
       ]
     )
 
-    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL))
-    { error in
+    XCTAssertThrowsError(try makeService().write(package: package, rootURL: rootURL)) { error in
       guard case .unsafeSource("images/cover.jpg")? = error as? LocalPublishPreviewError else {
         return XCTFail("Expected unsafeSource, got \(error)")
       }

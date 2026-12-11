@@ -5,9 +5,10 @@ import zlib
 /// Safe bounded ZIP-based extractors for EPUB and DOCX documents.
 /// Uses in-process zlib decompression with strict zip-bomb caps and zero external tools.
 package enum KnowledgeExtendedDocumentExtraction {
-  private static let maxZipEntries = 256
+  private static let maxZipEntries = 4_096
   private static let maxZipEntryBytes = 8 * 1_024 * 1_024
   private static let maxZipTotalBytes = 32 * 1_024 * 1_024
+  private static let maxArchiveUncompressedBytes = 256 * 1_024 * 1_024
 
   package static func extractEPUB(
     data: Data,
@@ -190,17 +191,35 @@ package enum KnowledgeExtendedDocumentExtraction {
       _ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
       qualifiedName: String?, attributes: [String: String]
     ) {
-      if Task.isCancelled { parser.abortParsing(); return }
+      if Task.isCancelled {
+        parser.abortParsing()
+        return
+      }
       guard Self.namespaces.contains(namespaceURI ?? "") else { return }
       if name == "p" {
         paragraphs.append(Paragraph())
       } else if let index = paragraphs.indices.last {
         if name == "t" { paragraphs[index].capturesText = true }
+        if name == "br" || name == "cr" { paragraphs[index].text.append("\n") }
+        if name == "tab" { paragraphs[index].text.append("\t") }
         if name == "pStyle" {
           let style = attributes.first { key, _ in
             key.split(separator: ":").last == "val"
+          }?.value.lowercased()
+          if let style,
+            style.hasPrefix("heading") || style == "title" || style == "subtitle"
+              || style.hasPrefix("标题")
+          {
+            paragraphs[index].isHeading = true
+          }
+        }
+        if name == "outlineLvl" {
+          let level = attributes.first { key, _ in
+            key.split(separator: ":").last == "val"
           }?.value
-          paragraphs[index].isHeading = style?.lowercased().hasPrefix("heading") == true
+          if let parsed = level.flatMap(Int.init), (0...5).contains(parsed) {
+            paragraphs[index].isHeading = true
+          }
         }
       }
     }
@@ -393,7 +412,9 @@ package enum KnowledgeExtendedDocumentExtraction {
         offset = nameStart + nameLen + extraLen + commentLen
         guard uncompressed <= KnowledgeExtendedDocumentExtraction.maxZipEntryBytes else { continue }
         totalUncompressed += uncompressed
-        guard totalUncompressed <= KnowledgeExtendedDocumentExtraction.maxZipTotalBytes else {
+        guard
+          totalUncompressed <= KnowledgeExtendedDocumentExtraction.maxArchiveUncompressedBytes
+        else {
           throw KnowledgeLibraryError.sourceLimitExceeded("压缩文档解压体积超过上限。")
         }
         parsed[name] = Entry(

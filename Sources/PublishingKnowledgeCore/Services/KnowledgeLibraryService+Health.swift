@@ -228,12 +228,137 @@ extension KnowledgeLibraryService {
     .first
   }
 
+  public func removeTags(_ tags: [String], documentIDs: Set<UUID>) throws {
+    let normalizedTags = normalizedMetadataValues(tags, maximumCount: 50, maximumLength: 80)
+    guard !normalizedTags.isEmpty else {
+      throw KnowledgeLibraryError.invalidMetadata("请至少选择一个有效标签。")
+    }
+    try database().removeTags(normalizedTags, documentIDs: documentIDs)
+    invalidateSemanticBackfillCache()
+  }
+
+  public func removeTagsAsync(_ tags: [String], documentIDs: Set<UUID>) async throws {
+    let service = self
+    try await performKnowledgeLibraryIO {
+      try service.removeTags(tags, documentIDs: documentIDs)
+    }
+  }
+
   public func maintainDatabase() async throws {
     let service = self
     try await Task.detached(priority: .utility) {
       let database = try service.database()
       try database.checkpointWAL(mode: .passive)
       try database.optimizeDatabase()
+      _ = try service.sweepOrphanedStorageSynchronously(database: database)
     }.value
+  }
+
+  @discardableResult
+  func sweepOrphanedStorageSynchronously(
+    database: KnowledgeDatabase,
+    stagingGraceInterval: TimeInterval = 3_600,
+    now: Date = Date()
+  ) throws -> Int {
+    storageMutationLock.lock()
+    defer { storageMutationLock.unlock() }
+
+    let referenced = try database.allStorageReferences()
+    let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
+    let rootPrefix = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
+    var removedCount = 0
+
+    for bucket in ["blobs", "captured", "normalized", "attachments"] {
+      let bucketURL = resolvedRoot.appendingPathComponent(bucket, isDirectory: true)
+      var isDirectory: ObjCBool = false
+      guard fileManager.fileExists(atPath: bucketURL.path, isDirectory: &isDirectory),
+        isDirectory.boolValue
+      else { continue }
+      guard
+        let enumerator = fileManager.enumerator(
+          at: bucketURL,
+          includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey],
+          options: [.skipsPackageDescendants]
+        )
+      else { continue }
+
+      var candidateDirectories: [URL] = []
+      while let itemURL = enumerator.nextObject() as? URL {
+        let values: URLResourceValues
+        do {
+          values = try itemURL.resourceValues(forKeys: [
+            .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
+          ])
+        } catch {
+          continue
+        }
+        if values.isSymbolicLink == true {
+          enumerator.skipDescendants()
+          continue
+        }
+        if values.isDirectory == true {
+          candidateDirectories.append(itemURL)
+          continue
+        }
+        guard values.isRegularFile == true else { continue }
+        let standardized = itemURL.standardizedFileURL.path
+        guard standardized.hasPrefix(rootPrefix) else { continue }
+        let relativeReference = String(standardized.dropFirst(rootPrefix.count))
+        guard !referenced.contains(relativeReference),
+          let safeURL = safeStorageFileURL(for: relativeReference),
+          safeURL.resolvingSymlinksInPath().standardizedFileURL
+            == itemURL.resolvingSymlinksInPath()
+            .standardizedFileURL
+        else { continue }
+        do {
+          try fileManager.removeItem(at: safeURL)
+          removedCount += 1
+        } catch {
+          continue
+        }
+      }
+
+      for directoryURL in candidateDirectories.sorted(by: { $0.path.count > $1.path.count }) {
+        do {
+          let contents = try fileManager.contentsOfDirectory(atPath: directoryURL.path)
+          if contents.isEmpty {
+            try fileManager.removeItem(at: directoryURL)
+          }
+        } catch {
+          continue
+        }
+      }
+    }
+
+    let cutoff = now.addingTimeInterval(-max(0, stagingGraceInterval))
+    let rootEntries: [URL]
+    do {
+      rootEntries = try fileManager.contentsOfDirectory(
+        at: resolvedRoot,
+        includingPropertiesForKeys: [
+          .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey,
+        ]
+      )
+    } catch {
+      return removedCount
+    }
+    for entryURL in rootEntries {
+      let name = entryURL.lastPathComponent
+      guard name.hasPrefix(".import-staging-") || name.hasPrefix(".note-staging-") else {
+        continue
+      }
+      do {
+        let values = try entryURL.resourceValues(forKeys: [
+          .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey,
+        ])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
+        if let modifiedAt = values.contentModificationDate, modifiedAt > cutoff { continue }
+        try fileManager.removeItem(at: entryURL)
+        removedCount += 1
+      } catch {
+        continue
+      }
+    }
+    return removedCount
   }
 }

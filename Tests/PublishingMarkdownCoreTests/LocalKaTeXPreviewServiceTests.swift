@@ -79,6 +79,43 @@ struct LocalKaTeXPreviewServiceTests {
     #expect(adversarialRendered.count < 1_024)
   }
 
+  @Test func distinctFormulaPlaceholdersSurviveDoubleDigitIndicesAndAdjacentDigits() {
+    let expressions = (0..<24).map { "变量_\($0)" }
+    let markdown = expressions.map { "$\($0)$7" }.joined(separator: "，")
+    let expected = expressions.map { LocalKaTeXPreviewService.render($0) + "7" }
+      .joined(separator: "，")
+    #expect(
+      MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(markdown)
+        == "<p>\(expected)</p>\n")
+  }
+
+  @Test func inlinePlaceholdersBeforeCombiningMarksRetainTheOriginalText() {
+    let accent = "\u{0301}"
+    let markdown = "$x$\(accent) <b>y</b>\(accent)"
+    let html = MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(markdown)
+    let formula = LocalKaTeXPreviewService.render("x")
+    #expect(html == "<p>\(formula)\(accent) <b>y</b>\(accent)</p>\n")
+  }
+
+  @Test func splitPreviewUsesThePreparedSourceForEachFormula() {
+    let markdown = #"🧮 \(a_1\) 与 `$hidden$` 及 $b^2$。"#
+    let document = MarkdownSplitPreviewDocumentService.render(title: "", markdown: markdown)
+    #expect(document.mathItems.map(\.source) == ["b^2", "a_1"])
+    for item in document.mathItems {
+      let rendered = LocalKaTeXPreviewService.render(item.source)
+      #expect(document.bodyHTML.contains("id=\"\(item.id)\">\(rendered)</span>"))
+    }
+  }
+
+  @Test func nestedCommandArgumentsUseTheSameDepthBudgetAsBraceGroups() {
+    let formula =
+      String(repeating: #"\sqrt{"#, count: 256) + "<x>&" + String(repeating: "}", count: 256)
+    let rendered = LocalKaTeXPreviewService.render(formula)
+    #expect(rendered.components(separatedBy: #"class="math-root""#).count - 1 == 65)
+    #expect(rendered.contains("&lt;x&gt;&amp;"))
+    #expect(!rendered.contains("<x>"))
+  }
+
   @Test func restoreDoesNotInjectHTMLIntoTagAttributes() {
     let prepared = LocalKaTeXPreviewService.prepare(markdown: #"![alt $x$](a.png "t $x$") and $x$"#)
     let token = prepared.replacements[0].token
@@ -97,5 +134,61 @@ struct LocalKaTeXPreviewServiceTests {
     #expect(restored.contains(#"title="t x""#) || restored.contains(#"title="t $x$""#))
     #expect(restored.contains("local-katex-inline"))
     #expect(!restored.contains(token))
+  }
+
+  @Test func mathTokensCannotBypassHTMLURLOrReservedTokenSanitization() {
+    let inputs = [
+      #"<a href="$javascript:alert(1)$">Click</a>"#,
+      #"[Click]($javascript:alert(1)$)"#,
+      #"[Click](<$javascript:alert(1)$>)"#,
+      #"<img src="$file:///etc/passwd$"> "#,
+      #"[Ref]: $javascript:alert(1)$"#,
+    ]
+    for input in inputs {
+      let html = MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(input)
+      #expect(!html.contains(#"href="javascript:"#), "Blocked javascript: in \(input)")
+      #expect(!html.contains(#"src="file:"#), "Blocked file: in \(input)")
+    }
+
+    let hijack =
+      #"<div class="$ preview-code-card $">"#
+      + #"<span class="$ preview-code-copy $">Copy</span>"#
+      + #"<pre><code>payload</code></pre></div>"#
+    let splitDoc = MarkdownSplitPreviewDocumentService.render(title: "", markdown: hijack)
+    #expect(!splitDoc.bodyHTML.contains("preview-code-card"))
+    #expect(!splitDoc.bodyHTML.contains("preview-code-copy"))
+    #expect(!splitDoc.bodyHTML.contains("local-katex"))
+
+    let backslashInput =
+      #"<img src="/\evil.example/pixel.png"> "#
+      + #"and [x](/\evil.example/phish) and [y](\evil.example)"#
+    let backslashHTML = MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(
+      backslashInput)
+    #expect(!backslashHTML.contains(#"src="/\evil.example"#))
+    #expect(!backslashHTML.contains(#"href="/\evil.example"#))
+    #expect(!backslashHTML.contains(#"href="\evil.example"#))
+
+    let mathInsideDiv = MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(
+      "<div>$E=mc^2$</div>"
+    )
+    #expect(mathInsideDiv.contains("local-katex-inline"))
+  }
+
+  @Test func restoreHandlesMultipleBlockAndInlineReplacementsAndEscapesOperators() {
+    let markdown = """
+      $$a & b < c > d "e" 'f'$$
+
+      $x_1 + y^2$ and $z_3$
+
+      $$g_4$$
+      """
+    let html = MarkdownHTMLRenderingService.renderPreviewBodyAllowingSanitizedHTML(markdown)
+    #expect(html.contains("&amp;"))
+    #expect(html.contains("&lt;"))
+    #expect(html.contains("&gt;"))
+    #expect(html.contains("&quot;"))
+    #expect(html.contains("&#39;"))
+    #expect(html.contains("local-katex-display"))
+    #expect(html.contains("local-katex-inline"))
   }
 }

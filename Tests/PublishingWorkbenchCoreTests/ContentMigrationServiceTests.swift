@@ -562,6 +562,21 @@ final class ContentMigrationServiceTests: XCTestCase {
     XCTAssertNil(jsonDraft.repositoryBinding?.projectFileContentDigest)
   }
 
+  func testMarkdownMigrationWithoutTitleUsesHumanizedFilename() throws {
+    let directory = try TestWorkbenchFactory.temporaryDirectoryURL(
+      prefix: "ContentMigrationHumanizedTitle")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try "Plain body without front matter title.".write(
+      to: directory.appendingPathComponent("hello-world_post.md"),
+      atomically: true,
+      encoding: .utf8
+    )
+
+    let plan = try service.makePlan(sourceURL: directory, profile: profile)
+    let draft = try XCTUnwrap(plan.drafts.first)
+    XCTAssertEqual(draft.title, "hello world post")
+  }
+
   private func makePlan(contents: String, extension fileExtension: String) throws
     -> ContentMigrationPlan
   {
@@ -570,5 +585,28 @@ final class ContentMigrationServiceTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: url) }
     try contents.write(to: url, atomically: true, encoding: .utf8)
     return try service.makePlan(sourceURL: url, profile: profile)
+  }
+}
+
+extension ContentMigrationServiceTests {
+  func testRedirectTableEscapesBothColumnsAndPreservesOrdinaryPaths() throws {
+    var plan = try makePlan(
+      contents:
+        "<rss><channel><item><title>A</title><description>Body</description></item></channel></rss>",
+      extension: "rss")
+    plan.redirects = [
+      .init(sourcePath: "/old", targetPath: "/new"),
+      .init(sourcePath: " =data", targetPath: "＠alias"),
+      .init(sourcePath: "old,\"section\"", targetPath: "\tnew\nline"),
+      .init(sourcePath: "", targetPath: "/"),
+    ]
+    XCTAssertEqual(
+      plan.redirectTableCSV,
+      [
+        "source,target", "/old,/new", "' =data,'＠alias",
+        "\"old,\"\"section\"\"\",\"'\tnew\nline\"", ",/",
+      ].joined(separator: "\n"))
+    plan.redirects = []
+    XCTAssertEqual(plan.redirectTableCSV, "source,target")
   }
 }

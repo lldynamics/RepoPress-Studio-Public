@@ -1510,3 +1510,26 @@ final class WorkbenchStoreAIQuickPromptDeliveryTests: XCTestCase {
       repositoryTokenStore: .inMemoryRepository(), deploymentTokenStore: .inMemoryDeployment())
   }
 }
+
+extension WorkbenchStoreAIPromptTests {
+  func testPromptCatalogExposesEachActionInItsOwnScopeAndAllActions() {
+    let catalog = AIPublishingActionKind.promptLibraryActions
+    XCTAssertEqual(Set(catalog), Set(AIPublishingActionKind.allCases))
+    XCTAssertEqual(catalog.count, Set(catalog).count)
+    for action in catalog {
+      XCTAssertFalse(
+        action.promptLibraryDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        action.rawValue)
+      XCTAssertFalse(action.promptLibrarySystemImage.isEmpty, action.rawValue)
+      let scopes = AIPublishingPromptLibraryScope.allCases.filter { $0.contains(action) }
+      XCTAssertEqual(
+        Set(scopes), [.all, action.promptLibraryGroup.promptLibraryScope], action.rawValue)
+    }
+
+    XCTAssertEqual(AIPublishingActionKind.draftOpening.promptLibraryGroup, .writing)
+    XCTAssertEqual(AIPublishingActionKind.sharpenOpeningSelection.promptLibraryGroup, .editing)
+    XCTAssertEqual(AIPublishingActionKind.privacyReview.promptLibraryGroup, .publishing)
+    XCTAssertEqual(AIPublishingActionKind.draftNewsletterSummary.promptLibraryGroup, .distribution)
+    XCTAssertEqual(AIPublishingActionKind.draftUpdateNote.promptLibraryGroup, .maintenance)
+  }
+}

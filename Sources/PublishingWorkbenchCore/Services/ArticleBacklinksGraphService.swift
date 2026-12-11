@@ -125,11 +125,13 @@ public struct ArticleBacklinksGraphService: Sendable {
     profile: SiteProfile,
     includePrivateArticles: Bool = true
   ) -> SiteBacklinksGraphReport {
+    var seen = Set<UUID>()
     let siteDrafts = drafts.filter { draft in
       !draft.isGeneralDraft
         && draft.softwareGuideID == nil
         && draft.belongs(toSiteProfileID: profile.id)
         && (includePrivateArticles || !draft.isPrivate)
+        && seen.insert(draft.id).inserted
     }
     let audit = linkAuditService.report(drafts: siteDrafts, profile: profile)
     return buildReport(from: audit, siteDrafts: siteDrafts, profileID: profile.id)

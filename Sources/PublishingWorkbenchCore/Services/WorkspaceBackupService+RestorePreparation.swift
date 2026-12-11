@@ -236,8 +236,16 @@ extension WorkspaceBackupService {
 
   struct ValidatedBackup {
     var manifest: WorkspaceBackupManifest
+    let filesByPath: [String: WorkspaceBackupFileRecord]
     var snapshot: WorkbenchSnapshot?
     var preview: WorkspaceBackupPreview
+
+    func requireWorkbenchSnapshot() throws -> WorkbenchSnapshot {
+      guard let snapshot else {
+        throw WorkspaceBackupError.missingFile(WorkspaceBackupService.workbenchRelativePath)
+      }
+      return snapshot
+    }
   }
 
   func prepareAttachmentSnapshot(

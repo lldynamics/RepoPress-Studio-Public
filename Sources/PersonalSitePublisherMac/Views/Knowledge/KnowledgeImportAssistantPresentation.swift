@@ -230,6 +230,49 @@ struct KnowledgeImportCandidateRow: View {
   }
 }
 
+struct KnowledgeImportDestinationPicker: View {
+  let folders: [KnowledgeFolder]
+  @Binding var destination: KnowledgeImportDestination
+  let isDisabled: Bool
+
+  var body: some View {
+    HStack(spacing: WorkbenchSpacing.control) {
+      Label("导入到文件夹", systemImage: "folder")
+        .font(.workbenchBody.weight(.medium))
+      Spacer()
+      Picker("导入到文件夹", selection: $destination) {
+        Text("保持原位置 / 未分类").tag(KnowledgeImportDestination.preserveExisting)
+        Text("未分类").tag(KnowledgeImportDestination.unfiled)
+        ForEach(KnowledgeFolder.flattenedTree(from: folders)) { entry in
+          Text(String(repeating: "　", count: entry.depth) + entry.folder.name)
+            .tag(KnowledgeImportDestination.folder(entry.folder.id))
+        }
+      }
+      .labelsHidden()
+      .frame(maxWidth: 260)
+      .disabled(isDisabled)
+      .accessibilityLabel("选择导入目标文件夹")
+    }
+  }
+}
+
+extension KnowledgeImportSelectionPresentation {
+  static func previewStatusPresentation(
+    for preview: KnowledgeImportPreview,
+    selectedCandidateIDs: Set<UUID>
+  ) -> WorkbenchStatePresentation {
+    let selectedPreview = selectedPreview(from: preview, selectedCandidateIDs: selectedCandidateIDs)
+    guard selectedPreview.importableCount > 0 else {
+      return WorkbenchStatePresentation(
+        kind: .unavailable(reason: String(localized: "当前没有可导入的已选资料。"))
+      )
+    }
+    return WorkbenchStatePresentation(
+      kind: .awaitingConfirmation(detail: String(localized: "预览已生成，请检查后确认导入。"))
+    )
+  }
+}
+
 struct KnowledgeImportCompletionSection: View {
   let result: KnowledgeImportResult
 

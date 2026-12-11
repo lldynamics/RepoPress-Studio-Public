@@ -8,7 +8,8 @@ extension BrowserWorkbenchSession {
   func replaceInDrafts(
     _ payload: [String: Any], store: WorkbenchStore, confirm: Bool, includeLocal: Bool = false
   ) async throws -> [String: Any] {
-    guard let targets = payload["targets"] as? [[String: String]], (1...32).contains(targets.count),
+    guard let targets = payload["targets"] as? [[String: String]],
+      (1...Self.maximumReplaceTargets).contains(targets.count),
       let query = payload["query"] as? String, !query.isEmpty, query.utf8.count <= 1024,
       let replacement = payload["replacement"] as? String, replacement.utf8.count <= 2048
     else { throw Self.invalid }

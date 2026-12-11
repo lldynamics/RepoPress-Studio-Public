@@ -36,7 +36,8 @@ struct RSSMenuBarPeekRow: View {
           Image(systemName: item.isStarred ? "star.fill" : "star")
             .font(.system(size: WorkbenchIconSize.inline))
             .foregroundStyle(
-              item.isStarred ? WorkbenchTheme.star : WorkbenchTheme.secondaryText)
+              item.isStarred ? WorkbenchTheme.star : WorkbenchTheme.secondaryText
+            )
             .frame(width: 24, height: 24)
             .contentShape(Rectangle())
         }

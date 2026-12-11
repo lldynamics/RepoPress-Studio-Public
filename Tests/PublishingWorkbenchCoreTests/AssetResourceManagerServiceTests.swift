@@ -573,6 +573,91 @@ final class AssetResourceManagerServiceTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: XCTUnwrap(relocated)), contents)
   }
 
+  func testMoveOrphanedAssetsHandlesTrashDirectoryLookupError() throws {
+    final class FailingTrashURLFileManager: FileManager {
+      override func url(
+        for directory: SearchPathDirectory,
+        in domain: SearchPathDomainMask,
+        appropriateFor url: URL?,
+        create shouldCreate: Bool
+      ) throws -> URL {
+        if directory == .trashDirectory {
+          throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
+        }
+        return try super.url(
+          for: directory, in: domain, appropriateFor: url, create: shouldCreate)
+      }
+    }
+
+    let root = try temporaryDirectory()
+    _ = try makeAssetRepository(at: root)
+    let asset = root.appendingPathComponent("static/images/orphan-fallback.png")
+    try Data([9, 8]).write(to: asset)
+    let service = AssetResourceManagerService(fileManager: FailingTrashURLFileManager())
+    let cleanupProfile = profile(rootURL: root)
+    let report = try service.scan(profile: cleanupProfile)
+    let item = try XCTUnwrap(report.orphanedAssets.first)
+
+    let result = try service.moveOrphanedAssetsToTrash(
+      repositoryRootURL: root, assetRoot: cleanupProfile.assetRoot, profileID: cleanupProfile.id,
+      items: [item], reviewedReport: report
+    )
+    XCTAssertEqual(result.movedToTrashPaths, [])
+    XCTAssertEqual(result.needsReviewPaths, [item.repositoryPath])
+    XCTAssertTrue(FileManager.default.fileExists(atPath: asset.path))
+  }
+
+  func testExtractReferencesPreservesLineNumbersAndExcludesCodeAcrossCRLFAndEmoji() throws {
+    let service = AssetResourceManagerService()
+    let yamlMarkdown = [
+      "---",
+      "cover: /images/yaml-cover.png",
+      "---",
+      "Hello 😀 ![inline](/images/inline.png)",
+      "```markdown",
+      "![ignored](/images/in-fence.png)",
+      "```",
+      "<img src=\"/images/html-attr.png\">",
+      "Inline code `![ignored](/images/in-code.png)` and [refdef]",
+      "[refdef]: /images/def.png",
+    ].joined(separator: "\r\n")
+
+    let yamlRefs = try service.extractReferences(
+      text: yamlMarkdown, documentPath: "content/posts/test.md")
+    let yamlByPath = Dictionary(uniqueKeysWithValues: yamlRefs.map { ($0.rawPath, $0) })
+
+    XCTAssertNil(yamlByPath["/images/in-fence.png"])
+    XCTAssertNil(yamlByPath["/images/in-code.png"])
+    XCTAssertEqual(yamlByPath["/images/yaml-cover.png"]?.lineNumber, 2)
+    XCTAssertEqual(yamlByPath["/images/inline.png"]?.lineNumber, 4)
+    XCTAssertEqual(yamlByPath["/images/inline.png"]?.isImageSyntax, true)
+    XCTAssertEqual(yamlByPath["/images/html-attr.png"]?.lineNumber, 8)
+    XCTAssertEqual(yamlByPath["/images/def.png"]?.lineNumber, 10)
+
+    let inlineRef = try XCTUnwrap(yamlByPath["/images/inline.png"])
+    let nsSource = yamlMarkdown as NSString
+    XCTAssertEqual(
+      nsSource.substring(
+        with: NSRange(location: inlineRef.tokenUTF16Location, length: inlineRef.tokenUTF16Length)
+      ),
+      "/images/inline.png"
+    )
+
+    let tomlMarkdown = [
+      "+++",
+      "image = \"/images/toml-cover.png\"",
+      "+++",
+      "Body <a href=\"/images/doc.pdf\">pdf</a>",
+    ].joined(separator: "\n")
+    let tomlRefs = try service.extractReferences(
+      text: tomlMarkdown, documentPath: "content/posts/toml.md")
+    let tomlByPath = Dictionary(uniqueKeysWithValues: tomlRefs.map { ($0.rawPath, $0) })
+    XCTAssertEqual(tomlByPath["/images/toml-cover.png"]?.lineNumber, 2)
+    XCTAssertEqual(tomlByPath["/images/toml-cover.png"]?.isImageSyntax, true)
+    XCTAssertEqual(tomlByPath["/images/doc.pdf"]?.lineNumber, 4)
+    XCTAssertEqual(tomlByPath["/images/doc.pdf"]?.isImageSyntax, false)
+  }
+
   private func profile(rootURL: URL) -> SiteProfile {
     var profile = SiteProfile.defaultProfile
     profile.localRepositoryRootPath = rootURL.path

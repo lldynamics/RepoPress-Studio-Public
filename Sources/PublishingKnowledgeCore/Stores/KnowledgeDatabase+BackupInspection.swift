@@ -90,6 +90,41 @@ extension KnowledgeDatabase {
     )
   }
 
+  func allStorageReferences() throws -> Set<String> {
+    try withLock {
+      var references = Set<String>()
+      try withCachedStatementUnlocked(
+        """
+        SELECT original_storage_ref FROM knowledge_revisions
+        WHERE original_storage_ref IS NOT NULL AND original_storage_ref <> ''
+        UNION
+        SELECT captured_text_storage_ref FROM knowledge_revisions
+        WHERE captured_text_storage_ref IS NOT NULL AND captured_text_storage_ref <> ''
+        UNION
+        SELECT normalized_storage_ref FROM knowledge_revisions
+        WHERE normalized_storage_ref <> ''
+        ;
+        """
+      ) { statement in
+        while sqlite3_step(statement) == SQLITE_ROW {
+          if let reference = text(statement, 0) { references.insert(reference) }
+        }
+        try checkStatementCompletion(statement)
+      }
+      if try tableExistsUnlocked("knowledge_note_attachments") {
+        try withCachedStatementUnlocked(
+          "SELECT storage_ref FROM knowledge_note_attachments WHERE storage_ref <> '';"
+        ) { statement in
+          while sqlite3_step(statement) == SQLITE_ROW {
+            if let reference = text(statement, 0) { references.insert(reference) }
+          }
+          try checkStatementCompletion(statement)
+        }
+      }
+      return references
+    }
+  }
+
   func scalarIntUnlocked(_ sql: String) throws -> Int {
     try withCachedStatementUnlocked(sql) { statement in
       guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError() }

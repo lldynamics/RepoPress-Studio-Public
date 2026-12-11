@@ -1,7 +1,25 @@
 import Foundation
 import PublishingAICore
+import os
 
 extension AIOutboundPayloadPrivacyService {
+  private static let compiledRegexCache = OSAllocatedUnfairLock<[String: NSRegularExpression]>(
+    initialState: [:]
+  )
+
+  static func compiledRegex(for pattern: String) -> NSRegularExpression? {
+    compiledRegexCache.withLock { cache in
+      if let existing = cache[pattern] {
+        return existing
+      }
+      let compiled = try? NSRegularExpression(pattern: pattern)
+      if let compiled {
+        cache[pattern] = compiled
+      }
+      return compiled
+    }
+  }
+
   static let standaloneSecretPatterns: [String] = [
     #"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"#,
     #"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}"#,
@@ -10,13 +28,13 @@ extension AIOutboundPayloadPrivacyService {
     #"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"#,
     #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"#,
     #"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"#,
-    #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
+    #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=:-]{16,})+)"#,
   ]
 
   static let secretAssignmentPattern =
     #"(?i)(?:\"?[A-Z0-9_-]*(?:_API_KEY|_ACCESS_TOKEN|_SECRET[A-Z0-9_-]*)\"?|\"?(?:api[_ -]?key|access[_ -]?token|authorization|password|token)\"?)\s*[:=]\s*(?:Bearer\s+)?(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"#
 
-  static let basicAuthURLPattern = #"(?i)https?://([^/\s:@]+:[^/\s@]+)@[^\s<>\"']+"#
+  static let basicAuthURLPattern = #"(?i)[a-z][a-z0-9+.-]*://([^/\s:@]+:[^/\s@]+)@[^\s<>\"']+"#
 
   func sanitizedStandaloneCredentials(
     in value: String,
@@ -50,12 +68,7 @@ extension AIOutboundPayloadPrivacyService {
     replacement: String,
     onMatch: (String) -> Void
   ) -> String {
-    let expression: NSRegularExpression
-    do {
-      expression = try NSRegularExpression(pattern: pattern)
-    } catch {
-      return value
-    }
+    guard let expression = Self.compiledRegex(for: pattern) else { return value }
     let source = value as NSString
     let mutable = NSMutableString(string: value)
     let range = NSRange(location: 0, length: source.length)
@@ -75,12 +88,7 @@ extension AIOutboundPayloadPrivacyService {
     replacement: String,
     onMatch: (String) -> Void
   ) -> String {
-    let expression: NSRegularExpression
-    do {
-      expression = try NSRegularExpression(pattern: pattern)
-    } catch {
-      return value
-    }
+    guard let expression = Self.compiledRegex(for: pattern) else { return value }
     let range = NSRange(value.startIndex..<value.endIndex, in: value)
     for match in expression.matches(in: value, range: range).reversed() {
       guard let swiftRange = Range(match.range, in: value) else { continue }
@@ -99,12 +107,7 @@ extension AIOutboundPayloadPrivacyService {
     replacementForMatch: (String) -> String,
     onMatch: (String) -> Void
   ) -> String {
-    let expression: NSRegularExpression
-    do {
-      expression = try NSRegularExpression(pattern: pattern)
-    } catch {
-      return value
-    }
+    guard let expression = Self.compiledRegex(for: pattern) else { return value }
     let source = value as NSString
     let mutable = NSMutableString(string: value)
     let range = NSRange(location: 0, length: source.length)

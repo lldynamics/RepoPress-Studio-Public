@@ -1763,62 +1763,72 @@ final class RepositoryAutoSyncUpstreamAuthorizationTests: XCTestCase {
       }
     }
 
-    func testSameIDProfileChangesBeforeImportRejectDraftAndDeletionEffects() async throws {
+    func testSameIDProfileChangesBeforeImportRejectInsertions() async throws {
+      try await checkSameIDProfileChangesBeforeImport(effect: "insert")
+    }
+
+    func testSameIDProfileChangesBeforeImportRejectUpdates() async throws {
+      try await checkSameIDProfileChangesBeforeImport(effect: "update")
+    }
+
+    func testSameIDProfileChangesBeforeImportRejectDeletions() async throws {
+      try await checkSameIDProfileChangesBeforeImport(effect: "deletion")
+    }
+
+    private func checkSameIDProfileChangesBeforeImport(effect: String) async throws {
       let changedFields = [
         "provider", "baseURL", "owner", "repository", "branch", "contentRoot", "assetRoot",
         "markdownPathPattern",
       ]
       for change in changedFields {
-        for effect in ["insert", "update", "deletion"] {
-          let fixture = try upstreamFixture(deletion: effect == "deletion")
-          defer { try? FileManager.default.removeItem(at: fixture.base) }
-          let store = try await autoImportStore(fixture)
-          if effect != "insert" {
-            var existing = ArticleDraft(
-              siteProfileID: store.activeProfileID,
-              title: "Original article",
-              slug: "remote",
-              bodyMarkdown: "Original body",
-              repositoryPath: "content/posts/remote.md",
-              repositorySHA: "original-sha")
-            existing.normalizeRepositoryBinding(for: store.activeProfile)
-            existing.repositoryImportFingerprint = existing.repositoryContentFingerprint
-            store.setDrafts([existing])
-          }
-          let originalID = store.activeProfileID
-          let originalRoot = store.activeProfile.localRepositoryRootPath
-          var draftsAfterProfileEdit: [ArticleDraft]?
-          store.repositoryStore.repositoryAutoSyncBeforeImportTestHook = {
-            var profile = store.activeProfile
-            switch change {
-            case "provider": profile.repositoryProvider = .gitlab
-            case "baseURL": profile.repositoryBaseURL = "https://git.example.invalid"
-            case "owner": profile.repoOwner = "different-owner"
-            case "repository": profile.repoName = "different-site"
-            case "branch": profile.branch = "different-branch"
-            case "contentRoot": profile.contentRoot = "different-content"
-            case "assetRoot": profile.assetRoot = "different-assets"
-            case "markdownPathPattern":
-              profile.markdownPathPattern = "content/other/{slug}.md"
-            default: XCTFail("Unknown profile edit: \(change)")
-            }
-            store.updateActiveProfile(profile)
-            // The settings edit may intentionally normalize existing bindings.
-            // Only subsequent importer mutations must be rejected.
-            draftsAfterProfileEdit = store.drafts
-          }
-
-          _ = await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_000_000))
-
-          let context = "\(change), \(effect)"
-          let expectedDrafts = try XCTUnwrap(draftsAfterProfileEdit, context)
-          XCTAssertEqual(store.activeProfileID, originalID, context)
-          XCTAssertEqual(store.activeProfile.localRepositoryRootPath, originalRoot, context)
-          XCTAssertEqual(store.drafts, expectedDrafts, context)
-          XCTAssertNil(store.repositoryAutoSyncState.lastAutoImportAt, context)
-          XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportedArticleCount, 0, context)
-          XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportDeletionCount, 0, context)
+        let fixture = try upstreamFixture(deletion: effect == "deletion")
+        defer { try? FileManager.default.removeItem(at: fixture.base) }
+        let store = try await autoImportStore(fixture)
+        if effect != "insert" {
+          var existing = ArticleDraft(
+            siteProfileID: store.activeProfileID,
+            title: "Original article",
+            slug: "remote",
+            bodyMarkdown: "Original body",
+            repositoryPath: "content/posts/remote.md",
+            repositorySHA: "original-sha")
+          existing.normalizeRepositoryBinding(for: store.activeProfile)
+          existing.repositoryImportFingerprint = existing.repositoryContentFingerprint
+          store.setDrafts([existing])
         }
+        let originalID = store.activeProfileID
+        let originalRoot = store.activeProfile.localRepositoryRootPath
+        var draftsAfterProfileEdit: [ArticleDraft]?
+        store.repositoryStore.repositoryAutoSyncBeforeImportTestHook = {
+          var profile = store.activeProfile
+          switch change {
+          case "provider": profile.repositoryProvider = .gitlab
+          case "baseURL": profile.repositoryBaseURL = "https://git.example.invalid"
+          case "owner": profile.repoOwner = "different-owner"
+          case "repository": profile.repoName = "different-site"
+          case "branch": profile.branch = "different-branch"
+          case "contentRoot": profile.contentRoot = "different-content"
+          case "assetRoot": profile.assetRoot = "different-assets"
+          case "markdownPathPattern":
+            profile.markdownPathPattern = "content/other/{slug}.md"
+          default: XCTFail("Unknown profile edit: \(change)")
+          }
+          store.updateActiveProfile(profile)
+          // The settings edit may intentionally normalize existing bindings.
+          // Only subsequent importer mutations must be rejected.
+          draftsAfterProfileEdit = store.drafts
+        }
+
+        _ = await store.runRepositoryAutoSync(now: Date(timeIntervalSince1970: 1_900_000_000))
+
+        let context = "\(change), \(effect)"
+        let expectedDrafts = try XCTUnwrap(draftsAfterProfileEdit, context)
+        XCTAssertEqual(store.activeProfileID, originalID, context)
+        XCTAssertEqual(store.activeProfile.localRepositoryRootPath, originalRoot, context)
+        XCTAssertEqual(store.drafts, expectedDrafts, context)
+        XCTAssertNil(store.repositoryAutoSyncState.lastAutoImportAt, context)
+        XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportedArticleCount, 0, context)
+        XCTAssertEqual(store.repositoryAutoSyncState.lastAutoImportDeletionCount, 0, context)
       }
     }
 

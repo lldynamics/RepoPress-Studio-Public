@@ -210,6 +210,7 @@ extension KnowledgeStore {
     searchResults = []
     isSearching = false
     folderScope = .all
+    kindFilter = .all
     selectDocument(documentID)
     statusMessage = "已从浏览器打开保存的资料。"
     return true
@@ -261,6 +262,7 @@ extension KnowledgeStore {
     }
     updateSearchText("")
     folderScope = .all
+    kindFilter = .all
     guard document.currentRevisionID == result.chunk.revisionID else {
       selectDocument(document.id)
       statusMessage = CoreL10n.text("资料已更新，已打开最新版本；请重新搜索以定位片段。")

@@ -10,15 +10,8 @@ extension KnowledgeLibraryService {
     guard limit > 0 else { return [] }
     let database = try database()
     try checkSearchCancellation()
-    let records = try database.semanticIndexRecords()
+    let documentRecords = try database.semanticIndexRecords(documentIDs: [documentID])
     try checkSearchCancellation()
-    var documentRecords: [KnowledgeSemanticIndexRecord] = []
-    for record in records {
-      try checkSearchCancellation()
-      if record.document.id == documentID {
-        documentRecords.append(record)
-      }
-    }
     guard
       let anchor = anchorChunkID.flatMap({ chunkID in
         documentRecords.first { $0.chunk.id == chunkID }
@@ -41,15 +34,21 @@ extension KnowledgeLibraryService {
     }
 
     var semanticScores: [UUID: Double] = [:]
+    var candidatesByChunkID: [UUID: KnowledgeSemanticIndexRecord] = [:]
+    for record in documentRecords {
+      candidatesByChunkID[record.chunk.id] = record
+    }
+
     let queryVectors = semanticEmbeddingService.vectors(for: anchorText, role: .query)
     try checkSearchCancellation()
+    let semanticCandidateLimit = min(max(limit * 24, 128), 240)
     for queryVector in queryVectors {
       try checkSearchCancellation()
       try ensureSemanticIndex(for: queryVector, database: database)
       try checkSearchCancellation()
       let matches = try database.semanticSearch(
         queryVector: queryVector,
-        limit: min(max(records.count, limit * 12), 240),
+        limit: semanticCandidateLimit,
         onlyRemoteAIAllowed: false
       )
       for match in matches {
@@ -58,16 +57,73 @@ extension KnowledgeLibraryService {
           semanticScores[match.chunk.id, default: 0],
           match.score
         )
+        candidatesByChunkID[match.chunk.id] = KnowledgeSemanticIndexRecord(
+          document: match.document,
+          chunk: match.chunk
+        )
+      }
+    }
+
+    let metadataCandidateDocumentIDs = try relatedMetadataCandidateDocumentIDs(
+      for: anchor.document,
+      database: database
+    )
+    if !metadataCandidateDocumentIDs.isEmpty {
+      let metadataRecords = try database.semanticIndexRecords(
+        documentIDs: metadataCandidateDocumentIDs
+      )
+      for record in metadataRecords {
+        try checkSearchCancellation()
+        candidatesByChunkID[record.chunk.id] = record
       }
     }
 
     return try KnowledgeRelatedChapterRankingService().recommendations(
       anchor: anchor,
-      candidates: records,
+      candidates: Array(candidatesByChunkID.values),
       semanticScores: semanticScores,
       limit: limit,
       cancellationCheck: { try self.checkSearchCancellation() }
     )
+  }
+
+  private func relatedMetadataCandidateDocumentIDs(
+    for anchorDocument: KnowledgeDocument,
+    database: KnowledgeDatabase
+  ) throws -> Set<UUID> {
+    let collectionService = KnowledgeSmartCollectionService()
+    let anchorAuthors = Set(
+      anchorDocument.authors.map(Self.normalizedRelatedKey).filter { !$0.isEmpty })
+    let anchorTags = Set(anchorDocument.tags.map(Self.normalizedRelatedKey).filter { !$0.isEmpty })
+    let anchorDomain = collectionService.sourceDomain(for: anchorDocument)
+    guard !anchorAuthors.isEmpty || !anchorTags.isEmpty || anchorDomain != nil else { return [] }
+
+    let documents = try database.documents()
+    var matchedIDs = Set<UUID>()
+    for document in documents
+    where document.id != anchorDocument.id && document.allowsLocalSemanticIndex {
+      try checkSearchCancellation()
+      let sharesAuthor =
+        !anchorAuthors.isEmpty
+        && document.authors.contains { anchorAuthors.contains(Self.normalizedRelatedKey($0)) }
+      let sharesTag =
+        !anchorTags.isEmpty
+        && document.tags.contains { anchorTags.contains(Self.normalizedRelatedKey($0)) }
+      let sharesDomain =
+        anchorDomain != nil && collectionService.sourceDomain(for: document) == anchorDomain
+      if sharesAuthor || sharesTag || sharesDomain {
+        matchedIDs.insert(document.id)
+      }
+    }
+    return matchedIDs
+  }
+
+  private static func normalizedRelatedKey(_ value: String) -> String {
+    value
+      .folding(
+        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current
+      )
+      .lowercased()
   }
 
   public func relatedChaptersAsync(

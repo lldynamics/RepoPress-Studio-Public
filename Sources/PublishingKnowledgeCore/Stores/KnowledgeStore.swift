@@ -72,7 +72,15 @@ public final class KnowledgeStore: ObservableObject {
     }
   }
   @Published public internal(set) var recycledDocuments: [KnowledgeRecycledDocument] = []
-  @Published public internal(set) var folders: [KnowledgeFolder] = []
+  @Published public internal(set) var folders: [KnowledgeFolder] = [] {
+    didSet {
+      let oldHierarchy = oldValue.map { ($0.id, $0.parentID) }
+      let newHierarchy = folders.map { ($0.id, $0.parentID) }
+      guard !oldHierarchy.elementsEqual(newHierarchy, by: ==) else { return }
+      invalidateListPresentation()
+      invalidateNavigationSnapshot()
+    }
+  }
   @Published public internal(set) var searchResults: [KnowledgeSearchResult] = [] {
     didSet { invalidateListPresentation() }
   }
@@ -80,6 +88,9 @@ public final class KnowledgeStore: ObservableObject {
   @Published public internal(set) var selectedResultQuery = ""
   @Published public var selectedDocumentID: UUID?
   @Published public internal(set) var folderScope: KnowledgeFolderScope = .all {
+    didSet { invalidateListPresentation() }
+  }
+  @Published public internal(set) var kindFilter: KnowledgeDocumentKindFilter = .all {
     didSet { invalidateListPresentation() }
   }
   @Published public internal(set) var documentSort = KnowledgeDocumentSort() {
@@ -114,6 +125,7 @@ public final class KnowledgeStore: ObservableObject {
   @Published public internal(set) var pinnedDocumentIDs: Set<UUID> = [] {
     didSet {
       invalidateListPresentation()
+      invalidateNavigationSnapshot()
       if pinnedDocumentIDs != oldValue { refreshSearchAfterKnowledgeMutation() }
     }
   }
@@ -332,7 +344,7 @@ public final class KnowledgeStore: ObservableObject {
     }
     let filtered =
       searchText.trimmedForPublishing.isEmpty
-      ? candidates.filter(isIncludedInCurrentScope)
+      ? candidates.filter { isIncludedInCurrentScope($0) && kindFilter.matches($0.kind) }
       : candidates
     let result = documentSort.sorted(filtered)
     #if DEBUG
@@ -349,7 +361,7 @@ public final class KnowledgeStore: ObservableObject {
     }
     let result = searchFilter.filtered(
       searchResults,
-      isInCurrentCollection: isIncludedInCurrentScope
+      isInCurrentCollection: { isIncludedInCurrentScope($0) && kindFilter.matches($0.kind) }
     )
     #if DEBUG
       visibleSearchResultsSnapshotBuildCount += 1

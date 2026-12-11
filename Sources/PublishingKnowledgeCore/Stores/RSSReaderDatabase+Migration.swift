@@ -12,6 +12,7 @@ extension RSSReaderDatabase {
     try withLock {
       guard version < Self.currentSchemaVersion else {
         try validateSchemaContractUnlocked()
+        try ensurePerformanceIndexesUnlocked()
         return
       }
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
@@ -157,6 +158,7 @@ extension RSSReaderDatabase {
             }
           }
         }
+        try ensurePerformanceIndexesUnlocked()
         try validateSchemaContractUnlocked()
         try validateMigrationIntegrityUnlocked()
         try executeUnlocked("PRAGMA user_version = \(Self.currentSchemaVersion);")
@@ -165,6 +167,16 @@ extension RSSReaderDatabase {
         try rethrowAfterRollbackUnlocked(error)
       }
     }
+  }
+
+  private func ensurePerformanceIndexesUnlocked() throws {
+    try executeUnlocked(
+      """
+      CREATE INDEX IF NOT EXISTS rss_articles_unread_order_idx
+        ON rss_articles(read_at, published_at DESC, fetched_at DESC);
+      CREATE INDEX IF NOT EXISTS rss_articles_starred_order_idx
+        ON rss_articles(is_starred, published_at DESC, fetched_at DESC);
+      """)
   }
 
   func validateSchemaContractUnlocked() throws {

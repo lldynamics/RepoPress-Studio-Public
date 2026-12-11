@@ -7,6 +7,7 @@ import SwiftUI
 struct KnowledgeLibraryDetailView: View {
   @ObservedObject var knowledge: KnowledgeStore
   @Binding var inspectorPresentation: KnowledgeLibraryInspectorPresentationState
+  var onConvertNoteToDraft: ((KnowledgeDocument, String) -> Void)? = nil
   @State private var isImportPresented = false
   @State private var documentPendingDeletion: KnowledgeDocument?
   @State private var isDeleteConfirmationPresented = false
@@ -15,6 +16,9 @@ struct KnowledgeLibraryDetailView: View {
   @State private var isParsingReaderBlocks = false
   @State private var selectedImageURL: URL?
   @State private var isMetadataExpanded = false
+  @State private var isFindBarPresented = false
+  @State private var findQuery = ""
+  @State private var findMatchIndex = 0
   @AppStorage(ReaderTypographyConfiguration.fontSizeKey)
   private var readingFontSize = ReaderTypographyConfiguration.defaultFontSize
   @AppStorage(ReaderTypographyConfiguration.lineSpacingKey)
@@ -22,12 +26,12 @@ struct KnowledgeLibraryDetailView: View {
   @AppStorage(ReaderTypographyConfiguration.paragraphSpacingKey)
   private var readingParagraphSpacing = ReaderTypographyConfiguration.defaultParagraphSpacing
   @AppStorage(ReaderTypographyConfiguration.fontFamilyKey)
-  private var readingFontFamilyRawValue = ReaderTypographyConfiguration.defaultFontFamily.rawValue
+  var readingFontFamilyRawValue = ReaderTypographyConfiguration.defaultFontFamily.rawValue
   @AppStorage(ReaderTypographyConfiguration.textAlignmentKey)
-  private var readingTextAlignmentRawValue = ReaderTypographyConfiguration.defaultTextAlignment
+  var readingTextAlignmentRawValue = ReaderTypographyConfiguration.defaultTextAlignment
     .rawValue
   @AppStorage(ReaderTypographyConfiguration.codeHighlightThemeKey)
-  private var readingCodeHighlightThemeRawValue = ReaderTypographyConfiguration
+  var readingCodeHighlightThemeRawValue = ReaderTypographyConfiguration
     .defaultCodeHighlightTheme.rawValue
 
   var body: some View {
@@ -42,7 +46,10 @@ struct KnowledgeLibraryDetailView: View {
       }
     }
     .sheet(isPresented: $isImportPresented) {
-      KnowledgeImportAssistantView(knowledge: knowledge)
+      KnowledgeImportAssistantView(
+        knowledge: knowledge,
+        importDestination: detailImportDestination
+      )
     }
     .confirmationDialog(
       deletionConfirmationTitle,
@@ -61,6 +68,12 @@ struct KnowledgeLibraryDetailView: View {
     .onChange(of: knowledge.selectedDocumentID) { _, _ in
       contentPresentation = .cleaned
       isMetadataExpanded = false
+      isFindBarPresented = false
+      findQuery = ""
+      findMatchIndex = 0
+    }
+    .onChange(of: findQuery) { _, _ in
+      findMatchIndex = 0
     }
     .onChange(of: knowledge.selectedSearchResult?.id) { _, resultID in
       if resultID != nil {
@@ -87,6 +100,21 @@ struct KnowledgeLibraryDetailView: View {
     VStack(spacing: 0) {
       header(document)
       Divider()
+      if isFindBarPresented, document.kind != .image {
+        KnowledgeDocumentInPageFindBar(
+          query: $findQuery,
+          matchCount: inPageMatchingBlockIDs.count,
+          currentMatchIndex: clampedFindMatchIndex,
+          onPrevious: { stepInPageMatch(offset: -1) },
+          onNext: { stepInPageMatch(offset: 1) },
+          onClose: {
+            isFindBarPresented = false
+            findQuery = ""
+            findMatchIndex = 0
+          }
+        )
+        Divider()
+      }
 
       ScrollViewReader { proxy in
         ScrollView {
@@ -113,8 +141,8 @@ struct KnowledgeLibraryDetailView: View {
                 blocks: readerBlocks,
                 isLoading: isDisplayedContentLoading || isParsingReaderBlocks,
                 errorMessage: displayedContentError,
-                highlightedBlockID: readerScrollTarget?.blockID,
-                highlightTerms: activeSearchHit?.highlightTerms ?? [],
+                highlightedBlockID: effectiveHighlightedBlockID,
+                highlightTerms: effectiveHighlightTerms,
                 fontSize: readingFontSize,
                 lineSpacing: readingLineSpacing,
                 paragraphSpacing: readingParagraphSpacing,
@@ -142,10 +170,10 @@ struct KnowledgeLibraryDetailView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("knowledge-library-reader")
-        .task(id: readerScrollTarget) {
-          guard let target = readerScrollTarget else { return }
+        .task(id: effectiveHighlightedBlockID) {
+          guard let blockID = effectiveHighlightedBlockID else { return }
           await Task.yield()
-          proxy.scrollTo(target.blockID, anchor: .center)
+          proxy.scrollTo(blockID, anchor: .center)
         }
       }
     }
@@ -183,7 +211,32 @@ struct KnowledgeLibraryDetailView: View {
 
   @ViewBuilder
   private func headerActions(_ document: KnowledgeDocument, compact: Bool) -> some View {
+    if document.kind == .note {
+      Button {
+        Task {
+          if let note = await knowledge.note(documentID: document.id) {
+            inspectorPresentation.noteEditor = note
+          }
+        }
+      } label: {
+        Label(String(localized: "编辑笔记"), systemImage: "square.and.pencil")
+          .workbenchAdaptiveLabelStyle(iconOnly: compact)
+      }
+      .workbenchProminentActionStyle()
+      .fixedSize()
+      .help(String(localized: "编辑这篇本地笔记"))
+      .accessibilityIdentifier("knowledge-library-edit-note")
+    }
     if document.kind != .image {
+      Button {
+        isFindBarPresented.toggle()
+        if !isFindBarPresented { findQuery = "" }
+      } label: {
+        Image(systemName: "magnifyingglass")
+      }
+      .help(String(localized: "在当前资料中查找"))
+      .accessibilityLabel("在当前资料中查找")
+      .accessibilityIdentifier("knowledge-library-find-toggle")
       ReaderTypographyMenu(
         fontSize: $readingFontSize, lineSpacing: $readingLineSpacing,
         paragraphSpacing: $readingParagraphSpacing, fontFamily: selectedReadingFontFamilyBinding,
@@ -208,6 +261,25 @@ struct KnowledgeLibraryDetailView: View {
     .accessibilityIdentifier("knowledge-library-pin-toggle")
 
     Menu {
+      if document.kind == .note {
+        Button {
+          Task {
+            if let note = await knowledge.note(documentID: document.id) {
+              inspectorPresentation.noteEditor = note
+            }
+          }
+        } label: {
+          Label("编辑笔记…", systemImage: "square.and.pencil")
+        }
+        if let onConvertNoteToDraft {
+          Button {
+            onConvertNoteToDraft(document, knowledge.selectedDocumentText)
+          } label: {
+            Label("转为文章草稿", systemImage: "doc.badge.plus")
+          }
+        }
+        Divider()
+      }
       Button {
         inspectorPresentation.editMetadata(for: document)
       } label: {
@@ -322,79 +394,15 @@ struct KnowledgeLibraryDetailView: View {
     )
   }
 
-  private func copyBlockCitation(
-    _ block: KnowledgeDocumentBlock,
-    document: KnowledgeDocument
-  ) {
-    let location = blockLocator(block)
-    let source: String
-    if let sourceURL = document.sourceURL, !sourceURL.isFileURL {
-      source = "[\(document.title)](\(sourceURL.absoluteString))"
-    } else {
-      source = document.title
-    }
-    let citation = "> \(block.text.trimmedForPublishing)\n\n— \(source)，\(location)"
-    _ = ClipboardWriter.copy(
-      citation,
-      successMessage: String(
-        format: String(localized: "已复制“%@”的引用片段。"),
-        document.title
-      )
-    ) { message in
-      EditorAccessibilityAnnouncementCenter.announce(message, priority: .low)
-    }
-  }
-
-  private func blockLocator(_ block: KnowledgeDocumentBlock) -> String {
-    switch block.kind {
-    case .heading, .locator:
-      return block.text
-    default:
-      return "正文第 \(block.id + 1) 段"
-    }
-  }
-
   private func metadata(_ document: KnowledgeDocument) -> some View {
     KnowledgeLibraryMetadataSummaryView(
       document: document,
-      folderName: knowledge.folder(id: document.folderID)?.name,
+      folderName: knowledge.folderDisplayPath(for: document.folderID),
       readingStats: readingStatsLabel(for: document),
-      isExpanded: $isMetadataExpanded
-    )
-  }
-
-  private func readingStatsLabel(for document: KnowledgeDocument) -> String {
-    guard document.kind == .webpage else {
-      return ByteCountFormatter.string(fromByteCount: document.sourceByteCount, countStyle: .file)
-    }
-    let text = displayedContentText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else {
-      return String(localized: "正文尚未提取")
-    }
-    let scalars = text.unicodeScalars
-    let cjkCount = scalars.reduce(into: 0) { count, scalar in
-      if (0x2E80...0x9FFF).contains(scalar.value)
-        || (0xF900...0xFAFF).contains(scalar.value)
-      {
-        count += 1
+      isExpanded: $isMetadataExpanded,
+      onSelectTag: { tag in
+        knowledge.setFolderScope(.smartCollection(.tag(tag)))
       }
-    }
-    let nonCJKWords =
-      text
-      .components(separatedBy: .whitespacesAndNewlines)
-      .filter { token in
-        token.unicodeScalars.contains { scalar in
-          !(0x2E80...0x9FFF).contains(scalar.value)
-            && !(0xF900...0xFAFF).contains(scalar.value)
-        }
-      }
-      .count
-    let wordCount = max(1, cjkCount + nonCJKWords)
-    let minutes = max(1, Int(ceil(Double(wordCount) / 300.0)))
-    return String(
-      format: String(localized: "%lld 字 · 约 %lld 分钟阅读"),
-      wordCount,
-      minutes
     )
   }
 
@@ -405,13 +413,17 @@ struct KnowledgeLibraryDetailView: View {
       } label: {
         Label("未分类", systemImage: document.folderID == nil ? "checkmark" : "tray")
       }
-      if !knowledge.folders.isEmpty {
+      let entries = KnowledgeFolder.flattenedTree(from: knowledge.folders)
+      if !entries.isEmpty {
         Divider()
-        ForEach(knowledge.folders) { folder in
+        ForEach(entries) { entry in
           Button {
-            Task { await knowledge.moveDocument(document.id, to: folder.id) }
+            Task { await knowledge.moveDocument(document.id, to: entry.folder.id) }
           } label: {
-            Label(folder.name, systemImage: document.folderID == folder.id ? "checkmark" : "folder")
+            Label(
+              String(repeating: "　", count: entry.depth) + entry.folder.name,
+              systemImage: document.folderID == entry.folder.id ? "checkmark" : "folder"
+            )
           }
         }
       }
@@ -609,12 +621,48 @@ struct KnowledgeLibraryDetailView: View {
     .accessibilityIdentifier("knowledge-library-content-presentation")
   }
 
+  private var detailImportDestination: KnowledgeImportDestination {
+    if case .folder(let folderID) = knowledge.folderScope { return .folder(folderID) }
+    if case .unfiled = knowledge.folderScope { return .unfiled }
+    return .preserveExisting
+  }
+
+  private var inPageMatchingBlockIDs: [Int] {
+    let trimmed = findQuery.trimmedForPublishing
+    guard isFindBarPresented, !trimmed.isEmpty else { return [] }
+    return readerBlocks.compactMap {
+      $0.text.localizedCaseInsensitiveContains(trimmed) ? $0.id : nil
+    }
+  }
+
+  private var clampedFindMatchIndex: Int {
+    guard !inPageMatchingBlockIDs.isEmpty else { return 0 }
+    return min(max(findMatchIndex, 0), inPageMatchingBlockIDs.count - 1)
+  }
+
+  private var effectiveHighlightedBlockID: Int? {
+    if !inPageMatchingBlockIDs.isEmpty { return inPageMatchingBlockIDs[clampedFindMatchIndex] }
+    return readerScrollTarget?.blockID
+  }
+
+  private var effectiveHighlightTerms: [String] {
+    let trimmed = findQuery.trimmedForPublishing
+    if isFindBarPresented, !trimmed.isEmpty { return [trimmed] }
+    return activeSearchHit?.highlightTerms ?? []
+  }
+
+  private func stepInPageMatch(offset: Int) {
+    let total = inPageMatchingBlockIDs.count
+    guard total > 0 else { return }
+    findMatchIndex = (clampedFindMatchIndex + offset + total) % total
+  }
+
   private var currentRevision: KnowledgeDocumentRevision? {
     guard let revisionID = knowledge.selectedDocument?.currentRevisionID else { return nil }
     return knowledge.revisions.first { $0.id == revisionID }
   }
 
-  private var displayedContentText: String {
+  var displayedContentText: String {
     if contentPresentation == .original,
       let capturedText = knowledge.selectedDocumentCapturedText
     {
@@ -640,55 +688,4 @@ struct KnowledgeLibraryDetailView: View {
       ? String(localized: "原始抓取正文较长，当前只显示前 100,000 个字符；原文已完整保存。")
       : String(localized: "正文较长，当前详情只显示前 100,000 个字符；全文已完整保存并可检索。")
   }
-
-  private var selectedReadingFontFamily: ReaderFontFamily {
-    ReaderFontFamily(rawValue: readingFontFamilyRawValue)
-      ?? ReaderTypographyConfiguration.defaultFontFamily
-  }
-
-  private var selectedReadingFontFamilyBinding: Binding<ReaderFontFamily> {
-    Binding(
-      get: { selectedReadingFontFamily },
-      set: { readingFontFamilyRawValue = $0.rawValue }
-    )
-  }
-
-  private var selectedReadingTextAlignment: ReaderTextAlignment {
-    ReaderTextAlignment(rawValue: readingTextAlignmentRawValue)
-      ?? ReaderTypographyConfiguration.defaultTextAlignment
-  }
-
-  private var selectedReadingTextAlignmentBinding: Binding<ReaderTextAlignment> {
-    Binding(
-      get: { selectedReadingTextAlignment },
-      set: { readingTextAlignmentRawValue = $0.rawValue }
-    )
-  }
-
-  private var selectedReadingCodeHighlightTheme: ReaderCodeHighlightTheme {
-    ReaderCodeHighlightTheme(rawValue: readingCodeHighlightThemeRawValue)
-      ?? ReaderTypographyConfiguration.defaultCodeHighlightTheme
-  }
-
-  private var selectedReadingCodeHighlightThemeBinding: Binding<ReaderCodeHighlightTheme> {
-    Binding(
-      get: { selectedReadingCodeHighlightTheme },
-      set: { readingCodeHighlightThemeRawValue = $0.rawValue }
-    )
-  }
-}
-
-private enum KnowledgeContentPresentation: Hashable { case cleaned, original }
-
-private struct KnowledgeReaderBlockRequest: Hashable {
-  let documentID: UUID?
-  let revisionID: UUID?
-  let contentPresentation: KnowledgeContentPresentation
-  let searchResultID: UUID?
-  let isLoading: Bool
-}
-
-private struct KnowledgeReaderScrollTarget: Hashable {
-  var resultID: UUID
-  var blockID: Int
 }

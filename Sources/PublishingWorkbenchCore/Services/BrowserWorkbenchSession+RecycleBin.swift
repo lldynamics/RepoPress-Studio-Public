@@ -7,7 +7,12 @@ extension BrowserWorkbenchSession {
   {
     let library = store.knowledge
     if path == "/api/library/recycle-bin" {
-      let items: [[String: Any]] = try await library.recycledDocumentInventory().map { entry in
+      let query = (payload["query"] as? String ?? "").trimmingCharacters(
+        in: .whitespacesAndNewlines)
+      let inventory = try await library.recycledDocumentInventory()
+      let items: [[String: Any]] = inventory.filter {
+        query.isEmpty || $0.document.title.localizedCaseInsensitiveContains(query)
+      }.map { entry in
         [
           "id": entry.id.uuidString, "title": entry.document.title,
           "kindName": entry.document.kind.displayName, "bytes": entry.document.sourceByteCount,

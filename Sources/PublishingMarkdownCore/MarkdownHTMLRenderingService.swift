@@ -302,6 +302,22 @@ extension MarkdownHTMLRenderingService {
   ) -> String? {
     let value = url.absoluteString
     guard let scheme = url.scheme?.lowercased() else {
+      let compact = String(
+        String.UnicodeScalarView(
+          value.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+              && !CharacterSet.whitespacesAndNewlines.contains($0)
+          }
+        )
+      )
+      if compact.hasPrefix("//") || compact.hasPrefix("/\\") || compact.hasPrefix("\\") {
+        return nil
+      }
+      if compact.hasPrefix("/"),
+        compact.prefix(while: { $0 != "?" && $0 != "#" }).contains("\\")
+      {
+        return nil
+      }
       return value
     }
     if ["http", "https", "mailto"].contains(scheme) {

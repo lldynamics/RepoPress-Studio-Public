@@ -386,32 +386,30 @@ extension WorkbenchAIStore {
     switch knowledgeContextAssembly {
     case .derive:
       let explicitSnapshot = await explicitAIChatContextPromptSnapshot(
-        references: explicitContextReferences,
-        draft: artifacts.draft
-      )
+        references: explicitContextReferences, draft: artifacts.draft, query: latestQuestion)
       explicitContextPrompt = explicitSnapshot?.prompt
-      let automaticContext = await store.knowledgeContext(
-        query: knowledgeQuery(
-          draft: artifacts.draft,
-          selectedText: editorSelection?.selectedText ?? focusedParagraph?.text,
-          instruction: latestQuestion
-        ),
-        policy: session.knowledgePolicy
-      )
+      let skipAutoKnowledge =
+        session.contextMode == .site
+        && AIPublishingAssistantService.isProtectedChatEdit(latestUserText: latestQuestion ?? "")
+      let automaticContext: KnowledgeContextSnapshot? =
+        skipAutoKnowledge
+        ? nil
+        : await store.knowledgeContext(
+          query: knowledgeQuery(
+            draft: artifacts.draft,
+            selectedText: editorSelection?.selectedText ?? focusedParagraph?.text,
+            instruction: latestQuestion),
+          policy: session.knowledgePolicy)
       knowledgeContext = mergedAIKnowledgeContext(
         automatic: automaticContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? []
-      )
+        explicitBindings: explicitSnapshot?.authorizationBindings ?? [])
     case .frozenKnowledge(let frozenContext):
       let explicitSnapshot = await explicitAIChatContextPromptSnapshot(
-        references: explicitContextReferences,
-        draft: artifacts.draft
-      )
+        references: explicitContextReferences, draft: artifacts.draft, query: latestQuestion)
       explicitContextPrompt = explicitSnapshot?.prompt
       knowledgeContext = mergedAIKnowledgeContext(
         automatic: frozenContext,
-        explicitBindings: explicitSnapshot?.authorizationBindings ?? []
-      )
+        explicitBindings: explicitSnapshot?.authorizationBindings ?? [])
     case .frozen(let frozenContext, let frozenPrompt):
       explicitContextPrompt = frozenPrompt
       knowledgeContext = frozenContext

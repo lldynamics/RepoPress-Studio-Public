@@ -301,7 +301,8 @@ extension MarkdownAdvancedEditingService {
   ) -> String? {
     guard location >= 0,
       length >= 0,
-      location + length <= source.length
+      location <= source.length,
+      length <= source.length - location
     else {
       return nil
     }

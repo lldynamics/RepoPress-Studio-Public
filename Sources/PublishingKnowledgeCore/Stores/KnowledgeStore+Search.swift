@@ -25,7 +25,8 @@ extension KnowledgeStore {
     let mutationGeneration = currentKnowledgeMutationGeneration()
     let documentIDs: Set<UUID>? =
       searchScope == .currentCollection
-      ? Set(documents.filter(isIncludedInCurrentScope).map(\.id))
+      ? Set(
+        documents.filter { isIncludedInCurrentScope($0) && kindFilter.matches($0.kind) }.map(\.id))
       : nil
     searchTask = Task { [weak self] in
       do {

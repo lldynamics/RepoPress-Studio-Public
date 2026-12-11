@@ -361,6 +361,12 @@ final class WorkspaceBackupServiceTests: XCTestCase {
       applicationVersion: "test",
       selectedCategories: [.operationHistory]
     )
+    XCTAssertThrowsError(try service.inspectArticlesForRestore(at: packageURL)) {
+      guard case WorkspaceBackupError.missingFile(let path) = $0 else {
+        return XCTFail("Unexpected error: \($0)")
+      }
+      XCTAssertEqual(path, WorkspaceBackupService.workbenchRelativePath)
+    }
     _ = try service.stageRestore(from: packageURL, persistenceFileURL: persistenceURL)
     let result = try XCTUnwrap(
       service.applyPendingRestore(

@@ -253,19 +253,19 @@ public final class CoreMLTextEmbeddingProvider: KnowledgeSemanticEmbeddingProvid
   ) -> [Float]? {
     do {
       let seqLen = tokenIDs.count
-      let idArray = try MLMultiArray(shape: [1, NSNumber(value: seqLen)], dataType: .int32)
-      let maskArray = try MLMultiArray(shape: [1, NSNumber(value: seqLen)], dataType: .int32)
-      for index in 0..<seqLen {
-        idArray[index] = NSNumber(value: tokenIDs[index])
-        maskArray[index] = NSNumber(value: attentionMask[index])
-      }
       let inputNames = Set(model.modelDescription.inputDescriptionsByName.keys)
       var features: [String: MLFeatureValue] = [:]
       if inputNames.contains("input_ids") {
+        let idArray = try makeInt32SequenceArray(tokenIDs)
         features["input_ids"] = MLFeatureValue(multiArray: idArray)
       }
       if inputNames.contains("attention_mask") {
+        let maskArray = try makeInt32SequenceArray(attentionMask)
         features["attention_mask"] = MLFeatureValue(multiArray: maskArray)
+      }
+      if inputNames.contains("token_type_ids") {
+        let typeArray = try makeInt32SequenceArray([Int32](repeating: 0, count: seqLen))
+        features["token_type_ids"] = MLFeatureValue(multiArray: typeArray)
       }
       guard !features.isEmpty else { return nil }
       let provider = try MLDictionaryFeatureProvider(dictionary: features)
@@ -282,32 +282,72 @@ public final class CoreMLTextEmbeddingProvider: KnowledgeSemanticEmbeddingProvid
     }
   }
 
-  private static func extractPooledVector(
+  private static func makeInt32SequenceArray(_ values: [Int32]) throws -> MLMultiArray {
+    let seqLen = values.count
+    let array = try MLMultiArray(shape: [1, NSNumber(value: seqLen)], dataType: .int32)
+    let stride = array.strides.count == 2 ? array.strides[1].intValue : 1
+    let pointer = array.dataPointer.assumingMemoryBound(to: Int32.self)
+    if stride == 1 {
+      values.withUnsafeBufferPointer { buffer in
+        guard let base = buffer.baseAddress else { return }
+        pointer.update(from: base, count: seqLen)
+      }
+    } else {
+      for index in 0..<seqLen {
+        pointer[index * stride] = values[index]
+      }
+    }
+    return array
+  }
+
+  package static func extractPooledVector(
     from array: MLMultiArray,
     attentionMask: [Int32]
   ) -> [Float]? {
     let shape = array.shape.map(\.intValue)
+    let strides = array.strides.map(\.intValue)
+    guard shape.count == strides.count else { return nil }
     if shape.count == 2 {
       let dim = shape[1]
       guard dim > 0 else { return nil }
-      return (0..<dim).map { array[$0].floatValue }
+      let dimStride = strides[1]
+      var result = [Float](repeating: 0, count: dim)
+      for dimIdx in 0..<dim {
+        result[dimIdx] = readFloatElement(from: array, linearIndex: dimIdx * dimStride)
+      }
+      return result
     }
     if shape.count == 3 {
       let seqLen = min(shape[1], attentionMask.count)
       let dim = shape[2]
       guard seqLen > 0, dim > 0 else { return nil }
+      let tokenStride = strides[1]
+      let dimStride = strides[2]
       var pooled = [Float](repeating: 0, count: dim)
       var activeTokens: Float = 0
       for tokenIdx in 0..<seqLen where attentionMask[tokenIdx] > 0 {
         activeTokens += 1
-        let base = tokenIdx * dim
+        let base = tokenIdx * tokenStride
         for dimIdx in 0..<dim {
-          pooled[dimIdx] += array[base + dimIdx].floatValue
+          pooled[dimIdx] += readFloatElement(from: array, linearIndex: base + dimIdx * dimStride)
         }
       }
       guard activeTokens > 0 else { return nil }
       return pooled.map { $0 / activeTokens }
     }
     return nil
+  }
+
+  private static func readFloatElement(from array: MLMultiArray, linearIndex: Int) -> Float {
+    switch array.dataType {
+    case .float32:
+      return array.dataPointer.assumingMemoryBound(to: Float.self)[linearIndex]
+    case .double:
+      return Float(array.dataPointer.assumingMemoryBound(to: Double.self)[linearIndex])
+    case .float16:
+      return Float(array.dataPointer.assumingMemoryBound(to: Float16.self)[linearIndex])
+    default:
+      return array[linearIndex].floatValue
+    }
   }
 }

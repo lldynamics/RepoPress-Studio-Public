@@ -520,7 +520,7 @@ extension BrowserWorkbenchDraftsTests {
       #"""
       await nav('images');await wait(()=>all('.media-grid input').length===2,'media');
       all('.media-grid input').forEach(c=>c.click());await click('[data-path="static/field.png"]');
-      let pick=q('select[aria-label="目标文章"]');await wait(()=>pick.options.length>2,'target');choose(pick,second);
+      let pick=q('select[aria-label="目标文章"]');await wait(()=>pick.options.length>2 && idle(),'target');choose(pick,second);
       await named('勾选图片加入文章');await wait(()=>q('#notice').textContent.includes('附件中')&&pick.value===second,'batch');
       await wait(()=>!by('button','整理文章图集').disabled,'gallery');await named('整理文章图集');await wait(()=>all('[data-gallery] fieldset').length===2,'figures');
       fill(q('[data-gallery] input'),'New caption');await named('下移');await named('保存图集');await wait(()=>q('#notice').textContent.includes('图集已保存'),'gallery saved');

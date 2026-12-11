@@ -1,7 +1,8 @@
 # RepoPress Studio quick start
 
-This guide covers the Mac workspace, local saving and recovery, Git publishing,
-and optional AI. It describes product behavior rather than release status.
+This guide covers writing on a Mac or a NAS, saving and recovery, Git publishing,
+and optional AI. If your workspace already runs on a NAS, start with
+[Write from a NAS](#write-from-a-nas).
 
 The app keeps your work locally by default. Choose the site and actions that
 fit your own repository and review each confirmation before proceeding.
@@ -32,6 +33,10 @@ repository has no `origin`. You can finish setting up the workspace and resolve
 those prerequisites before trying to publish.
 
 ## Write from another device
+
+These steps use the Mac as the host. Keep it awake while editing from another
+device. A standalone NAS workspace has its own address and pairing links.
+[Write from a NAS](#write-from-a-nas)
 
 1. Click the pencil icon on the right of the Mac menu bar to see the current site
    and browser service status. Click the counts beneath the service status to
@@ -217,41 +222,73 @@ are excluded from Writing. To switch sites, use the Site switcher or enter the o
 
 ## Run the writing workbench on Linux
 
-Run the standalone workbench from the source checkout on the Linux host with
-Node.js 24. Point it at the article directory of one site. Choose a local
-directory controlled by the service account.
+Run the zero-dependency standalone workbench from the source checkout on a Linux
+host with Node.js 24. It supports three modes:
+
+1. **Multi-site full workspace (recommended)**: pass `--config FILE` (see
+   `Packaging/linux/workbench.example.json`) to enable Writing, Preview, Images,
+   Site health, local Git single-article / full-site publishing and conflict
+   resolution, Library (with `.rpnotes` v1 export/import), RSS Reading, and
+   optional server-configured AI profiles, backed by built-in `node:sqlite`.
+2. **Single-repository quick start**: pass `--repo DIRECTORY --data-dir DIR` to
+   auto-detect Zola, Hugo, Astro, Jekyll, Hexo, or Jinfang layouts and run the
+   full five-area workspace. Add `--allow-git-push` / `--allow-publish-all`
+   explicitly when local Git pushing is desired.
+3. **Lightweight single-directory source mode**: pass `--content DIRECTORY` to
+   edit UTF-8 `.md` files directly without SQLite, Git, Media, Library, or
+   Reading.
 
 ```bash
+# Single-repository full workspace
+node Sources/RepoPressWorkbenchServer/main.mjs --repo /srv/site --data-dir /var/lib/repopress
+
+# Lightweight source-only mode
 node Sources/RepoPressWorkbenchServer/main.mjs --content /srv/site/content/posts --site-name "My site"
 ```
 
 The listener binds to `127.0.0.1:18461` by default. For remote use, forward
-the same port over SSH from the computer where you will open the browser.
+the same port over SSH from the computer where you will open the browser,
+terminate TLS in a private HTTPS reverse proxy with `--origin https://...`, or
+configure built-in direct TLS (`--tls-cert` / `--tls-key`). Production systemd
+and Docker Compose templates live in `Packaging/linux/`.
 
 ```bash
 ssh -N -L 127.0.0.1:18461:127.0.0.1:18461 user@linux-host
 ```
 
-Open the one-time link printed by the server within two minutes. Enter
-`pair` in its foreground terminal to generate another link. To use a
-browser on a phone or tablet, you can instead give the service a private
-HTTPS reverse proxy and pass its origin with `--origin`. The proxy must
-preserve the configured Host, use HTTP/1.1 to forward to loopback, and
-stream event responses without buffering. Pairing codes and sessions
-belong to that specific origin. A server restart requires re-pairing.
+Open the one-time link printed by the server within two minutes. In headless
+daemon mode (`--config` or `--repo ... --data-dir`), manage pairing links and
+remembered devices over the `0600` Unix control socket with the `pair`,
+`devices`, `revoke`, and `status` subcommands (`node Sources/RepoPressWorkbenchServer/main.mjs --help`).
+Each save compares the file with the revision opened in the browser and preserves
+conflicts for review rather than overwriting silently.
 
-The browser opens, searches, creates and saves UTF-8 `.md` files directly
-in the selected directory. For an existing article, the editor shows its
-Markdown source including front matter. New files start with a Markdown
-heading. The workbench does not stage, commit, push or deploy. Run one
-workbench process per directory and coordinate changes with any other
-editor or Git process writing to the same files.
+### Write from a NAS
 
-Each save compares the file with the version opened in that browser. If
-another window saved first, the editor leaves your changes available for
-comparison. Review both versions before choosing what to save. Saved
-file changes persist across service restart. Use the Mac workbench for
-repository publishing, site previews, attachments, AI, Library, and Reading.
+1. Connect the computer, phone or tablet to the NAS's LAN. Ask the administrator
+   for a fresh pairing link for **each browser**. The administrator can run the
+   following command on the NAS, replacing the container name if needed.
+
+   ```bash
+   docker exec repopress-workbench /usr/local/bin/node \
+     /app/Sources/RepoPressWorkbenchServer/main.mjs pair --config /config/workbench.json
+   ```
+
+2. Open the link in that browser within two minutes. If it expires, generate
+   another. On a personal device, choose **Remember This Device** and bookmark
+   the base address without the pairing code. Use plain HTTP only on a trusted
+   LAN. It carries article text and device credentials in cleartext and disables
+   Git pushes and build checks.
+3. In **Writing**, create a test article, enter a line and choose **Save**.
+   After the save completes, open the same article in the second browser.
+   Turn off the Mac, add a line on the phone, save, then refresh and reopen
+   the article. Both lines should appear. The NAS must stay on.
+
+Site articles are Markdown files in the mounted site directory. Workspace
+drafts, the library and revision history use the persistent data directory.
+Back up both locations. A new NAS workspace starts with the site and data
+you give it. Copy across the site you want to edit and import existing notes
+from a `.rpnotes` export if needed.
 
 ## Jinfang sites
 

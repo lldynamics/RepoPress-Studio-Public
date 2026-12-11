@@ -495,3 +495,32 @@ private actor StubNonStreamingAIChatTransport: AIChatTransport {
       ])
   }
 }
+
+extension BrowserWorkbenchParityWave2Tests {
+  func testGalleryKeepsPrivateImageHiddenAfterItsDraftIsRecycled() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let images = root.appendingPathComponent("static/images")
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    for name in ["public.png", "private.png"] {
+      try Data([1, 2, 3]).write(to: images.appendingPathComponent(name))
+    }
+    let media = try TestWorkbenchFixture.makeMediaAudit(
+      repositoryRoot: root,
+      visibleBody: "![public](/images/public.png)", privateBody: "![private](/images/private.png)")
+    let store = media.fixture.store
+    let session = store.makeBrowserWorkbenchSession()
+    func listedNames() async throws -> [String] {
+      let result = try await session.handle(path: "/api/media/list", payload: [:])
+      return try XCTUnwrap(result["images"] as? [[String: Any]]).compactMap {
+        $0["name"] as? String
+      }
+    }
+    let before = try await listedNames()
+    XCTAssertEqual(before, ["public.png"])
+    store.deleteDraft(id: media.secretDraftID)
+    XCTAssertTrue(store.recycledDrafts.contains { $0.draft.id == media.secretDraftID })
+    let after = try await listedNames()
+    XCTAssertEqual(after, ["public.png"])
+  }
+}

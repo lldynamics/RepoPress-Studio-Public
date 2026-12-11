@@ -536,14 +536,15 @@ extension KnowledgeLibraryService {
     _ annotation: KnowledgeAnnotation, requiringCurrentRevision: Bool = false
   ) throws -> KnowledgeAnnotation {
     let note = annotation.note.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !note.isEmpty, note.count <= 20_000 else {
-      throw KnowledgeLibraryError.invalidMetadata("标注笔记不能为空，且最多 20,000 个字符。")
+    let highlightedText = String(
+      annotation.highlightedText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000)
+    )
+    guard !note.isEmpty || !highlightedText.isEmpty, note.count <= 20_000 else {
+      throw KnowledgeLibraryError.invalidMetadata("标注笔记或高亮片段不能同时为空，且最多 20,000 个字符。")
     }
     var normalized = annotation
     normalized.note = note
-    normalized.highlightedText = String(
-      annotation.highlightedText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000)
-    )
+    normalized.highlightedText = highlightedText
     normalized.locator =
       annotation.locator?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     normalized.updatedAt = Date()

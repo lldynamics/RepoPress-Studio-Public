@@ -19,13 +19,20 @@ package struct KnowledgeWebSanitizedContent: Sendable {
 package struct KnowledgeWebContentSanitizer: Sendable {
   package init() {}
 
-  package func sanitize(data: Data, sourceName: String) throws -> KnowledgeWebSanitizedContent {
+  package func sanitize(
+    data: Data,
+    sourceName: String,
+    stripWebBoilerplate: Bool = true
+  ) throws -> KnowledgeWebSanitizedContent {
     let html = decodedHTMLSource(from: data)
     guard !html.isEmpty else { throw KnowledgeLibraryError.unreadableSource(sourceName) }
-    return sanitize(html: html)
+    return sanitize(html: html, stripWebBoilerplate: stripWebBoilerplate)
   }
 
-  package func sanitize(html: String) -> KnowledgeWebSanitizedContent {
+  package func sanitize(
+    html: String,
+    stripWebBoilerplate: Bool = true
+  ) -> KnowledgeWebSanitizedContent {
     let title =
       metadataValue(
         in: html,
@@ -48,17 +55,29 @@ package struct KnowledgeWebContentSanitizer: Sendable {
       pattern: "<html\\b[^>]*\\blang\\s*=\\s*[\\\"']([^\\\"']+)[\\\"']"
     )?.trimmedForPublishing.nilIfEmpty
 
-    let rootSelection = selectReadingRoot(in: html)
+    let rootSelection: (html: String, selectedMainContent: Bool)
+    if stripWebBoilerplate {
+      rootSelection = selectReadingRoot(in: html)
+    } else if let bodyHTML = extractFirstElementInnerHTML(named: "body", in: html) {
+      rootSelection = (bodyHTML, false)
+    } else {
+      rootSelection = (html, false)
+    }
     var body = rootSelection.html
     var removedNoiseBlockCount = 0
     body = removingHTMLComments(from: body, count: &removedNoiseBlockCount)
 
-    let ignoredTags: Set<String> = [
+    var ignoredTags: Set<String> = [
       "script", "style", "noscript", "template", "svg", "canvas", "iframe",
-      "object", "embed", "form", "nav", "footer", "aside", "dialog",
+      "object", "embed", "form",
     ]
+    if stripWebBoilerplate {
+      ignoredTags.formUnion(["nav", "footer", "aside", "dialog"])
+    }
     body = removingTagBlocks(ignoredTags, from: body, count: &removedNoiseBlockCount)
-    body = removingAttributedNoiseBlocks(from: body, count: &removedNoiseBlockCount)
+    if stripWebBoilerplate {
+      body = removingAttributedNoiseBlocks(from: body, count: &removedNoiseBlockCount)
+    }
 
     let markdown = htmlToReadingMarkdown(body)
     let cleanedText = normalizeExtractedText(markdown)
@@ -103,91 +122,14 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     }
 
     if let best = candidates.max(by: { visibleCharacterCount($0) < visibleCharacterCount($1) }),
-       visibleCharacterCount(best) >= 40 {
+      visibleCharacterCount(best) >= 40
+    {
       return (best, true)
     }
     if let body = extractFirstElementInnerHTML(named: "body", in: html) {
       return (body, false)
     }
     return (html, false)
-  }
-
-  private func decodedHTMLSource(from data: Data) -> String {
-    let source = String(data: data, encoding: .utf8)
-      ?? String(data: data, encoding: .isoLatin1)
-      ?? ""
-    let loweredPrefix = source.prefix(2_048).lowercased()
-    guard loweredPrefix.contains("content-type: multipart/related"),
-          let payload = htmlPayloadFromMHTML(source) else {
-      return source
-    }
-    return payload
-  }
-
-  private func htmlPayloadFromMHTML(_ source: String) -> String? {
-    let normalized = source
-      .replacingOccurrences(of: "\r\n", with: "\n")
-      .replacingOccurrences(of: "\r", with: "\n")
-    guard let headerEnd = normalized.range(of: "\n\n") else { return nil }
-    let headers = String(normalized[..<headerEnd.lowerBound])
-    guard let boundary = firstCapture(
-      in: headers,
-      pattern: "boundary\\s*=\\s*(?:[\\\"']([^\\\"']+)[\\\"']|([^;\\s]+))"
-    )?.nilIfEmpty else { return nil }
-
-    for part in normalized[headerEnd.upperBound...].components(separatedBy: "--\(boundary)") {
-      let trimmedPart = part.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let partHeaderEnd = trimmedPart.range(of: "\n\n") else { continue }
-      let partHeaders = String(trimmedPart[..<partHeaderEnd.lowerBound]).lowercased()
-      guard partHeaders.contains("content-type: text/html") else { continue }
-      var body = String(trimmedPart[partHeaderEnd.upperBound...])
-      if body.hasSuffix("--") { body.removeLast(2) }
-      if partHeaders.contains("content-transfer-encoding: base64"),
-         let decoded = Data(base64Encoded: body, options: [.ignoreUnknownCharacters]) {
-        return String(data: decoded, encoding: .utf8)
-          ?? String(data: decoded, encoding: .isoLatin1)
-      }
-      if partHeaders.contains("content-transfer-encoding: quoted-printable") {
-        let decoded = decodeQuotedPrintable(body)
-        return String(data: decoded, encoding: .utf8)
-          ?? String(data: decoded, encoding: .isoLatin1)
-      }
-      return body
-    }
-    return nil
-  }
-
-  private func decodeQuotedPrintable(_ source: String) -> Data {
-    let bytes = Array(source.utf8)
-    var output: [UInt8] = []
-    var index = 0
-    while index < bytes.count {
-      if bytes[index] == 61 {
-        if index + 1 < bytes.count, bytes[index + 1] == 10 {
-          index += 2
-          continue
-        }
-        if index + 2 < bytes.count,
-           let high = hexadecimalValue(bytes[index + 1]),
-           let low = hexadecimalValue(bytes[index + 2]) {
-          output.append(high * 16 + low)
-          index += 3
-          continue
-        }
-      }
-      output.append(bytes[index])
-      index += 1
-    }
-    return Data(output)
-  }
-
-  private func hexadecimalValue(_ byte: UInt8) -> UInt8? {
-    switch byte {
-    case 48...57: byte - 48
-    case 65...70: byte - 55
-    case 97...102: byte - 87
-    default: nil
-    }
   }
 
   private func metadataValue(in html: String, names: [String]) -> String? {
@@ -198,8 +140,9 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     extractMetaTags(in: html).compactMap { tag in
       let attributes = parsedAttributes(tag)
       guard let name = (attributes["name"] ?? attributes["property"])?.lowercased(),
-            names.contains(name),
-            let content = attributes["content"]?.nilIfEmpty else { return nil }
+        names.contains(name),
+        let content = attributes["content"]?.nilIfEmpty
+      else { return nil }
       return decodeHTMLEntities(content).trimmedForPublishing.nilIfEmpty
     }
   }
@@ -283,7 +226,9 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     func restoreTokens(in value: String, before limit: Int) -> String {
       var output = ""
       var cursor = value.startIndex
-      while let prefix = value.range(of: tokenPrefix, options: .literal, range: cursor..<value.endIndex) {
+      while let prefix = value.range(
+        of: tokenPrefix, options: .literal, range: cursor..<value.endIndex)
+      {
         output += value[cursor..<prefix.lowerBound]
         let digits = value[prefix.upperBound...].prefix(while: { $0.isASCII && $0.isNumber })
         if let index = Int(digits), index >= 0, index < limit,
@@ -303,7 +248,8 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   }
 
   private func normalizeExtractedText(_ value: String) -> String {
-    let normalizedNewlines = value
+    let normalizedNewlines =
+      value
       .replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
       .replacingOccurrences(of: "\u{00a0}", with: " ")
@@ -324,7 +270,8 @@ package struct KnowledgeWebContentSanitizer: Sendable {
 
     for (lineIndex, normalizedLine) in normalizedLines.enumerated() {
       let isFence = normalizedLine.hasPrefix("```")
-      let line = isInsideFencedCodeBlock
+      let line =
+        isInsideFencedCodeBlock
         ? normalizedLine
         : trimmingTrailingBloggerInterfaceNoise(from: normalizedLine)
       if line.isEmpty {
@@ -332,10 +279,11 @@ package struct KnowledgeWebContentSanitizer: Sendable {
         continue
       }
       if !isInsideFencedCodeBlock,
-         !isFence,
-         (isInterfaceNoiseLine(line)
-           || socialNoiseClassifier.isNoiseLine(line)
-           || socialChromeLineIndexes.contains(lineIndex)) {
+        !isFence,
+        isInterfaceNoiseLine(line)
+          || socialNoiseClassifier.isNoiseLine(line)
+          || socialChromeLineIndexes.contains(lineIndex)
+      {
         continue
       }
       guard line != previousNonEmpty else { continue }
@@ -349,7 +297,8 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   }
 
   private func normalizeOriginalReadingText(_ value: String) -> String {
-    let lines = value
+    let lines =
+      value
       .replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
       .replacingOccurrences(of: "\u{00a0}", with: " ")
@@ -391,13 +340,15 @@ package struct KnowledgeWebContentSanitizer: Sendable {
       }
     }
 
-    let explicitNoiseIndexes = Set(lines.indices.filter { index in
-      !fencedLineIndexes.contains(index) && classifier.isNoiseLine(lines[index])
-    })
-    let standaloneCountIndexes = Set(lines.indices.filter { index in
-      !fencedLineIndexes.contains(index)
-        && classifier.isStandaloneInteractionCount(lines[index])
-    })
+    let explicitNoiseIndexes = Set(
+      lines.indices.filter { index in
+        !fencedLineIndexes.contains(index) && classifier.isNoiseLine(lines[index])
+      })
+    let standaloneCountIndexes = Set(
+      lines.indices.filter { index in
+        !fencedLineIndexes.contains(index)
+          && classifier.isStandaloneInteractionCount(lines[index])
+      })
     guard !standaloneCountIndexes.isEmpty else { return [] }
 
     var removable = Set<Int>()
@@ -415,7 +366,7 @@ package struct KnowledgeWebContentSanitizer: Sendable {
       uncheckedCountIndexes.remove(start)
       while let index = frontier.popLast() {
         for neighbor in nearestNonEmptyLineIndexes(around: index, in: lines)
-          where uncheckedCountIndexes.contains(neighbor) {
+        where uncheckedCountIndexes.contains(neighbor) {
           uncheckedCountIndexes.remove(neighbor)
           component.insert(neighbor)
           frontier.append(neighbor)
@@ -431,12 +382,14 @@ package struct KnowledgeWebContentSanitizer: Sendable {
   private func nearestNonEmptyLineIndexes(around index: Int, in lines: [String]) -> [Int] {
     var output: [Int] = []
     if index > 0,
-       let previous = stride(from: index - 1, through: 0, by: -1)
-        .first(where: { !lines[$0].isEmpty }) {
+      let previous = stride(from: index - 1, through: 0, by: -1)
+        .first(where: { !lines[$0].isEmpty })
+    {
       output.append(previous)
     }
     if index + 1 < lines.count,
-       let next = (index + 1..<lines.count).first(where: { !lines[$0].isEmpty }) {
+      let next = (index + 1..<lines.count).first(where: { !lines[$0].isEmpty })
+    {
       output.append(next)
     }
     return output
@@ -453,7 +406,8 @@ package struct KnowledgeWebContentSanitizer: Sendable {
       return true
     }
     guard line.count <= 180 else { return false }
-    let exactPattern = "^(?:\\[|\\]|首页|主页|登录|注册|订阅|分享|打印|返回顶部|上一篇|下一篇|目录|菜单|搜索|关闭|同意|接受全部|拒绝|广告|没有评论[：:]?|发表评论|较新的博文|较早的博文|搜索此博客|博客归档|供稿人|博文评论(?:\\s*\\(Atom\\))?|近30天最高点击率|advertisement|sign in|log in|subscribe|share|print|back to top|menu|search|close|email this|post a comment|newer post|older post|blog archive|contributors)$"
+    let exactPattern =
+      "^(?:\\[|\\]|首页|主页|登录|注册|订阅|分享|打印|返回顶部|上一篇|下一篇|目录|菜单|搜索|关闭|同意|接受全部|拒绝|广告|没有评论[：:]?|发表评论|较新的博文|较早的博文|搜索此博客|博客归档|供稿人|博文评论(?:\\s*\\(Atom\\))?|近30天最高点击率|advertisement|sign in|log in|subscribe|share|print|back to top|menu|search|close|email this|post a comment|newer post|older post|blog archive|contributors)$"
     if line.range(of: exactPattern, options: [.regularExpression, .caseInsensitive]) != nil {
       return true
     }
@@ -525,7 +479,8 @@ package struct KnowledgeWebContentSanitizer: Sendable {
       let headingPrefix = line.prefix { $0 == "#" }
       let remainder = line.dropFirst(headingPrefix.count)
       if (1...6).contains(headingPrefix.count),
-         remainder.first?.isWhitespace == true {
+        remainder.first?.isWhitespace == true
+      {
         flush()
         let level = headingPrefix.count
         let heading = String(remainder).trimmedForPublishing
@@ -543,19 +498,22 @@ package struct KnowledgeWebContentSanitizer: Sendable {
     return sections
   }
 
-  private func firstCapture(in source: String, pattern: String) -> String? {
+  func firstCapture(in source: String, pattern: String) -> String? {
     captures(in: source, pattern: pattern, captureIndex: 1).first
   }
 
   private func captures(in source: String, pattern: String, captureIndex: Int) -> [String] {
-    guard let expression = try? NSRegularExpression(
-      pattern: pattern,
-      options: [.caseInsensitive]
-    ) else { return [] }
+    guard
+      let expression = try? NSRegularExpression(
+        pattern: pattern,
+        options: [.caseInsensitive]
+      )
+    else { return [] }
     let range = NSRange(source.startIndex..<source.endIndex, in: source)
     return expression.matches(in: source, range: range).compactMap { match in
       guard captureIndex < match.numberOfRanges,
-            let captureRange = Range(match.range(at: captureIndex), in: source) else { return nil }
+        let captureRange = Range(match.range(at: captureIndex), in: source)
+      else { return nil }
       return String(source[captureRange])
     }
   }

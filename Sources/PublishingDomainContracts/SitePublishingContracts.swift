@@ -1,4 +1,5 @@
 import Foundation
+import RepoPressCore
 
 /// The static-site generator used by a publishing profile.
 public enum SiteKind: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -27,13 +28,7 @@ public enum FrontMatterStyle: String, Codable, CaseIterable, Identifiable, Senda
 }
 
 /// The validation policy applied to a publishing profile's slugs.
-public enum SiteSlugValidationRule: String, Codable, CaseIterable, Identifiable, Sendable {
-  case lowercaseKebab
-  case relaxed
-  case disabled
-
-  public var id: String { rawValue }
-}
+public typealias SiteSlugValidationRule = RepoPressCore.SiteSlugValidationRule
 
 /// The value-only publishing layout selected for a site kind.
 public struct SitePublishingDefaults: Codable, Hashable, Sendable {

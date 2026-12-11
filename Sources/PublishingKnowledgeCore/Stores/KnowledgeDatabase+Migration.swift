@@ -41,6 +41,7 @@ extension KnowledgeDatabase {
     }
     guard existingUserVersion < Self.currentSchemaVersion else {
       try validateSchemaContract()
+      try ensurePerformanceIndexes()
       return
     }
 
@@ -52,7 +53,9 @@ extension KnowledgeDatabase {
           id TEXT PRIMARY KEY NOT NULL,
           name TEXT NOT NULL COLLATE NOCASE UNIQUE,
           created_at REAL NOT NULL,
-          updated_at REAL NOT NULL
+          updated_at REAL NOT NULL,
+          parent_id TEXT REFERENCES knowledge_folders(id) ON DELETE SET NULL,
+          default_corpus_role TEXT
         );
 
         CREATE TABLE IF NOT EXISTS knowledge_documents (
@@ -213,6 +216,16 @@ extension KnowledgeDatabase {
         );
         """)
 
+      if try !columnExists("parent_id", in: "knowledge_folders") {
+        try execute(
+          """
+          ALTER TABLE knowledge_folders
+          ADD COLUMN parent_id TEXT REFERENCES knowledge_folders(id) ON DELETE SET NULL;
+          """)
+      }
+      if try !columnExists("default_corpus_role", in: "knowledge_folders") {
+        try execute("ALTER TABLE knowledge_folders ADD COLUMN default_corpus_role TEXT;")
+      }
       if try !columnExists("folder_id", in: "knowledge_documents") {
         try execute(
           """
@@ -263,6 +276,10 @@ extension KnowledgeDatabase {
         INSERT OR IGNORE INTO knowledge_recycle_bin (document_id, deleted_at)
           SELECT id, updated_at FROM knowledge_documents WHERE is_archived = 1;
         """)
+      if existingUserVersion > 0, existingUserVersion < 15 {
+        try rebuildAlignedFTSSearchRows()
+      }
+      try ensurePerformanceIndexes()
       try validateSchemaContract()
       try validateMigrationIntegrity()
       try execute("PRAGMA user_version = \(Self.currentSchemaVersion);")
@@ -270,6 +287,52 @@ extension KnowledgeDatabase {
     } catch {
       try rethrowAfterRollback(error)
     }
+  }
+
+  private func rebuildAlignedFTSSearchRows() throws {
+    try withLock {
+      try executeUnlocked("DELETE FROM knowledge_chunks_fts;")
+      let sql = """
+        SELECT id, kind, title, authors_json, language, summary, tags_json,
+               source_url, source_name, folder_id, source_byte_count,
+               allows_ai_use, allows_local_semantic_index, is_archived,
+               imported_at, updated_at, current_revision_id
+        FROM knowledge_documents;
+        """
+      let allDocuments = try withCachedStatementUnlocked(sql) { statement in
+        var output: [KnowledgeDocument] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+          output.append(try decodeDocument(statement, offset: 0))
+        }
+        try checkStatementCompletion(statement)
+        return output
+      }
+      for document in allDocuments {
+        try insertSearchRows(revisionID: document.currentRevisionID, document: document)
+      }
+    }
+  }
+
+  private func ensurePerformanceIndexes() throws {
+    try execute(
+      """
+      CREATE INDEX IF NOT EXISTS knowledge_folders_parent_idx
+        ON knowledge_folders(parent_id, name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS knowledge_backlinks_target_idx
+        ON knowledge_backlinks(target_kind, target_id);
+      CREATE INDEX IF NOT EXISTS knowledge_documents_kind_active_idx
+        ON knowledge_documents(kind, is_archived, imported_at DESC);
+      CREATE INDEX IF NOT EXISTS knowledge_revisions_normalized_hash_idx
+        ON knowledge_revisions(normalized_hash);
+      CREATE INDEX IF NOT EXISTS knowledge_revisions_original_storage_ref_idx
+        ON knowledge_revisions(original_storage_ref) WHERE original_storage_ref IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS knowledge_revisions_captured_storage_ref_idx
+        ON knowledge_revisions(captured_text_storage_ref) WHERE captured_text_storage_ref IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS knowledge_revisions_normalized_storage_ref_idx
+        ON knowledge_revisions(normalized_storage_ref);
+      CREATE INDEX IF NOT EXISTS knowledge_note_attachments_storage_ref_idx
+        ON knowledge_note_attachments(storage_ref);
+      """)
   }
 
   func validateSchemaContract() throws {
@@ -296,6 +359,8 @@ extension KnowledgeDatabase {
     }
 
     let requiredColumns = [
+      ("knowledge_folders", "parent_id"),
+      ("knowledge_folders", "default_corpus_role"),
       ("knowledge_documents", "folder_id"),
       ("knowledge_documents", "source_byte_count"),
       ("knowledge_documents", "allows_ai_use"),

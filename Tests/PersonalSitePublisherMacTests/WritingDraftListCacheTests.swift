@@ -1083,3 +1083,45 @@ extension WritingDraftListCacheTests {
       DraftListFilter.attention.matches(general, taskState: nil, hasAdditionalRisk: true))
   }
 }
+
+@MainActor
+final class WritingDraftTemplatePickerTests: XCTestCase {
+  func testTemplateRetryPreservesTitleAndSiteSwitchPreventsCreationInAnotherSite() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SharedInboxIsolationTests.makeStore(at: root)
+    let original = store.activeProfileID
+    let other = store.createProfile(named: "Other site")
+    store.selectProfile(original)
+    var attempts: [String] = []
+    let ui = EditorAccessibilityFixture(
+      WritingDraftTemplatePicker(store: store) { template, isGeneral, title in
+        XCTAssertFalse(template.markdown.isEmpty)
+        XCTAssertFalse(isGeneral)
+        attempts.append(title)
+        return attempts.count == 2
+      })
+    defer { ui.tearDown() }
+    let create = "writing-template-create"
+    try await ui.wait { ui.element(identifier: create)?.isAccessibilityEnabled() == true }
+    try XCTUnwrap(ui.element(identifier: "writing-template-search")).enterText(
+      "no such example 26459")
+    try await ui.wait { ui.element(identifier: "writing-template-picker-list") == nil }
+    try ui.press(label: "清空搜索词")
+    try await ui.wait { ui.element(identifier: "writing-template-picker-list") != nil }
+    try XCTUnwrap(ui.element(identifier: "writing-template-title")).enterText("Fieldwork")
+    try ui.press(identifier: create)
+    try await ui.wait { attempts == ["Fieldwork"] }
+    store.selectProfile(other.id)
+    try ui.press(identifier: create)
+    try await ui.wait {
+      ui.elements().contains {
+        $0.accessibilityValue() as? String == String(localized: "站点已切换，请重新打开模板选择。")
+      }
+    }
+    XCTAssertEqual(attempts.count, 1)
+    store.selectProfile(original)
+    try ui.press(identifier: create)
+    try await ui.wait { attempts == ["Fieldwork", "Fieldwork"] }
+  }
+}

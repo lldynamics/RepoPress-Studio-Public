@@ -290,6 +290,32 @@ final class WorkbenchAgentKnowledgeServiceTests: XCTestCase {
     }
   }
 
+  func testSearchPrioritizesMostRelevantMatchesOverLexicographicalUUIDs() async throws {
+    let rootURL = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: rootURL) }
+    let library = KnowledgeLibraryService(rootURL: rootURL.appendingPathComponent("library"))
+    for index in 0..<5 {
+      _ = try await commit(
+        title: "背景资料 \(index)",
+        text: "普通长文段落，仅顺带提了一次 琥珀航线 作为举例。",
+        allowsRemoteAIUse: true,
+        library: library
+      )
+    }
+    let bestID = try await commit(
+      title: "琥珀航线 完整技术规范",
+      text: "琥珀航线 的核心架构、路由协议与 琥珀航线 故障恢复指南。",
+      allowsRemoteAIUse: true,
+      library: library
+    )
+
+    let hits = try await WorkbenchAgentKnowledgeService(library: library).search(
+      query: "琥珀航线",
+      limit: 1
+    )
+    XCTAssertEqual(hits.first?.documentID, bestID)
+  }
+
   private func commit(
     title: String,
     text: String,

@@ -25,22 +25,34 @@ extension KnowledgeLibraryService {
     let candidateLimit = min(max(limit * 4, 48), 240)
     let database = try database()
     try checkSearchCancellation()
-    let rawFullTextResults = try database.search(
-      query: trimmedQuery,
-      limit: candidateLimit,
-      onlyRemoteAIAllowed: onlyRemoteAIAllowed,
-      documentIDs: documentIDs
-    )
     var fullTextResults: [KnowledgeSearchResult] = []
-    fullTextResults.reserveCapacity(rawFullTextResults.count)
-    for result in rawFullTextResults {
-      try checkSearchCancellation()
-      var explainedResult = result
-      explainedResult.signals = searchPresentationService.lexicalSignals(
-        for: result,
-        query: trimmedQuery
+    if requiredSignal != .semantic {
+      let rawFullTextResults = try database.search(
+        query: trimmedQuery, limit: candidateLimit,
+        onlyRemoteAIAllowed: onlyRemoteAIAllowed, documentIDs: documentIDs
       )
-      fullTextResults.append(explainedResult)
+      fullTextResults.reserveCapacity(rawFullTextResults.count)
+      for result in rawFullTextResults {
+        try checkSearchCancellation()
+        var explainedResult = result
+        explainedResult.signals = searchPresentationService.lexicalSignals(
+          for: result, query: trimmedQuery
+        )
+        fullTextResults.append(explainedResult)
+      }
+    }
+
+    let eligibleFullTextResults: [KnowledgeSearchResult]
+    if requiredSignal == .title || requiredSignal == .fullText {
+      eligibleFullTextResults = try fullTextResults.filter { result in
+        try checkSearchCancellation()
+        return requiredSignal.map(result.signals.contains) ?? true
+      }
+      if eligibleFullTextResults.isEmpty { return [] }
+    } else if requiredSignal == .semantic {
+      eligibleFullTextResults = []
+    } else {
+      eligibleFullTextResults = fullTextResults
     }
 
     // `search` remains a hybrid API even when a caller later filters signals.
@@ -50,6 +62,10 @@ extension KnowledgeLibraryService {
     try checkSearchCancellation()
     var semanticRankings: [[KnowledgeSearchResult]] = []
     semanticRankings.reserveCapacity(queryVectors.count)
+    let scopedSemanticDocumentIDs: Set<UUID>? =
+      (requiredSignal == .title || requiredSignal == .fullText)
+      ? Set(eligibleFullTextResults.map(\.document.id))
+      : documentIDs
     for queryVector in queryVectors {
       try checkSearchCancellation()
       try ensureSemanticIndex(for: queryVector, database: database)
@@ -58,45 +74,23 @@ extension KnowledgeLibraryService {
         queryVector: queryVector,
         limit: candidateLimit,
         onlyRemoteAIAllowed: onlyRemoteAIAllowed,
-        documentIDs: documentIDs
+        documentIDs: scopedSemanticDocumentIDs
       )
       try checkSearchCancellation()
       semanticRankings.append(ranking)
     }
 
-    let eligibleFullTextResults: [KnowledgeSearchResult]
     let eligibleSemanticRankings: [[KnowledgeSearchResult]]
-    switch requiredSignal {
-    case nil:
-      eligibleFullTextResults = fullTextResults
-      eligibleSemanticRankings = semanticRankings
-    case .semantic:
-      eligibleFullTextResults = []
-      eligibleSemanticRankings = semanticRankings
-    case .title, .fullText:
-      var eligibleFullText: [KnowledgeSearchResult] = []
-      for result in fullTextResults {
-        try checkSearchCancellation()
-        if requiredSignal.map(result.signals.contains) ?? true {
-          eligibleFullText.append(result)
-        }
-      }
-      let eligibleResultIDs = Set(eligibleFullText.map(\.id))
-      eligibleFullTextResults = eligibleFullText
-      var filteredRankings: [[KnowledgeSearchResult]] = []
-      filteredRankings.reserveCapacity(semanticRankings.count)
-      for ranking in semanticRankings {
-        var filteredRanking: [KnowledgeSearchResult] = []
-        filteredRanking.reserveCapacity(ranking.count)
-        for result in ranking {
+    if requiredSignal == .title || requiredSignal == .fullText {
+      let eligibleResultIDs = Set(eligibleFullTextResults.map(\.id))
+      eligibleSemanticRankings = try semanticRankings.map { ranking in
+        try ranking.filter { result in
           try checkSearchCancellation()
-          if eligibleResultIDs.contains(result.id) {
-            filteredRanking.append(result)
-          }
+          return eligibleResultIDs.contains(result.id)
         }
-        filteredRankings.append(filteredRanking)
       }
-      eligibleSemanticRankings = filteredRankings
+    } else {
+      eligibleSemanticRankings = semanticRankings
     }
 
     try checkSearchCancellation()
@@ -164,29 +158,28 @@ extension KnowledgeLibraryService {
       let remainingBudget = tokenBudget - usedTokens
       guard remainingBudget > 100 else { break }
 
-      let maximumTokens = min(1_500, remainingBudget)
+      let citationID = "K\(citations.count + 1)"
+      let locator = result.chunk.locator?.nilIfEmpty ?? result.chunk.headingPath?.nilIfEmpty
+      let header = KnowledgeCitation.promptHeader(
+        id: citationID, title: result.document.title, authors: result.document.authors,
+        locator: locator)
+      let headerTokens = KnowledgeSearchTokenSupport.tokenizer.tokenCount(
+        citations.isEmpty ? header : "\n\n\(header)")
+      let excerptBudget = min(1_500, remainingBudget - headerTokens)
+      guard excerptBudget > 0 else { continue }
       let excerpt = try clippedToTokenBudget(
-        result.chunk.content,
-        query: query,
-        maximumTokens: maximumTokens
-      )
+        result.chunk.content, query: query, maximumTokens: excerptBudget)
       try checkSearchCancellation()
       guard !excerpt.isEmpty else { continue }
-      let estimatedTokens = max(1, KnowledgeSearchTokenSupport.tokenizer.tokenCount(excerpt))
+      let estimatedTokens =
+        headerTokens + max(1, KnowledgeSearchTokenSupport.tokenizer.tokenCount(excerpt))
       guard estimatedTokens <= remainingBudget else { continue }
 
       citations.append(
         KnowledgeCitation(
-          id: "K\(citations.count + 1)",
-          documentID: result.document.id,
-          revisionID: result.chunk.revisionID,
-          chunkID: result.chunk.id,
-          title: result.document.title,
-          authors: result.document.authors,
-          locator: result.chunk.locator?.nilIfEmpty ?? result.chunk.headingPath?.nilIfEmpty,
-          excerpt: excerpt,
-          sourceURL: result.document.sourceURL
-        ))
+          id: citationID, documentID: result.document.id, revisionID: result.chunk.revisionID,
+          chunkID: result.chunk.id, title: result.document.title, authors: result.document.authors,
+          locator: locator, excerpt: excerpt, sourceURL: result.document.publicSourceURL))
       authorizationBindings.append(
         KnowledgeAuthorizationBinding(
           documentID: result.document.id,
@@ -614,16 +607,18 @@ extension KnowledgeLibraryService {
     generation: Int
   ) throws -> Bool {
     guard !records.isEmpty else { return false }
+    let vectors = semanticEmbeddingService.vectors(
+      for: records.map(\.searchableText),
+      modelIdentifier: modelIdentifier,
+      role: .passage
+    )
+    guard vectors.count == records.count else { return false }
     var embeddings: [KnowledgeChunkEmbedding] = []
     embeddings.reserveCapacity(records.count)
-    for record in records {
+    for (record, maybeVector) in zip(records, vectors) {
       try Task.checkCancellation()
-      guard
-        let vector = semanticEmbeddingService.vector(
-          for: record.searchableText,
-          modelIdentifier: modelIdentifier,
-          role: .passage
-        ), vector.values.count == expectedDimension,
+      guard let vector = maybeVector,
+        vector.values.count == expectedDimension,
         vector.encodingVersion == expectedEncodingVersion
       else { return false }
       embeddings.append(
@@ -643,83 +638,6 @@ extension KnowledgeLibraryService {
     }
     try database.upsertSemanticEmbeddings(embeddings)
     return true
-  }
-
-  func repairSemanticVectorsSynchronously() throws -> KnowledgeSemanticRepairReport {
-    try Task.checkCancellation()
-    cancelSemanticBackfillTasks()
-    semanticBackfillLock.lock()
-    defer { semanticBackfillLock.unlock() }
-
-    let database = try database()
-    let records = try database.semanticIndexRecords()
-    let rebuilt = try rebuiltSemanticEmbeddings(for: records)
-    try database.replaceAllSemanticEmbeddings(
-      rebuilt.embeddings,
-      preservingModelIdentifiers: try temporarilyUnavailableStoredModelIdentifiers(database)
-    )
-    backfilledSemanticModelIDs.removeAll()
-    return KnowledgeSemanticRepairReport(
-      scannedChunkCount: records.count,
-      regeneratedVectorCount: rebuilt.embeddings.count,
-      modelIdentifiers: Array(rebuilt.modelIdentifiers)
-    )
-  }
-
-  func repairSemanticVectorsSynchronously(
-    documentIDs: Set<UUID>
-  ) throws -> KnowledgeSemanticRepairReport {
-    guard !documentIDs.isEmpty else {
-      return KnowledgeSemanticRepairReport(
-        scannedChunkCount: 0,
-        regeneratedVectorCount: 0,
-        modelIdentifiers: []
-      )
-    }
-    cancelSemanticBackfillTasks()
-    semanticBackfillLock.lock()
-    defer { semanticBackfillLock.unlock() }
-
-    let database = try database()
-    let records = try database.semanticIndexRecords().filter {
-      documentIDs.contains($0.document.id)
-    }
-    let rebuilt = try rebuiltSemanticEmbeddings(for: records)
-    try database.replaceSemanticEmbeddings(
-      documentIDs: documentIDs,
-      embeddings: rebuilt.embeddings,
-      preservingModelIdentifiers: try temporarilyUnavailableStoredModelIdentifiers(database)
-    )
-    backfilledSemanticModelIDs.removeAll()
-    return KnowledgeSemanticRepairReport(
-      scannedChunkCount: records.count,
-      regeneratedVectorCount: rebuilt.embeddings.count,
-      modelIdentifiers: Array(rebuilt.modelIdentifiers)
-    )
-  }
-
-  func rebuiltSemanticEmbeddings(
-    for records: [KnowledgeSemanticIndexRecord]
-  ) throws -> (embeddings: [KnowledgeChunkEmbedding], modelIdentifiers: Set<String>) {
-    var embeddings: [KnowledgeChunkEmbedding] = []
-    var modelIdentifiers = Set<String>()
-    for record in records {
-      try Task.checkCancellation()
-      let vectors = semanticEmbeddingService.vectors(for: record.searchableText, role: .passage)
-      try Task.checkCancellation()
-      for vector in vectors {
-        modelIdentifiers.insert(vector.modelIdentifier)
-        embeddings.append(
-          KnowledgeChunkEmbedding(
-            chunkID: record.chunk.id,
-            revisionID: record.chunk.revisionID,
-            vector: vector,
-            inputHash: record.searchableTextHash
-          ))
-      }
-    }
-    try Task.checkCancellation()
-    return (embeddings, modelIdentifiers)
   }
 
   func fusedSearchResults(
@@ -823,15 +741,5 @@ extension KnowledgeLibraryService {
     defer { semanticBackfillLock.unlock() }
     guard semanticBackfillGeneration == generation, !cancelled else { return }
     backfilledSemanticModelIDs.insert(modelIdentifier)
-  }
-
-  func temporarilyUnavailableStoredModelIdentifiers(_ database: KnowledgeDatabase) throws -> Set<
-    String
-  > {
-    Set(
-      try database.semanticEmbeddingChunkIDsByModelIdentifier().keys.filter {
-        semanticEmbeddingService.availability(forStoredModelIdentifier: $0)
-          == .temporarilyUnavailable
-      })
   }
 }

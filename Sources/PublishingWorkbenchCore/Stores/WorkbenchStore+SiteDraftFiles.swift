@@ -209,12 +209,13 @@ extension WorkbenchStore {
   }
 
   func cancelSiteDraftFileAutosave(for draftID: UUID) {
+    // Completion owns a running write and its repository baseline.
+    guard !siteDraftFileWritesInProgress.contains(draftID) else { return }
     siteDraftFileFlushFailureIDs.remove(draftID)
     siteDraftFileSaveFailures[draftID] = nil
     siteDraftFileSaveGenerations[draftID] = (siteDraftFileSaveGenerations[draftID] ?? 0) &+ 1
     siteDraftFileAutosaveTasks[draftID]?.cancel()
     siteDraftFileAutosaveTasks[draftID] = nil
-    siteDraftFileWritesInProgress.remove(draftID)
     siteDraftFileSaveStates[draftID] = nil
   }
 

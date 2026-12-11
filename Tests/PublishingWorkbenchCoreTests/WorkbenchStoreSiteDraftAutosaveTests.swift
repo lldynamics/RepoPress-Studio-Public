@@ -40,7 +40,32 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     XCTAssertNil(store.siteDraftFileSaveStates[draft.id])
     XCTAssertTrue(try markdownProjectFiles(in: rootURL).isEmpty)
 
-    let didAddToProject = await store.writeSiteDraftToProject(draftID: draft.id)
+    let writer = LocalPublishPreviewService(
+      transactionStateDirectory: rootURL.appendingPathComponent("transactions"))
+    let acquired = expectation(description: "repository write lock acquired")
+    let release = DispatchSemaphore(value: 0)
+    let lockTask = Task.detached {
+      try writer.withRepositoryWriteLock(at: rootURL) {
+        acquired.fulfill()
+        return release.wait(timeout: .now() + 10) == .success
+      }
+    }
+    await fulfillment(of: [acquired], timeout: 5)
+    let id = draft.id
+    let addTask = Task { await store.writeSiteDraftToProject(draftID: id) }
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !store.siteDraftFileWritesInProgress.contains(id), ContinuousClock.now < deadline {
+      await Task.yield()
+    }
+    XCTAssertTrue(store.siteDraftFileWritesInProgress.contains(id))
+    draft.title = "Edited during first project write"
+    store.updateDraft(draft)
+    XCTAssertTrue(store.siteDraftFileWritesInProgress.contains(id))
+    XCTAssertFalse(store.flushPendingSiteDraftFileWrites())
+    release.signal()
+    let released = try await lockTask.value
+    XCTAssertTrue(released)
+    let didAddToProject = await addTask.value
     XCTAssertTrue(didAddToProject)
     await store.waitForPendingSiteDraftFileWrites()
 
@@ -49,6 +74,7 @@ final class WorkbenchStoreSiteDraftAutosaveTests: XCTestCase {
     let destinationURL = rootURL.appendingPathComponent(repositoryPath)
     var contents = try String(contentsOf: destinationURL, encoding: .utf8)
     XCTAssertTrue(contents.contains("第一版正文"))
+    XCTAssertTrue(contents.contains("Edited during first project write"))
     XCTAssertEqual(draft.repositoryBinding?.repositoryPath, repositoryPath)
     XCTAssertEqual(
       draft.repositoryBinding?.renderedContentDigest,

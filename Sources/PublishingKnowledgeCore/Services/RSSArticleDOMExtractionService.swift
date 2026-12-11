@@ -334,11 +334,14 @@ extension RSSArticleDOMExtractionService {
     "article", "main", "section", "nav", "aside", "footer", "header",
   ]
 
-  fileprivate static let negativeHintFragments: [String] = [
+  fileprivate static let exactNegativeHintTokens: Set<String> = [
+    "nav", "navbar", "navigation", "toc", "share", "shares", "sharebar", "error", "errors",
+  ]
+  fileprivate static let prefixNegativeHintTokens: [String] = [
     "advert", "banner", "breadcrumb", "captcha", "comment", "consent", "cookie",
-    "error", "login", "modal", "nav", "newsletter", "notfound", "paywall", "popup",
-    "promo", "recommend", "register", "related", "share", "sidebar", "signin",
-    "signup", "social", "sponsor", "subscribe", "toc",
+    "login", "modal", "newsletter", "notfound", "paywall", "popup",
+    "promo", "recommend", "register", "related", "sidebar", "signin",
+    "signup", "social", "sponsor", "subscribe",
   ]
 
   fileprivate static let positiveHintFragments: [String] = [
@@ -653,8 +656,7 @@ extension RSSArticleDOMExtractionService {
   }
 
   fileprivate func remove(_ child: XMLNode, from parent: XMLElement) {
-    guard let index = parent.children?.firstIndex(where: { $0 === child }) else { return }
-    parent.removeChild(at: index)
+    if child.parent === parent { child.detach() }
   }
 
   fileprivate func shouldRemove(_ element: XMLElement, name: String) -> Bool {
@@ -683,7 +685,9 @@ extension RSSArticleDOMExtractionService {
     }
 
     let hints = hintText(for: element)
-    if containsNegativeHint(hints) {
+    let isPrimarySemantic =
+      structuralName == "article" || structuralName == "main" || role == "main"
+    if containsNegativeHint(hints) && !(isPrimarySemantic && positiveHintCount(in: hints) > 0) {
       return true
     }
     return false
@@ -728,21 +732,12 @@ extension RSSArticleDOMExtractionService {
   ) -> Candidate {
     guard !candidates.isEmpty else { return body }
 
-    let ranked = candidates.sorted {
-      candidateScore($0, expectedTitle: expectedTitle)
-        > candidateScore($1, expectedTitle: expectedTitle)
-    }
-    guard let best = ranked.first else { return body }
-
-    // Semantic containers get first refusal. A short article is still a valid
-    // article; length is a confidence signal, not a hard 500-character gate.
-    if best.semantic && best.stats.visibleCharacterCount >= 12 {
-      return best
-    }
-
+    let scored = candidates.map { ($0, candidateScore($0, expectedTitle: expectedTitle)) }
+    guard let bestPair = scored.max(by: { $0.1 < $1.1 }) else { return body }
+    let best = bestPair.0
+    if best.semantic && best.stats.visibleCharacterCount >= 12 { return best }
     let bodyScore = candidateScore(body, expectedTitle: expectedTitle)
-    let bestScore = candidateScore(best, expectedTitle: expectedTitle)
-    return bestScore >= max(0.10, bodyScore * 0.70) ? best : body
+    return bestPair.1 >= max(0.10, bodyScore * 0.70) ? best : body
   }
 
   fileprivate func candidateScore(_ candidate: Candidate, expectedTitle: String?) -> Double {
@@ -1040,24 +1035,27 @@ extension RSSArticleDOMExtractionService {
   }
 
   fileprivate func containsNegativeHint(_ hints: String) -> Bool {
-    let tokens = Set(hints.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-    return Self.negativeHintFragments.contains { fragment in
-      tokens.contains(fragment) || hints.contains(fragment)
-    }
+    negativeHintCount(in: hints) > 0
   }
 
   fileprivate func positiveHintCount(in hints: String) -> Int {
-    let tokens = Set(hints.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    let tokens = hints.split { !$0.isLetter && !$0.isNumber }.map(String.init)
     return Self.positiveHintFragments.reduce(into: 0) { count, fragment in
-      if tokens.contains(fragment) || hints.contains(fragment) { count += 1 }
+      if tokens.contains(where: { $0 == fragment || $0.hasPrefix(fragment) }) { count += 1 }
     }
   }
 
   fileprivate func negativeHintCount(in hints: String) -> Int {
-    let tokens = Set(hints.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-    return Self.negativeHintFragments.reduce(into: 0) { count, fragment in
-      if tokens.contains(fragment) || hints.contains(fragment) { count += 1 }
+    let tokens = hints.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    var count = 0
+    for token in tokens {
+      if Self.exactNegativeHintTokens.contains(token)
+        || Self.prefixNegativeHintTokens.contains(where: { token.hasPrefix($0) })
+      {
+        count += 1
+      }
     }
+    return count
   }
 
   fileprivate func attributeValue(_ name: String, on element: XMLElement) -> String? {

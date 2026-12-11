@@ -1,0 +1,32 @@
+[Unit]
+Description=RepoPress Studio Linux Standalone Workbench
+Documentation=https://github.com/repopress/studio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=repopress
+Group=repopress
+WorkingDirectory=/opt/repopress-workbench
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/repopress/workbench.env
+ExecStart=/usr/bin/node /opt/repopress-workbench/Sources/RepoPressWorkbenchServer/main.mjs serve --config /etc/repopress/workbench.json --no-initial-pair
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# Sandboxing & least-privilege hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/repopress-workbench /srv/sites
+
+[Install]
+WantedBy=multi-user.target

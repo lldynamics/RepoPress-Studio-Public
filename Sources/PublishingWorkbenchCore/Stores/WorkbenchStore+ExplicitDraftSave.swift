@@ -16,7 +16,8 @@ extension WorkbenchStore {
   /// Other drafts retain their queued tasks, failures, and unsaved editor text.
   @discardableResult
   public func saveDraftImmediately(draftID: UUID) -> Bool {
-    guard let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID) else { return false }
+    guard prepareExplicitDraftSave(draftID: draftID) else { return false }
+    let siteFilesSucceeded = flushPendingSiteDraftFileWrites(targetDraftID: draftID)
     let snapshotSucceeded =
       persistenceStore.flush(
         input: persistenceStore.persistence.snapshotInput(from: self)
@@ -34,10 +35,31 @@ extension WorkbenchStore {
       await waitForPendingSiteDraftFileWrites(draftIDs: [draftID])
       guard !Task.isCancelled else { return false }
     }
-    guard let siteFilesSucceeded = prepareExplicitDraftSave(draftID: draftID),
+    guard prepareExplicitDraftSave(draftID: draftID),
       let savedDraft = draft(for: draftID)
     else { return false }
     let savedBufferRevision = draftBodyEditorBuffer(for: draftID).revision
+    let siteFilesSucceeded: Bool
+    if savedDraft.repositoryPath?.nilIfEmpty != nil, !savedDraft.isGeneralDraft {
+      switch siteDraftFileSaveStates[draftID] {
+      case .pending, .failed:
+        siteDraftFileFlushFailureIDs.remove(draftID)
+        siteDraftFileSaveFailures[draftID] = nil
+        scheduleSiteDraftFileAutosave(for: savedDraft, immediate: true)
+        await waitForPendingSiteDraftFileWrites(draftIDs: [draftID])
+        if case .saved = siteDraftFileSaveStates[draftID] {
+          siteFilesSucceeded = true
+        } else {
+          siteDraftFileFlushFailureIDs.insert(draftID)
+          siteFilesSucceeded = false
+        }
+      case .saved, nil:
+        siteFilesSucceeded = true
+      }
+    } else {
+      siteFilesSucceeded = flushPendingSiteDraftFileWrites(targetDraftID: draftID)
+    }
+    let savedBinding = draft(for: draftID)?.repositoryBinding
     // The body commit also starts a derived word-count update. Drain this
     // draft's update before freezing the checkpoint, so that it cannot make
     // a successful explicit save appear superseded immediately afterward.
@@ -50,7 +72,8 @@ extension WorkbenchStore {
       let currentDraft = draft(for: draftID),
       currentDraft.bodyMarkdown == savedDraft.bodyMarkdown,
       currentDraft.hasSameEditorMetadata(as: savedDraft),
-      currentDraft.repositoryBinding == savedDraft.repositoryBinding,
+      currentDraft.siteProfileID == savedDraft.siteProfileID,
+      currentDraft.repositoryBinding == savedBinding,
       !currentBuffer.isDirty, currentBuffer.revision == savedBufferRevision
     else {
       return finishExplicitDraftSave(
@@ -63,18 +86,18 @@ extension WorkbenchStore {
       siteFilesSucceeded: siteFilesSucceeded, snapshotSucceeded: snapshotSucceeded)
   }
 
-  private func prepareExplicitDraftSave(draftID: UUID) -> Bool? {
+  private func prepareExplicitDraftSave(draftID: UUID) -> Bool {
     guard acceptsDraftEditorWrites,
       drafts.contains(where: { $0.id == draftID }),
       !siteDraftFileWritesInProgress.contains(draftID)
-    else { return nil }
+    else { return false }
 
     // An explicit retry must create a persistence attempt even if
     // an earlier background save had already cleared the dirty indicator.
     persistenceStore.markUnsavedChanges()
     flushDraftBodyEditorBuffer(for: draftID)
 
-    return flushPendingSiteDraftFileWrites(targetDraftID: draftID)
+    return true
   }
 
   private func finishExplicitDraftSave(siteFilesSucceeded: Bool, snapshotSucceeded: Bool) -> Bool {

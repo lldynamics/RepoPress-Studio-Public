@@ -110,6 +110,8 @@ extension BrowserWorkbenchSession {
     let selectionBounds = try parseSelectionBounds(payload)
     let bodyOverride = payload["bodyMarkdown"] as? String ?? payload["body"] as? String
     if let bodyOverride { try checkBodySize(bodyOverride) }
+    let knowledgePolicy = try parseKnowledgePolicy(payload["knowledgePolicy"])
+    if knowledgePolicy != .off { try requireEnabled("library") }
 
     let rawDraftID = payload["draftID"] as? String ?? payload["id"] as? String
     if let rawDraftID, !rawDraftID.isEmpty {
@@ -134,6 +136,19 @@ extension BrowserWorkbenchSession {
         selection == nil
         ? selectedText.map { "用户当前选中的文本：\n\(String($0.prefix(4_000)))" }
         : nil
+      let knowledgeContext = await resolvedBrowserKnowledgeContext(
+        policy: knowledgePolicy,
+        query: [
+          prompt,
+          draft.title.trimmedForPublishing.nilIfEmpty,
+          draft.summary.trimmedForPublishing.nilIfEmpty,
+          selectedText.map { String($0.prefix(1_500)) },
+          String(draft.bodyMarkdown.prefix(1_500)).trimmedForPublishing.nilIfEmpty,
+        ].compactMap { $0 }.joined(separator: "\n"),
+        skipAutomatic: AIPublishingAssistantService.isProtectedChatEdit(latestUserText: prompt),
+        privacy: privacy,
+        store: store
+      )
       historyMessages.append(
         AIPublishingChatMessage(role: .user, content: prompt, contextMode: .site))
       let request = AIPublishingChatRequest(
@@ -141,7 +156,8 @@ extension BrowserWorkbenchSession {
         profile: profile,
         messages: historyMessages,
         contextMode: .site,
-        knowledgePolicy: .off,
+        knowledgePolicy: knowledgePolicy,
+        knowledgeContext: knowledgeContext,
         editorSelection: selection,
         explicitContextPrompt: explicitPrompt
       )
@@ -182,11 +198,22 @@ extension BrowserWorkbenchSession {
       contextSections.append("当前选中文本：\n\(String(selectedText.prefix(4_000)))")
     }
     let explicitPrompt = contextSections.isEmpty ? nil : contextSections.joined(separator: "\n\n")
+    let knowledgeContext = await resolvedBrowserKnowledgeContext(
+      policy: knowledgePolicy,
+      query: prompt,
+      skipAutomatic: false,
+      privacy: privacy,
+      store: store
+    )
     historyMessages.append(
       AIPublishingChatMessage(role: .user, content: prompt, contextMode: .general))
     let generalRequest = AIChatRequest(
       messages: historyMessages,
-      context: .general(knowledgePolicy: .off, explicitContextPrompt: explicitPrompt)
+      context: .general(
+        knowledgePolicy: knowledgePolicy,
+        explicitContextPrompt: explicitPrompt,
+        knowledgeContext: knowledgeContext
+      )
     )
     if stream {
       return try await streamAIChat(
@@ -424,7 +451,47 @@ extension BrowserWorkbenchSession {
         in: selectionRange, with: reply.content)
       payload["summaryNote"] = "基于选中文本生成了替换建议"
     }
+    if !reply.knowledgeCitations.isEmpty {
+      payload["citations"] = reply.knowledgeCitations.map { citation -> [String: Any] in
+        var item: [String: Any] = [
+          "id": citation.id,
+          "documentID": citation.documentID.uuidString,
+          "title": citation.title,
+          "locator": citation.locator ?? "",
+          "excerpt": String(citation.excerpt.prefix(320)),
+        ]
+        if let publicURL = citation.publicSourceURL {
+          item["sourceURL"] = publicURL.absoluteString
+        }
+        return item
+      }
+    }
     return payload
+  }
+
+  func parseKnowledgePolicy(_ rawValue: Any?) throws -> KnowledgeRetrievalPolicy {
+    guard let rawValue, !(rawValue is NSNull) else { return .off }
+    guard let text = rawValue as? String else { throw Self.invalid }
+    switch text.trimmedForPublishing {
+    case "", "off": return .off
+    case "auto", "automatic": return .automatic
+    case "pinnedOnly", "core": return .pinnedOnly
+    default: throw Self.invalid
+    }
+  }
+
+  private func resolvedBrowserKnowledgeContext(
+    policy: KnowledgeRetrievalPolicy,
+    query: String,
+    skipAutomatic: Bool,
+    privacy: AIOutboundPayloadPrivacyService,
+    store: WorkbenchStore
+  ) async -> KnowledgeContextSnapshot? {
+    guard policy != .off, !skipAutomatic else { return nil }
+    let trimmed = query.trimmedForPublishing
+    guard !trimmed.isEmpty else { return nil }
+    let raw = await store.knowledge.context(query: trimmed, policy: policy)
+    return privacy.sanitizedKnowledgeContext(raw)
   }
 
   private func actionResponsePayload(

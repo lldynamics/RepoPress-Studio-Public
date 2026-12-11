@@ -1,7 +1,5 @@
-import CryptoKit
 import Foundation
 import PublishingBackupCore
-import PublishingCoreSupport
 import PublishingDomainContracts
 
 extension WorkspaceBackupService {
@@ -13,7 +11,7 @@ extension WorkspaceBackupService {
     let validated = try validatedBackup(
       at: backupURL, currentApplicationVersion: currentApplicationVersion
     )
-    let snapshot = try articleRestoreSnapshot(at: backupURL, manifest: validated.manifest)
+    let snapshot = try validated.requireWorkbenchSnapshot()
     return WorkspaceBackupArticleSelectionPreview(
       backupURL: backupURL,
       backupPreview: validated.preview,
@@ -47,7 +45,7 @@ extension WorkspaceBackupService {
     guard validated.manifest == preview.manifest else {
       throw WorkspaceBackupArticleRestoreError.backupChanged
     }
-    let snapshot = try articleRestoreSnapshot(at: preview.backupURL, manifest: validated.manifest)
+    let snapshot = try validated.requireWorkbenchSnapshot()
     let selected = snapshot.drafts.filter { selectedDraftIDs.contains($0.id) }
     guard selected.count == selectedDraftIDs.count else {
       throw WorkspaceBackupArticleRestoreError.invalidSelection
@@ -72,9 +70,6 @@ extension WorkspaceBackupService {
       let references = Dictionary(
         uniqueKeysWithValues: validated.manifest.attachmentReferences.map { ($0.marker, $0) }
       )
-      let files = Dictionary(
-        uniqueKeysWithValues: validated.manifest.files.map { ($0.relativePath, $0) }
-      )
       var copiedNames: [String: String] = [:]
       var restoredDrafts: [ArticleDraft] = []
       for draft in selected {
@@ -92,7 +87,7 @@ extension WorkspaceBackupService {
           attachment.sourceFilePath = nil
           if let marker = sourceAttachment.sourceFilePath, !marker.isEmpty {
             guard let reference = references[marker],
-              let expected = files[reference.archiveRelativePath]
+              let expected = validated.filesByPath[reference.archiveRelativePath]
             else { throw WorkspaceBackupError.invalidAttachmentReference(marker) }
             let name: String
             if let existing = copiedNames[marker] {
@@ -158,23 +153,6 @@ extension WorkspaceBackupService {
     }
   }
 
-  private func articleRestoreSnapshot(at backupURL: URL, manifest: WorkspaceBackupManifest) throws
-    -> WorkbenchSnapshot
-  {
-    // Hash exactly the bytes decoded, closing the validation/read race for the
-    // selected article text. Descriptor-relative reads reject symlink ancestors.
-    let data = try SafeFileReader.data(
-      relativePath: Self.workbenchRelativePath,
-      under: backupURL,
-      maximumByteCount: Int(clamping: limits.maximumWorkbenchByteCount)
-    )
-    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    guard
-      let expected = manifest.files.first(where: { $0.relativePath == Self.workbenchRelativePath }),
-      expected.sha256.lowercased() == digest, expected.byteCount == Int64(data.count)
-    else { throw WorkspaceBackupError.checksumMismatch(Self.workbenchRelativePath) }
-    return try JSONDecoder.workbench.decode(WorkbenchSnapshot.self, from: data)
-  }
 }
 
 struct PreparedWorkspaceArticleRestore: Sendable {

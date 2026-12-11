@@ -294,7 +294,8 @@ private final class GitCommandAsyncOperation: @unchecked Sendable {
     }
 
     let timeoutTask = Task.detached { [weak self] in
-      let nanoseconds = UInt64(max(0, self?.timeout ?? 0) * 1_000_000_000)
+      let clampedSeconds = min(max(0, self?.timeout ?? 0), 9_000_000_000)
+      let nanoseconds = UInt64(clampedSeconds * 1_000_000_000)
       try? await Task.sleep(nanoseconds: nanoseconds)
       guard !Task.isCancelled else { return }
       self?.timeOut()

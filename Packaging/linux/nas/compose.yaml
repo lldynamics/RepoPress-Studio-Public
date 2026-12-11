@@ -1,0 +1,50 @@
+services:
+  repopress-nas:
+    image: node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+    hostname: repopress-nas
+    user: "1000:1000"
+    working_dir: /opt/repopress
+    entrypoint: ["node", "Sources/RepoPressWorkbenchServer/main.mjs"]
+    # Replace both occurrences of 192.0.2.1 with your NAS's LAN IP.
+    command: ["serve", "--config", "/config/workbench.json", "--host", "0.0.0.0", "--origin", "http://192.0.2.1:18462", "--allow-plain-lan-http", "--no-initial-pair"]
+    ports:
+      - "192.0.2.1:18462:18461"
+    volumes:
+      - type: bind
+        source: /share/Container/repopress-nas/app
+        target: /opt/repopress
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /share/Container/repopress-nas/workbench.json
+        target: /config/workbench.json
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /share/Container/repopress-nas/data
+        target: /data
+        bind: { create_host_path: false }
+      - type: bind
+        source: /share/Container/repopress-nas/site
+        target: /site
+        bind: { create_host_path: false }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "Sources/RepoPressWorkbenchServer/main.mjs", "status", "--data-dir", "/data"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

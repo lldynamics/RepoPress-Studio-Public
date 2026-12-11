@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PublishingBackupCore
 import PublishingCoreSupport
@@ -173,5 +174,82 @@ final class WorkbenchBackupSourceAdapter: WorkspaceBackupSource {
         maximumByteCount: WorkspaceBackupScheduler.selectedDiskBackupMaximumByteCount)
     }
     return addition.partialValue
+  }
+}
+
+extension WorkspaceBackupScheduler {
+  enum BackupPathState {
+    case available
+    case missing
+    case unavailable
+  }
+
+  func evaluatedCloudUploadStatus(forBackupPath path: String?) async
+    -> WorkspaceBackupCloudUploadStatus
+  {
+    guard let path else { return .noBackup }
+    return await evaluatedCloudUploadStatus(for: URL(fileURLWithPath: path))
+  }
+
+  func cloudUploadStatus(for packageURL: URL) -> WorkspaceBackupCloudUploadStatus {
+    if let cloudUploadStatusReader {
+      switch Self.backupPathState(at: packageURL) {
+      case .missing: return .noBackup
+      case .unavailable: return .backupUnavailable
+      case .available: return cloudUploadStatusReader(packageURL)
+      }
+    }
+    return Self.evaluateCloudUploadStatus(
+      for: packageURL,
+      isICloudDestination: isICloudDestination,
+      destinationFolderURL: resolvedDestinationFolderURL(),
+      fileManager: fileManagerDependency.value
+    )
+  }
+
+  nonisolated static func confirmedCloudUploadStatus(
+    isUbiquitousPackage: Bool,
+    declaredFileUploadStates: [Bool?],
+    uploadErrorDescriptions: [String] = []
+  ) -> WorkspaceBackupCloudUploadStatus {
+    guard isUbiquitousPackage else { return .iCloudFileUnrecognized }
+    if let error = uploadErrorDescriptions.first { return .uploadFailed(error) }
+    guard !declaredFileUploadStates.isEmpty,
+      declaredFileUploadStates.allSatisfy({ $0 == true })
+    else {
+      return .waitingForUpload
+    }
+    return .uploadConfirmed
+  }
+
+  func evaluatedCloudUploadStatus(for packageURL: URL) async -> WorkspaceBackupCloudUploadStatus {
+    if cloudUploadStatusReader != nil {
+      return cloudUploadStatus(for: packageURL)
+    }
+    let isICloud = isICloudDestination
+    let destinationFolder = resolvedDestinationFolderURL()
+    let dependency = fileManagerDependency
+    return await Task.detached(priority: .utility) {
+      Self.evaluateCloudUploadStatus(
+        for: packageURL,
+        isICloudDestination: isICloud,
+        destinationFolderURL: destinationFolder,
+        fileManager: dependency.value
+      )
+    }.value
+  }
+
+  nonisolated static func backupPathState(at url: URL) -> BackupPathState {
+    var metadata = stat()
+    let result = url.path.withCString { lstat($0, &metadata) }
+    if result == 0 {
+      return (metadata.st_mode & S_IFMT) == S_IFDIR ? .available : .unavailable
+    }
+    guard errno == ENOENT else { return .unavailable }
+    var parentMetadata = stat()
+    let parent = url.deletingLastPathComponent()
+    let parentResult = parent.path.withCString { lstat($0, &parentMetadata) }
+    return parentResult == 0 && (parentMetadata.st_mode & S_IFMT) == S_IFDIR
+      ? .missing : .unavailable
   }
 }

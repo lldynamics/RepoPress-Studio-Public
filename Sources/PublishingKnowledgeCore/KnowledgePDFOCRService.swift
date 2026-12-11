@@ -57,13 +57,10 @@ package struct KnowledgePDFOCRService: Sendable {
           session.retainFirstRecognition(request: request, handler: handler)
           try Task.checkCancellation()
 
-          let observations = (request.results ?? []).sorted { lhs, rhs in
-            let verticalDistance = abs(lhs.boundingBox.maxY - rhs.boundingBox.maxY)
-            if verticalDistance > 0.02 {
-              return lhs.boundingBox.maxY > rhs.boundingBox.maxY
-            }
-            return lhs.boundingBox.minX < rhs.boundingBox.minX
-          }
+          let observations = KnowledgeOCRReadingOrder.ordered(
+            request.results ?? [],
+            minimumLineTolerance: 0.02
+          )
           return
             observations
             .compactMap { $0.topCandidates(1).first?.string.trimmedForPublishing.nilIfEmpty }
@@ -176,5 +173,51 @@ enum KnowledgePDFOCRRenderingPolicy {
       width: max(1, bounds.width * scale),
       height: max(1, bounds.height * scale)
     )
+  }
+}
+
+/// Strictly transitive reading-order clustering for Vision text boxes.
+/// Sorts strictly by `maxY` descending first, then groups observations on the
+/// same visual line and sorts each line strictly by `minX` ascending.
+enum KnowledgeOCRReadingOrder {
+  static func ordered<Item>(
+    _ items: [Item],
+    minimumLineTolerance: CGFloat = 0.012,
+    boundingBox: (Item) -> CGRect
+  ) -> [Item] {
+    guard items.count > 1 else { return items }
+    let byTop = items.sorted { lhs, rhs in
+      let lhsBox = boundingBox(lhs)
+      let rhsBox = boundingBox(rhs)
+      if lhsBox.maxY != rhsBox.maxY { return lhsBox.maxY > rhsBox.maxY }
+      return lhsBox.minX < rhsBox.minX
+    }
+    var lines: [(anchorY: CGFloat, tolerance: CGFloat, items: [Item])] = []
+    for item in byTop {
+      let box = boundingBox(item)
+      let itemTolerance = max(minimumLineTolerance, box.height * 0.45)
+      if let lastIndex = lines.indices.last,
+        abs(box.maxY - lines[lastIndex].anchorY) <= max(lines[lastIndex].tolerance, itemTolerance)
+      {
+        lines[lastIndex].items.append(item)
+      } else {
+        lines.append((anchorY: box.maxY, tolerance: itemTolerance, items: [item]))
+      }
+    }
+    return lines.flatMap { line in
+      line.items.sorted { lhs, rhs in
+        let lhsBox = boundingBox(lhs)
+        let rhsBox = boundingBox(rhs)
+        if lhsBox.minX != rhsBox.minX { return lhsBox.minX < rhsBox.minX }
+        return lhsBox.maxY > rhsBox.maxY
+      }
+    }
+  }
+
+  static func ordered(
+    _ observations: [VNRecognizedTextObservation],
+    minimumLineTolerance: CGFloat = 0.012
+  ) -> [VNRecognizedTextObservation] {
+    ordered(observations, minimumLineTolerance: minimumLineTolerance, boundingBox: \.boundingBox)
   }
 }

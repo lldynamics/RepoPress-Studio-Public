@@ -54,16 +54,6 @@ public struct RPNoteCloudPersistentState: Sendable, Equatable, Codable {
         [String: RPNoteCloudAttachmentBaseline].self, forKey: .attachmentBaselines
       ) ?? [:]
   }
-
-  public func encode(to encoder: Encoder) throws {
-    var values = encoder.container(keyedBy: CodingKeys.self)
-    try values.encodeIfPresent(engineState, forKey: .engineState)
-    try values.encodeIfPresent(boundAccountID, forKey: .boundAccountID)
-    try values.encode(initialFetchComplete, forKey: .initialFetchComplete)
-    try values.encode(zoneRecoveryRequired, forKey: .zoneRecoveryRequired)
-    try values.encode(zoneEstablished, forKey: .zoneEstablished)
-    try values.encode(attachmentBaselines, forKey: .attachmentBaselines)
-  }
 }
 
 public enum RPNoteCloudBootstrapPolicy {
@@ -141,29 +131,6 @@ public enum RPNoteCloudBootstrapPolicy {
   }
 }
 
-/// The app owns its local database; this adapter is the only bridge from the
-/// shared CloudKit engine into that database.
-public protocol RPNoteCloudSyncLocalAdapter: Sendable {
-  func loadPersistentState() async throws -> RPNoteCloudPersistentState
-  func savePersistentState(_ state: RPNoteCloudPersistentState) async throws
-  func localChanges() async throws -> [RPNoteCloudLocalChange]
-  func applyRemote(_ change: RPNoteCloudRemoteChange) async throws -> RPNoteCloudApplyResult
-  /// Registers the exact change accepted into a send batch, not every scanned candidate.
-  func prepareForSend(_ change: RPNoteCloudLocalChange) async
-  func abandonPreparedSend(id: UUID, revision: String) async
-  func markSent(id: UUID, revision: String, systemFields: Data) async throws
-  func clearSystemFields(id: UUID, revision: String?) async throws
-  /// Clears account-scoped CloudKit baselines and requeues retained local notes/tombstones.
-  /// Called only after an explicit account-change confirmation.
-  func prepareAccountChange() async throws
-  func prepareZoneRecovery() async throws
-  func stageAsset(_ data: Data) async throws -> URL
-  func finishAsset(_ url: URL) async
-  /// The local bytes of one attachment, or nil when this device does not have it. Used to
-  /// rebuild a fetched note whose unchanged attachments were not sent again.
-  func attachmentData(noteID: UUID, attachmentID: UUID) async throws -> Data?
-}
-
 public enum RPNoteCloudSyncStatus: Sendable, Equatable {
   case disabled
   case checkingAccount
@@ -233,9 +200,10 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   var currentMaxRecordsPerBatch = maximumRecordsPerBatch
   var currentMaxBytesPerBatch = maximumBytesPerBatch
   var didSplitBatchInCurrentSend = false
+  var consecutiveCleanBatchSends = 0
   var perNoteErrors: [UUID: String] = [:]
   private var startInProgress = false
-  private var lifecycleGeneration = 0
+  var lifecycleGeneration = 0
   private var restartRequested = false
   private var queuedAccountConfirmation = false
   private var queuedZoneConfirmation = false
@@ -294,6 +262,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     deferredSerialization = nil
     fetchInProgress = false
     zoneReady = false
+    await releaseAllInFlight()
     currentMaxRecordsPerBatch = Self.maximumRecordsPerBatch
     currentMaxBytesPerBatch = Self.maximumBytesPerBatch
     didSplitBatchInCurrentSend = false
@@ -416,9 +385,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   /// Queues local edits without a remote fetch. With `automaticallySync` the engine schedules
   /// the send itself; launch and foreground still call `syncNow()`, which fetches first.
   public func enqueueLocalChangesForSend() async throws {
-    guard isEnabled, let engine, zoneReady, persistentState.initialFetchComplete,
-      !unsafeStateAfterApplyFailure
-    else { return }
+    guard let engine else { return }
     try await enqueueLocalChanges(on: engine)
   }
 
@@ -450,7 +417,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
   }
 
   public func retryAfterFailure() async throws {
-    engine = nil
+    await resetEngineStateForRetry()
     try await start()
   }
 
@@ -540,8 +507,6 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
       }
       return
     }
-    zoneReady = true
-    persistentState.zoneEstablished = true
     do {
       // Apply only after the whole zone page set arrived, so attachment records fetched
       // after their note are available when the note is rebuilt.
@@ -554,7 +519,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     }
   }
 
-  private func handleDidFetchChanges(syncEngine: CKSyncEngine) async {
+  func handleDidFetchChanges(syncEngine: some RPNoteCloudSyncEngineDriver) async {
     fetchInProgress = false
     let canCommit = RPNoteCloudBootstrapPolicy.mayCommitFetch(
       completed: true,
@@ -566,18 +531,21 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
       return
     }
     do {
-      persistentState.initialFetchComplete = true
+      var checkpoint = persistentState
+      checkpoint.initialFetchComplete = true
       if let deferredSerialization {
-        persistentState.engineState = try JSONEncoder().encode(deferredSerialization)
+        checkpoint.engineState = try JSONEncoder().encode(deferredSerialization)
       }
-      try await adapter.savePersistentState(persistentState)
-      guard isEnabled, engine === syncEngine else { return }
+      try await adapter.savePersistentState(checkpoint)
+      guard isEnabled, isCurrentSyncEngine(syncEngine) else { return }
+      persistentState.initialFetchComplete = true
+      persistentState.engineState = checkpoint.engineState
       deferredSerialization = nil
       try await enqueueLocalChanges(on: syncEngine)
-      guard isEnabled, engine === syncEngine else { return }
+      guard isEnabled, isCurrentSyncEngine(syncEngine) else { return }
       status = .syncing
     } catch {
-      guard isEnabled, engine === syncEngine else { return }
+      guard isEnabled, isCurrentSyncEngine(syncEngine) else { return }
       status = .failed(error.localizedDescription)
     }
   }
@@ -680,10 +648,16 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
 
   // MARK: - Send
 
-  private func enqueueLocalChanges(on engine: CKSyncEngine) async throws {
-    let changes = try await adapter.localChanges()
-    let pending = changes.map {
-      CKSyncEngine.PendingRecordZoneChange.saveRecord(Self.recordID($0.id, zoneID: zoneID))
+  func enqueueLocalChanges(on engine: some RPNoteCloudSyncEngineDriver) async throws {
+    func canEnqueue() -> Bool {
+      isEnabled && isCurrentSyncEngine(engine) && zoneReady
+        && persistentState.initialFetchComplete && !unsafeStateAfterApplyFailure
+    }
+    guard canEnqueue() else { return }
+    let ids = try await adapter.localChangeIDs()
+    guard canEnqueue() else { return }
+    let pending = ids.map {
+      CKSyncEngine.PendingRecordZoneChange.saveRecord(Self.recordID($0, zoneID: zoneID))
     }
     if !pending.isEmpty { engine.state.add(pendingRecordZoneChanges: pending) }
   }
@@ -705,61 +679,8 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     Task { try? await syncEngine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .all)) }
   }
 
-  private func handleSentRecordZoneChanges(
-    _ result: CKSyncEngine.Event.SentRecordZoneChanges,
-    syncEngine: CKSyncEngine
-  ) async {
-    // A cleared engine (disabled, account change, zone recovery) must not record further results.
-    func isCurrent() -> Bool { isEnabled && engine === syncEngine }
-    var attachmentStateChanged = false
-    for record in result.savedRecords where record.recordID.zoneID == zoneID {
-      guard isCurrent() else { return }
-      attachmentStateChanged =
-        await recordSavedRecord(record, syncEngine: syncEngine) || attachmentStateChanged
-    }
-    for recordID in result.deletedRecordIDs where recordID.zoneID == zoneID {
-      attachmentStateChanged =
-        persistentState.attachmentBaselines.removeValue(forKey: recordID.recordName) != nil
-        || attachmentStateChanged
-    }
-    for failed in result.failedRecordSaves where failed.record.recordID.zoneID == zoneID {
-      guard isCurrent() else { return }
-      if failed.record.recordType == Self.attachmentRecordType {
-        await handleFailedAttachmentSave(failed, syncEngine: syncEngine)
-        attachmentStateChanged = true
-      } else {
-        await handleFailedRecordSave(failed, syncEngine: syncEngine)
-      }
-    }
-    guard isCurrent() else { return }
-    attachmentStateChanged =
-      recordFailedDeletes(result.failedRecordDeletes) || attachmentStateChanged
-    guard attachmentStateChanged else { return }
-    do {
-      try await adapter.savePersistentState(persistentState)
-    } catch {
-      guard isCurrent() else { return }
-      status = .failed("Could not persist iCloud attachment state: \(error.localizedDescription)")
-    }
-  }
-
-  /// Only attachment records are deleted. Returns whether engine-owned attachment state changed.
-  private func recordFailedDeletes(_ failures: [CKRecord.ID: CKError]) -> Bool {
-    var changed = false
-    for (recordID, error) in failures where recordID.zoneID == zoneID {
-      if error.code == .unknownItem {
-        // Already gone on the server: that is the state the delete asked for.
-        persistentState.attachmentBaselines.removeValue(forKey: recordID.recordName)
-        changed = true
-      } else if error.code != .batchRequestFailed {
-        status = .failed(error.localizedDescription)
-      }
-    }
-    return changed
-  }
-
   /// Records one successful save. Returns whether engine-owned attachment state changed.
-  private func recordSavedRecord(_ record: CKRecord, syncEngine: CKSyncEngine) async -> Bool {
+  func recordSavedRecord(_ record: CKRecord, syncEngine: CKSyncEngine) async -> Bool {
     guard let sent = inFlight.removeValue(forKey: record.recordID.recordName) else { return false }
     let changed = await applySavedRecord(record, revision: sent.revision, syncEngine: syncEngine)
     for url in sent.assetURLs { await adapter.finishAsset(url) }
@@ -791,7 +712,7 @@ public actor RPNoteCloudSyncEngine: CKSyncEngineDelegate {
     return false
   }
 
-  private func handleFailedAttachmentSave(
+  func handleFailedAttachmentSave(
     _ failure: CKSyncEngine.Event.SentRecordZoneChanges.FailedRecordSave,
     syncEngine: CKSyncEngine
   ) async {

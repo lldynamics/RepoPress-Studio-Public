@@ -31,16 +31,43 @@ enum KnowledgeSemanticVectorStorage {
     return output
   }
 
+  static func decodeAndValidateVector(
+    _ statement: OpaquePointer?,
+    index: Int32,
+    dimension: Int,
+    into scratch: inout [Float]
+  ) -> Bool {
+    guard dimension > 0,
+      sqlite3_column_bytes(statement, index) == dimension * MemoryLayout<Float>.size,
+      let pointer = sqlite3_column_blob(statement, index)
+    else {
+      return false
+    }
+    if scratch.count != dimension {
+      scratch = [Float](repeating: 0, count: dimension)
+    }
+    scratch.withUnsafeMutableBytes { destination in
+      destination.copyMemory(
+        from: UnsafeRawBufferPointer(
+          start: pointer,
+          count: dimension * MemoryLayout<Float>.size
+        )
+      )
+    }
+    return isValidStoredSemanticVector(scratch, expectedDimension: dimension)
+  }
+
   static func isValidStoredSemanticVector(
     _ values: [Float],
     expectedDimension: Int
   ) -> Bool {
     guard values.count == expectedDimension, !values.isEmpty else { return false }
-    var squaredMagnitude: Double = 0
-    for value in values {
-      guard value.isFinite else { return false }
-      squaredMagnitude += Double(value * value)
+    var sumSq: Float = 0
+    values.withUnsafeBufferPointer { buffer in
+      guard let base = buffer.baseAddress else { return }
+      vDSP_svesq(base, 1, &sumSq, vDSP_Length(expectedDimension))
     }
+    let squaredMagnitude = Double(sumSq)
     // Every vector written by KnowledgeSemanticVector is normalized. A broad
     // tolerance catches zero/truncated/corrupt blobs without rejecting harmless
     // floating-point drift between OS releases.
@@ -153,6 +180,97 @@ struct KnowledgeSemanticVectorFlatIndex: Sendable {
     guard dot.isFinite else { return -1 }
     return Double(dot)
   }
+
+  func computeSimilarities(
+    to query: [Float],
+    rowRange: Range<Int>,
+    into scores: inout [Float]
+  ) {
+    let rowCount = rowRange.count
+    guard rowCount > 0,
+      key.dimension > 0,
+      query.count == key.dimension,
+      rowRange.lowerBound >= 0,
+      rowRange.upperBound <= entries.count,
+      vectors.count >= rowRange.upperBound * key.dimension
+    else {
+      return
+    }
+    if scores.count < rowCount {
+      scores = [Float](repeating: 0, count: rowCount)
+    }
+    query.withUnsafeBufferPointer { queryBuffer in
+      vectors.withUnsafeBufferPointer { vectorBuffer in
+        scores.withUnsafeMutableBufferPointer { scoreBuffer in
+          guard let queryBase = queryBuffer.baseAddress,
+            let vectorBase = vectorBuffer.baseAddress,
+            let scoreBase = scoreBuffer.baseAddress
+          else {
+            return
+          }
+          vDSP_mmul(
+            vectorBase.advanced(by: rowRange.lowerBound * key.dimension),
+            1,
+            queryBase,
+            1,
+            scoreBase,
+            1,
+            vDSP_Length(rowCount),
+            1,
+            vDSP_Length(key.dimension)
+          )
+        }
+      }
+    }
+  }
+
+  func topKSimilarRows(
+    to queryVector: KnowledgeSemanticVector,
+    onlyRemoteAIAllowed: Bool,
+    documentIDs: Set<UUID>?,
+    limit: Int,
+    cancellationCheck: () throws -> Void
+  ) throws -> [KnowledgeSemanticTopKCandidate] {
+    var heap = KnowledgeSemanticTopKHeap(capacity: limit, index: self)
+    let hasDocumentFilter = documentIDs.map { !$0.isEmpty } ?? false
+    if hasDocumentFilter {
+      for row in entries.indices {
+        try cancellationCheck()
+        let entry = entries[row]
+        guard !entry.isArchived,
+          entry.allowsLocalSemanticIndex,
+          !onlyRemoteAIAllowed || entry.allowsRemoteAIUse,
+          documentIDs?.contains(entry.documentID) == true
+        else { continue }
+        let similarity = similarity(to: queryVector.values, row: row)
+        guard similarity.isFinite, similarity >= queryVector.minimumSimilarity else { continue }
+        heap.insert(KnowledgeSemanticTopKCandidate(row: row, score: similarity))
+      }
+    } else if !entries.isEmpty {
+      let chunkSize = 4_096
+      var scores = [Float](repeating: 0, count: min(chunkSize, entries.count))
+      var chunkStart = 0
+      while chunkStart < entries.count {
+        try cancellationCheck()
+        let chunkEnd = min(chunkStart + chunkSize, entries.count)
+        computeSimilarities(to: queryVector.values, rowRange: chunkStart..<chunkEnd, into: &scores)
+        for offset in 0..<(chunkEnd - chunkStart) {
+          let row = chunkStart + offset
+          let entry = entries[row]
+          guard !entry.isArchived,
+            entry.allowsLocalSemanticIndex,
+            !onlyRemoteAIAllowed || entry.allowsRemoteAIUse
+          else { continue }
+          let similarity = Double(scores[offset])
+          guard similarity.isFinite, similarity >= queryVector.minimumSimilarity else { continue }
+          heap.insert(KnowledgeSemanticTopKCandidate(row: row, score: similarity))
+        }
+        chunkStart = chunkEnd
+      }
+    }
+    try cancellationCheck()
+    return heap.sortedCandidates()
+  }
 }
 
 /// A small LRU for immutable flat snapshots.  The byte budget prevents a
@@ -219,6 +337,27 @@ final class KnowledgeSemanticVectorFlatIndexCache {
     recency.removeAll(keepingCapacity: true)
     retainedByteCount = 0
     lock.unlock()
+  }
+
+  func remove(modelIdentifiers: Set<String>) {
+    guard !modelIdentifiers.isEmpty else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    for key in Array(values.keys) where modelIdentifiers.contains(key.modelIdentifier) {
+      removeValue(for: key)
+    }
+  }
+
+  func removeAll(exceptModelIdentifiers preserved: Set<String>) {
+    guard !preserved.isEmpty else {
+      removeAll()
+      return
+    }
+    lock.lock()
+    defer { lock.unlock() }
+    for key in Array(values.keys) where !preserved.contains(key.modelIdentifier) {
+      removeValue(for: key)
+    }
   }
 
   func setCacheRetentionEnabled(_ isEnabled: Bool, generation: UInt64) {

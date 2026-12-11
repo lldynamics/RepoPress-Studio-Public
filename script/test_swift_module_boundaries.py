@@ -85,7 +85,14 @@ def valid_payload() -> dict[str, Any]:
                 "regular",
                 [product("RepoPressCore", "RepoPressShared")],
             ),
-            target("PublishingDomainContracts", "regular", []),
+            target(
+                "PublishingDomainContracts",
+                "regular",
+                [
+                    product("RepoPressCore", "RepoPressShared"),
+                    product("RepoPressAppleSupport", "RepoPressShared"),
+                ],
+            ),
             target(
                 "PublishingMarkdownCore",
                 "regular",
@@ -126,7 +133,11 @@ def valid_payload() -> dict[str, Any]:
             target(
                 "PublishingBackupCore",
                 "regular",
-                [dependency("PublishingCoreSupport"), dependency("PublishingDomainContracts")],
+                [
+                    dependency("PublishingCoreSupport"),
+                    dependency("PublishingDomainContracts"),
+                    product("RepoPressAppleSupport", "RepoPressShared"),
+                ],
             ),
             target(
                 "PublishingSyncCore",
@@ -143,6 +154,7 @@ def valid_payload() -> dict[str, Any]:
                 "regular",
                 [
                     product("RepoPressCore", "RepoPressShared"),
+                    product("RepoPressAppleSupport", "RepoPressShared"),
                     dependency("PublishingCoreSupport"),
                     dependency("PublishingDomainContracts"),
                     dependency("PublishingMarkdownCore"),

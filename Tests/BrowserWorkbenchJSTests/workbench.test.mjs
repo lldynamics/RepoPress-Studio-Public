@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -16,6 +18,46 @@ const Transport = require(path.join(RESOURCES_DIR, 'workbench-transport.js'));
 const Recovery = require(path.join(RESOURCES_DIR, 'workbench-recovery.js'));
 const Publish = require(path.join(RESOURCES_DIR, 'workbench-publish.js'));
 const Search = require(path.join(RESOURCES_DIR, 'workbench-search.js'));
+
+test('NAS pairing and save messages identify the host in both languages', () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-areas.js'), 'utf8');
+  const translations = require(path.join(RESOURCES_DIR, 'workbench-en.json'));
+  for (const language of ['zh-Hans', 'en']) {
+    const context = vm.createContext({
+      navigator: { language }, window: { RepoPressEnglish: translations },
+      NodeFilter: { SHOW_TEXT: 4 },
+      document: {
+        documentElement: { dataset: { workbenchHost: 'linux', workbenchMode: 'full', workbenchEdition: 'nas' } },
+        getElementById: () => ({}), createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => []
+      }
+    });
+    vm.runInContext(source, context);
+    assert.match(context.ui('当前为 Mac 已保存版本'), /NAS/u);
+    assert.match(context.ui('从 Mac 菜单栏打开设备配对链接，或在这里输入配对码。'),
+      language === 'en' ? /NAS container terminal/u : /NAS 容器终端/u);
+    assert.equal(context.ui('工作台 · RepoPress Studio'), 'RepoPress NAS');
+  }
+});
+
+test('the paired editor leaves event binding to its configured writing instance', () => {
+  const html = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench.html'), 'utf8');
+  const mode = html.match(/<body\b[^>]*data-writing-connect="([^"]+)"/)?.[1];
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-writing.js'), 'utf8');
+
+  function startBeforeWorkbench(connect) {
+    const lookups = [];
+    const document = {
+      readyState: 'interactive',
+      body: {dataset: {writingConnect: connect}},
+      querySelector() { return null; },
+      getElementById(id) { lookups.push(id); return null; }
+    };
+    vm.runInNewContext(source, {window: {}, document, setTimeout: callback => callback()});
+    return lookups;
+  }
+  assert.deepEqual(startBeforeWorkbench(mode), []);
+  assert.deepEqual(startBeforeWorkbench(undefined), ['body']);
+});
 
 // Lightweight DOM test double for unit-testing pure UI rendering functions without a browser.
 function createFakeDocument() {
@@ -156,6 +198,43 @@ test('Static checks: all ui("...") keys in workbench*.js exist in workbench-en.j
     }
   }
   assert.deepEqual(missing, []);
+});
+
+test('Writing module uses the embed bridge or delayed workbench owner for outline clicks', async () => {
+  const source = fs.readFileSync(path.join(RESOURCES_DIR, 'workbench-writing.js'), 'utf8');
+  for (const fullWorkbench of [false, true]) {
+    const element = () => Object.assign(new EventTarget(), { dataset: {} });
+    const nodes = {
+      body: Object.assign(element(), { value: 'Unsubmitted text' }),
+      formatBar: element(), tableToolbar: element(), 'show-outline': element(),
+      'outline-list': { replaceChildren() {} },
+      'outline-dialog': { showModal() { this.open = true; } }
+    };
+    const document = Object.assign(new EventTarget(), {
+      readyState: 'interactive', documentElement: { dataset: {} },
+      getElementById: id => nodes[id] ?? null,
+      querySelector: selector => fullWorkbench && selector === 'script[src="/workbench.js"]' ? {} : null,
+      querySelectorAll: () => []
+    });
+    const calls = [];
+    const record = (route, payload) => {
+      calls.push([route, payload.id, payload.body]);
+      return { headings: [] };
+    };
+    const window = Object.assign(new EventTarget(), {
+      workbenchBridge: { getCurrentDraft: () => ({ id: 'embed' }), api: record }
+    });
+    runInNewContext(source, { window, document, workbenchSourceOnly: true, TextEncoder, setTimeout });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (fullWorkbench) {
+      window.RepoPressWriting.connect({
+        getDocument: () => ({ id: 'owner', body: nodes.body.value }),
+        api: (route, payload) => record('owner/' + route, payload)
+      });
+    }
+    nodes['show-outline'].dispatchEvent(new Event('click'));
+    assert.deepEqual(calls, [[fullWorkbench ? 'owner/outline' : 'outline', fullWorkbench ? 'owner' : 'embed', 'Unsubmitted text']]);
+  }
 });
 
 test('Core: createSessionStore caches in memory and tracks failed writes', () => {
@@ -321,6 +400,8 @@ test('UI: renderTaskCenter, renderSEOCards, renderPublishDetails, renderCopyComp
 
 test('Transport: headers, timeouts, SSE parser, and api/SSE lifecycle behavior', { timeout: 2000 }, async () => {
   assert.equal(Transport.timeoutForRequest('list'), 45000);
+  assert.equal(Transport.timeoutForRequest('list', true), 120000);
+  assert.equal(Transport.timeoutForRequest('site/preflight', true), 900000);
   assert.equal(Transport.timeoutForRequest('ai/chat'), 180000);
   assert.equal(Transport.timeoutForRequest('publish/prepare'), 180000);
   assert.equal(Transport.timeoutForRequest('publish/receipt'), 45000);
@@ -613,4 +694,122 @@ test('Search: command palette matching and saved query deduplication', () => {
     Search.mergeSavedQueries(['a'], '   ', 3),
     ['a']
   );
+});
+
+test('Transport: caller AbortSignal cancels in-flight api() without marking session offline', async () => {
+  let offlineCount = 0;
+  let receivedSignal = null;
+  const transport = Transport.createTransport({
+    getToken: () => 'tok-1',
+    getSiteID: () => '11111111-1111-4111-8111-111111111111',
+    getTabID: () => 'tab-1',
+    getDeviceKey: () => null,
+    isOnline: () => true,
+    setOnline: () => {},
+    onOffline: () => { offlineCount++; },
+    onExpired: () => {},
+    onSiteRefresh: () => {},
+    onNotice: () => {},
+    onRenderControls: () => {},
+    onSSEEvent: () => {},
+    fetchImpl: (_url, opts) => new Promise((_resolve, reject) => {
+      receivedSignal = opts.signal;
+      opts.signal.addEventListener('abort', () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    })
+  });
+  const controller = new AbortController();
+  const pending = transport.api('ai/chat', { prompt: 'hello' }, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, err => err.name === 'AbortError');
+  assert.equal(receivedSignal?.aborted, true);
+  assert.equal(offlineCount, 0);
+});
+
+test('Publish: transferDraftToSite accepts Linux ID transition when previousID matches', async () => {
+  const originalWindow = globalThis.window;
+  globalThis.window = { confirm: () => true };
+  try {
+    let shown = null;
+    const elements = {
+      'site-name': { textContent: 'Linux Site' },
+      publish: {},
+      publishPlan: {},
+      publishDiffList: { replaceChildren() {} },
+      publishCommitsList: { replaceChildren() {} }
+    };
+    const before = { id: 'local:abc', version: 'v1', title: 'Draft', body: 'Hello', isLocalDraft: true };
+    const returned = { id: 'ZmlsZS5tZA', previousID: 'local:abc', version: 'v2', title: 'Draft', body: 'Hello', isLocalDraft: false, siteDraft: true };
+    const controller = Publish.connect({
+      $: id => elements[id] || { hidden: false, replaceChildren() {} },
+      api: async route => {
+        assert.equal(route, 'transfer-to-site');
+        return returned;
+      },
+      ui: s => s,
+      UI,
+      getArticle: () => before,
+      getArticleSiteID: () => 'site-1',
+      getCurrentSiteID: () => 'site-1',
+      getToken: () => 'tok-1',
+      isLocalDraft: () => true,
+      changed: () => false,
+      hasConflict: () => false,
+      snapshot: () => ({ ...before }),
+      editorStillMatches: () => true,
+      getReviewBeforeSave: () => false,
+      watchVersion: fn => fn(),
+      validateDoc: (doc, expectedID) => {
+        if (expectedID && doc.id !== expectedID) throw new Error('id mismatch');
+        return doc;
+      },
+      showArticle: doc => { shown = doc; },
+      notice: () => {}
+    });
+    await controller.transferDraftToSite();
+    assert.equal(shown?.id, 'ZmlsZS5tZA');
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  }
+});
+
+test('Core: markdownToHTML renders blocks/inline Markdown safely and strips unsafe URLs', () => {
+  const html = Core.markdownToHTML([
+    '# Heading 1',
+    '',
+    'Hello **bold** _italic_ `code` [safe](https://example.org) [bad](javascript:alert(1)) <script>x</script>',
+    '',
+    '- item one',
+    '- item two',
+    '',
+    '```js',
+    'const x = 1 < 2;',
+    '```'
+  ].join('\n'));
+  assert.ok(html.includes('<h1>Heading 1</h1>'));
+  assert.ok(html.includes('<strong>bold</strong>'));
+  assert.ok(html.includes('<em>italic</em>'));
+  assert.ok(html.includes('<code>code</code>'));
+  assert.ok(html.includes('<a href="https://example.org/">safe</a>'));
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('<ul><li>item one</li><li>item two</li></ul>'));
+  assert.ok(html.includes('<pre><code>const x = 1 &lt; 2;</code></pre>'));
+});
+
+test('Search: matchCommands supports English and Chinese keyword aliases', () => {
+  const commands = [
+    { label: '页内查找与替换', keywords: ['find', 'replace'], available: () => true },
+    { label: '键盘快捷键一览', keywords: ['shortcuts', 'keys'], available: () => true },
+    { label: '隐藏命令', keywords: ['find'], available: () => false }
+  ];
+  const byAlias = Search.matchCommands(commands, '>find', false);
+  assert.equal(byAlias.isCommandMode, true);
+  assert.deepEqual(byAlias.matched.map(c => c.label), ['页内查找与替换']);
+  const byShortcut = Search.matchCommands(commands, '>shortcuts', false);
+  assert.deepEqual(byShortcut.matched.map(c => c.label), ['键盘快捷键一览']);
 });

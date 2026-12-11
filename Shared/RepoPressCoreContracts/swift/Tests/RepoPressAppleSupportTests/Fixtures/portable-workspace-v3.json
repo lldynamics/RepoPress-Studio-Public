@@ -1,0 +1,117 @@
+{
+  "manifest" : {
+    "createdAt" : "2026-09-23T04:00:00Z",
+    "format" : "com.repopress.workspace-exchange",
+    "itemCounts" : {
+      "attachments" : 1,
+      "drafts" : 1,
+      "profiles" : 1
+    },
+    "payloadSHA256" : "8a15bb118697062895a0193dc720d903366e7ea7e4e4604a4a7648119a1288e0",
+    "version" : 3
+  },
+  "payload" : {
+    "drafts" : [
+      {
+        "attachments" : [
+          {
+            "altText" : "一像素示例图",
+            "bytes" : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAIAAAUAAaX2RUAAAAAASUVORK5CYII=",
+            "caption" : "跨端黄金样例",
+            "id" : "33333333-3333-4333-8333-333333333333",
+            "mimeType" : "image/png",
+            "originalFilename" : "cover.png",
+            "relativePublishPath" : "images/cover.png",
+            "role" : "cover",
+            "sha256" : "5c883a4dcd971af349aba37199a78e3c6494315dcfdc64164258ee1c142890b7"
+          }
+        ],
+        "authors" : [
+          "RepoPress 用户"
+        ],
+        "bodyMarkdown" : "你好，跨设备世界！\n\n![一像素示例图](images/cover.png)\n",
+        "categories" : [
+          "产品"
+        ],
+        "coverAttachmentID" : "33333333-3333-4333-8333-333333333333",
+        "createdAt" : "2026-09-23T03:00:00Z",
+        "customFrontMatterPresetFields" : {
+          "custom_label" : "\"非 ASCII 元数据\"",
+          "toc" : "true",
+          "weights" : "[1, 2]"
+        },
+        "date" : "2026-09-23T00:00:00Z",
+        "editingActivity" : {
+          "privateHistory" : false,
+          "records" : [
+            {
+              "dayKey" : "2026-09-24",
+              "deleted" : 30,
+              "id" : "12f0487e00d23f788a91962e8e12775b151ddea10504ed8006f8f6a033a47942",
+              "inserted" : 150,
+              "kind" : "daily-counter",
+              "metric" : "mac-writing-unit-v1",
+              "net" : 120,
+              "originDraftID" : "22222222-2222-4222-8222-222222222222",
+              "originProfileID" : "11111111-1111-4111-8111-111111111111",
+              "platform" : "macos",
+              "revision" : 2,
+              "wasPrivate" : false
+            },
+            {
+              "afterDigest" : "9c165968cd88b69df9ee357380907faf931e8d20dee9c7b7774614cdfabefebe",
+              "beforeDigest" : "32820769fceeccd83e92751b7ef43ae05d99bf03bf3e939e37dc4fdb17660853",
+              "dayKey" : "2026-09-23",
+              "deleted" : 3,
+              "deviceID" : "44444444-4444-4444-8444-444444444444",
+              "id" : "55555555-5555-4555-8555-555555555555",
+              "inserted" : 24,
+              "kind" : "event",
+              "metric" : "swift-character-v1",
+              "occurredAtSeconds" : 1790121600.25,
+              "originDraftID" : "22222222-2222-4222-8222-222222222222",
+              "originProfileID" : "11111111-1111-4111-8111-111111111111",
+              "platform" : "ios",
+              "timeZoneID" : "Asia/Shanghai",
+              "wasPrivate" : false
+            }
+          ],
+          "version" : 1
+        },
+        "frontMatter" : {
+          "rawBlock" : "---\n# 保留注释、顺序和未知字段。\ntitle: \"跨设备备份示例\"\ndate: \"2026-09-23T00:00:00Z\"\nslug: \"portable-backup-example\"\ndraft: false\ntags: [\"备份\", \"示例\"]\ncategories: [\"产品\"]\nauthors: [\"RepoPress 用户\"]\nsummary: \"验证中英文内容与附件在 iOS 和 macOS 之间往返。\"\ncover: \"/images/cover.png\"\ncustom:\n  名称: 原样字段\n---",
+          "sourceSiteKind" : "zola",
+          "syntax" : "yaml"
+        },
+        "id" : "22222222-2222-4222-8222-222222222222",
+        "origin" : {
+          "draftID" : "22222222-2222-4222-8222-222222222222",
+          "platform" : "macos"
+        },
+        "scope" : "site",
+        "slug" : "portable-backup-example",
+        "sourceDraft" : false,
+        "sourceProfileID" : "11111111-1111-4111-8111-111111111111",
+        "summary" : "验证中英文内容与附件在 iOS 和 macOS 之间往返。",
+        "tags" : [
+          "备份",
+          "示例"
+        ],
+        "targetWordCount" : 2400,
+        "title" : "跨设备备份示例",
+        "updatedAt" : "2026-09-23T03:30:00Z",
+        "visibility" : "public"
+      }
+    ],
+    "profiles" : [
+      {
+        "branch" : "main",
+        "id" : "11111111-1111-4111-8111-111111111111",
+        "name" : "RepoPress 示例站",
+        "repoName" : "example-site",
+        "repoOwner" : "example-owner",
+        "siteKind" : "zola"
+      }
+    ]
+  }
+}

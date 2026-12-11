@@ -2,6 +2,26 @@ import Foundation
 import PublishingCoreSupport
 
 public enum MarkdownInlineDiagnosticService {
+  private static let imageAltRegex = try? NSRegularExpression(pattern: #"!\[\s*\]\(([^)]+)\)"#)
+  private static let footnoteReferenceRegex = try? NSRegularExpression(
+    pattern: #"\[\^([^\]\r\n]+)\]"#
+  )
+  private static let footnoteDefinitionRegex = try? NSRegularExpression(
+    pattern: #"(?m)^\[\^([^\]\r\n]+)\]:"#
+  )
+  private static let bareURLRegex = try? NSRegularExpression(
+    pattern: #"https?://[^\s<>()]+"#,
+    options: [.caseInsensitive]
+  )
+  private static let linkedURLRegex = try? NSRegularExpression(
+    pattern: #"\]\(\s*<?(https?://[^\s>)]+)"#,
+    options: [.caseInsensitive]
+  )
+  private static let orderedListRegex = try? NSRegularExpression(
+    pattern: #"^([ \t]*)(\d+)(、)([ \t]*)"#
+  )
+  private static let internalLinkRegex = try? NSRegularExpression(pattern: #"\[\[([^\]\n]+)\]\]"#)
+
   public static func diagnostics(
     in markdown: String,
     context: MarkdownInlineDiagnosticContext = .empty
@@ -62,8 +82,8 @@ public enum MarkdownInlineDiagnosticService {
     source: NSString,
     codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
-    guard let regex = try? NSRegularExpression(pattern: #"!\[\s*\]\(([^)]+)\)"#) else { return [] }
-    return regex.matches(in: markdown, range: NSRange(location: 0, length: source.length))
+    let fullRange = NSRange(location: 0, length: source.length)
+    return (Self.imageAltRegex?.matches(in: markdown, range: fullRange) ?? [])
       .enumerated().compactMap { index, match in
         guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
         else { return nil }
@@ -150,23 +170,19 @@ public enum MarkdownInlineDiagnosticService {
     source: NSString,
     codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
-    let referenceRegex: NSRegularExpression
-    let definitionRegex: NSRegularExpression
-    do {
-      referenceRegex = try NSRegularExpression(pattern: #"\[\^([^\]\r\n]+)\]"#)
-      definitionRegex = try NSRegularExpression(pattern: #"(?m)^\[\^([^\]\r\n]+)\]:"#)
-    } catch {
-      return []
-    }
     let fullRange = NSRange(location: 0, length: source.length)
+    let definitionMatches =
+      Self.footnoteDefinitionRegex?.matches(in: markdown, range: fullRange) ?? []
     let definitions = Set(
-      definitionRegex.matches(in: markdown, range: fullRange).compactMap { match -> String? in
+      definitionMatches.compactMap { match -> String? in
         guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
         else { return nil }
         guard match.numberOfRanges > 1 else { return nil }
         return source.substring(with: match.range(at: 1))
       })
-    return referenceRegex.matches(in: markdown, range: fullRange).enumerated().compactMap {
+    let referenceMatches =
+      Self.footnoteReferenceRegex?.matches(in: markdown, range: fullRange) ?? []
+    return referenceMatches.enumerated().compactMap {
       index, match in
       guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else {
         return nil
@@ -201,28 +217,14 @@ public enum MarkdownInlineDiagnosticService {
     source: NSString,
     codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
-    guard
-      let urlExpression = try? NSRegularExpression(
-        pattern: #"https?://[^\s<>()]+"#,
-        options: [.caseInsensitive]
-      ),
-      let linkedURLExpression = try? NSRegularExpression(
-        pattern: #"\]\(\s*<?(https?://[^\s>)]+)"#,
-        options: [.caseInsensitive]
-      )
-    else {
-      return []
-    }
     let fullRange = NSRange(location: 0, length: source.length)
-    let linkedRanges = linkedURLExpression.matches(
-      in: markdown,
-      range: fullRange
-    ).compactMap { match -> NSRange? in
+    let linkedMatches = Self.linkedURLRegex?.matches(in: markdown, range: fullRange) ?? []
+    let linkedRanges = linkedMatches.compactMap { match -> NSRange? in
       guard match.numberOfRanges > 1 else { return nil }
       return match.range(at: 1)
     }
 
-    return urlExpression.matches(in: markdown, range: fullRange)
+    return (Self.bareURLRegex?.matches(in: markdown, range: fullRange) ?? [])
       .enumerated()
       .compactMap { index, match in
         guard
@@ -253,13 +255,6 @@ public enum MarkdownInlineDiagnosticService {
     in markdown: String,
     codeRanges: [NSRange]
   ) -> [MarkdownInlineDiagnostic] {
-    guard
-      let expression = try? NSRegularExpression(
-        pattern: #"^([ \t]*)(\d+)(、)([ \t]*)"#
-      )
-    else {
-      return []
-    }
     let lines = markdown.components(separatedBy: "\n")
     var result: [MarkdownInlineDiagnostic] = []
     var expectedByIndent: [String: Int] = [:]
@@ -274,7 +269,7 @@ public enum MarkdownInlineDiagnosticService {
         location += lineSource.length + (lineIndex + 1 < lines.count ? 1 : 0)
         continue
       }
-      let match = expression.firstMatch(
+      let match = Self.orderedListRegex?.firstMatch(
         in: line,
         range: NSRange(location: 0, length: lineSource.length)
       )
@@ -337,15 +332,8 @@ public enum MarkdownInlineDiagnosticService {
   ) -> [MarkdownInlineDiagnostic] {
     let normalizedTitles = Set(knownArticleTitles.compactMap(normalizedInternalLinkTarget))
     guard !normalizedTitles.isEmpty else { return [] }
-    guard
-      let expression = try? NSRegularExpression(
-        pattern: #"\[\[([^\]\n]+)\]\]"#
-      )
-    else {
-      return []
-    }
     let fullRange = NSRange(location: 0, length: source.length)
-    return expression.matches(in: markdown, range: fullRange)
+    return (Self.internalLinkRegex?.matches(in: markdown, range: fullRange) ?? [])
       .enumerated()
       .compactMap { index, match in
         guard

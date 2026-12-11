@@ -176,6 +176,7 @@ struct WritingDraftTemplatePicker: View {
     .onChange(of: selectedTemplateID) { _, _ in
       didCopyTemplate = false
     }
+    .accessibilityElement(children: .contain)
     .accessibilityIdentifier("writing-template-picker")
   }
 

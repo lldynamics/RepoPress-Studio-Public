@@ -86,7 +86,7 @@ extension MarkdownOutlineService {
       source.substring(with: item.headingRange).hasPrefix("#")
     else { return nil }
 
-    let codeBlockRanges = MarkdownCodeRangeScanner.scan(markdown).blockRanges
+    let codeBlockRanges = MarkdownCodeRangeScanner.blockRanges(in: source)
     let sectionEnd = NSMaxRange(item.sectionRange)
     var cursor = item.sectionRange.location
     var headings: [SubtreeHeadingLine] = []
@@ -155,7 +155,6 @@ extension MarkdownOutlineService {
     let insertion = placement == .before ? target.sectionLocation : NSMaxRange(target.sectionRange)
     let moving = item.sectionRange
     guard insertion < moving.location || insertion > NSMaxRange(moving) else { return nil }
-    let newline = markdown.contains("\r\n") ? "\r\n" : "\n"
     let section = source.substring(with: moving)
     let span: NSRange
     let replacement: String
@@ -164,14 +163,14 @@ extension MarkdownOutlineService {
       span = NSRange(location: insertion, length: NSMaxRange(moving) - insertion)
       let between = source.substring(
         with: NSRange(location: insertion, length: moving.location - insertion))
-      let separator = section.hasSuffix("\n") || section.hasSuffix("\r") ? "" : newline + newline
+      let separator = sectionSeparator(after: section, in: markdown)
       replacement = section + separator + between
       selectedLocation = insertion
     } else {
       span = NSRange(location: moving.location, length: insertion - moving.location)
       let between = source.substring(
         with: NSRange(location: NSMaxRange(moving), length: insertion - NSMaxRange(moving)))
-      let separator = between.hasSuffix("\n") || between.hasSuffix("\r") ? "" : newline + newline
+      let separator = sectionSeparator(after: between, in: markdown)
       replacement = between + separator + section
       selectedLocation =
         moving.location + (between as NSString).length + (separator as NSString).length

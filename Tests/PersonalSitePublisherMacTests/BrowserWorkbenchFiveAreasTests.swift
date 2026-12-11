@@ -116,7 +116,19 @@ extension BrowserWorkbenchDraftsTests {
     configuration.websiteDataStore = .nonPersistent()
     configuration.userContentController.addUserScript(
       WKUserScript(
-        source: "Object.defineProperty(navigator,'language',{value:'zh-CN'})",
+        source: """
+          Object.defineProperty(navigator,'language',{value:'zh-CN'});
+          // Make any accidental automatic binding run before the paired workbench can take ownership.
+          const scheduleTimeout = window.setTimeout.bind(window);
+          window.setTimeout = (callback, delay, ...args) => {
+            if (document.currentScript?.getAttribute('src') === '/workbench-writing.js' && delay === 0) {
+              callback(...args);
+              window.earlyWritingTimerRan = true;
+              return 0;
+            }
+            return scheduleTimeout(callback, delay, ...args);
+          };
+          """,
         injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let page = WKWebView(
       frame: CGRect(x: 0, y: 0, width: 1440, height: 800), configuration: configuration)
@@ -138,10 +150,14 @@ extension BrowserWorkbenchDraftsTests {
       }
     }
     try await wait("!!document.querySelector('#drafts button')")
+    let usesPairedOwner = try await page.evaluateJavaScript(
+      "document.body.dataset.writingConnect === 'manual' && !window.earlyWritingTimerRan")
+    XCTAssertEqual(usesPairedOwner as? Bool, true)
     try await act(
       """
       const q = selector => document.querySelector(selector);
       const body = q('#body');
+      q('#autosave-mac').checked = false;
       const edit = text => { body.value = text; body.dispatchEvent(new Event('input')); };
       const format = (label, value) => {
         const menu = q('select[aria-label="' + label + '"]');
@@ -152,6 +168,7 @@ extension BrowserWorkbenchDraftsTests {
     try await wait("body.value === 'Original' && !q('#preview').disabled")
     try await act(
       #"""
+      if (q('#autosave-mac').checked) q('#autosave-mac').click();
       const source = '散步 🪶\n\n```md\n# 示例\n```\n' + '沿着河岸继续前行。\n'.repeat(80) + '## 旧车站';
       edit(source);
       body.setSelectionRange(0, 5);
@@ -168,7 +185,10 @@ extension BrowserWorkbenchDraftsTests {
     try await act(#"edit('序言 🪶\n\n## 小结\n- 同一项\n\n## 小结\n- 同一项')"#)
     try await wait("q('#preview-content h2:last-of-type')?.dataset.sourceLine === '6'")
     try await act(
-      "q('#preview-content h2:last-of-type').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))"
+      """
+      window.workbenchBridge.renderPreview();
+      q('#preview-content h2:last-of-type').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+      """
     )
     try await wait("body.selectionStart === body.value.lastIndexOf('## 小结')")
     try await act(
@@ -347,7 +367,7 @@ extension BrowserWorkbenchDraftsTests {
       const ready = () => q('.area-content') && !q('.area-content').inert;
       const btn = text => all('#area-panel button').find(b => b.textContent === text);
       const checks = () => all('.library-trash input:checked');
-      const trash = () => all('.library-trash input');
+      const trash = () => all('.library-trash input[type=checkbox]');
       const rows = () => all('.area-row').map(b => b.dataset.document);
       const control = label => q('select[aria-label="' + label + '"]');
       const choose = (label, value) => {
@@ -573,13 +593,15 @@ extension BrowserWorkbenchDraftsTests {
       q('#body').selectionStart === 2 && q('#body').selectionEnd === 5
       """)
     try await act("q('#split-preview').click()")
-    for width in [320, 768, 390] {
+    for width in [320, 520, 521, 650, 768, 390] {
       page.setFrameSize(CGSize(width: width, height: 844))
       try await visibleState(
         "innerWidth === \(width) && document.documentElement.scrollWidth <= innerWidth"
       )
+      if width <= 650 {
+        try await visibleState("!visible('#split-preview') && visible('#prepare span')")
+      }
     }
-    try await visibleState("!visible('#split-preview') && visible('#prepare span')")
     try await act("q('#preview').focus()")
     try await act("q('#preview').click()")
     try await visibleState("visible('#preview-panel') && !visible('#body')")
@@ -714,6 +736,7 @@ extension BrowserWorkbenchDraftsTests {
     try await visibleState("visible('#body') && q('#body').value === 'unsubmitted'")
     XCTAssertEqual(store.draft(for: draftID)?.bodyMarkdown, "Original")
 
+    try await visibleState("!q('#library-nav').disabled")
     defaults.set(false, forKey: WorkspaceModuleVisibility.libraryEnabledKey)
     try await act("q('#library-nav').click()")
     try await visibleState("!visible('#library-nav')")

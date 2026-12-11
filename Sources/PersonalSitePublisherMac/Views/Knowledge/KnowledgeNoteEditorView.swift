@@ -4,13 +4,27 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct KnowledgeNoteEditorView: View {
+  private struct AttachmentSignature: Equatable {
+    let id: UUID
+    let fileName: String
+    let mimeType: String?
+    let byteCount: Int
+
+    init(_ attachment: KnowledgeNoteAttachment) {
+      id = attachment.id
+      fileName = attachment.fileName
+      mimeType = attachment.mimeType
+      byteCount = attachment.data.count
+    }
+  }
+
   private struct FormDraft: Equatable {
     var title: String
     var tags: String
     var sourceURL: String
     var markdown: String
     var isArchived: Bool
-    var attachments: [KnowledgeNoteAttachment]
+    var attachments: [AttachmentSignature]
 
     init(
       title: String,
@@ -25,7 +39,7 @@ struct KnowledgeNoteEditorView: View {
       self.sourceURL = sourceURL
       self.markdown = markdown
       self.isArchived = isArchived
-      self.attachments = attachments
+      self.attachments = attachments.map(AttachmentSignature.init)
     }
 
     init(note: KnowledgeNote) {
@@ -421,8 +435,11 @@ struct KnowledgeNoteEditorView: View {
     panel.canChooseDirectories = false
     Task { @MainActor in
       guard await WindowSheetPresenter.response(to: panel) == .OK else { return }
+      let selectedURLs = panel.urls
       do {
-        let newAttachments = try panel.urls.map(readAttachment(at:))
+        let newAttachments = try await Task.detached(priority: .userInitiated) {
+          try selectedURLs.map(Self.readAttachment(at:))
+        }.value
         attachments.append(contentsOf: newAttachments)
       } catch {
         attachmentErrorMessage = error.localizedDescription
@@ -430,7 +447,7 @@ struct KnowledgeNoteEditorView: View {
     }
   }
 
-  private func readAttachment(at url: URL) throws -> KnowledgeNoteAttachment {
+  private nonisolated static func readAttachment(at url: URL) throws -> KnowledgeNoteAttachment {
     let accessedSecurityScopedResource = url.startAccessingSecurityScopedResource()
     defer {
       if accessedSecurityScopedResource { url.stopAccessingSecurityScopedResource() }

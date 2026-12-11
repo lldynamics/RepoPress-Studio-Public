@@ -2,8 +2,10 @@ import AppKit
 import Foundation
 import PublishingAICore
 import PublishingCoreSupport
+import PublishingDomainContracts
 import PublishingKnowledgeCore
 import PublishingTestSupport
+import Security
 import SwiftUI
 import XCTest
 
@@ -1053,5 +1055,137 @@ private actor SettingsMockAITransport: AIChatStreamingTransport {
       continuation.finish()
     }
     return (stream, response)
+  }
+}
+
+@MainActor
+final class StorageManagementRefreshTests: XCTestCase {
+  func testReturningToBackupSettingsRefreshesUploadStatus() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let backup = root.appendingPathComponent("backup.psworkspacebackup")
+    try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "StorageManagementRefreshTests." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = WorkspaceBackupScheduleSettings(lastBackupPath: backup.path)
+    defaults.set(try JSONEncoder().encode(settings), forKey: WorkspaceBackupScheduler.settingsKey)
+    let store = SharedInboxIsolationTests.makeStore(at: root)
+    let scheduler = WorkspaceBackupScheduler(
+      store: store, defaults: defaults,
+      defaultDestinationFolderURL: root.appendingPathComponent("inventory"))
+    var observed: WorkspaceBackupCloudUploadStatus = .waitingForUpload
+    scheduler.cloudUploadStatusReader = { url in
+      XCTAssertEqual(url.standardizedFileURL.path, backup.standardizedFileURL.path)
+      return observed
+    }
+    let coordinator = WorkbenchLaunchCoordinator(
+      sessionRecovery: WorkbenchSessionRecovery(defaults: defaults, keyPrefix: "session"))
+    let ui = EditorAccessibilityFixture(
+      StorageManagementView(
+        store: store, coordinator: coordinator,
+        backupScheduler: scheduler, scope: .backupAndRestore))
+    defer { ui.tearDown() }
+    try await ui.wait { scheduler.cloudUploadStatus == .waitingForUpload }
+    observed = .uploadConfirmed
+    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    try await ui.wait { scheduler.cloudUploadStatus == .uploadConfirmed }
+  }
+}
+
+extension SettingsInteractiveCoverageTests {
+  @MainActor
+  func testExternalRSSTokenValidatesEndpointAndReportsStorageFailuresBeforeClearing() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "SyntheticRSSSettings." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    RSSExternalSyncConfiguration(isEnabled: true, serverURLString: "invalid").save(
+      defaults: defaults)
+    let reader = RSSReaderStore(
+      fileURL: root.appendingPathComponent("rss.sqlite"), userDefaults: defaults)
+    var record: Data?
+    var writeAttempts = 0
+    var acceptsWrites = false
+    let tokens = RSSExternalSyncTokenStorage(
+      copyMatching: { _, result in
+        guard let record else { return errSecItemNotFound }
+        result?.pointee = record as CFData
+        return errSecSuccess
+      },
+      update: { _, attributes in
+        writeAttempts += 1
+        guard record != nil else { return errSecItemNotFound }
+        guard acceptsWrites else { return errSecInteractionNotAllowed }
+        record = (attributes as NSDictionary)[kSecValueData] as? Data
+        return errSecSuccess
+      },
+      add: { attributes, _ in
+        guard acceptsWrites else { return errSecInteractionNotAllowed }
+        record = (attributes as NSDictionary)[kSecValueData] as? Data
+        return errSecSuccess
+      },
+      delete: { _ in
+        record = nil
+        return errSecSuccess
+      })
+
+    let ui = EditorAccessibilityFixture(
+      Form {
+        RSSExternalSyncSettingsSection(store: reader, defaults: defaults, tokens: tokens)
+      })
+    defer { ui.tearDown() }
+    func hasMessage(_ message: String) -> Bool {
+      ui.elements().contains {
+        $0.accessibilityLabel() == message || $0.accessibilityValue() as? String == message
+      }
+    }
+    try ui.press(label: String(localized: "显示令牌输入"))
+    try await ui.wait { ui.element(label: String(localized: "隐藏令牌输入")) != nil }
+    try XCTUnwrap(ui.element(identifier: "rss-external-sync-token")).enterText(
+      "  synthetic-token  ")
+    let save = String(localized: "保存令牌")
+    try ui.press(label: save)
+    try await ui.wait { hasMessage(RSSExternalSyncError.invalidServerURL.localizedDescription) }
+    try ui.press(identifier: "rss-external-sync-now")
+    try await ui.wait { hasMessage(RSSExternalSyncError.invalidServerURL.localizedDescription) }
+    XCTAssertEqual(writeAttempts, 0)
+
+    try XCTUnwrap(ui.element(identifier: "rss-external-sync-url")).enterText(
+      "https://rss.example.invalid")
+    try await ui.wait {
+      RSSExternalSyncConfiguration.load(defaults: defaults).serverURLString
+        == "https://rss.example.invalid"
+    }
+    try ui.press(label: save)
+    try await ui.wait { writeAttempts == 1 }
+    try await ui.wait { hasMessage(String(localized: "无法写入系统钥匙串，请检查权限后重试。")) }
+    XCTAssertNil(record)
+    acceptsWrites = true
+    try ui.press(label: save)
+    try await ui.wait {
+      tokens.hasToken() && ui.element(label: save)?.isAccessibilityEnabled() == false
+    }
+    var config = RSSExternalSyncConfiguration.load(defaults: defaults)
+    XCTAssertEqual(tokens.loadToken(for: config), "synthetic-token")
+    XCTAssertTrue(tokens.saveToken("replacement", for: config))
+    XCTAssertEqual(tokens.loadToken(for: config), "replacement")
+    config.protocolKind = .googleReader
+    XCTAssertNil(tokens.loadToken(for: config))
+    config.serverURLString = "https://different.example.invalid"
+    config.protocolKind = .miniflux
+    XCTAssertNil(tokens.loadToken(for: config))
+
+    try ui.press(label: String(localized: "清除"))
+    let confirm = String(localized: "清除令牌")
+    let confirmation = try await waitForDialogButton(named: confirm, in: ui)
+    XCTAssertTrue(pressButton(try XCTUnwrap(confirmation)))
+    try await ui.wait { !tokens.hasToken() }
+    try ui.press(identifier: "rss-external-sync-now")
+    try await ui.wait { hasMessage(RSSExternalSyncError.missingToken.localizedDescription) }
+    record = Data("legacy unbound credential".utf8)
+    XCTAssertNil(tokens.loadToken(for: RSSExternalSyncConfiguration.load(defaults: defaults)))
   }
 }

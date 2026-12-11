@@ -193,6 +193,16 @@ public struct MarkdownCursorCompletionService: Sendable {
     return true
   }
 
+  /// Current-document anchors resolve from the editor buffer. Article links and
+  /// site-generator source references use the visible site catalog.
+  public static func needsArticleCatalog(linePrefix: String) -> Bool {
+    if linePrefix.contains("@/") || linePrefix.contains("{{<") || linePrefix.contains("{{%") {
+      return true
+    }
+    guard let opening = linePrefix.range(of: "[[", options: .backwards) else { return false }
+    return !linePrefix[opening.upperBound...].hasPrefix("#")
+  }
+
   /// Knowledge and asset suggestions default to 12. Internal links are
   /// unlimited unless a display limit is supplied.
   public func completion(

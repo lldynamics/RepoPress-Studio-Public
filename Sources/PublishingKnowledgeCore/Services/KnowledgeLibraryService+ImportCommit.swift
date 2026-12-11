@@ -109,11 +109,20 @@ extension KnowledgeLibraryService {
     {
       return receipt.result
     }
-    if case .folder(let folderID) = destination,
-      try !database.folders().contains(where: { $0.id == folderID })
-    {
-      throw KnowledgeLibraryError.missingFolder
+    let destinationDefaultCorpusRole: KnowledgeCorpusRole?
+    if case .folder(let folderID) = destination {
+      let allFolders = try database.folders()
+      guard allFolders.contains(where: { $0.id == folderID }) else {
+        throw KnowledgeLibraryError.missingFolder
+      }
+      destinationDefaultCorpusRole = KnowledgeFolder.effectiveDefaultCorpusRole(
+        for: folderID,
+        in: allFolders
+      )
+    } else {
+      destinationDefaultCorpusRole = nil
     }
+    var newlyPinnedDocumentIDs: [UUID] = []
     var insertedCount = 0
     var updatedCount = 0
     var skippedCount = 0
@@ -313,7 +322,7 @@ extension KnowledgeLibraryService {
           ?? true,
         allowsRemoteAIUse: candidate.allowsRemoteAIUse
           ?? existingDocument?.allowsRemoteAIUse
-          ?? false,
+          ?? (destinationDefaultCorpusRole?.allowsRemoteAIUse ?? false),
         isArchived: existingDocument?.isArchived ?? false,
         importedAt: existingDocument?.importedAt ?? now,
         updatedAt: now,
@@ -365,6 +374,9 @@ extension KnowledgeLibraryService {
           embeddings: embeddings
         )
       )
+      if existingDocument == nil, destinationDefaultCorpusRole == .core {
+        newlyPinnedDocumentIDs.append(documentID)
+      }
       if candidate.disposition == .update {
         updatedCount += 1
       } else {
@@ -393,6 +405,7 @@ extension KnowledgeLibraryService {
         records: records,
         capturedTextAssignments: capturedTextAssignments,
         folderAssignments: folderAssignments,
+        pinnedDocumentIDs: newlyPinnedDocumentIDs,
         sharedReceipt: sharedIdentity.map {
           KnowledgeSharedImportReceipt(
             identity: $0, targets: sharedTargets, insertedCount: insertedCount,

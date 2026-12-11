@@ -1847,9 +1847,10 @@ final class SharedInboxIsolationTests: XCTestCase {
           sourceURL: url,
           sourceName: url.host ?? url.absoluteString,
           originalData: Data("<html><body>Hello</body></html>".utf8),
-          originalContentHash: "hash-orig-1",
+          originalContentHash: KnowledgeChunkingService.contentHash(
+            for: "<html><body>Hello</body></html>"),
           normalizedText: "Hello",
-          normalizedContentHash: "hash-norm-1",
+          normalizedContentHash: KnowledgeChunkingService.contentHash(for: "Hello"),
           sections: [KnowledgeExtractedSection(text: "Hello")]
         )
         return KnowledgeImportPreview(sourceName: url.absoluteString, candidates: [candidate])
@@ -2029,9 +2030,11 @@ final class SharedInboxIsolationTests: XCTestCase {
           sourceURL: url,
           sourceName: url.host ?? url.absoluteString,
           originalData: Data("<html><body>Structured Concurrency</body></html>".utf8),
-          originalContentHash: "hash-web-orig",
+          originalContentHash: KnowledgeChunkingService.contentHash(
+            for: "<html><body>Structured Concurrency</body></html>"),
           normalizedText: "Structured Concurrency",
-          normalizedContentHash: "hash-web-norm",
+          normalizedContentHash: KnowledgeChunkingService.contentHash(
+            for: "Structured Concurrency"),
           sections: [KnowledgeExtractedSection(text: "Structured Concurrency")]
         )
         return KnowledgeImportPreview(sourceName: url.absoluteString, candidates: [candidate])

@@ -37,11 +37,13 @@ extension KnowledgeStore {
   }
 
   public func commitReviewedImport(
-    _ preview: KnowledgeImportPreview, beforeWrite: @escaping @MainActor () throws -> Void
+    _ preview: KnowledgeImportPreview,
+    destination: KnowledgeImportDestination = .preserveExisting,
+    beforeWrite: @escaping @MainActor () throws -> Void
   ) async throws -> KnowledgeImportResult {
     let result = try await performQueuedKnowledgeMutation { [service] in
       try beforeWrite()
-      return try await service.commit(preview, destination: .preserveExisting, sharedIdentity: nil)
+      return try await service.commit(preview, destination: destination, sharedIdentity: nil)
     }
     await reloadAfterAcceptedMutation()
     recordKnowledgeImportEvent(outcome: knowledgeImportOutcome(for: result), result: result)

@@ -2285,18 +2285,18 @@
         }
       }
     },
-    "%@，图片，%@": {
+    "%@，图片，%@，%@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@, image, %@"
+            "value": "%@, image, %@, %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@，图片，%@"
+            "value": "%@，图片，%@，%@"
           }
         }
       }
@@ -4727,6 +4727,22 @@
         }
       }
     },
+    "0 处匹配": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 matches"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 处匹配"
+          }
+        }
+      }
+    },
     "0.0 精确严谨": {
       "localizations": {
         "en": {
@@ -5463,6 +5479,38 @@
         }
       }
     },
+    "AI 可搜": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Ready"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 可搜"
+          }
+        }
+      }
+    },
+    "AI 可检索": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Searchable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 可检索"
+          }
+        }
+      }
+    },
     "AI 回复": {
       "localizations": {
         "en": {
@@ -6055,6 +6103,22 @@
         }
       }
     },
+    "AI 角色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Role"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 角色"
+          }
+        }
+      }
+    },
     "AI 解释专业术语/概念": {
       "localizations": {
         "en": {
@@ -6067,6 +6131,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 解释专业术语/概念"
+          }
+        }
+      }
+    },
+    "AI 语料角色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Corpus Role"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 语料角色"
           }
         }
       }
@@ -18079,6 +18159,22 @@
         }
       }
     },
+    "上一处匹配": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一处匹配"
+          }
+        }
+      }
+    },
     "上一张": {
       "localizations": {
         "en": {
@@ -18519,6 +18615,22 @@
         }
       }
     },
+    "下一处匹配": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一处匹配"
+          }
+        }
+      }
+    },
     "下一条 RSS 文章": {
       "localizations": {
         "en": {
@@ -18947,6 +19059,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "不能使用替身或符号链接作为数据文件夹。"
+          }
+        }
+      }
+    },
+    "不设默认": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不设默认"
           }
         }
       }
@@ -19911,6 +20039,38 @@
         }
       }
     },
+    "仅个人": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅个人"
+          }
+        }
+      }
+    },
+    "仅个人收藏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personal Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅个人收藏"
+          }
+        }
+      }
+    },
     "仅作用于当前站点工作区；应用在前台时按最短间隔轮询 PR/MR 与部署状态。": {
       "localizations": {
         "en": {
@@ -20147,6 +20307,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅在临时目录生成公开版本，结束后清理。"
+          }
+        }
+      }
+    },
+    "仅在本机阅读和搜索，不发送给远程 AI。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read and search locally only; never sent to remote AI."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在本机阅读和搜索，不发送给远程 AI。"
           }
         }
       }
@@ -24381,6 +24557,22 @@
         }
       }
     },
+    "保存速记失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save quick note."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存速记失败。"
+          }
+        }
+      }
+    },
     "保存部署访问令牌": {
       "localizations": {
         "en": {
@@ -24425,6 +24617,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存高亮与批注"
+          }
+        }
+      }
+    },
+    "保持原位置 / 未分类": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Existing / Unfiled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保持原位置 / 未分类"
           }
         }
       }
@@ -28011,6 +28219,22 @@
         }
       }
     },
+    "关闭文内查找": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Find"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭文内查找"
+          }
+        }
+      }
+    },
     "关闭文章大纲": {
       "localizations": {
         "en": {
@@ -29195,6 +29419,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "写入已审阅的最终版本并执行 git add"
+          }
+        }
+      }
+    },
+    "写入当前文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert into Current Article"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入当前文章"
           }
         }
       }
@@ -30555,6 +30795,22 @@
         }
       }
     },
+    "创建并移入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create & Move"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建并移入"
+          }
+        }
+      }
+    },
     "创建并重置": {
       "localizations": {
         "en": {
@@ -30695,6 +30951,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "创建空白文章，立即开始写作"
+          }
+        }
+      }
+    },
+    "创建第一个文件夹…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create First Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建第一个文件夹…"
           }
         }
       }
@@ -31804,7 +32076,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh this subscription"
+            "value": "Refresh This Feed"
           }
         },
         "zh-Hans": {
@@ -37399,6 +37671,22 @@
         }
       }
     },
+    "右键空白处可新建笔记、导入资料或创建子文件夹，也可直接拖拽资料到此文件夹。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right-click empty space to create a note, import items, or add a subfolder, or drag items into this folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右键空白处可新建笔记、导入资料或创建子文件夹，也可直接拖拽资料到此文件夹。"
+          }
+        }
+      }
+    },
     "合并 Commit": {
       "localizations": {
         "en": {
@@ -38887,6 +39175,22 @@
         }
       }
     },
+    "固定为核心参考语料，AI 对话与推荐优先使用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned as core reference corpus and prioritized by AI chat and suggestions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定为核心参考语料，AI 对话与推荐优先使用。"
+          }
+        }
+      }
+    },
     "固定到 AI": {
       "localizations": {
         "en": {
@@ -38899,22 +39203,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "固定到 AI"
-          }
-        }
-      }
-    },
-    "固定到 AI 对话": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pin to AI Chat"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "固定到 AI 对话"
           }
         }
       }
@@ -40139,6 +40427,22 @@
         }
       }
     },
+    "在“%@”下新建子文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Subfolder in “%@”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“%@”下新建子文件夹"
+          }
+        }
+      }
+    },
     "在“检查”中选择文章，可在详情栏直接处理检查结果。": {
       "localizations": {
         "en": {
@@ -40311,6 +40615,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在写作页选择文章后，再运行发布当前文章快捷指令。"
+          }
+        }
+      }
+    },
+    "在列表右键菜单或右侧详情栏即可调整资料的 AI 语料角色。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust any item's AI corpus role from the list context menu or the inspector panel."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表右键菜单或右侧详情栏即可调整资料的 AI 语料角色。"
           }
         }
       }
@@ -40635,6 +40955,38 @@
         }
       }
     },
+    "在当前资料中查找": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find in Current Item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前资料中查找"
+          }
+        }
+      }
+    },
+    "在当前资料中查找…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find in Current Item…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前资料中查找…"
+          }
+        }
+      }
+    },
     "在推荐位置新建工作区": {
       "localizations": {
         "en": {
@@ -40791,6 +41143,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "在正文中选择文字后，可以添加多色语义高亮或批注。"
+          }
+        }
+      }
+    },
+    "在此文件夹新建笔记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Note in This Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此文件夹新建笔记"
+          }
+        }
+      }
+    },
+    "在此新建子文件夹…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Subfolder Here…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此新建子文件夹…"
+          }
+        }
+      }
+    },
+    "在此新建笔记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Note Here"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此新建笔记"
           }
         }
       }
@@ -42023,6 +42423,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "备份完整工作区"
+          }
+        }
+      }
+    },
+    "备份完整性校验失败，请重新创建备份": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup integrity verification failed. Create a new backup."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份完整性校验失败，请重新创建备份"
           }
         }
       }
@@ -45443,6 +45859,22 @@
         }
       }
     },
+    "导入到文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import to Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入到文件夹"
+          }
+        }
+      }
+    },
     "导入前会预览；内容冲突时保留副本，不覆盖原笔记。": {
       "localizations": {
         "en": {
@@ -45651,6 +46083,22 @@
         }
       }
     },
+    "导入本地文件…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Local Files…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入本地文件…"
+          }
+        }
+      }
+    },
     "导入本地文章变更": {
       "localizations": {
         "en": {
@@ -45759,6 +46207,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "导入资料…"
+          }
+        }
+      }
+    },
+    "导入资料到未分类…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import to Unfiled…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入资料到未分类…"
+          }
+        }
+      }
+    },
+    "导入资料到此文件夹…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import to This Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入资料到此文件夹…"
           }
         }
       }
@@ -46511,6 +46991,50 @@
         }
       }
     },
+    "将 %lld 条资料移到回收站…": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Move %lld Item to Recycle Bin…"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Move %lld Items to Recycle Bin…"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %lld 条资料移到回收站…"
+          }
+        }
+      }
+    },
+    "将“%@”应用到现有资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply “%@” to Existing Items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将“%@”应用到现有资料"
+          }
+        }
+      }
+    },
     "将“%@”移到回收站？": {
       "localizations": {
         "en": {
@@ -47155,6 +47679,22 @@
         }
       }
     },
+    "将当前资料作为脚注参考插入正在编辑的文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert this item as a footnote reference in the active article"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前资料作为脚注参考插入正在编辑的文章"
+          }
+        }
+      }
+    },
     "将当前资料插入文章": {
       "localizations": {
         "en": {
@@ -47187,18 +47727,18 @@
         }
       }
     },
-    "将当前选中片段作为引用插入正在编辑的文章": {
+    "将当前选中片段作为引用块插入正在编辑的文章": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Insert the selected snippet as a reference in the article being edited"
+            "value": "Insert the selected excerpt as a blockquote in the active article"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将当前选中片段作为引用插入正在编辑的文章"
+            "value": "将当前选中片段作为引用块插入正在编辑的文章"
           }
         }
       }
@@ -48489,6 +49029,22 @@
         }
       }
     },
+    "展开文件夹 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开文件夹 %@"
+          }
+        }
+      }
+    },
     "展开文章大纲": {
       "localizations": {
         "en": {
@@ -48613,18 +49169,18 @@
         }
       }
     },
-    "展开资料整理": {
+    "展开资料文件夹": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Expand library organization"
+            "value": "Expand Library Folders"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "展开资料整理"
+            "value": "展开资料文件夹"
           }
         }
       }
@@ -49865,22 +50421,6 @@
         }
       }
     },
-    "已固定到 AI": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pinned for AI"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已固定到 AI"
-          }
-        }
-      }
-    },
     "已在 AI 助手中准备翻译：%@": {
       "localizations": {
         "en": {
@@ -50241,6 +50781,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制 commit SHA。"
+          }
+        }
+      }
+    },
+    "已复制“%@”的 Markdown 引用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Markdown citation for “%@”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制“%@”的 Markdown 引用。"
           }
         }
       }
@@ -51009,22 +51565,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制段落引用。"
-          }
-        }
-      }
-    },
-    "已复制段落摘录。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copied paragraph excerpt."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已复制段落摘录。"
           }
         }
       }
@@ -52101,18 +52641,18 @@
         }
       }
     },
-    "已将“%@”作为脚手架参考插入当前文章。": {
+    "已将“%@”作为脚注参考插入当前文章。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” was inserted into the current article as a scaffold reference."
+            "value": "Inserted “%@” as a footnote reference into the current article."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已将“%@”作为脚手架参考插入当前文章。"
+            "value": "已将“%@”作为脚注参考插入当前文章。"
           }
         }
       }
@@ -52193,6 +52733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已将播客时间戳 [%@] 与节目引用插入当前草稿。"
+          }
+        }
+      }
+    },
+    "已将笔记“%@”转为文章草稿。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted note “%@” to an article draft."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将笔记“%@”转为文章草稿。"
           }
         }
       }
@@ -56071,6 +56627,22 @@
         }
       }
     },
+    "建立本地索引并允许 AI 在检索时引用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indexed locally and available for AI retrieval and citations."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立本地索引并允许 AI 在检索时引用。"
+          }
+        }
+      }
+    },
     "建立本地语义索引": {
       "localizations": {
         "en": {
@@ -59345,6 +59917,22 @@
         }
       }
     },
+    "当前筛选为“%@”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Currently filtered by “%@”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前筛选为“%@”。"
+          }
+        }
+      }
+    },
     "当前筛选无结果": {
       "localizations": {
         "en": {
@@ -60869,18 +61457,18 @@
         }
       }
     },
-    "恢复 100% 显示比例": {
+    "恢复 100% 显示比例（⌘0）": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reset to 100% Zoom"
+            "value": "Reset to 100% Zoom (⌘0)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "恢复 100% 显示比例"
+            "value": "恢复 100% 显示比例（⌘0）"
           }
         }
       }
@@ -64797,6 +65385,34 @@
         }
       }
     },
+    "批量添加标签（%lld 条）…": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Add Tags to %lld Item…"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Add Tags to %lld Items…"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量添加标签（%lld 条）…"
+          }
+        }
+      }
+    },
     "批量移入当前站点": {
       "localizations": {
         "en": {
@@ -64857,6 +65473,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "批量移动所选资料"
+          }
+        }
+      }
+    },
+    "批量管理标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage tags in batch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量管理标签"
           }
         }
       }
@@ -65821,6 +66453,38 @@
         }
       }
     },
+    "按标签 %@ 筛选": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by tag %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按标签 %@ 筛选"
+          }
+        }
+      }
+    },
+    "按标签“%@”筛选资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter library items by tag “%@”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按标签“%@”筛选资料"
+          }
+        }
+      }
+    },
     "按模型分布（%lld）": {
       "localizations": {
         "en": {
@@ -65929,6 +66593,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "按订阅源分组"
+          }
+        }
+      }
+    },
+    "按资料类型筛选": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by Item Kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按资料类型筛选"
           }
         }
       }
@@ -66765,6 +67445,22 @@
         }
       }
     },
+    "插入引用块": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert Blockquote"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插入引用块"
+          }
+        }
+      }
+    },
     "插入当前播放时间戳与节目引用到草稿": {
       "localizations": {
         "en": {
@@ -66893,6 +67589,22 @@
         }
       }
     },
+    "插入正文到当前文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert Body into Current Article"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插入正文到当前文章"
+          }
+        }
+      }
+    },
     "插入正文片段或文章模板": {
       "localizations": {
         "en": {
@@ -66921,6 +67633,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "插入短代码或组件"
+          }
+        }
+      }
+    },
+    "插入脚注参考": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert Footnote Reference"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插入脚注参考"
           }
         }
       }
@@ -67885,6 +68613,22 @@
         }
       }
     },
+    "摘录 / 速记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excerpt / Quick Note"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘录 / 速记"
+          }
+        }
+      }
+    },
     "摘录会限制在安全长度内保存；你可以删减后再添加自己的笔记。": {
       "localizations": {
         "en": {
@@ -68841,6 +69585,22 @@
         }
       }
     },
+    "收起文件夹 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse folder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起文件夹 %@"
+          }
+        }
+      }
+    },
     "收起文章大纲": {
       "localizations": {
         "en": {
@@ -68953,18 +69713,18 @@
         }
       }
     },
-    "收起资料整理": {
+    "收起资料文件夹": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Collapse Library Organization"
+            "value": "Collapse Library Folders"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "收起资料整理"
+            "value": "收起资料文件夹"
           }
         }
       }
@@ -69061,6 +69821,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "放大图片"
+          }
+        }
+      }
+    },
+    "放大图片（⌘+）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoom In (⌘+)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放大图片（⌘+）"
           }
         }
       }
@@ -69833,6 +70609,22 @@
         }
       }
     },
+    "文件夹中的资料和子文件夹不会被删除，而是上移到“%@”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Items and subfolders inside will not be deleted; they will move up to “%@”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹中的资料和子文件夹不会被删除，而是上移到“%@”。"
+          }
+        }
+      }
+    },
     "文件夹仅用于整理本机资料，不会改变原始文件。": {
       "localizations": {
         "en": {
@@ -69877,6 +70669,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件夹名称"
+          }
+        }
+      }
+    },
+    "文件夹默认语料角色：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder default corpus role: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹默认语料角色：%@"
           }
         }
       }
@@ -69989,6 +70797,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文本处理"
+          }
+        }
+      }
+    },
+    "文档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档"
           }
         }
       }
@@ -71785,6 +72609,22 @@
         }
       }
     },
+    "新建子文件夹…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Subfolder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建子文件夹…"
+          }
+        }
+      }
+    },
     "新建对话后，当前对话会保留在这里。": {
       "localizations": {
         "en": {
@@ -71829,6 +72669,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建文件夹…"
+          }
+        }
+      }
+    },
+    "新建文件夹并移入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Folder & Move"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建文件夹并移入"
+          }
+        }
+      }
+    },
+    "新建文件夹并移入…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Folder & Move…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建文件夹并移入…"
           }
         }
       }
@@ -71941,6 +72813,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建智能视图…"
+          }
+        }
+      }
+    },
+    "新建未分类笔记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Unfiled Note"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建未分类笔记"
           }
         }
       }
@@ -72149,6 +73037,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建资料文件夹"
+          }
+        }
+      }
+    },
+    "新建顶层文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Top-Level Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建顶层文件夹"
           }
         }
       }
@@ -73833,6 +74737,22 @@
         }
       }
     },
+    "显示全部类型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All Types"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部类型"
+          }
+        }
+      }
+    },
     "显示原文": {
       "localizations": {
         "en": {
@@ -74225,6 +75145,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "智能视图检索式"
+          }
+        }
+      }
+    },
+    "智能集合": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart Collections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能集合"
           }
         }
       }
@@ -82343,6 +83279,22 @@
         }
       }
     },
+    "核心语料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Core Corpus"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核心语料"
+          }
+        }
+      }
+    },
     "根据当前文章生成新的摘要建议，确认后才会替换": {
       "localizations": {
         "en": {
@@ -89243,6 +90195,22 @@
         }
       }
     },
+    "没有符合类型筛选的资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Items Match This Type"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有符合类型筛选的资料"
+          }
+        }
+      }
+    },
     "没有选中的资料": {
       "localizations": {
         "en": {
@@ -89895,6 +90863,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加本地附件…"
+          }
+        }
+      }
+    },
+    "添加标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Tags"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加标签"
           }
         }
       }
@@ -95215,6 +96199,22 @@
         }
       }
     },
+    "移动到上级文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Parent Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移动到上级文件夹"
+          }
+        }
+      }
+    },
     "移动到文件夹": {
       "localizations": {
         "en": {
@@ -95387,6 +96387,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除无法导入的系统共享项？"
+          }
+        }
+      }
+    },
+    "移除标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Tag"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除标签"
           }
         }
       }
@@ -97455,6 +98471,22 @@
         }
       }
     },
+    "筛选类型：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter kind: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选类型：%@"
+          }
+        }
+      }
+    },
     "筛选自动化规则": {
       "localizations": {
         "en": {
@@ -98299,6 +99331,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "素材库"
+          }
+        }
+      }
+    },
+    "索引与技术状态": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index & Technical Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "索引与技术状态"
           }
         }
       }
@@ -99653,6 +100701,22 @@
         }
       }
     },
+    "编辑笔记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Note"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑笔记"
+          }
+        }
+      }
+    },
     "编辑笔记…": {
       "localizations": {
         "en": {
@@ -99733,6 +100797,22 @@
         }
       }
     },
+    "编辑这篇本地笔记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit this local note"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑这篇本地笔记"
+          }
+        }
+      }
+    },
     "编辑预览块源码": {
       "localizations": {
         "en": {
@@ -99777,6 +100857,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "缩小图片"
+          }
+        }
+      }
+    },
+    "缩小图片（⌘-）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoom Out (⌘-)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缩小图片（⌘-）"
           }
         }
       }
@@ -100033,6 +101129,22 @@
         }
       }
     },
+    "网页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Webpages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页"
+          }
+        }
+      }
+    },
     "网页地址": {
       "localizations": {
         "en": {
@@ -100093,6 +101205,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "网页资料"
+          }
+        }
+      }
+    },
+    "网页链接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页链接"
           }
         }
       }
@@ -100321,22 +101449,6 @@
         }
       }
     },
-    "脚手架参考": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scaffold Reference"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "脚手架参考"
-          }
-        }
-      }
-    },
     "脚注": {
       "localizations": {
         "en": {
@@ -100349,6 +101461,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "脚注"
+          }
+        }
+      }
+    },
+    "脚注参考": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Footnote"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "脚注参考"
           }
         }
       }
@@ -100813,6 +101941,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动换行"
+          }
+        }
+      }
+    },
+    "自动提取网页正文并保存到所选文件夹。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically extracts the webpage body and saves it to the selected folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动提取网页正文并保存到所选文件夹。"
           }
         }
       }
@@ -102097,6 +103241,22 @@
         }
       }
     },
+    "要收藏的网页地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Webpage URL to save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要收藏的网页地址"
+          }
+        }
+      }
+    },
     "要添加的标签或分类": {
       "localizations": {
         "en": {
@@ -102909,6 +104069,22 @@
         }
       }
     },
+    "设为顶层文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make Top-Level Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为顶层文件夹"
+          }
+        }
+      }
+    },
     "设备 %@": {
       "localizations": {
         "en": {
@@ -103049,6 +104225,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置"
+          }
+        }
+      }
+    },
+    "设置 AI 语料角色（%lld 条）": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Set AI Corpus Role (%lld Item)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Set AI Corpus Role (%lld Items)"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 AI 语料角色（%lld 条）"
           }
         }
       }
@@ -105577,6 +106781,22 @@
         }
       }
     },
+    "请输入有效的网页地址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid webpage URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的网页地址。"
+          }
+        }
+      }
+    },
     "请输入目标语言。": {
       "localizations": {
         "en": {
@@ -106761,22 +107981,6 @@
         }
       }
     },
-    "资料整理": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Organize Library"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "资料整理"
-          }
-        }
-      }
-    },
     "资料文件夹": {
       "localizations": {
         "en": {
@@ -107321,6 +108525,22 @@
         }
       }
     },
+    "跳转到引用此资料的文章": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to the article citing this item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳转到引用此资料的文章"
+          }
+        }
+      }
+    },
     "跳转到标题：%@": {
       "localizations": {
         "en": {
@@ -107461,6 +108681,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "转为仅本地草稿"
+          }
+        }
+      }
+    },
+    "转为文章草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert to Article Draft"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转为文章草稿"
+          }
+        }
+      }
+    },
+    "转为文章草稿失败：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to convert note to draft: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转为文章草稿失败：%@"
           }
         }
       }
@@ -108437,6 +109689,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "还有未保存的页面。保存失败时会保留编辑内容并继续显示此窗口。"
+          }
+        }
+      }
+    },
+    "还没有“%@”资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No “%@” Items Yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有“%@”资料"
           }
         }
       }
@@ -111077,6 +112345,22 @@
         }
       }
     },
+    "选择导入目标文件夹": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose destination folder for import"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择导入目标文件夹"
+          }
+        }
+      }
+    },
     "选择导出文件的保存位置。": {
       "localizations": {
         "en": {
@@ -112085,6 +113369,22 @@
         }
       }
     },
+    "选择这条资料的 AI 语料角色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the AI corpus role for this item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择这条资料的 AI 语料角色"
+          }
+        }
+      }
+    },
     "选择连接": {
       "localizations": {
         "en": {
@@ -112341,6 +113641,54 @@
         }
       }
     },
+    "速收方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Capture Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速收方式"
+          }
+        }
+      }
+    },
+    "速收网页、摘录或本地文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quickly capture a webpage, excerpt, or local file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速收网页、摘录或本地文件"
+          }
+        }
+      }
+    },
+    "速收资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Capture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速收资料"
+          }
+        }
+      }
+    },
     "速记": {
       "localizations": {
         "en": {
@@ -112401,6 +113749,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "速记微笔记"
+          }
+        }
+      }
+    },
+    "速记或摘录内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick note or excerpt content"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速记或摘录内容"
+          }
+        }
+      }
+    },
+    "速记标题": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick note title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速记标题"
           }
         }
       }
@@ -117337,6 +118717,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "高质量"
+          }
+        }
+      }
+    },
+    "默认 AI 语料角色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default AI Corpus Role"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 AI 语料角色"
+          }
+        }
+      }
+    },
+    "默认%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认%@"
           }
         }
       }

@@ -740,7 +740,8 @@ extension MarkdownInlineImageInteractionTests {
     let unreadableMD = postsURL.appendingPathComponent("locked.md")
     try FileManager.default.createDirectory(at: assetsURL, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: postsURL, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: trashURL, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: trashURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer {
       try? FileManager.default.setAttributes(
         [.posixPermissions: 0o644], ofItemAtPath: unreadableMD.path)
@@ -814,6 +815,9 @@ extension MarkdownInlineImageInteractionTests {
         && !store.imageWorkbench.hasActiveAssetResourceOperation(for: profile.id)
     }
 
+    XCTAssertTrue(
+      FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("unused.png").path))
+
     // 4. Trigger compression on a default-initialized view (covers default serviceFactory).
     ui.tearDown()
     let compressUI = EditorAccessibilityFixture(
@@ -881,15 +885,30 @@ private final class IsolatedTrashFileManager: FileManager {
   let trashRoot: URL
 
   init(trashRoot: URL) {
-    self.trashRoot = trashRoot
+    self.trashRoot = AssetResourceManagerService().canonicalFileURL(trashRoot)
     super.init()
+  }
+
+  override func url(
+    for directory: SearchPathDirectory,
+    in domain: SearchPathDomainMask,
+    appropriateFor url: URL?,
+    create shouldCreate: Bool
+  ) throws -> URL {
+    if directory == .trashDirectory {
+      if let resolved = realpath(trashRoot.path, nil) {
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+      }
+      return trashRoot.standardizedFileURL
+    }
+    return try super.url(for: directory, in: domain, appropriateFor: url, create: shouldCreate)
   }
 
   override func trashItem(
     at url: URL, resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?
   ) throws {
-    let destination = trashRoot.appendingPathComponent(
-      "\(UUID().uuidString)-\(url.lastPathComponent)")
+    let destination = trashRoot.appendingPathComponent(url.lastPathComponent)
     try moveItem(at: url, to: destination)
     outResultingURL?.pointee = destination as NSURL
   }

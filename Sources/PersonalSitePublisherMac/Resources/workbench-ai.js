@@ -25,7 +25,11 @@ window.workbenchAI = (() => {
   let busy = false;
   let initialized = false;
   let activeDraftKey = '';
+  let activeArticleScope = '';
+  let statusRequestID = 0;
   let currentProposal = null;
+  let proposalSelection = { title: true, summary: true, slug: true, tags: true, body: true };
+  let pendingAIImages = [];
   let activeStream = null;
   let budgetTimer = 0;
   let budgetRequestID = 0;
@@ -116,7 +120,54 @@ window.workbenchAI = (() => {
     }
     const tplToggle = el('aiTemplateToggle');
     if (tplToggle) tplToggle.setAttribute('aria-expanded', 'false');
+    const knowledgeSelect = el('ai-knowledge-policy');
+    if (knowledgeSelect) knowledgeSelect.value = 'automatic';
   });
+
+  function readKnowledgePolicy() {
+    const wrap = el('ai-knowledge-wrap');
+    const select = el('ai-knowledge-policy');
+    const libraryAvailable = window.workbenchAreas?.available?.('library') !== false;
+    if (wrap) wrap.hidden = !libraryAvailable;
+    if (!select || !libraryAvailable) return 'off';
+    const value = select.value;
+    return value === 'automatic' || value === 'pinnedOnly' || value === 'off' ? value : 'off';
+  }
+
+  function restoreKnowledgePolicy() {
+    const select = el('ai-knowledge-policy');
+    if (!select) return;
+    try {
+      const saved = sessionStorage.getItem('repopress.ai.knowledgePolicy');
+      if (saved === 'off' || saved === 'automatic' || saved === 'pinnedOnly') {
+        select.value = saved;
+      }
+    } catch {}
+    readKnowledgePolicy();
+  }
+
+  function normalizeCitations(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const documentID = typeof item.documentID === 'string' ? item.documentID.trim() : '';
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : ('K' + (out.length + 1));
+      const title = typeof item.title === 'string' ? item.title.trim() : '';
+      if (!documentID || !title || seen.has(id + ':' + documentID)) continue;
+      seen.add(id + ':' + documentID);
+      out.push({
+        id,
+        documentID,
+        title,
+        locator: typeof item.locator === 'string' ? item.locator.trim() : '',
+        excerpt: typeof item.excerpt === 'string' ? item.excerpt.trim() : ''
+      });
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
 
   function readDraftContext() {
     const bridge = window.workbenchBridge;
@@ -127,7 +178,10 @@ window.workbenchAI = (() => {
     const tagsEl = el('tags') || el('edit-tags');
 
     let draftId = bridged.id || '';
-    if (!draftId) {
+    if (typeof bridge?.getCurrentDraftId === 'function') {
+      draftId = bridge.getCurrentDraftId() || '';
+      if (!draftId) return { id: undefined, siteID: bridge.getSiteID?.() || '', bodyMarkdown: '', title: '', summary: '', slug: '', tags: [] };
+    } else if (!draftId) {
       try { draftId = sessionStorage.getItem('repopress.article') || ''; } catch {}
     }
 
@@ -165,7 +219,9 @@ window.workbenchAI = (() => {
     }
 
     return {
-      id: bridge?.getCurrentDraftId?.() || draftId || undefined,
+      id: draftId || undefined,
+      siteID: bridge?.getSiteID?.() || '',
+      slug: bridge?.getSlugEl?.()?.value || el('edit-slug')?.value || '',
       localDraft: Boolean(bridge?.getIsLocalDraft?.() || bridged.localDraft || bridged.isLocalDraft),
       bodyMarkdown,
       title,
@@ -200,13 +256,14 @@ window.workbenchAI = (() => {
 
   async function callAPI(route, payload = {}, signal = undefined) {
     const bridge = window.workbenchBridge;
-    if (bridge && typeof bridge.api === 'function') return bridge.api(route, payload);
+    if (bridge && typeof bridge.api === 'function') return bridge.api(route, payload, signal);
     if (bridge && typeof bridge.call === 'function') {
       try {
-        return await bridge.call(route, payload);
+        return await bridge.call(route, payload, signal);
       } catch (error) {
+        if (error?.name === 'AbortError' || signal?.aborted) throw error;
         if (error?.status === 415 || error?.status === 404) {
-          return bridge.call('/api/' + route, payload);
+          return bridge.call('/api/' + route, payload, signal);
         }
         throw error;
       }
@@ -254,6 +311,12 @@ window.workbenchAI = (() => {
     const model = statusState.model || '';
     const modelLabel = [provider, model].filter(Boolean).join(' · ');
 
+    if (document.documentElement.dataset.workbenchHost === 'linux' &&
+        (!statusState.configured || (!statusState.enabled && statusState.requiresAPIKey && !statusState.hasAPIKey))) {
+      statusEl.classList.add('is-warning');
+      statusEl.textContent = ui('请在服务器的 workbench.json 中配置 AI 模型和凭据。');
+      return;
+    }
     if (!statusState.configured) {
       statusEl.classList.add('is-warning');
       statusEl.textContent = statusState.hasAPIKey === false && statusState.requiresAPIKey
@@ -281,6 +344,8 @@ window.workbenchAI = (() => {
     const ready = Boolean(statusState?.enabled);
     const disabled = busy || !ready;
     const actionsEl = el('aiActions');
+    const imageButton = el('ai-attach-image-btn');
+    if (imageButton) imageButton.disabled = disabled;
     if (actionsEl) {
       for (const btn of actionsEl.querySelectorAll('button')) {
         btn.disabled = disabled;
@@ -288,6 +353,17 @@ window.workbenchAI = (() => {
     }
     el('ai-conversation').disabled = busy;
     el('ai-new').disabled = busy || conversations(chatBase(activeDraftKey)).ids.length >= 24;
+    if (el('ai-save-copy')) {
+      el('ai-load-history').disabled = busy || !activeDraftKey;
+      el('ai-save-copy').disabled = busy || !activeDraftKey || !completedMessages(getHistory(activeDraftKey)).length;
+    }
+    const clearBtn = el('ai-clear');
+    if (clearBtn) {
+      clearBtn.disabled = busy || getHistory(activeDraftKey).length === 0;
+    }
+    const knowledgeSelect = el('ai-knowledge-policy');
+    if (knowledgeSelect) knowledgeSelect.disabled = busy;
+    readKnowledgePolicy();
     const inputEl = el('aiChatInput');
     const sendEl = el('aiChatSend');
     const stopEl = el('aiChatStop');
@@ -327,12 +403,184 @@ window.workbenchAI = (() => {
     syncControlsDisabled();
   }
 
+  function renderAssistantMarkdown(text, target) {
+    if (typeof window.workbenchBridge?.renderMarkdown === 'function' &&
+        typeof window.workbenchBridge?.safePreview === 'function') {
+      target.classList.add('is-markdown');
+      target.replaceChildren(window.workbenchBridge.safePreview(window.workbenchBridge.renderMarkdown(text)));
+      return;
+    }
+    target.classList.remove('is-markdown');
+    target.textContent = text;
+  }
+
+  function ensureConversationClearButton() {
+    let btn = el('ai-clear');
+    const loadBtn = el('ai-load-history');
+    if (!btn && loadBtn?.parentElement) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'ai-clear';
+      btn.className = 'text-button';
+      btn.textContent = ui("清空对话");
+      btn.addEventListener('click', () => {
+        if (busy) return;
+        const history = getHistory(activeDraftKey);
+        if (!history.length) return;
+        history.length = 0;
+        persistHistory(history);
+        dismissProposal();
+        renderChatLog();
+        scheduleBudgetUpdate();
+      });
+      loadBtn.after(btn);
+    }
+    return btn;
+  }
+
+  function completedMessages(history) {
+    return history.filter(m => !m.error && !m.streaming && ['user', 'assistant'].includes(m.role) && m.content?.trim())
+      .map(({ role, content }) => ({ role, content }));
+  }
+
+  function bindServerConversationCopies(loadButton) {
+    const saveButton = document.createElement('button');
+    saveButton.id = 'ai-save-copy';
+    saveButton.type = 'button';
+    saveButton.textContent = ui('保存对话副本');
+    loadButton.textContent = ui('已存对话');
+    loadButton.after(saveButton);
+
+    async function manage(save) {
+      const ctx = readDraftContext(), siteID = window.workbenchBridge?.getSiteID();
+      if (busy || !ctx.id || !siteID) return;
+      const base = chatBase(ctx.id);
+      const current = () => window.workbenchBridge?.getToken() && chatBase(readDraftContext().id) === base;
+      const scope = { id: ctx.id, localDraft: ctx.localDraft, siteID, confirmed: true };
+      busy = true;
+      syncControlsDisabled();
+      try {
+        if (save) {
+          const messages = completedMessages(getHistory(ctx.id));
+          if (!messages.length) return renderStatus(ui('当前对话没有可保存的消息。'));
+          if (!window.confirm(ui('保存到服务器后，已配对的设备可以载入此副本。继续吗？'))) return;
+          await callAPI('ai/history-save', { ...scope, messages });
+          if (current()) renderStatus(ui('已保存对话副本。'));
+          return;
+        }
+        const { items } = await callAPI('ai/history', scope);
+        if (!current()) return;
+        if (!items.length) return renderStatus(ui('这篇文章还没有已存对话。'));
+        const dialog = document.createElement('dialog');
+        dialog.className = 'ai-saved-copies';
+        const title = document.createElement('h3');
+        title.textContent = ui('已存对话');
+        dialog.setAttribute('aria-label', title.textContent);
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', title.textContent);
+        for (const item of items) select.add(new Option(item.title + ' · ' + new Date(item.createdAt).toLocaleString(), item.id));
+        const actions = document.createElement('div');
+        actions.className = 'area-actions';
+        function button(label, handler) {
+          const b = document.createElement('button');
+          b.type = 'button'; b.textContent = label; b.onclick = handler; actions.append(b);
+        }
+        button(ui('载入副本'), () => {
+          dialog.close();
+          if (!current()) return;
+          const item = items.find(i => i.id === select.value);
+          const threads = conversations(base);
+          const json = JSON.stringify(item.messages);
+          try {
+            const localMessages = id => chatHistories.get(base + '.' + id) || JSON.parse(sessionStorage.getItem(base + '.' + id) || '[]');
+            let key = threads.ids.find(id => JSON.stringify(completedMessages(localMessages(id))) === json);
+            if (!key) {
+              key = threads.ids.find(id => localMessages(id).length === 0);
+              if (!key) {
+                if (threads.ids.length >= 24) return renderStatus(ui('本标签页的对话数量已达上限。'));
+                key = 'copy-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+                threads.ids.push(key);
+              }
+              sessionStorage.setItem(base + '.' + key, json);
+              chatHistories.set(base + '.' + key, item.messages);
+              (threads.names ||= {})[key] = item.title;
+            }
+            threads.active = key;
+            sessionStorage.setItem(base, JSON.stringify(threads));
+            dismissProposal(); renderChatLog(); scheduleBudgetUpdate();
+          } catch { renderStatus(ui('浏览器空间不足，无法载入副本。')); }
+        });
+        button(ui('删除服务器副本'), async () => {
+          if (!current()) { dialog.close(); return; }
+          if (!window.confirm(ui('删除所选服务器副本？已载入浏览器的对话仍可使用。'))) return;
+          const copyID = select.value;
+          dialog.close();
+          try { await callAPI('ai/history-remove', { ...scope, copyID }); if (current()) renderStatus(ui('已删除对话副本。')); }
+          catch (error) { if (current()) renderStatus(error.message); }
+        });
+        button(ui('取消'), () => dialog.close());
+        dialog.append(title, select, actions);
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+        document.body.append(dialog);
+        dialog.showModal();
+      } catch (error) { if (current()) renderStatus(error.message); }
+      finally { busy = false; syncControlsDisabled(); }
+    }
+    loadButton.onclick = () => manage(false);
+    saveButton.onclick = () => manage(true);
+  }
+
+  function ensureSelectionBanner() {
+    let banner = el('aiSelectionBanner');
+    const panel = el('inspectorPanelAI');
+    if (!banner && panel) {
+      banner = document.createElement('div');
+      banner.id = 'aiSelectionBanner';
+      banner.className = 'ai-selection-banner';
+      banner.hidden = true;
+      const form = el('aiChatForm');
+      if (form && form.parentElement === panel) panel.insertBefore(banner, form);
+      else panel.append(banner);
+    }
+    return banner;
+  }
+
+  function updateSelectionBanner() {
+    const banner = ensureSelectionBanner();
+    if (!banner) return;
+    const bodyEl = el('body');
+    const hasSelection = Boolean(bodyEl && bodyEl.selectionEnd > bodyEl.selectionStart);
+    if (!hasSelection) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    const len = bodyEl.selectionEnd - bodyEl.selectionStart;
+    const text = document.createElement('span');
+    text.textContent = ui("已选中 ") + len + ui(" 字 · AI 将优先处理选段");
+    const clearSel = document.createElement('button');
+    clearSel.type = 'button';
+    clearSel.className = 'text-button';
+    clearSel.textContent = ui("清除选区");
+    clearSel.addEventListener('click', () => {
+      if (bodyEl) {
+        const end = bodyEl.selectionEnd;
+        bodyEl.setSelectionRange(end, end);
+        updateSelectionBanner();
+        scheduleBudgetUpdate();
+      }
+    });
+    banner.replaceChildren(text, clearSel);
+    banner.hidden = false;
+  }
+
   function renderChatLog() {
     renderConversations();
+    ensureConversationClearButton();
     const logEl = el('aiChatLog');
     if (!logEl) return;
     const history = getHistory(activeDraftKey);
-    const nodes = history.map(entry => {
+    const nodes = history.map((entry, idx) => {
       const item = document.createElement('div');
       item.className = 'ai-chat-message ' + (entry.role === 'user' ? 'ai-chat-user' : entry.error ? 'ai-chat-error' : 'ai-chat-assistant');
       if (entry.streaming) item.classList.add('is-streaming');
@@ -342,15 +590,88 @@ window.workbenchAI = (() => {
       roleEl.textContent = entry.role === 'user' ? ui("我") : (entry.title || ui("AI 助手"));
       const bodyEl = document.createElement('div');
       bodyEl.className = 'ai-chat-body';
-      bodyEl.textContent = entry.streaming && !entry.content ? ui("正在思考…") : entry.content;
+      if (entry.role !== 'user' && !entry.error && !entry.streaming && entry.content) {
+        renderAssistantMarkdown(entry.content, bodyEl);
+      } else {
+        bodyEl.textContent = entry.streaming && !entry.content ? ui("正在思考…") : entry.content;
+      }
       item.append(roleEl, bodyEl);
+      const citations = normalizeCitations(entry.citations);
+      if (citations.length && entry.role !== 'user' && !entry.error) {
+        const citeBar = document.createElement('div');
+        citeBar.className = 'ai-chat-citations';
+        citeBar.setAttribute('aria-label', ui("资料库引用来源"));
+        const heading = document.createElement('span');
+        heading.className = 'ai-chat-citations-label';
+        heading.textContent = ui("引用资料");
+        citeBar.append(heading);
+        for (const cite of citations) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'ai-citation-chip';
+          chip.textContent = '[' + cite.id + '] ' + cite.title;
+          const tipParts = [cite.title, cite.locator, cite.excerpt].filter(Boolean);
+          if (tipParts.length) chip.title = tipParts.join(' · ').slice(0, 220);
+          chip.addEventListener('click', () => {
+            if (window.workbenchAreas?.available?.('library') === false) {
+              renderStatus(ui("当前工作区未启用资料库。"));
+              return;
+            }
+            void window.workbenchAreas?.select?.('library', { documentID: cite.documentID });
+          });
+          citeBar.append(chip);
+        }
+        item.append(citeBar);
+      }
+      if (entry.role !== 'user' && !entry.streaming) {
+        const msgActions = document.createElement('div');
+        msgActions.className = 'ai-msg-actions';
+        if (!entry.error && entry.content) {
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'text-button ai-msg-action-btn';
+          copyBtn.textContent = ui("复制");
+          copyBtn.addEventListener('click', () => {
+            navigator.clipboard?.writeText(entry.content).then(
+              () => {
+                copyBtn.textContent = ui("已复制");
+                setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = ui("复制"); }, 1400);
+              },
+              () => renderStatus(ui("无法写入剪贴板。"))
+            );
+          });
+          msgActions.append(copyBtn);
+          if (typeof window.workbenchBridge?.insertTextAtCursor === 'function') {
+            const insertBtn = document.createElement('button');
+            insertBtn.type = 'button';
+            insertBtn.className = 'text-button ai-msg-action-btn';
+            insertBtn.textContent = ui("插入正文");
+            insertBtn.addEventListener('click', () => {
+              window.workbenchBridge.insertTextAtCursor(entry.content);
+            });
+            msgActions.append(insertBtn);
+          }
+        } else if (entry.error) {
+          const prevUser = history.slice(0, idx).reverse().find(m => m.role === 'user' && m.content);
+          if (prevUser) {
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'text-button ai-msg-action-btn';
+            retryBtn.textContent = ui("重试");
+            retryBtn.addEventListener('click', () => { if (!busy) void sendChat(prevUser.content); });
+            msgActions.append(retryBtn);
+          }
+        }
+        if (msgActions.childElementCount) item.append(msgActions);
+      }
       return item;
     });
     logEl.replaceChildren(...nodes);
     logEl.scrollTop = logEl.scrollHeight;
+    syncControlsDisabled();
   }
 
-  function buildBodyDiffPreview(currentBody, proposedBody) {
+  function computeBodyDiffData(currentBody, proposedBody) {
     const oldLines = (currentBody || '').split('\n');
     const newLines = (proposedBody || '').split('\n');
     let prefix = 0;
@@ -365,12 +686,15 @@ window.workbenchAI = (() => {
     }
     const removed = oldLines.slice(prefix, oldEnd);
     const added = newLines.slice(prefix, newEnd);
-    const lines = [];
-    if (typeof document !== 'undefined' && document.documentElement?.lang === 'en') {
-      lines.push('Changes from line ' + (prefix + 1) + ': −' + removed.length + ' / +' + added.length + ' lines');
-    } else {
-      lines.push(ui("变更范围：第 ") + (prefix + 1) + ui(" 行起，删去 ") + removed.length + ui(" 行，新增 ") + added.length + ui(" 行"));
-    }
+    const header = (typeof document !== 'undefined' && document.documentElement?.lang === 'en')
+      ? ('Changes from line ' + (prefix + 1) + ': −' + removed.length + ' / +' + added.length + ' lines')
+      : (ui("变更范围：第 ") + (prefix + 1) + ui(" 行起，删去 ") + removed.length + ui(" 行，新增 ") + added.length + ui(" 行"));
+    return { prefix, removed, added, header };
+  }
+
+  function buildBodyDiffPreview(currentBody, proposedBody) {
+    const { removed, added, header } = computeBodyDiffData(currentBody, proposedBody);
+    const lines = [header];
     for (const line of removed.slice(0, 6)) lines.push('− ' + line);
     if (removed.length > 6) lines.push('…');
     for (const line of added.slice(0, 8)) lines.push('+ ' + line);
@@ -378,11 +702,67 @@ window.workbenchAI = (() => {
     return lines.join('\n');
   }
 
+  function buildStructuredDiffElement(currentBody, proposedBody) {
+    const { removed, added, header } = computeBodyDiffData(currentBody, proposedBody);
+    const wrap = document.createElement('div');
+    wrap.className = 'ai-diff-view';
+    const hunk = document.createElement('div');
+    hunk.className = 'ai-diff-hunk';
+    hunk.textContent = header;
+    wrap.append(hunk);
+    let expanded = false;
+    const linesBox = document.createElement('div');
+    linesBox.className = 'ai-diff-lines';
+    const hasMore = removed.length > 6 || added.length > 8;
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'text-button ai-diff-expand';
+    function drawLines() {
+      const nodes = [];
+      const remSlice = expanded ? removed : removed.slice(0, 6);
+      const addSlice = expanded ? added : added.slice(0, 8);
+      for (const line of remSlice) {
+        const elLine = document.createElement('div');
+        elLine.className = 'ai-diff-line is-del';
+        elLine.textContent = '− ' + line;
+        nodes.push(elLine);
+      }
+      if (!expanded && removed.length > 6) {
+        const more = document.createElement('div');
+        more.className = 'ai-diff-line is-ellipsis';
+        more.textContent = '…';
+        nodes.push(more);
+      }
+      for (const line of addSlice) {
+        const elLine = document.createElement('div');
+        elLine.className = 'ai-diff-line is-add';
+        elLine.textContent = '+ ' + line;
+        nodes.push(elLine);
+      }
+      if (!expanded && added.length > 8) {
+        const more = document.createElement('div');
+        more.className = 'ai-diff-line is-ellipsis';
+        more.textContent = '…';
+        nodes.push(more);
+      }
+      linesBox.replaceChildren(...nodes);
+      expandBtn.textContent = expanded ? ui("收起差异") : ui("展开全部差异");
+    }
+    drawLines();
+    wrap.append(linesBox);
+    if (hasMore) {
+      expandBtn.addEventListener('click', () => { expanded = !expanded; drawLines(); });
+      wrap.append(expandBtn);
+    }
+    return wrap;
+  }
+
   function hasProposalContent(payload) {
     if (!payload || typeof payload !== 'object') return false;
     return Boolean(
       (typeof payload.proposedTitle === 'string' && payload.proposedTitle.trim()) ||
       (typeof payload.proposedSummary === 'string' && payload.proposedSummary.trim()) ||
+      (typeof payload.proposedSlug === 'string' && payload.proposedSlug.trim()) ||
       (Array.isArray(payload.proposedTags) && payload.proposedTags.length > 0) ||
       (typeof payload.proposedBodyMarkdown === 'string' && payload.proposedBodyMarkdown.length > 0)
     );
@@ -394,12 +774,41 @@ window.workbenchAI = (() => {
     if (container) {
       container.replaceChildren();
       container.hidden = true;
+      container.classList.add('hidden');
     }
+  }
+
+  function proposalStillCurrent(original) {
+    const now = readDraftContext();
+    return original?.id && original.siteID === now.siteID && original.id === now.id &&
+      original.bodyMarkdown === now.bodyMarkdown && original.title === now.title &&
+      original.slug === now.slug && original.summary === now.summary && JSON.stringify(original.tags) === JSON.stringify(now.tags);
   }
 
   function applyProposal() {
     if (!currentProposal) return;
-    const proposal = currentProposal;
+    if (!proposalStillCurrent(currentProposal.original)) {
+      dismissProposal();
+      renderStatus(ui("文章或预览已变化，请重新生成。"));
+      return;
+    }
+    const proposal = {};
+    if (proposalSelection.title && typeof currentProposal.proposedTitle === 'string' && currentProposal.proposedTitle.trim()) {
+      proposal.proposedTitle = currentProposal.proposedTitle;
+    }
+    if (proposalSelection.summary && typeof currentProposal.proposedSummary === 'string' && currentProposal.proposedSummary.trim()) {
+      proposal.proposedSummary = currentProposal.proposedSummary;
+    }
+    if (proposalSelection.slug && typeof currentProposal.proposedSlug === 'string' && currentProposal.proposedSlug.trim()) {
+      proposal.proposedSlug = currentProposal.proposedSlug;
+    }
+    if (proposalSelection.tags && Array.isArray(currentProposal.proposedTags) && currentProposal.proposedTags.length) {
+      proposal.proposedTags = currentProposal.proposedTags;
+    }
+    if (proposalSelection.body && typeof currentProposal.proposedBodyMarkdown === 'string' && currentProposal.proposedBodyMarkdown.length) {
+      proposal.proposedBodyMarkdown = currentProposal.proposedBodyMarkdown;
+    }
+    if (!hasProposalContent(proposal)) return;
     const bridge = window.workbenchBridge;
     if (bridge && typeof bridge.applyAIProposal === 'function') {
       bridge.applyAIProposal(proposal);
@@ -419,6 +828,13 @@ window.workbenchAI = (() => {
       if (summaryField) {
         summaryField.value = proposal.proposedSummary;
         summaryField.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+    if (proposal.proposedSlug) {
+      const slug = el('slug') || el('edit-slug');
+      if (slug) {
+        slug.value = proposal.proposedSlug;
+        slug.dispatchEvent(new Event('input', { bubbles: true }));
       }
     }
     if (Array.isArray(proposal.proposedTags) && proposal.proposedTags.length) {
@@ -441,62 +857,98 @@ window.workbenchAI = (() => {
     dismissProposal();
   }
 
-  function renderProposal(payload) {
+  function renderProposal(payload, original) {
     const container = el('aiProposal');
     if (!container) return;
-    if (!hasProposalContent(payload)) {
+    if (!hasProposalContent(payload) || !proposalStillCurrent(original)) {
       dismissProposal();
       return;
     }
     currentProposal = {
+      original,
       proposedTitle: payload.proposedTitle,
       proposedSummary: payload.proposedSummary,
+      proposedSlug: payload.proposedSlug,
       proposedTags: payload.proposedTags,
       proposedBodyMarkdown: payload.proposedBodyMarkdown
     };
+    const availableFields = [];
+    const hasTitle = typeof payload.proposedTitle === 'string' && Boolean(payload.proposedTitle.trim());
+    const hasSummary = typeof payload.proposedSummary === 'string' && Boolean(payload.proposedSummary.trim());
+    const hasSlug = typeof payload.proposedSlug === 'string' && Boolean(payload.proposedSlug.trim());
+    const hasTags = Array.isArray(payload.proposedTags) && payload.proposedTags.length > 0;
+    const hasBody = typeof payload.proposedBodyMarkdown === 'string' && payload.proposedBodyMarkdown.length > 0;
+    proposalSelection = { title: hasTitle, summary: hasSummary, slug: hasSlug, tags: hasTags, body: hasBody };
+    if (hasTitle) availableFields.push('title');
+    if (hasSummary) availableFields.push('summary');
+    if (hasSlug) availableFields.push('slug');
+    if (hasTags) availableFields.push('tags');
+    if (hasBody) availableFields.push('body');
+    const showCheckboxes = availableFields.length > 1;
+
     const card = document.createElement('div');
     card.className = 'ai-proposal-card';
 
     const header = document.createElement('div');
     header.className = 'ai-proposal-header';
-    header.textContent = payload.summaryNote || ui("AI 修改建议（需确认后应用）");
+    header.textContent = payload.summaryNote ? ui(payload.summaryNote) : ui("AI 修改建议（需确认后应用）");
     card.append(header);
 
-    function appendField(labelText, valueText, isDiff = false) {
-      const row = document.createElement('div');
-      row.className = 'ai-proposal-field';
-      const label = document.createElement('div');
-      label.className = 'ai-proposal-label';
-      label.textContent = labelText;
-      const val = document.createElement(isDiff ? 'pre' : 'div');
-      val.className = isDiff ? 'ai-proposal-diff' : 'ai-proposal-value';
-      val.textContent = valueText;
-      row.append(label, val);
-      card.append(row);
-    }
-
-    if (typeof payload.proposedTitle === 'string' && payload.proposedTitle.trim()) {
-      appendField(ui("建议标题"), payload.proposedTitle);
-    }
-    if (typeof payload.proposedSummary === 'string' && payload.proposedSummary.trim()) {
-      appendField(ui("建议摘要"), payload.proposedSummary);
-    }
-    if (Array.isArray(payload.proposedTags) && payload.proposedTags.length) {
-      appendField(ui("建议标签"), payload.proposedTags.join('、'));
-    }
-    if (typeof payload.proposedBodyMarkdown === 'string' && payload.proposedBodyMarkdown.length) {
-      const ctx = readDraftContext();
-      appendField(ui("建议正文对比"), buildBodyDiffPreview(ctx.bodyMarkdown, payload.proposedBodyMarkdown), true);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'ai-proposal-actions';
     const applyBtn = document.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = 'primary';
     applyBtn.textContent = ui("应用建议");
     applyBtn.addEventListener('click', applyProposal);
 
+    function syncApplyEnabled() {
+      applyBtn.disabled = !availableFields.some(k => proposalSelection[k]);
+    }
+
+    function appendField(fieldKey, labelText, valueNodeOrText) {
+      const row = document.createElement('div');
+      row.className = 'ai-proposal-field';
+      if (showCheckboxes) {
+        const label = document.createElement('label');
+        label.className = 'ai-proposal-label is-selectable';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = true;
+        cb.dataset.proposalField = fieldKey;
+        cb.addEventListener('change', () => {
+          proposalSelection[fieldKey] = cb.checked;
+          row.classList.toggle('is-unchecked', !cb.checked);
+          syncApplyEnabled();
+        });
+        label.append(cb, document.createTextNode(' ' + labelText));
+        row.append(label);
+      } else {
+        const label = document.createElement('div');
+        label.className = 'ai-proposal-label';
+        label.textContent = labelText;
+        row.append(label);
+      }
+      if (typeof valueNodeOrText === 'string') {
+        const val = document.createElement('div');
+        val.className = 'ai-proposal-value';
+        val.textContent = valueNodeOrText;
+        row.append(val);
+      } else {
+        row.append(valueNodeOrText);
+      }
+      card.append(row);
+    }
+
+    if (hasTitle) appendField('title', ui("建议标题"), payload.proposedTitle);
+    if (hasSummary) appendField('summary', ui("建议摘要"), payload.proposedSummary);
+    if (hasSlug) appendField('slug', ui("建议网址别名"), payload.proposedSlug);
+    if (hasTags) appendField('tags', ui("建议标签"), payload.proposedTags.join('、'));
+    if (hasBody) {
+      const ctx = readDraftContext();
+      appendField('body', ui("建议正文对比"), buildStructuredDiffElement(ctx.bodyMarkdown, payload.proposedBodyMarkdown));
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'ai-proposal-actions';
     const ignoreBtn = document.createElement('button');
     ignoreBtn.type = 'button';
     ignoreBtn.textContent = ui("忽略");
@@ -506,14 +958,20 @@ window.workbenchAI = (() => {
     card.append(actions);
     container.replaceChildren(card);
     container.hidden = false;
+    container.classList.remove('hidden');
   }
 
   async function refreshStatus() {
     if (!el('inspectorPanelAI') && !el('aiStatus')) return statusState;
+    const requestID = ++statusRequestID;
     try {
-      statusState = await callAPI('ai/status', {});
+      const latest = await callAPI('ai/status', { grade: el('ai-grade')?.value || 'standard' });
+      if (requestID !== statusRequestID) return statusState;
+      statusState = latest;
       renderStatus();
     } catch (error) {
+      if (requestID !== statusRequestID) return statusState;
+      statusState = null;
       const statusEl = el('aiStatus');
       if (statusEl) {
         statusEl.className = 'ai-status is-warning';
@@ -526,7 +984,7 @@ window.workbenchAI = (() => {
   }
 
   async function runAction(action, label) {
-    if (busy) return;
+    if (busy || !statusState?.enabled) return;
     const ctx = readDraftContext();
     activeDraftKey = ctx.id || '';
     const history = getHistory(activeDraftKey);
@@ -538,22 +996,28 @@ window.workbenchAI = (() => {
     try {
       const result = await callAPI('ai/action', {
         action,
+        grade: el('ai-grade')?.value || 'standard',
         id: ctx.id,
         localDraft: ctx.localDraft,
+        isPrivate: Boolean(el('article-private')?.checked),
         bodyMarkdown: ctx.bodyMarkdown,
         title: ctx.title,
         summary: ctx.summary,
         selectedText: ctx.selectedText,
         selectionStart: ctx.selectionStart,
-        selectionEnd: ctx.selectionEnd
+        selectionEnd: ctx.selectionEnd,
+        ...(pendingAIImages.length ? { images: pendingAIImages.slice(0, 4) } : {})
       }, activeAbortController?.signal);
       if (runToken !== activeRunToken) return;
+      pendingAIImages = [];
+      updateImageBadge();
       const text = result.content || result.reply || '';
       if (text) {
-        appendHistory(history, { role: 'assistant', title: result.title || label || action, content: text });
+        const suffix = result.redactedSecrets ? '\n\n> ' + ui("已自动脱敏 ") + result.redactedSecrets + ui(" 处敏感凭据后发往云端模型。") : '';
+        appendHistory(history, { role: 'assistant', title: result.title || label || action, content: text + suffix });
         renderChatLog();
       }
-      if (readDraftContext().id === ctx.id && getHistory(activeDraftKey) === history) renderProposal(result);
+      if (readDraftContext().id === ctx.id && getHistory(activeDraftKey) === history) renderProposal(result, ctx);
       window.workbenchBridge?.recordTask?.(label || ui("AI 操作"), ui("已完成"));
       renderStatus();
       return result;
@@ -754,11 +1218,11 @@ window.workbenchAI = (() => {
     btn.type = 'button';
     btn.className = 'ai-template-item';
     const titleEl = document.createElement('strong');
-    titleEl.textContent = item.title || '';
+    titleEl.textContent = item.custom ? item.title : ui(item.title || '');
     btn.append(titleEl);
     if (item.summary) {
       const summaryEl = document.createElement('small');
-      summaryEl.textContent = item.summary;
+      summaryEl.textContent = item.custom ? item.summary : ui(item.summary);
       btn.append(summaryEl);
     }
     btn.addEventListener('click', () => {
@@ -769,9 +1233,10 @@ window.workbenchAI = (() => {
       const inputEl = el('aiChatInput');
       if (inputEl && typeof item.promptText === 'string') {
         const current = inputEl.value;
+        const prompt = item.custom ? item.promptText : ui(item.promptText);
         inputEl.value = current.trim()
-          ? current.replace(/\s*$/, '\n') + item.promptText
-          : item.promptText;
+          ? current.replace(/\s*$/, '\n') + prompt
+          : prompt;
         inputEl.dispatchEvent(new Event('input', { bubbles: true }));
         inputEl.focus();
       }
@@ -803,7 +1268,7 @@ window.workbenchAI = (() => {
       section.className = 'ai-template-section';
       const heading = document.createElement('div');
       heading.className = 'ai-template-heading';
-      heading.textContent = sec.title || '';
+      heading.textContent = ui(sec.title || '');
       section.append(heading);
       for (const item of prompts) section.append(createTemplateButton(item));
       fragments.push(section);
@@ -845,7 +1310,7 @@ window.workbenchAI = (() => {
   }
 
   async function sendChat(rawPrompt) {
-    if (busy) return;
+    if (busy || !statusState?.enabled) return;
     const prompt = (rawPrompt ?? el('aiChatInput')?.value ?? '').trim();
     if (!prompt) return;
     const ctx = readDraftContext();
@@ -860,11 +1325,12 @@ window.workbenchAI = (() => {
       ? crypto.randomUUID()
       : (Date.now() + '-' + Math.random().toString(36).slice(2));
     const includeContext = el('ai-context')?.checked ?? true;
+    const knowledgePolicy = readKnowledgePolicy();
     const streamEntry = { role: 'assistant', content: '', streamID, streaming: true };
 
     appendHistory(history, { role: 'user', content: prompt });
     appendHistory(history, streamEntry);
-    activeStream = { streamID, entry: streamEntry, history, draftID: ctx.id, finalized: false };
+    activeStream = { streamID, entry: streamEntry, history, draftID: ctx.id, original: ctx, finalized: false };
     renderChatLog();
     if (el('aiChatInput')) el('aiChatInput').value = '';
     scheduleBudgetUpdate();
@@ -875,22 +1341,33 @@ window.workbenchAI = (() => {
     syncControlsDisabled();
     renderStatus(ui("正在等待 AI 回复…"));
     try {
-      const result = await callAPI('ai/chat', {
+      const chatPayload = {
         prompt,
         grade: el('ai-grade')?.value || 'standard',
-        id: includeContext ? ctx.id : '',
+        id: document.documentElement.dataset.workbenchHost === 'linux' || includeContext ? ctx.id : '',
         localDraft: ctx.localDraft,
+        isPrivate: Boolean(el('article-private')?.checked),
+        title: includeContext ? ctx.title : '',
         bodyMarkdown: includeContext ? ctx.bodyMarkdown : '',
         selectedText: includeContext ? ctx.selectedText : '',
         selectionStart: includeContext ? ctx.selectionStart : undefined,
         selectionEnd: includeContext ? ctx.selectionEnd : undefined,
         messages: priorMessages,
+        knowledgePolicy,
+        structuredProposal: Boolean(el('ai-structured-proposal')?.checked),
+        ...(pendingAIImages.length ? { images: pendingAIImages.slice(0, 4) } : {}),
         stream: true,
         streamID
-      }, activeAbortController?.signal);
+      };
+      const result = await callAPI('ai/chat', chatPayload, activeAbortController?.signal);
       if (runToken !== activeRunToken) return;
+      pendingAIImages = [];
+      updateImageBadge();
       const replyText = result?.reply || result?.content || streamEntry.content || '';
-      streamEntry.content = replyText;
+      const redactNote = result?.redactedSecrets ? '\n\n> ' + ui("已自动脱敏 ") + result.redactedSecrets + ui(" 处敏感凭据后发往云端模型。") : '';
+      streamEntry.content = replyText + redactNote;
+      const citations = normalizeCitations(result?.citations);
+      if (citations.length) streamEntry.citations = citations;
       streamEntry.streaming = false;
       persistHistory(history);
       if (activeStream?.streamID === streamID) {
@@ -898,7 +1375,7 @@ window.workbenchAI = (() => {
         activeStream = null;
       }
       renderChatLog();
-      if (readDraftContext().id === ctx.id && getHistory(activeDraftKey) === history) renderProposal(result);
+      if (readDraftContext().id === ctx.id && getHistory(activeDraftKey) === history) renderProposal(result, ctx);
       window.workbenchBridge?.recordTask?.(ui("AI 对话"), ui("已完成"));
       renderStatus();
       scheduleBudgetUpdate();
@@ -932,8 +1409,12 @@ window.workbenchAI = (() => {
   function onDraftChanged() {
     const ctx = readDraftContext();
     const nextKey = ctx.id || '';
-    if (nextKey !== activeDraftKey) {
+    const nextScope = chatBase(nextKey);
+    if (nextKey !== activeDraftKey || nextScope !== activeArticleScope) {
       activeDraftKey = nextKey;
+      activeArticleScope = nextScope;
+      pendingAIImages = [];
+      updateImageBadge();
       dismissProposal();
       renderChatLog();
     }
@@ -970,12 +1451,14 @@ window.workbenchAI = (() => {
       if (data.kind === 'done') {
         if (typeof data.content === 'string' && data.content) activeStream.entry.content = data.content;
         else if (typeof data.reply === 'string' && data.reply) activeStream.entry.content = data.reply;
+        const citations = normalizeCitations(data.citations);
+        if (citations.length) activeStream.entry.citations = citations;
         activeStream.entry.streaming = false;
         activeStream.finalized = true;
         persistHistory(activeStream.history);
         renderChatLog();
         if (readDraftContext().id === activeStream.draftID && getHistory(activeDraftKey) === activeStream.history) {
-          renderProposal(data);
+          renderProposal(data, activeStream.original);
         }
         return;
       }
@@ -1013,6 +1496,7 @@ window.workbenchAI = (() => {
 
     ensureTemplateUI();
     ensureBudgetBar();
+    restoreKnowledgePolicy();
     renderActions();
     renderChatLog();
 
@@ -1040,6 +1524,10 @@ window.workbenchAI = (() => {
       } catch (error) { renderStatus(error.message); }
       finally { busy = false; syncControlsDisabled(); }
     };
+    if (document.documentElement.dataset.workbenchHost === 'linux') {
+      bindServerConversationCopies(el('ai-load-history'));
+      mountLinuxAITools();
+    }
     const chatForm = el('aiChatForm');
     if (chatForm && chatForm.dataset.aiBound !== '1') {
       chatForm.dataset.aiBound = '1';
@@ -1068,8 +1556,14 @@ window.workbenchAI = (() => {
     const bodyInput = el('body');
     if (bodyInput && bodyInput.dataset.aiBudgetBound !== '1') {
       bodyInput.dataset.aiBudgetBound = '1';
-      bodyInput.addEventListener('input', scheduleBudgetUpdate);
+      bodyInput.addEventListener('input', () => { updateSelectionBanner(); scheduleBudgetUpdate(); });
+      for (const ev of ['select', 'mouseup', 'keyup']) {
+        bodyInput.addEventListener(ev, () => { updateSelectionBanner(); scheduleBudgetUpdate(); });
+      }
     }
+    ensureConversationClearButton();
+    ensureSelectionBanner();
+    updateSelectionBanner();
     const contextCheck = el('ai-context');
     if (contextCheck && contextCheck.dataset.aiBudgetBound !== '1') {
       contextCheck.dataset.aiBudgetBound = '1';
@@ -1078,7 +1572,20 @@ window.workbenchAI = (() => {
     const gradeSelect = el('ai-grade');
     if (gradeSelect && gradeSelect.dataset.aiBudgetBound !== '1') {
       gradeSelect.dataset.aiBudgetBound = '1';
-      gradeSelect.addEventListener('change', scheduleBudgetUpdate);
+      gradeSelect.addEventListener('change', () => {
+        statusState = null;
+        syncControlsDisabled();
+        void refreshStatus();
+        scheduleBudgetUpdate();
+      });
+    }
+    const knowledgeSelect = el('ai-knowledge-policy');
+    if (knowledgeSelect && knowledgeSelect.dataset.aiBound !== '1') {
+      knowledgeSelect.dataset.aiBound = '1';
+      knowledgeSelect.addEventListener('change', () => {
+        try { sessionStorage.setItem('repopress.ai.knowledgePolicy', knowledgeSelect.value); } catch {}
+        scheduleBudgetUpdate();
+      });
     }
 
     const observer = new MutationObserver(() => {
@@ -1113,6 +1620,205 @@ window.workbenchAI = (() => {
     }
   }
 
+  function updateImageBadge() {
+    const btn = el('ai-attach-image-btn');
+    if (btn) btn.textContent = pendingAIImages.length ? ui("已附图片") + ' (' + pendingAIImages.length + ')' : ui("附带图片");
+  }
+
+  function openLinuxAIModal(id, titleText) {
+    document.getElementById(id)?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = id;
+    dlg.className = 'writing-tool-dialog';
+    const hdr = document.createElement('div');
+    hdr.className = 'section-heading';
+    const h2 = document.createElement('h2');
+    h2.textContent = titleText;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = ui("关闭");
+    closeBtn.onclick = () => dlg.close();
+    hdr.append(h2, closeBtn);
+    dlg.append(hdr);
+    dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    return dlg;
+  }
+
+  function mountLinuxAITools() {
+    const statusEl = el('aiStatus');
+    if (!statusEl || el('aiLinuxToolsBar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'aiLinuxToolsBar';
+    bar.className = 'area-actions';
+
+    const styleBtn = document.createElement('button');
+    styleBtn.type = 'button';
+    styleBtn.className = 'text-button';
+    styleBtn.textContent = ui("写作风格");
+    styleBtn.onclick = async () => {
+      try {
+        const cur = await callAPI('ai/style', {});
+        const dlg = openLinuxAIModal('ai-style-dialog', ui("站点写作风格（自动注入 AI）"));
+        const form = document.createElement('form');
+        form.className = 'writing-tool-form';
+        const presetSel = document.createElement('select');
+        for (const [k, label] of [
+          ['default', ui("默认")], ['technical', ui("技术工程")], ['essay', ui("随笔专栏")],
+          ['newsletter', ui("通讯简报")], ['academic', ui("学术严谨")], ['concise', ui("极简克制")]
+        ]) presetSel.append(new Option(label, k));
+        presetSel.value = cur.preset || 'default';
+        const toneIn = document.createElement('input'); toneIn.placeholder = ui("语气（如：克制、客观、有洞察）"); toneIn.value = cur.tone || '';
+        const audIn = document.createElement('input'); audIn.placeholder = ui("目标读者（如：全栈工程师与独立开发者）"); audIn.value = cur.audience || '';
+        const glossIn = document.createElement('input'); glossIn.placeholder = ui("优先术语表（逗号分隔）"); glossIn.value = (cur.glossary || []).join(', ');
+        const avoidIn = document.createElement('input'); avoidIn.placeholder = ui("禁用词/表达（逗号分隔）"); avoidIn.value = (cur.avoid || []).join(', ');
+        const extraIn = document.createElement('textarea'); extraIn.rows = 3; extraIn.placeholder = ui("补充写作规范…"); extraIn.value = cur.extraGuidance || '';
+        const saveBtn = document.createElement('button'); saveBtn.type = 'submit'; saveBtn.className = 'primary'; saveBtn.textContent = ui("保存写作风格");
+        form.append(presetSel, toneIn, audIn, glossIn, avoidIn, extraIn, saveBtn);
+        form.onsubmit = async e => {
+          e.preventDefault();
+          await callAPI('ai/style-save', {
+            preset: presetSel.value, tone: toneIn.value, audience: audIn.value,
+            glossary: glossIn.value, avoid: avoidIn.value, extraGuidance: extraIn.value
+          });
+          dlg.close();
+          renderStatus(ui("已保存站点写作风格。"));
+        };
+        dlg.append(form);
+        dlg.showModal();
+      } catch (err) { renderStatus(err.message); }
+    };
+
+    const promptBtn = document.createElement('button');
+    promptBtn.type = 'button';
+    promptBtn.className = 'text-button';
+    promptBtn.textContent = ui("自定义提示词");
+    promptBtn.onclick = async () => {
+      try {
+        const dlg = openLinuxAIModal('ai-prompts-dialog', ui("管理自定义 AI 提示词"));
+        const listBox = document.createElement('div');
+        const form = document.createElement('form');
+        form.className = 'writing-tool-form';
+        const scopeSel = document.createElement('select');
+        for (const [k, label] of [['writing', ui("写作起草")], ['editing', ui("润色编辑")], ['publishing', ui("发布检查")], ['distribution', ui("分发传播")], ['maintenance', ui("维护归档")]]) {
+          scopeSel.append(new Option(label, k));
+        }
+        const tIn = document.createElement('input'); tIn.required = true; tIn.placeholder = ui("提示词名称");
+        const sIn = document.createElement('input'); sIn.placeholder = ui("简介（可选）");
+        const pIn = document.createElement('textarea'); pIn.required = true; pIn.rows = 4; pIn.placeholder = ui("提示词正文…");
+        const saveBtn = document.createElement('button'); saveBtn.type = 'submit'; saveBtn.className = 'primary'; saveBtn.textContent = ui("保存提示词");
+        form.append(scopeSel, tIn, sIn, pIn, saveBtn);
+
+        let editingID;
+        async function reloadPrompts() {
+          const data = await callAPI('ai/templates', { scope: 'all' });
+          const customSec = (data.promptSections || []).find(s => s.prompts?.some(p => p.custom));
+          const items = (customSec?.prompts || []).filter(p => p.custom);
+          listBox.replaceChildren();
+          if (!items.length) {
+            const p = document.createElement('p'); p.className = 'muted'; p.textContent = ui("暂无自定义提示词。"); listBox.append(p);
+          } else {
+            const ul = document.createElement('ul'); ul.className = 'writing-tool-list';
+            for (const item of items) {
+              const li = document.createElement('li'); li.className = 'writing-tool-row';
+              const span = document.createElement('span'); span.textContent = item.title;
+              const del = document.createElement('button'); del.type = 'button'; del.textContent = ui("删除");
+              const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = ui("编辑");
+              edit.onclick = () => {
+                editingID = item.id;
+                scopeSel.value = item.scope; tIn.value = item.title; sIn.value = item.summary; pIn.value = item.promptText;
+                tIn.focus();
+              };
+              del.onclick = async () => {
+                await callAPI('ai/prompt-remove', { id: item.id });
+                if (editingID === item.id) { editingID = undefined; form.reset(); }
+                await reloadPrompts();
+                if (isTemplatePanelOpen()) void loadTemplates();
+              };
+              li.append(span, edit, del); ul.append(li);
+            }
+            listBox.append(ul);
+          }
+        }
+        form.onsubmit = async e => {
+          e.preventDefault();
+          await callAPI('ai/prompt-save', { id: editingID, scope: scopeSel.value, title: tIn.value, summary: sIn.value, promptText: pIn.value });
+          editingID = undefined;
+          form.reset();
+          await reloadPrompts();
+          if (isTemplatePanelOpen()) void loadTemplates();
+        };
+        dlg.append(listBox, form);
+        await reloadPrompts();
+        dlg.showModal();
+      } catch (err) { renderStatus(err.message); }
+    };
+
+    const usageBtn = document.createElement('button');
+    usageBtn.type = 'button';
+    usageBtn.className = 'text-button';
+    usageBtn.textContent = ui("用量统计");
+    usageBtn.onclick = async () => {
+      try {
+        const u = await callAPI('ai/usage', { days: 30 });
+        const dlg = openLinuxAIModal('ai-usage-dialog', ui("AI 用量统计（近 30 天）"));
+        const p = document.createElement('p');
+        p.textContent = ui("请求 ") + u.requests + ui(" 次 · 输入 ") + u.inputTokens + ui(" tokens · 输出 ") + u.outputTokens + ' tokens';
+        dlg.append(p);
+        if ((u.byModel || []).length) {
+          const ul = document.createElement('ul'); ul.className = 'writing-tool-list';
+          for (const m of u.byModel) {
+            const li = document.createElement('li'); li.className = 'writing-tool-row';
+            li.textContent = m.provider + ' / ' + m.model + ' · ' + m.requests + ui(" 次 · ") + (m.inputTokens + m.outputTokens) + ' tokens';
+            ul.append(li);
+          }
+          dlg.append(ul);
+        }
+        dlg.showModal();
+      } catch (err) { renderStatus(err.message); }
+    };
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/png,image/jpeg,image/webp';
+    fileInput.hidden = true;
+    fileInput.onchange = async () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!f) return;
+      if (f.size > 4 * 1024 * 1024) { renderStatus(ui("图片不能超过 4 MiB。")); return; }
+      const imageScope = chatBase(readDraftContext().id);
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error(ui("无法读取图片。")));
+        reader.readAsDataURL(f);
+      });
+      const b64 = dataUrl.split(',')[1] || '';
+      if (b64 && chatBase(readDraftContext().id) === imageScope) {
+        pendingAIImages = [...pendingAIImages.slice(-3), { mimeType: f.type || 'image/png', data: b64 }];
+        updateImageBadge();
+      }
+    };
+    const imgBtn = document.createElement('button');
+    imgBtn.type = 'button';
+    imgBtn.id = 'ai-attach-image-btn';
+    imgBtn.className = 'text-button';
+    imgBtn.textContent = ui("附带图片");
+    imgBtn.onclick = () => fileInput.click();
+
+    const structLabel = document.createElement('label');
+    structLabel.className = 'inline-check';
+    const structCheck = document.createElement('input');
+    structCheck.type = 'checkbox';
+    structCheck.id = 'ai-structured-proposal';
+    structLabel.append(structCheck, document.createTextNode(' ' + ui("结构化改写")));
+
+    bar.append(styleBtn, promptBtn, usageBtn, imgBtn, structLabel, fileInput);
+    statusEl.after(bar);
+  }
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bind);
   } else {
@@ -1125,6 +1831,8 @@ window.workbenchAI = (() => {
     sendChat,
     applyProposal,
     dismissProposal,
+    readDraftContext,
+    renderProposal,
     onDraftChanged,
     onSSEEvent,
     getState: () => ({ status: statusState, busy, hasProposal: Boolean(currentProposal) })

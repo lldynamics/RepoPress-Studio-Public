@@ -10,6 +10,10 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 
 ## 日常与发行
 
+`build_and_run.sh --package-nas` 使用当前工作台服务、浏览器资源、许可证和 NAS 部署模板生成带内容摘要的 ZIP。该模式独立于 Xcode，路径打印至标准输出，安装与恢复见 [NAS 指南](../Packaging/linux/nas/README.md)。
+
+安装包还包含产品侧的 `document_text.py`。资料库在导入或对比 DOCX、EPUB 时，通过标准输入把文件字节交给它，从标准输出取出 UTF-8 正文。Node 标准库缺少现成的 ZIP 与 XML 文档读取器，因此复用 Python 标准库。解析失败时子进程返回非零状态，资料库保留现有版本。浏览器工作台门禁覆盖导入、来源更新和安装包内调用。如果工作台替换了文档读取器，应同时移除该文件与打包入口中的引用。
+
 日常先用 `./script/check_release_gate.sh --quick`：只运行快速质量检查，不构建或运行完整 Swift 测试矩阵，也不跑脚本自测、覆盖率和性能基准。行为变更再按影响定向运行相关用例（现有 `swift test --filter ...`），无需每次执行整套发行流程。`--quick --list` 可先查看实际清单。`build_and_run.sh` 保留 SwiftPM 默认沙箱；平台拒绝构建时应使用正式审批机制，不通过关闭沙箱重试。
 
 发行使用 `./script/check_release_gate.sh --profile direct`，保留完整行为、覆盖率、构建、性能、签名与运行时门槛。需要多个渠道时查询 `--help`；定向通过不等于发行通过。
@@ -62,6 +66,7 @@ Quartz 4 静态预览原内嵌 Python 3 运行器已退役，替换为 `Sources/
 | 文件 | 职责 | 主要调用者 / 验证方式 |
 |---|---|---|
 | `benchmark_knowledge_semantic_search.sh` | 在指定规模和迭代次数下测量知识语义搜索并写 JSON 基准。 | 性能专题；检查输出 JSON、配置和退出码。 |
+| [工作台 macOS 原生模块 Makefile](../Sources/RepoPressWorkbenchServer/native/Makefile) | 独立 Node 服务通过原生绑定读取 Darwin 批量目录属性、分批打开文件并核对头部。此目标用本机 SDK、Node-API 头文件和同目录 C 源码构建当前 Node 架构的模块，成功后原子替换产物，编译失败返回非零并保留上次构建。 | macOS 维护者按需运行。工作台门禁在隔离目录验证编译、结果和回退。Node 标准库支持等价接口时可退役。 |
 | `benchmark_markdown_syntax_highlighting.sh` | 测量 Markdown 语法高亮基线并写 JSON。 | 性能专题；参数 usage 与输出文件检查。 |
 | `benchmark_swift_module_builds.py` | 测量 SwiftPM target 构建拓扑、耗时和摘要，不修改工作树；默认逐轮释放本次临时构建目录并保留报告与日志，显式 `--work-root` 保留调试目录。 | [性能专题](../docs/performance-profiling.md)；`test_benchmark_swift_module_builds.py`。 |
 | `capture_release_performance_trace.sh` | 启动或复用发布应用，采集 Instruments 性能 trace 及目录证据。 | 性能专题；`test_capture_release_performance_trace.sh`。 |
@@ -193,3 +198,5 @@ CI 的变更行比较基准由工作流传入 `QUALITY_DIFF_BASE`：PR 固定为
 计划供人工候选评审使用，由现有 `release-artifact-manifest-tests` 的合成用例验证；原 `create`/`validate --for-launch --version-config` 的版本、签名与启动校验不变。若不再需要候选编译评审，可一并退役此只读子命令及对应测试，保留正式产物验证入口。
 
 本机打包和 Direct 交付准备都会逐文件对照当前源码中的浏览器 HTML、样式、脚本与英文词表。资源遗漏或内容过期会使打包失败。
+
+本机 Swift 回归将上游地址授权矩阵按操作和用例分片，各分片保留独立的执行超时与断言。

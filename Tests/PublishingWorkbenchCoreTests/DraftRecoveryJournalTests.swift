@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class DraftRecoveryJournalTests: XCTestCase {
-  func testJournalRoundTripsRecordsAndCapsHistory() throws {
+  func testJournalRoundTripsRecordsBeyondFormerHistoryLimit() throws {
     let directoryURL = try TestWorkbenchFactory.temporaryDirectoryURL(
       prefix: "DraftRecoveryJournal")
     defer { try? FileManager.default.removeItem(at: directoryURL) }
@@ -12,7 +12,7 @@ final class DraftRecoveryJournalTests: XCTestCase {
       fileURL: directoryURL.appendingPathComponent("draft-recovery.json")
     )
     let profile = SiteProfile.defaultProfile
-    let records = (0..<(DraftRecoveryJournal.maximumRecordCount + 2)).map { offset in
+    let records = (0..<18).map { offset in
       DraftRecoveryRecord(
         draftID: UUID(),
         siteProfileID: profile.id,
@@ -35,9 +35,9 @@ final class DraftRecoveryJournalTests: XCTestCase {
     try journal.save(records)
     let loaded = try journal.load()
 
-    XCTAssertEqual(loaded.count, DraftRecoveryJournal.maximumRecordCount)
+    XCTAssertEqual(loaded, Array(records.reversed()))
     XCTAssertEqual(loaded.first?.recoveredBodyMarkdown, "未保存正文 17")
-    XCTAssertEqual(loaded.last?.recoveredBodyMarkdown, "未保存正文 2")
+    XCTAssertEqual(loaded.last?.recoveredBodyMarkdown, "未保存正文 0")
   }
 
   func testJournalDeduplicatesDraftIDAndKeepsNewestRecovery() throws {

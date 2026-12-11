@@ -493,14 +493,18 @@ final class WorkbenchThumbnailViewTests: XCTestCase {
   }
 
   private func waitUntil(
-    iterations: Int = 2_000,
     _ condition: @escaping @Sendable () async -> Bool
   ) async -> Bool {
-    for _ in 0..<iterations {
-      if await condition() { return true }
-      await Task.yield()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while !(await condition()) {
+      guard ContinuousClock.now < deadline else { return false }
+      do {
+        try await Task.sleep(for: .milliseconds(5))
+      } catch {
+        return false
+      }
     }
-    return false
+    return true
   }
 }
 

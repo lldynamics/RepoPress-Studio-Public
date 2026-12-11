@@ -48,6 +48,7 @@
 | 路径 | 类型与职责 |
 | --- | --- |
 | `docs/document-workspace-design.md` | 当前架构说明：导航、状态归属、持久化与发布恢复 |
+| `docs/linux-workbench.md` | 当前运维与部署指南：Linux 独立工作台模式、安全边界、systemd 与 Docker 模板 |
 | `docs/notes-interchange-v1.md` | 跨 iOS/macOS 的笔记交换格式与隐私、导入边界 |
 | `docs/notes-icloud-sync-v2.md` | 跨 iOS/macOS 的 CloudKit 笔记同步记录格式、附件拆分与验收要求 |
 | `docs/workspace-backups.md` | Mac 工作区按类别备份、iCloud 状态与恢复预览说明 |
@@ -62,6 +63,7 @@
 | `docs/build-cache-maintenance.md` | 当前维护指南：缓存保留与清理 |
 | `docs/ai-first-round-improvements.md` | 实施记录：原批次 AI 改动与验证 |
 | `docs/redesign-implementation.md` | 实施与验收记录：保留原始待办、结果和未完成边界 |
+| `docs/engineering-review-2026-12-05.md` | 历史工程复核：编辑和保存路径的修复、性能对照、代码量与验收范围 |
 | `docs/writing-performance-fix-2026-09-08.md` | 历史性能修复记录 |
 | `docs/writing-workflow-improvements-2026-09-09.md` | 历史功能验收记录 |
 

@@ -51,6 +51,7 @@ struct RepositoryMergeMaximizedSheet: View {
         dismiss()
       }
     }
+    .accessibilityElement(children: .contain)
     .accessibilityLabel("最大化冲突合并窗口")
     .sheet(item: $baseSheetConflict) { item in
       RepositoryMergeBaseSheet(path: item.repositoryPath, baseContent: item.base)
@@ -364,12 +365,12 @@ struct RepositoryMergeQuickChoiceBar: View {
     choiceButton(
       title: "保留我的修改",
       systemImage: "person.crop.circle.badge.checkmark",
-      choice: .ours
+      choice: .ours, identifier: "repository-merge-choose-ours"
     )
     choiceButton(
       title: "使用远端版本",
       systemImage: "cloud.badge.checkmark",
-      choice: .theirs
+      choice: .theirs, identifier: "repository-merge-choose-theirs"
     )
     if conflict.canResolveByDeleting {
       deletionButton
@@ -410,7 +411,7 @@ struct RepositoryMergeQuickChoiceBar: View {
   private func choiceButton(
     title: LocalizedStringKey,
     systemImage: String,
-    choice: RepositoryMergeConflictDraftChoice
+    choice: RepositoryMergeConflictDraftChoice, identifier: String
   ) -> some View {
     Button {
       choose(choice)
@@ -424,23 +425,13 @@ struct RepositoryMergeQuickChoiceBar: View {
       !conflict.canResolve
         || RepositoryMergeConflictDraftPolicy.preparedText(for: choice, conflict: conflict) == nil
     )
-    .accessibilityIdentifier(accessibilityIdentifier(for: choice))
+    .accessibilityIdentifier(identifier)
     .help(
       !conflict.canResolve
         || RepositoryMergeConflictDraftPolicy.preparedText(for: choice, conflict: conflict) == nil
         ? String(localized: "该版本不是可安全编辑的文本；不会将删除语义改成空文件。")
         : String(localized: "只准备最终内容，不会写入或暂存。")
     )
-  }
-
-  private func accessibilityIdentifier(
-    for choice: RepositoryMergeConflictDraftChoice
-  ) -> String {
-    switch choice {
-    case .ours: return "repository-merge-choose-ours"
-    case .theirs: return "repository-merge-choose-theirs"
-    case .manualMerge: return "repository-merge-choose-both"
-    }
   }
 }
 

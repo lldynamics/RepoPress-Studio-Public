@@ -10,7 +10,7 @@ window.RepoPressWriting = (() => {
   };
 
   const mathMLNS = 'http://www.w3.org/1998/Math/MathML';
-  const allowedTags = new Set('p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong b em i del s hr br table thead tbody tr th td details summary sup sub kbd figure figcaption mark aside'.split(' '));
+  const allowedTags = new Set('p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code strong b em i del s hr br table thead tbody tr th td details summary sup sub kbd figure figcaption mark aside section'.split(' '));
   const ignoredTags = new Set('head title script style iframe object embed svg form link meta base template noscript'.split(' '));
   const allowedHTMLAttrs = new Set(['class', 'role', 'aria-label', 'aria-hidden']);
   const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']);
@@ -142,7 +142,7 @@ window.RepoPressWriting = (() => {
     }
   }
 
-  function safePreview(html, image, link, includeSourceLines = false) {
+  function safePreview(html, image, link, includeSourceLines = false, allowDiagrams = true) {
     // Parse in a template's inert owner document. Only newly created allowlisted
     // elements and text cross into the live page; source attributes never do.
     const inert = document.createElement('template').content.ownerDocument;
@@ -155,7 +155,7 @@ window.RepoPressWriting = (() => {
       if (node.nodeType !== Node.ELEMENT_NODE || depth > 120) return;
       const name = node.localName;
       if (ignoredTags.has(name)) return;
-      if (!inMath && name === 'code' && node.classList.contains('language-mermaid') && node.textContent.length <= 16000) {
+      if (allowDiagrams && !inMath && name === 'code' && node.classList.contains('language-mermaid') && node.textContent.length <= 16000) {
         const frame = document.createElement('iframe');
         frame.setAttribute('sandbox', 'allow-scripts');
         frame.title = 'Mermaid';
@@ -188,6 +188,8 @@ window.RepoPressWriting = (() => {
         if (includeSourceLines && /^[1-9]\d{0,6}$/.test(node.dataset.sourceLine || '')) {
           next.dataset.sourceLine = node.dataset.sourceLine;
         }
+        if (name === 'li' && /^fn-[A-Za-z0-9_-]{1,64}$/.test(node.id)) next.id = node.id;
+        if (name === 'details') next.open = node.hasAttribute('open');
         if (name === 'ol' && /^\d{1,9}$/.test(node.getAttribute('start'))) next.start = Number(node.getAttribute('start'));
         target.append(next);
         childInMath = false;
@@ -200,60 +202,7 @@ window.RepoPressWriting = (() => {
   }
 
   function isCursorInsideGFMTable(text, cursorPos) {
-    if (typeof text !== 'string' || typeof cursorPos !== 'number' || Number.isNaN(cursorPos) || cursorPos < 0) {
-      return false;
-    }
-    const pos = Math.min(cursorPos, text.length);
-    const lines = text.split('\n');
-    let cursorLine = 0;
-    let offset = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const end = offset + lines[i].length;
-      if (pos <= end) {
-        cursorLine = i;
-        break;
-      }
-      offset = end + 1;
-      cursorLine = i;
-    }
-
-    let fence = null;
-    const fenceLine = new Array(lines.length).fill(false);
-    for (let i = 0; i <= cursorLine; i++) {
-      const m = lines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-      if (m) {
-        const marker = m[1];
-        if (!fence) {
-          fence = marker[0];
-          fenceLine[i] = true;
-        } else if (marker[0] === fence && marker.length >= 3) {
-          fenceLine[i] = true;
-          fence = null;
-        } else {
-          fenceLine[i] = true;
-        }
-      } else if (fence) {
-        fenceLine[i] = true;
-      }
-    }
-    if (fenceLine[cursorLine]) return false;
-
-    const isPipeLine = line => line.trim().length > 0 && line.includes('|');
-    if (!isPipeLine(lines[cursorLine])) return false;
-
-    let blockStart = cursorLine;
-    while (blockStart > 0 && !fenceLine[blockStart - 1] && isPipeLine(lines[blockStart - 1])) {
-      blockStart--;
-    }
-    let blockEnd = cursorLine;
-    while (blockEnd + 1 < lines.length && isPipeLine(lines[blockEnd + 1])) {
-      const m = lines[blockEnd + 1].match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-      if (m) break;
-      blockEnd++;
-    }
-    if (blockEnd <= blockStart) return false;
-    const delimiterRe = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
-    return delimiterRe.test(lines[blockStart + 1].trim());
+    return window.RepoPressCore.tableAtCursor(text, cursorPos) !== null;
   }
 
   function normalizeFormatKind(kind) {
@@ -330,119 +279,11 @@ window.RepoPressWriting = (() => {
   }
 
   function formattedRange(rawKind, text, start, end) {
-    const kind = normalizeFormatKind(rawKind);
-    const selection = text.slice(start, end);
-    if (/^h[1-6]$/.test(kind) || ['quote', 'bullet', 'numbered', 'task'].includes(kind)) {
-      return formatLines(kind, text, start, end);
-    }
-    if (kind === 'link') {
-      const label = selection || ui("链接文字");
-      const address = 'https://';
-      const replacement = '[' + label + '](' + address + ')';
-      const selectFrom = start + (selection ? label.length + 3 : 1);
-      return { from: start, to: end, replacement, selectFrom, selectTo: selectFrom + (selection ? address.length : label.length) };
-    }
-    if (kind === 'codeblock') {
-      const surrounded = selection && start >= 4 && text.slice(start - 4, start) === '```\n' &&
-        text.slice(end, end + 4) === '\n```';
-      if (surrounded) {
-        return {
-          from: start - 4, to: end + 4, replacement: selection,
-          selectFrom: start - 4, selectTo: end - 4
-        };
-      }
-      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
-      const needTrailingNewline = end < text.length && text[end] !== '\n';
-      const lead = needLeadingNewline ? '\n' : '';
-      const tail = needTrailingNewline ? '\n' : '';
-      const prefix = lead + '```\n';
-      const suffix = '\n```' + tail;
-      const inner = selection || '';
-      return {
-        from: start, to: end, replacement: prefix + inner + suffix,
-        selectFrom: start + prefix.length,
-        selectTo: start + prefix.length + inner.length
-      };
-    }
-    if (kind === 'table') {
-      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
-      const needTrailingNewline = end < text.length && text[end] !== '\n';
-      const lead = needLeadingNewline ? '\n' : '';
-      const tail = needTrailingNewline ? '\n' : '';
-      const col1 = ui("列 1");
-      const col2 = ui("列 2");
-      const cell = ui("内容");
-      const header = '| ' + col1 + ' | ' + col2 + ' |\n| --- | --- |\n| ' + cell + ' | ' + cell + ' |';
-      const replacement = lead + header + tail;
-      const selectFrom = start + lead.length + 2;
-      return {
-        from: start, to: end, replacement,
-        selectFrom, selectTo: selectFrom + col1.length
-      };
-    }
-    if (kind === 'callout') {
-      const needLeadingNewline = start > 0 && text[start - 1] !== '\n';
-      const needTrailingNewline = end < text.length && text[end] !== '\n';
-      const lead = needLeadingNewline ? '\n' : '';
-      const tail = needTrailingNewline ? '\n' : '';
-      const placeholder = ui("提示内容");
-      const content = selection || placeholder;
-      const quoted = content.split('\n').map(line => '> ' + line).join('\n');
-      const header = lead + '> [!NOTE]\n';
-      const replacement = header + quoted + tail;
-      const selectFrom = start + header.length + 2;
-      return {
-        from: start, to: end, replacement,
-        selectFrom, selectTo: selectFrom + (selection ? quoted.length - 2 : placeholder.length)
-      };
-    }
-    let mark;
-    if (kind === 'bold') mark = '**';
-    else if (kind === 'italic') mark = '*';
-    else if (kind === 'strike') mark = '~~';
-    else if (kind === 'code') {
-      const runs = selection.match(/`+/g) || [];
-      mark = '`'.repeat(runs.reduce((n, run) => Math.max(n, run.length), 0) + 1);
-    } else return null;
-    const surrounded = selection && start >= mark.length && text.slice(start - mark.length, start) === mark &&
-      text.slice(end, end + mark.length) === mark &&
-      (kind !== 'italic' || (text[start - 2] !== '*' && text[end + 1] !== '*'));
-    if (surrounded) {
-      return { from: start - mark.length, to: end + mark.length, replacement: selection,
-        selectFrom: start - mark.length, selectTo: end - mark.length };
-    }
-    const padding = kind === 'code' && (selection.startsWith('`') || selection.endsWith('`')) ? ' ' : '';
-    const before = mark + padding;
-    return { from: start, to: end, replacement: before + selection + padding + mark,
-      selectFrom: start + before.length, selectTo: end + before.length };
+    return window.RepoPressCore.formattedRange(normalizeFormatKind(rawKind), text, start, end, ui, formatLines);
   }
 
   function extractHeadings(markdown) {
-    if (typeof markdown !== 'string' || !markdown) return [];
-    const headings = [];
-    const lines = markdown.split('\n');
-    let offset = 0;
-    let fence = null;
-    for (const line of lines) {
-      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        if (!fence) fence = marker[0];
-        else if (marker[0] === fence && marker.length >= 3) fence = null;
-      } else if (!fence) {
-        const headingMatch = line.match(/^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
-        if (headingMatch) {
-          headings.push({
-            level: headingMatch[1].length,
-            title: headingMatch[2].trim(),
-            start: offset,
-            length: line.length
-          });
-        }
-      }
-      offset += line.length + 1;
-    }
-    return headings;
+    return window.RepoPressCore.extractHeadings(markdown);
   }
 
   function detectCompletionTrigger(text, cursor) {
@@ -469,6 +310,15 @@ window.RepoPressWriting = (() => {
         trigger: '/',
         query: slashMatch[2],
         start: lineStart + triggerOffset,
+        end: cursor
+      };
+    }
+    const assetIdx = beforeCursor.lastIndexOf('](');
+    if (assetIdx >= 0 && !beforeCursor.slice(assetIdx + 2).includes(')')) {
+      return {
+        trigger: '](',
+        query: beforeCursor.slice(assetIdx + 2),
+        start: lineStart + assetIdx + 2,
         end: cursor
       };
     }
@@ -546,7 +396,7 @@ window.RepoPressWriting = (() => {
 
     let live = false;
     let revision = 0;
-    let renderedRevision = -1;
+    let renderedSource = null;
     let timer;
     let pending = false;
     let rendering = false;
@@ -622,7 +472,7 @@ window.RepoPressWriting = (() => {
         const attachment = doc?.attachments?.find(item =>
           [item.relativePath, item.repositoryPath].some(ref => ref && localPath(ref, base) === path));
         const caption = node.getAttribute('title') || figure?.caption || attachment?.caption;
-        const cacheKey = attachment ? ('att:' + (doc?.id || '') + ':' + attachment.id) : ('path:' + path);
+        const cacheKey = [doc?.id || base, doc?.version, path].join(':');
         const cached = readCachedPreviewImage(cacheKey);
         if (cached) {
           mountPreviewImage(container, cached, alt, caption);
@@ -631,10 +481,11 @@ window.RepoPressWriting = (() => {
         tasks.push(async () => {
           try {
             let data;
-            if (attachment) {
+            const attachmentID = attachment?.id || (doc?.id && document.documentElement.dataset.workbenchHost === 'linux' ? node.getAttribute('src') : null);
+            if (attachmentID) {
               try {
                 data = await api('attachment-preview', {id:doc.id, version:doc.version,
-                  localDraft:Boolean(doc.localDraft ?? doc.isLocalDraft), attachmentID:attachment.id});
+                  localDraft:Boolean(doc.localDraft ?? doc.isLocalDraft), attachmentID});
               } catch (error) {
                 if (error.status !== 404) throw error;
               }
@@ -661,7 +512,20 @@ window.RepoPressWriting = (() => {
         return container;
       }
       function link(node) {
-        const path = localPath(node.getAttribute('href'), base);
+        const rawHref = (node.getAttribute('href') || '').trim();
+        if (/^#fn(?:ref)?-[A-Za-z0-9_-]{1,64}$/.test(rawHref)) {
+          const anchor = document.createElement('button');
+          anchor.type = 'button';
+          anchor.className = 'preview-link footnote-jump';
+          if (/^fnref-[A-Za-z0-9_-]{1,64}$/.test(node.id)) anchor.id = node.id;
+          anchor.textContent = node.textContent || rawHref;
+          anchor.onclick = () => {
+            const dest = target.querySelector('[id="' + rawHref.slice(1) + '"]');
+            if (dest) dest.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          };
+          return anchor;
+        }
+        const path = localPath(rawHref, base);
         if (!path || level > 0) return document.createTextNode(node.textContent);
         const box = document.createElement('span');
         const button = document.createElement('button');
@@ -672,7 +536,10 @@ window.RepoPressWriting = (() => {
           view.textContent = path;
           try {
             const normalize = value => value.replace(/\/+$/, '');
-            const article = articles().find(item => item.route && normalize(item.route) === normalize(path));
+            const wikiTitle = node.getAttribute('data-wiki-target')?.trim().toLowerCase();
+            const entries = articles();
+            const article = entries.find(item => item.route && normalize(item.route) === normalize(path)) ||
+              (wikiTitle && entries.find(item => item.title?.trim().toLowerCase() === wikiTitle));
             if (article) {
               const doc = await api('open', { id: article.id });
               const result = await api('preview', { id: doc.id, version: doc.version, body: doc.body });
@@ -722,6 +589,7 @@ window.RepoPressWriting = (() => {
 
     function resetPreview() {
       live = false;
+      renderedSource = null;
       revision++;
       clearTimeout(timer);
       pending = false;
@@ -743,14 +611,16 @@ window.RepoPressWriting = (() => {
       const request = revision;
       const content = previewContent();
       try {
-        const result = await api('preview', {...currentDocument(), sourceLines:true});
+        const source = currentDocument();
+        const result = await api('preview', {...source, sourceLines:true});
         if (request !== revision) return;
         if (typeof result.html !== 'string') throw new Error(ui("Mac 未返回正文预览，请重试。"));
         renderDocument(result.html, content, articles().find(item => item.id === getDocument().id)?.route, 0, result.figures, getDocument());
-        renderedRevision = request;
+        renderedSource = source;
         previewStatus('');
       } catch (error) {
         if (request === revision) {
+          renderedSource = null;
           if (content) content.replaceChildren();
           previewStatus(error.message);
         }
@@ -811,29 +681,34 @@ window.RepoPressWriting = (() => {
       if (panelList) panelList.replaceChildren();
     }
 
+    function caretLineTop(at) {
+      const measure = document.createElement('textarea');
+      measure.className = 'outline-measure';
+      measure.tabIndex = -1;
+      measure.setAttribute('aria-hidden', 'true');
+      const style = getComputedStyle(body);
+      for (const key of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'lineHeight', 'letterSpacing',
+        'tabSize', 'wordSpacing', 'whiteSpace', 'overflowWrap', 'wordBreak',
+        'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
+        measure.style[key] = style[key];
+      }
+      measure.style.boxSizing = 'border-box';
+      measure.style.width = body.clientWidth + 'px';
+      measure.value = body.value.slice(0, at);
+      body.after(measure);
+      const lineHeight = parseFloat(style.lineHeight) || 24;
+      const top = measure.scrollHeight - (parseFloat(style.paddingBlockEnd) || 0) - lineHeight;
+      measure.remove();
+      return top;
+    }
+
     function jumpToHeading(start, length) {
       if (!body) return;
       if (live && !body.getClientRects().length) resetPreview();
       body.focus({ preventScroll: true });
       body.setSelectionRange(start, start + length);
-      // WebKit can update selectionStart without scrolling the textarea. Measure
-      // the wrapped prefix using the same text metrics, including on a narrow screen.
       if (body.scrollHeight > body.clientHeight) {
-        const measure = document.createElement('textarea');
-        measure.className = 'outline-measure';
-        measure.tabIndex = -1;
-        measure.setAttribute('aria-hidden', 'true');
-        const style = getComputedStyle(body);
-        for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing',
-          'tabSize', 'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
-          measure.style[key] = style[key];
-        }
-        measure.style.width = body.clientWidth + 'px';
-        measure.value = body.value.slice(0, start + 1);
-        body.after(measure);
-        const top = measure.scrollHeight - parseFloat(style.paddingBlockEnd) - parseFloat(style.lineHeight);
-        measure.remove();
-        body.scrollTop = Math.max(0, top - body.clientHeight / 3);
+        body.scrollTop = Math.max(0, caretLineTop(start) - body.clientHeight / 3);
       }
       body.scrollIntoView({ block: 'nearest' });
     }
@@ -857,13 +732,7 @@ window.RepoPressWriting = (() => {
 
     async function fetchOutlineHeadings(doc) {
       try {
-        const result = await api('outline', {
-          id: doc.id,
-          version: doc.version,
-          body: doc.body,
-          bodyMarkdown: doc.body,
-          localDraft: Boolean(doc.localDraft)
-        });
+        const result = await api('outline', doc);
         if (Array.isArray(result?.headings)) return result.headings;
       } catch {
         // Fallback to client-side H1-H6 extraction when server outline is unavailable.
@@ -1082,21 +951,8 @@ window.RepoPressWriting = (() => {
       const host = popover.offsetParent || body.parentElement;
       if (!host) return;
       try {
-        const measure = document.createElement('textarea');
-        measure.className = 'outline-measure';
-        measure.tabIndex = -1;
-        measure.setAttribute('aria-hidden', 'true');
-        const style = getComputedStyle(body);
-        for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing',
-          'tabSize', 'paddingInlineStart', 'paddingInlineEnd', 'paddingBlockStart', 'paddingBlockEnd']) {
-          measure.style[key] = style[key];
-        }
-        measure.style.width = body.clientWidth + 'px';
-        measure.value = body.value.slice(0, body.selectionStart || 0);
-        body.after(measure);
-        const lineH = parseFloat(style.lineHeight) || 24;
-        const rawTop = measure.scrollHeight - parseFloat(style.paddingBlockEnd || '0') - body.scrollTop;
-        measure.remove();
+        const lineH = parseFloat(getComputedStyle(body).lineHeight) || 24;
+        const rawTop = caretLineTop(body.selectionStart) + lineH - body.scrollTop;
         const hostHeight = host.clientHeight || 360;
         const clampedTop = Math.max(12, Math.min(rawTop + 4, Math.max(12, hostHeight - Math.min(240, lineH * 8))));
         popover.style.top = Math.round(clampedTop) + 'px';
@@ -1199,7 +1055,8 @@ window.RepoPressWriting = (() => {
     function handlePreviewDoubleClick(event) {
       const content = previewContent();
       const block = event.target?.closest?.('[data-source-line]');
-      if (!body || !live || renderedRevision !== revision || !block || !content?.contains(block)) return;
+      if (!body || !live || !renderedSource || !block || !content?.contains(block)) return;
+      if (renderedSource.id !== getDocument().id || renderedSource.body !== body.value) return;
       const index = Number(block.dataset.sourceLine) - 1;
       const lines = body.value.split('\n');
       if (!Number.isInteger(index) || index < 0 || index >= lines.length) return;
@@ -1262,6 +1119,11 @@ window.RepoPressWriting = (() => {
           ['alignLeft', ui("左对齐")],
           ['alignCenter', ui("居中对齐")],
           ['alignRight', ui("右对齐")],
+          ['alignNone', ui("清除对齐")],
+          ['moveRowUp', ui("上移行")],
+          ['moveRowDown', ui("下移行")],
+          ['moveColumnLeft', ui("左移列")],
+          ['moveColumnRight', ui("右移列")],
           ['format', ui("对齐表格")]
         ];
         for (const [cmd, label] of commands) {
@@ -1282,14 +1144,31 @@ window.RepoPressWriting = (() => {
       return toolbar;
     }
 
+    let tableContextTimer;
+    let tableContextRequest = 0;
     function updateTableToolbar() {
       if (workbenchSourceOnly) return;
       const toolbar = el('tableToolbar') || ensureTableToolbar();
       if (!toolbar || !body) return;
       bindTableToolbar(toolbar);
-      const visible = hasActiveArticle() && isCursorInsideGFMTable(body.value, body.selectionStart);
-      toolbar.classList.toggle('hidden', !visible);
-      toolbar.hidden = !visible;
+      const block = hasActiveArticle() && window.RepoPressCore.tableAtCursor(body.value, body.selectionStart);
+      toolbar.classList.toggle('hidden', !block);
+      toolbar.hidden = !block;
+      const request = ++tableContextRequest;
+      clearTimeout(tableContextTimer);
+      if (!block) return;
+      const location = body.selectionStart - block.blockStart;
+      tableContextTimer = setTimeout(async () => {
+        try {
+          const ctx = await api('editor/table-context', { bodyMarkdown: block.lines.join('\n'), location });
+          if (request !== tableContextRequest) return;
+          for (const button of toolbar.querySelectorAll('[data-table-cmd]')) {
+            const cmd = button.dataset.tableCmd;
+            const flag = 'can' + cmd.charAt(0).toUpperCase() + cmd.slice(1);
+            button.disabled = ctx.inTable === false || ctx[flag] === false;
+          }
+        } catch { /* The edit endpoint performs the same cursor validation. */ }
+      }, 120);
     }
 
     function applyTableEditResult(result, snapshotText) {
@@ -1356,11 +1235,6 @@ window.RepoPressWriting = (() => {
       if (closeBtn && closeBtn.dataset.writingBound !== '1') {
         closeBtn.dataset.writingBound = '1';
         closeBtn.addEventListener('click', closeOutline);
-      }
-      const outlineCloseBtn = el('outlineClose');
-      if (outlineCloseBtn && outlineCloseBtn.dataset.writingBound !== '1') {
-        outlineCloseBtn.dataset.writingBound = '1';
-        outlineCloseBtn.addEventListener('click', closeOutline);
       }
 
       const formatBar = el('formatBar');
@@ -1433,37 +1307,153 @@ window.RepoPressWriting = (() => {
             event.preventDefault();
             event.stopImmediatePropagation();
             void runTableEdit(event.shiftKey ? 'navigateBackward' : 'navigateForward');
+            return;
+          }
+          if (!event.isComposing && !bodyComposing && hasActiveArticle()) {
+            const val = body.value;
+            const s = body.selectionStart;
+            const e = body.selectionEnd;
+            // Smart Tab indent / Shift+Tab outdent outside GFM tables
+            if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              event.preventDefault();
+              const lineStart = s === 0 ? 0 : val.lastIndexOf('\n', s - 1) + 1;
+              const lineEndIdx = val.indexOf('\n', e > s && val[e - 1] === '\n' ? e - 1 : e);
+              const lineEnd = lineEndIdx < 0 ? val.length : lineEndIdx;
+              if (s === e && !event.shiftKey) {
+                body.setRangeText('  ', s, e, 'end');
+                body.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+              }
+              const block = val.slice(lineStart, lineEnd);
+              const lines = block.split('\n');
+              const updated = event.shiftKey
+                ? lines.map(l => l.replace(/^(?: {1,2}|\t)/, ''))
+                : lines.map(l => '  ' + l);
+              const nextBlock = updated.join('\n');
+              body.setRangeText(nextBlock, lineStart, lineEnd, 'select');
+              body.dispatchEvent(new Event('input', { bubbles: true }));
+              return;
+            }
+            // Smart Enter: continue Markdown lists, tasks, and blockquotes
+            if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && s === e) {
+              const lineStart = s === 0 ? 0 : val.lastIndexOf('\n', s - 1) + 1;
+              const beforeCaret = val.slice(lineStart, s);
+              const afterCaret = val.slice(s, val.indexOf('\n', s) < 0 ? val.length : val.indexOf('\n', s));
+              const taskMatch = /^([ \t]*)([-+*])[ \t]+\[[ xX]\][ \t]+(.*)$/.exec(beforeCaret);
+              const bulletMatch = !taskMatch && /^([ \t]*)([-+*])[ \t]+(.*)$/.exec(beforeCaret);
+              const orderedMatch = !taskMatch && !bulletMatch && /^([ \t]*)(\d+)([.)])[ \t]+(.*)$/.exec(beforeCaret);
+              const quoteMatch = !taskMatch && !bulletMatch && !orderedMatch && /^([ \t]*>+[ \t]*)(.*)$/.exec(beforeCaret);
+              if (taskMatch || bulletMatch || orderedMatch || quoteMatch) {
+                const content = taskMatch ? taskMatch[3] : bulletMatch ? bulletMatch[3] : orderedMatch ? orderedMatch[4] : quoteMatch[2];
+                if (!content && !afterCaret.trim()) {
+                  // Exit empty list/quote item cleanly
+                  event.preventDefault();
+                  body.setRangeText('', lineStart, s, 'end');
+                  body.dispatchEvent(new Event('input', { bubbles: true }));
+                  return;
+                }
+                let nextPrefix = '';
+                if (taskMatch) nextPrefix = `${taskMatch[1]}${taskMatch[2]} [ ] `;
+                else if (bulletMatch) nextPrefix = `${bulletMatch[1]}${bulletMatch[2]} `;
+                else if (orderedMatch) nextPrefix = `${orderedMatch[1]}${Number(orderedMatch[2]) + 1}${orderedMatch[3]} `;
+                else if (quoteMatch) nextPrefix = quoteMatch[1];
+                event.preventDefault();
+                body.setRangeText('\n' + nextPrefix, s, e, 'end');
+                body.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+              }
+            }
+            // Alt+ArrowUp / Alt+ArrowDown: move current line(s); Shift+Alt+ArrowDown: duplicate line(s)
+            if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+              const lineStart = s === 0 ? 0 : val.lastIndexOf('\n', s - 1) + 1;
+              const endAnchor = e > s && val[e - 1] === '\n' ? e - 1 : e;
+              const nextNl = val.indexOf('\n', endAnchor);
+              const lineEnd = nextNl < 0 ? val.length : nextNl;
+              const block = val.slice(lineStart, lineEnd);
+              if (event.shiftKey && event.key === 'ArrowDown') {
+                event.preventDefault();
+                body.setRangeText(block + '\n' + block, lineStart, lineEnd, 'end');
+                const offset = block.length + 1;
+                body.setSelectionRange(s + offset, e + offset);
+                body.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+              }
+              if (!event.shiftKey && event.key === 'ArrowUp' && lineStart > 0) {
+                event.preventDefault();
+                const prevStart = lineStart - 1 === 0 ? 0 : val.lastIndexOf('\n', lineStart - 2) + 1;
+                const prevLine = val.slice(prevStart, lineStart - 1);
+                body.setRangeText(block + '\n' + prevLine, prevStart, lineEnd, 'end');
+                const shift = prevLine.length + 1;
+                body.setSelectionRange(s - shift, e - shift);
+                body.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+              }
+              if (!event.shiftKey && event.key === 'ArrowDown' && lineEnd < val.length) {
+                event.preventDefault();
+                const afterStart = lineEnd + 1;
+                const afterNl = val.indexOf('\n', afterStart);
+                const afterEnd = afterNl < 0 ? val.length : afterNl;
+                const nextLine = val.slice(afterStart, afterEnd);
+                body.setRangeText(nextLine + '\n' + block, lineStart, afterEnd, 'end');
+                const shift = nextLine.length + 1;
+                body.setSelectionRange(s + shift, e + shift);
+                body.dispatchEvent(new Event('input', { bubbles: true }));
+                return;
+              }
+            }
+            // Alt+/: toggle HTML comment on current selection or line
+            if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === '/') {
+              event.preventDefault();
+              const targetStart = s === e ? (s === 0 ? 0 : val.lastIndexOf('\n', s - 1) + 1) : s;
+              const targetEnd = s === e ? (val.indexOf('\n', e) < 0 ? val.length : val.indexOf('\n', e)) : e;
+              const chunk = val.slice(targetStart, targetEnd);
+              const unwrapped = /^\s*<!--\s?([\s\S]*?)\s?-->\s*$/.exec(chunk);
+              const nextChunk = unwrapped ? unwrapped[1] : `<!-- ${chunk} -->`;
+              body.setRangeText(nextChunk, targetStart, targetEnd, 'select');
+              body.dispatchEvent(new Event('input', { bubbles: true }));
+              return;
+            }
           }
         });
+        let bodyScrollFrame = 0;
         body.addEventListener('scroll', () => {
-          if (scrollSyncLock === 'preview') return;
-          const panel = previewContainer();
-          if (!panel || panel.hidden) return;
-          const maxBody = body.scrollHeight - body.clientHeight;
-          const maxPreview = panel.scrollHeight - panel.clientHeight;
-          if (maxBody <= 0 || maxPreview <= 0) return;
-          const ratio = body.scrollTop / maxBody;
-          scrollSyncLock = 'body';
-          panel.scrollTop = Math.round(ratio * maxPreview);
-          clearTimeout(scrollSyncTimer);
-          scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
-        });
+          if (scrollSyncLock === 'preview' || bodyScrollFrame) return;
+          bodyScrollFrame = window.requestAnimationFrame(() => {
+            bodyScrollFrame = 0;
+            if (scrollSyncLock === 'preview') return;
+            const panel = previewContainer();
+            if (!panel || panel.hidden) return;
+            const maxBody = body.scrollHeight - body.clientHeight;
+            const maxPreview = panel.scrollHeight - panel.clientHeight;
+            if (maxBody <= 0 || maxPreview <= 0) return;
+            const ratio = body.scrollTop / maxBody;
+            scrollSyncLock = 'body';
+            panel.scrollTop = Math.round(ratio * maxPreview);
+            clearTimeout(scrollSyncTimer);
+            scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
+          });
+        }, { passive: true });
       }
 
       const panel = previewContainer();
       if (panel && panel.dataset.writingBound !== '1') {
         panel.dataset.writingBound = '1';
+        let panelScrollFrame = 0;
         panel.addEventListener('scroll', () => {
-          if (scrollSyncLock === 'body' || !body) return;
-          const maxPreview = panel.scrollHeight - panel.clientHeight;
-          const maxBody = body.scrollHeight - body.clientHeight;
-          if (maxPreview <= 0 || maxBody <= 0) return;
-          const ratio = panel.scrollTop / maxPreview;
-          scrollSyncLock = 'preview';
-          body.scrollTop = Math.round(ratio * maxBody);
-          clearTimeout(scrollSyncTimer);
-          scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
-        });
+          if (scrollSyncLock === 'body' || !body || panelScrollFrame) return;
+          panelScrollFrame = window.requestAnimationFrame(() => {
+            panelScrollFrame = 0;
+            if (scrollSyncLock === 'body' || !body) return;
+            const maxPreview = panel.scrollHeight - panel.clientHeight;
+            const maxBody = body.scrollHeight - body.clientHeight;
+            if (maxPreview <= 0 || maxBody <= 0) return;
+            const ratio = panel.scrollTop / maxPreview;
+            scrollSyncLock = 'preview';
+            body.scrollTop = Math.round(ratio * maxBody);
+            clearTimeout(scrollSyncTimer);
+            scrollSyncTimer = setTimeout(() => { scrollSyncLock = null; }, 50);
+          });
+        }, { passive: true });
       }
 
       const content = previewContent();
@@ -1500,6 +1490,7 @@ window.RepoPressWriting = (() => {
     return {
       resetPreview,
       jumpToHeading,
+      caretLineTop,
       togglePreview,
       changed,
       closeOutline,
@@ -1515,15 +1506,19 @@ window.RepoPressWriting = (() => {
 
   let autoInstance = null;
   function ensureAutoConnected() {
-    if (autoInstance) return;
+    // The full workbench binds with its own API and document provider after its deferred script loads.
+    if (autoInstance || document.querySelector('script[src="/workbench.js"]')) return;
     if (document.getElementById('body') && (document.getElementById('formatBar') || document.getElementById('outlinePanel'))) {
       autoInstance = connect({});
     }
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { setTimeout(ensureAutoConnected, 0); });
-  } else {
-    setTimeout(ensureAutoConnected, 0);
+  // The full workbench supplies its own document and API when its deferred script runs.
+  if (document.body?.dataset.writingConnect !== 'manual') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => { setTimeout(ensureAutoConnected, 0); });
+    } else {
+      setTimeout(ensureAutoConnected, 0);
+    }
   }
 
   function wrappedConnect(options) {

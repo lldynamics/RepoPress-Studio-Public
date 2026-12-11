@@ -79,28 +79,163 @@ public enum KnowledgeRetrievalPolicy: String, Codable, CaseIterable, Identifiabl
   }
 }
 
+public enum KnowledgeCorpusRole: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+  case personal
+  case aiSearchable
+  case core
+
+  public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .personal: "仅个人收藏"
+    case .aiSearchable: "AI 可检索"
+    case .core: "核心语料"
+    }
+  }
+
+  public var shortDisplayName: String {
+    switch self {
+    case .personal: "仅个人"
+    case .aiSearchable: "AI 可搜"
+    case .core: "核心语料"
+    }
+  }
+
+  public var detail: String {
+    switch self {
+    case .personal: "仅在本机阅读和搜索，不发送给远程 AI。"
+    case .aiSearchable: "建立本地索引并允许 AI 在检索时引用。"
+    case .core: "固定为核心参考语料，AI 对话与推荐优先使用。"
+    }
+  }
+
+  public var systemImage: String {
+    switch self {
+    case .personal: "lock"
+    case .aiSearchable: "sparkles"
+    case .core: "star.fill"
+    }
+  }
+
+  public var allowsRemoteAIUse: Bool {
+    self != .personal
+  }
+
+  public var isPinnedToAI: Bool {
+    self == .core
+  }
+
+  public static func resolve(allowsRemoteAIUse: Bool, isPinned: Bool) -> KnowledgeCorpusRole {
+    if allowsRemoteAIUse, isPinned {
+      return .core
+    }
+    if allowsRemoteAIUse {
+      return .aiSearchable
+    }
+    return .personal
+  }
+}
+
+public enum KnowledgeDocumentKindFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+  case all
+  case webpage
+  case note
+  case pdf
+  case image
+  case document
+
+  public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .all: "全部"
+    case .webpage: "网页"
+    case .note: "笔记"
+    case .pdf: "PDF"
+    case .image: "图片"
+    case .document: "文档"
+    }
+  }
+
+  public var systemImage: String {
+    switch self {
+    case .all: "square.grid.2x2"
+    case .webpage: "globe"
+    case .note: "note.text"
+    case .pdf: "doc.richtext"
+    case .image: "photo"
+    case .document: "doc.text"
+    }
+  }
+
+  public func matches(_ kind: KnowledgeDocumentKind) -> Bool {
+    switch self {
+    case .all: true
+    case .webpage: kind == .webpage
+    case .note: kind == .note
+    case .pdf: kind == .pdf
+    case .image: kind == .image
+    case .document:
+      switch kind {
+      case .article, .book, .markdown, .text, .other: true
+      case .webpage, .note, .pdf, .image: false
+      }
+    }
+  }
+}
+
 public struct KnowledgeFolder: Identifiable, Codable, Hashable, Sendable {
   public var id: UUID
   public var name: String
+  public var parentID: UUID?
+  public var defaultCorpusRole: KnowledgeCorpusRole?
   public var createdAt: Date
   public var updatedAt: Date
 
   public init(
     id: UUID = UUID(),
     name: String,
+    parentID: UUID? = nil,
+    defaultCorpusRole: KnowledgeCorpusRole? = nil,
     createdAt: Date = Date(),
     updatedAt: Date = Date()
   ) {
     self.id = id
     self.name = name
+    self.parentID = parentID
+    self.defaultCorpusRole = defaultCorpusRole
     self.createdAt = createdAt
     self.updatedAt = updatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case parentID
+    case defaultCorpusRole
+    case createdAt
+    case updatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(UUID.self, forKey: .id)
+    name = try container.decode(String.self, forKey: .name)
+    parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
+    defaultCorpusRole = try container.decodeIfPresent(
+      KnowledgeCorpusRole.self,
+      forKey: .defaultCorpusRole
+    )
+    createdAt = try container.decode(Date.self, forKey: .createdAt)
+    updatedAt = try container.decode(Date.self, forKey: .updatedAt)
   }
 }
 
 public enum KnowledgeFolderScope: Hashable, Sendable {
   case all
   case unfiled
+  case corpusRole(KnowledgeCorpusRole)
   case folder(UUID)
   case smartCollection(KnowledgeSmartCollectionRule)
   case savedCollection(KnowledgeSavedCollection)

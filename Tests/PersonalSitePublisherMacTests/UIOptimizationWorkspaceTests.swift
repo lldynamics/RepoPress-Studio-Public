@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import PersonalSitePublisherMac
@@ -13,6 +14,68 @@ final class UIOptimizationWorkspaceTests: XCTestCase {
     selection.move(by: 1, among: ["new", "save", "ai"])
     XCTAssertEqual(selection.selectedID, "ai")
     XCTAssertEqual(selection.scrollRevision, initialRevision + 1)
+  }
+
+  @MainActor
+  func testSelectionModelDeduplicatesSelectionAndUpdatesScrollRevisionOnMove() {
+    let model = WorkspaceCommandPaletteSelectionModel()
+    model.synchronize(with: ["a", "b"])
+    XCTAssertEqual(model.selectedID, "a")
+    let rev = model.scrollRevision
+    model.select("a")
+    XCTAssertEqual(model.scrollRevision, rev)
+    model.select("b")
+    XCTAssertEqual(model.selectedID, "b")
+    XCTAssertEqual(model.scrollRevision, rev)
+    model.move(by: 1, among: ["a", "b"])
+    XCTAssertEqual(model.selectedID, "a")
+    XCTAssertEqual(model.scrollRevision, rev + 1)
+  }
+
+  @MainActor
+  func testCommandPaletteRowAndScrollObserverRenderSelectedAndUnselectedRows() async throws {
+    let model = WorkspaceCommandPaletteSelectionModel()
+    model.synchronize(with: ["row-1", "row-2"])
+    var invokedCount = 0
+    let secondRow = WorkspaceCommandPaletteRowView(
+      selectionState: model,
+      id: "row-2",
+      title: "Second",
+      detail: "",
+      systemImage: "gear",
+      shortcut: nil,
+      detailLineLimit: 1,
+      identifierOverride: "custom-row-2",
+      action: { invokedCount += 1 }
+    )
+    let content = ScrollViewReader { proxy in
+      VStack {
+        WorkspaceCommandPaletteRowView(
+          selectionState: model,
+          id: "row-1",
+          title: "First",
+          detail: "Detail line",
+          systemImage: "doc.text",
+          shortcut: "⌘1",
+          detailLineLimit: 1,
+          identifierOverride: nil,
+          action: {}
+        )
+        secondRow
+      }
+      .background(WorkspaceCommandPaletteScrollObserver(selectionState: model, proxy: proxy))
+    }
+    let fixture = EditorAccessibilityFixture(content, width: 420, height: 180)
+    defer { fixture.tearDown() }
+    secondRow.handleHover(false)
+    XCTAssertEqual(model.selectedID, "row-1")
+    secondRow.handleHover(true)
+    XCTAssertEqual(model.selectedID, "row-2")
+    try fixture.press(identifier: "custom-row-2")
+    XCTAssertEqual(invokedCount, 1)
+    model.move(by: 1, among: ["row-1", "row-2"])
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertEqual(model.selectedID, "row-1")
   }
 
   func testFilteringCannotLeaveAnInvisibleActivationTarget() {

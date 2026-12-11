@@ -527,4 +527,83 @@ final class MarkdownTextViewSemanticRenderingTests: XCTestCase {
       ))
     XCTAssertEqual(textView.string, source)
   }
+
+  func testComposedFontRunsAndManyExclusionsPreserveTraitsAndMarkerFonts() throws {
+    let source = "# ***Hello*** `code` and m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 tail"
+    let palette = MarkdownTextViewSyntaxPalette(
+      configuration: MarkdownEditorComfortConfiguration(fontSize: 16)
+    )
+    let storage = NSMutableAttributedString(string: source, attributes: palette.defaultAttributes)
+    let fullRange = NSRange(location: 0, length: storage.length)
+    let nsSource = source as NSString
+    let emphasizedRange = nsSource.range(of: "***Hello***")
+    let inlineCodeRange = nsSource.range(of: "`code`")
+
+    var exclusions: [NSRange] = []
+    for index in 0..<10 {
+      let range = nsSource.range(of: "m\(index)")
+      storage.addAttribute(.font, value: palette.inactiveMarkerLayoutFont, range: range)
+      exclusions.append(range)
+    }
+
+    let snapshot = MarkdownSyntaxHighlightSnapshot(
+      range: fullRange,
+      runs: [
+        MarkdownSyntaxHighlightRun(
+          style: .heading1, range: NSRange(location: 0, length: NSMaxRange(inlineCodeRange))),
+        MarkdownSyntaxHighlightRun(style: .bold, range: emphasizedRange),
+        MarkdownSyntaxHighlightRun(style: .italic, range: emphasizedRange),
+        MarkdownSyntaxHighlightRun(style: .inlineCode, range: inlineCodeRange),
+      ]
+    )
+
+    let fontRuns = MarkdownTextViewSemanticAttributeApplier.composedFontRuns(
+      snapshot,
+      within: fullRange,
+      defaultAttributes: palette.defaultAttributes,
+      styleAttributes: palette.styleAttributes
+    )
+    XCTAssertGreaterThanOrEqual(fontRuns.count, 3)
+
+    let writeCount = MarkdownTextViewSemanticAttributeApplier.synchronizeLayoutAttributes(
+      snapshot,
+      in: storage,
+      within: fullRange,
+      excluding: exclusions.reversed(),
+      defaultAttributes: palette.defaultAttributes,
+      styleAttributes: palette.styleAttributes
+    )
+    XCTAssertGreaterThan(writeCount, 0)
+
+    let helloFont = try XCTUnwrap(
+      storage.attribute(.font, at: nsSource.range(of: "Hello").location, effectiveRange: nil)
+        as? NSFont)
+    let heading1Font = try XCTUnwrap(palette.styleAttributes[.heading1]?[.font] as? NSFont)
+    XCTAssertEqual(helloFont.pointSize, heading1Font.pointSize, accuracy: 0.01)
+    XCTAssertTrue(helloFont.fontDescriptor.symbolicTraits.contains(.bold))
+    XCTAssertTrue(helloFont.fontDescriptor.symbolicTraits.contains(.italic))
+
+    let codeFont = try XCTUnwrap(
+      storage.attribute(.font, at: nsSource.range(of: "code").location, effectiveRange: nil)
+        as? NSFont)
+    XCTAssertEqual(codeFont, palette.styleAttributes[.inlineCode]?[.font] as? NSFont)
+
+    for excluded in exclusions {
+      XCTAssertEqual(
+        storage.attribute(.font, at: excluded.location, effectiveRange: nil) as? NSFont,
+        palette.inactiveMarkerLayoutFont
+      )
+    }
+    XCTAssertEqual(
+      MarkdownTextViewSemanticAttributeApplier.synchronizeLayoutAttributes(
+        snapshot,
+        in: storage,
+        within: fullRange,
+        excluding: exclusions,
+        defaultAttributes: palette.defaultAttributes,
+        styleAttributes: palette.styleAttributes
+      ),
+      0
+    )
+  }
 }

@@ -65,7 +65,7 @@ struct ContentView: View {
   @State private var repositoryContextStage: RepositoryContextStage = .overview
   @State private var repositoryChangedFileSelection: RepositoryChangedFileSelection?
   @State private var knowledgeInspectorPresentation = KnowledgeLibraryInspectorPresentationState()
-  @State private var localSitePreviewState: WorkbenchLocalSitePreviewFeatureFacade
+  @StateObject private var localSitePreviewState: WorkbenchLocalSitePreviewFeatureFacade
   @StateObject private var externalBrowserPreviewCoordinator: ExternalBrowserPreviewCoordinator
   private let repositoryContentChangeMonitor: RepositoryContentChangeMonitorCoordinator
   @State var sceneCommandRouter = WorkspaceSceneCommandRouter()
@@ -104,8 +104,8 @@ struct ContentView: View {
     self.store = store
     self.rssStore = rssStore
     _rootPresentation = ObservedObject(wrappedValue: store.rootPresentation)
-    _localSitePreviewState = State(
-      initialValue: WorkbenchLocalSitePreviewFeatureFacade(store: store)
+    _localSitePreviewState = StateObject(
+      wrappedValue: WorkbenchLocalSitePreviewFeatureFacade(store: store)
     )
     _externalBrowserPreviewCoordinator = StateObject(
       wrappedValue: ExternalBrowserPreviewCoordinator(store: store)

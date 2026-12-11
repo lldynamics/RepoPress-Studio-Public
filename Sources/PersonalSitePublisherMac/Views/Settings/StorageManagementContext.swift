@@ -21,7 +21,7 @@ extension WorkspaceBackupCloudUploadStatus {
     case .waitingForUpload: return String(localized: "本机副本已完成；等待 iCloud 上传确认")
     case .uploadConfirmed: return String(localized: "本机副本已完成；iCloud 已确认上传")
     case .uploadFailed(let message): return String(localized: "本机副本已完成；iCloud 上传失败：\(message)")
-    case .manifestCorrupt: return String(localized: "备份清单损坏；请重新创建备份")
+    case .manifestCorrupt: return String(localized: "备份完整性校验失败，请重新创建备份")
     }
   }
 

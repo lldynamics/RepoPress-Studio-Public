@@ -12,7 +12,7 @@
     'repository', 'repositoryPath', 'repositoryToken', 'contentRoot',
     'assetRoot', 'markdownPathPattern', 'translationMarkdownPathPattern', 'siteKind'
   ]);
-  const VALID_RECEIPT_PHASES = new Set(['waiting', 'unknown', 'verificationRequired', 'pushed']);
+  const VALID_RECEIPT_PHASES = new Set(['waiting', 'unknown', 'verificationRequired', 'committedLocally', 'pushed']);
 
   function validatePublishPlan(result, before, articleSiteID) {
     const warnings = result?.warnings ?? [];
@@ -32,6 +32,7 @@
   function formatPublishReceiptStatus(receipt, uiFn = key => key) {
     if (!receipt) return '';
     const phases = {
+      committedLocally: uiFn("仅保存在本地仓库"),
       waiting: uiFn("Mac 正在处理这次发布。"),
       unknown: uiFn("暂时无法确认这次发布。请先在 Mac 的发布历史中核对。"),
       verificationRequired: uiFn("已记录本次提交，尚未核实推送结果。请先在 Mac 核对。"),
@@ -95,15 +96,17 @@
       const siteID = articleSiteID;
       const siteName = $('site-name').textContent;
       if (!siteID || !window.confirm(ui("将这篇文章加入当前站点并保留为网站草稿？") + '\n' + siteName)) return;
-      const result = ctx.validateDoc(await ctx.watchVersion(() => api('transfer-to-site', {
+      const rawResult = await ctx.watchVersion(() => api('transfer-to-site', {
         id: before.id, version: before.version, siteID, confirmed: true
-      })), before.id);
+      }));
+      const expectedID = rawResult?.previousID === before.id ? undefined : before.id;
+      const result = ctx.validateDoc(rawResult, expectedID);
       if (!ctx.getToken() || ctx.getArticle()?.id !== before.id || ctx.getArticleSiteID() !== siteID || ctx.getCurrentSiteID() !== siteID) return;
       if (result.isLocalDraft !== false || result.siteDraft !== true) {
         throw new Error(ui("无法将文章加入当前站点，请在 Mac 上核对目标站点或文章路径。"));
       }
       const newer = ctx.editorStillMatches(before) ? null : {
-        ...ctx.snapshot(), version: result.version, siteDraft: true, localDraft: false, reviewBeforeSave: ctx.getReviewBeforeSave()
+        ...ctx.snapshot(), id: result.id, version: result.version, siteDraft: true, localDraft: false, reviewBeforeSave: ctx.getReviewBeforeSave()
       };
       ctx.showArticle(result, newer);
       ctx.notice(ui("已加入当前站点，保留为网站草稿。"));
@@ -165,7 +168,7 @@
       panel.dataset.phase = receipt?.phase || '';
       const status = $('publish-receipt-status');
       const history = $('publish-receipt-history');
-      history.hidden = receipt?.phase !== 'pushed' || $('site-nav').hidden;
+      history.hidden = !['pushed', 'committedLocally'].includes(receipt?.phase) || $('site-nav').hidden;
       status.textContent = formatPublishReceiptStatus(receipt, ui);
     }
 
@@ -213,7 +216,8 @@
         }
         throw new Error(error.message + ui(" 请先在 Mac 的发布历史中核对这次提交。"));
       }
-      if (result.published !== true || typeof result.commit !== 'string') {
+      const localOnly = result.phase === 'committedLocally' && result.published === false;
+      if ((!localOnly && result.published !== true) || typeof result.commit !== 'string') {
         ctx.recordTask(ui("提交发布"), ui("待核对"), true);
         if (stillViewing()) {
           renderPublishReceipt({ ...receipt, phase: 'unknown' });
@@ -223,9 +227,9 @@
       }
       ctx.recordTask(ui("提交发布"), ui("已完成"));
       if (stillViewing() && result.receiptID === receipt.id) {
-        renderPublishReceipt({ ...receipt, phase: 'pushed', commit: result.commit.slice(0, 8), status: ui("等待部署检查") });
+        renderPublishReceipt({ ...receipt, phase: localOnly ? 'committedLocally' : 'pushed', commit: result.commit.slice(0, 8), status: localOnly ? '' : ui("等待部署检查") });
       }
-      ctx.notice(ui("已推送提交 ") + result.commit + ui("。网站上线状态可在 Mac 发布历史中查看。"));
+      ctx.notice(localOnly ? ui("仅保存在本地仓库") : ui("已推送提交 ") + result.commit + ui("。网站上线状态可在 Mac 发布历史中查看。"));
       if (stillViewing()) await refreshPublishReceipt();
     }
 

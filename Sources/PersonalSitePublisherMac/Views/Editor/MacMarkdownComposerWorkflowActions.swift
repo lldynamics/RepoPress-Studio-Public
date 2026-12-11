@@ -99,7 +99,7 @@ extension MacMarkdownComposerView {
       with: NSRange(
         location: lineRange.location, length: selectedRange.location - lineRange.location))
     let articles =
-      linePrefix.contains("[[")
+      MarkdownCursorCompletionService.needsArticleCatalog(linePrefix: linePrefix)
       ? editorSessionState.markdownCompletionArticleCatalog.articles(
         among: editorState.drafts, currentDraft: draft, profile: activeProfile)
       : []

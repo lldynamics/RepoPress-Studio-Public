@@ -197,9 +197,11 @@ final class SharedImportAnnotationRetryTests: XCTestCase {
     edited.candidates[0].kind = imported.kind
     edited.candidates[0].title = "Later user edit"
     edited.candidates[0].originalData = Data("User revised the body after import.".utf8)
-    edited.candidates[0].originalContentHash = "later-user-original-hash"
+    edited.candidates[0].originalContentHash = KnowledgeChunkingService.contentHash(
+      for: "User revised the body after import.")
     edited.candidates[0].normalizedText = "User revised the body after import."
-    edited.candidates[0].normalizedContentHash = "later-user-hash"
+    edited.candidates[0].normalizedContentHash = KnowledgeChunkingService.contentHash(
+      for: "User revised the body after import.")
     edited.candidates[0].sections = [
       KnowledgeExtractedSection(text: "User revised the body after import.")
     ]
@@ -241,8 +243,10 @@ final class SharedImportAnnotationRetryTests: XCTestCase {
       candidates: [
         KnowledgeImportCandidate(
           kind: .webpage, title: "Original webpage", sourceURL: url, sourceName: "article",
-          originalData: Data("Original webpage bytes".utf8), originalContentHash: "web-original",
-          normalizedText: "Original webpage body", normalizedContentHash: "web-normalized",
+          originalData: Data("Original webpage bytes".utf8),
+          originalContentHash: KnowledgeChunkingService.contentHash(for: "Original webpage bytes"),
+          normalizedText: "Original webpage body",
+          normalizedContentHash: KnowledgeChunkingService.contentHash(for: "Original webpage body"),
           sections: [KnowledgeExtractedSection(text: "Original webpage body")])
       ])
   }

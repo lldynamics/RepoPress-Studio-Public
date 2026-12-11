@@ -83,6 +83,10 @@ let package = Package(
     ),
     .target(
       name: "PublishingDomainContracts",
+      dependencies: [
+        .product(name: "RepoPressCore", package: "RepoPressShared"),
+        .product(name: "RepoPressAppleSupport", package: "RepoPressShared"),
+      ],
       swiftSettings: [
         .swiftLanguageMode(.v6)
       ]
@@ -149,6 +153,7 @@ let package = Package(
     .target(
       name: "PublishingBackupCore",
       dependencies: [
+        .product(name: "RepoPressAppleSupport", package: "RepoPressShared"),
         "PublishingCoreSupport",
         "PublishingDomainContracts",
       ],
@@ -182,6 +187,7 @@ let package = Package(
       name: "PublishingWorkbenchCore",
       dependencies: [
         .product(name: "RepoPressCore", package: "RepoPressShared"),
+        .product(name: "RepoPressAppleSupport", package: "RepoPressShared"),
         "PublishingCoreSupport",
         "PublishingDomainContracts",
         "PublishingMarkdownCore",

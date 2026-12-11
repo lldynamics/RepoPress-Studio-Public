@@ -2,23 +2,19 @@ import Foundation
 import PublishingBackupCore
 import PublishingCoreSupport
 import PublishingDomainContracts
+import RepoPressAppleSupport
 import RepoPressCore
 
 /// The wire carries source text and source state, never either platform's local baseline.
 enum WorkspaceExchangeFrontMatterAdapter {
   static func validatePreset(_ fields: [String: String]?) throws {
-    guard let fields else { return }
-    guard
-      fields.allSatisfy({ key, value in
-        !key.isEmpty
-          && key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
-          && !value.contains(where: \.isNewline)
-      })
-    else { throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("自定义字段包含非平面键或多行字面量")) }
-    let source = fields.sorted { $0.key < $1.key }
-      .map { $0.key + ": " + $0.value }.joined(separator: "\n")
-    guard NewArticleFrontMatterPreset.validationIssue(source) == nil else {
-      throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("自定义字段不属于可移植的平面字面量"))
+    do {
+      try RPWorkspaceExchangePresetValidator.validatePreset(fields)
+    } catch let error as RPWorkspaceExchangeCodecError {
+      if case .unsafeFrontMatter = error {
+        throw WorkspaceExchangeError.unsafeFrontMatter(CoreL10n.text("自定义字段不属于可移植的平面字面量"))
+      }
+      throw error
     }
   }
 

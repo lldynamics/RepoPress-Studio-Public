@@ -258,6 +258,21 @@ final class RSSArticleDOMExtractionServiceTests: XCTestCase {
     }
   }
 
+  func testPreservesMainArticleWithAmbiguousSubstringClassesAndHasComments() throws {
+    let html = """
+      <html><body>
+        <article class="post-content has-comments canvas-wrapper protocol-guide shared-layout">
+          <h1>深度技术分析</h1>
+          <p>这篇文章位于带有 canvas-wrapper 与 protocol-guide 类名的主文章容器中，不应被子串规则误删。</p>
+          <p>补充第二段完整正文用于通过长度与段落密度评估，确保主正文完整提取。</p>
+        </article>
+      </body></html>
+      """
+    let result = try service.extract(data: Data(html.utf8), sourceURL: sourceURL)
+    XCTAssertTrue(result.plainText.contains("深度技术分析"))
+    XCTAssertTrue(result.plainText.contains("不应被子串规则误删"))
+  }
+
   func testRejectsDOMThatExceedsDepthBudget() {
     let depth = 300
     let html =

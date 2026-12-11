@@ -565,24 +565,16 @@ extension MarkdownSplitPreviewDocumentService {
     ) -> (markdown: String, replacements: [(token: String, html: String, source: String)]) {
       let prep = LocalKaTeXPreviewService.prepare(markdown: markdown)
       guard !prep.replacements.isEmpty else { return (markdown, []) }
-      let rawPrep = extractMathSources(in: markdown)
       var result: [(token: String, html: String, source: String)] = []
-      for (idx, replacement) in prep.replacements.enumerated() {
+      for replacement in prep.replacements {
         let id = "repopress-math-\(mathItems.count)"
-        let formulaSource = idx < rawPrep.count ? rawPrep[idx].source : replacement.source
-        if idx < rawPrep.count {
-          mathItems.append(
-            MarkdownSplitPreviewMathItem(
-              id: id,
-              source: rawPrep[idx].source,
-              displayMode: replacement.isBlock
-            )
-          )
-        }
+        mathItems.append(
+          MarkdownSplitPreviewMathItem(
+            id: id, source: replacement.source, displayMode: replacement.isBlock))
         let tag = replacement.isBlock ? "div" : "span"
         let cls = replacement.isBlock ? "preview-math-block" : "preview-math-inline"
         let wrapped = "<\(tag) class=\"\(cls)\" id=\"\(id)\">\(replacement.html)</\(tag)>"
-        result.append((replacement.token, wrapped, formulaSource))
+        result.append((replacement.token, wrapped, replacement.source))
       }
       return (prep.markdown, result)
     }

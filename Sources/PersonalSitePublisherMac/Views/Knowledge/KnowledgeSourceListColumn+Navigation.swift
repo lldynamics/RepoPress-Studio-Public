@@ -7,48 +7,71 @@ extension KnowledgeSourceListColumn {
     _ document: KnowledgeDocument,
     usesDocumentListSelection: Bool = true
   ) -> some View {
-    Menu(String(localized: "移动到文件夹")) {
+    let targetIDs = KnowledgeSourceListContextActionSelection.documentIDs(
+      contextDocumentID: document.id,
+      selectedDocumentIDs: selectedDocumentIDs,
+      isDocumentListSelectionActive: usesDocumentListSelection
+    )
+    let folderEntries = KnowledgeFolder.flattenedTree(from: knowledge.folders)
+    return Menu(String(localized: "移动到文件夹")) {
       Button {
-        moveContextDocuments(
-          contextDocumentID: document.id,
-          to: nil,
-          usesDocumentListSelection: usesDocumentListSelection
-        )
+        moveContextDocuments(targetIDs, to: nil)
       } label: {
         Label(
-          String(localized: "未分类"), systemImage: document.folderID == nil ? "checkmark" : "tray")
+          String(localized: "未分类"),
+          systemImage: document.folderID == nil ? "checkmark" : "tray"
+        )
       }
-      if !knowledge.folders.isEmpty {
+      if !folderEntries.isEmpty {
         Divider()
-        ForEach(knowledge.folders) { folder in
+        ForEach(folderEntries) { entry in
           Button {
-            moveContextDocuments(
-              contextDocumentID: document.id,
-              to: folder.id,
-              usesDocumentListSelection: usesDocumentListSelection
-            )
+            moveContextDocuments(targetIDs, to: entry.folder.id)
           } label: {
-            Label(folder.name, systemImage: document.folderID == folder.id ? "checkmark" : "folder")
+            Label(
+              String(repeating: "　", count: entry.depth) + entry.folder.name,
+              systemImage: document.folderID == entry.folder.id ? "checkmark" : "folder"
+            )
           }
         }
+      }
+      Divider()
+      Button {
+        beginCreatingFolder(parentID: activeFolderID, moveDocumentIDsAfterCreate: targetIDs)
+      } label: {
+        Label("新建文件夹并移入…", systemImage: "folder.badge.plus")
       }
     }
   }
 
   private func moveContextDocuments(
-    contextDocumentID: UUID,
-    to folderID: UUID?,
-    usesDocumentListSelection: Bool
+    _ documentIDs: Set<UUID>,
+    to folderID: UUID?
   ) {
-    let documentIDs = KnowledgeSourceListContextActionSelection.documentIDs(
-      contextDocumentID: contextDocumentID,
-      selectedDocumentIDs: selectedDocumentIDs,
-      isDocumentListSelectionActive: usesDocumentListSelection
-    )
     Task {
       await knowledge.moveDocuments(documentIDs, to: folderID)
       retainVisibleBatchSelection()
     }
+  }
+
+  var activeFolderID: UUID? {
+    if case .folder(let folderID) = knowledge.folderScope {
+      return folderID
+    }
+    return nil
+  }
+
+  var resolvedImportDestination: KnowledgeImportDestination {
+    if let importDestinationOverride {
+      return importDestinationOverride
+    }
+    if let activeFolderID {
+      return .folder(activeFolderID)
+    }
+    if case .unfiled = knowledge.folderScope {
+      return .unfiled
+    }
+    return .preserveExisting
   }
 
   var selectedFolderTitle: String {
@@ -57,8 +80,10 @@ extension KnowledgeSourceListColumn {
       String(localized: "全部资料")
     case .unfiled:
       String(localized: "未分类")
+    case .corpusRole(let role):
+      role.localizedDisplayName
     case .folder(let folderID):
-      knowledge.folder(id: folderID)?.name ?? String(localized: "资料文件夹")
+      knowledge.folderDisplayPath(for: folderID) ?? String(localized: "资料文件夹")
     case .smartCollection(let rule):
       rule.localizedDisplayName
     case .savedCollection(let collection):
@@ -69,51 +94,71 @@ extension KnowledgeSourceListColumn {
   @ViewBuilder
   var emptyFolderState: some View {
     let showsImportAction = !knowledge.documents.isEmpty
-    switch knowledge.folderScope {
-    case .all where knowledge.documents.isEmpty:
-      // An empty library is already explained by the centered detail state
-      // with its import action; a second empty state here only repeats it.
-      EmptyView()
-    case .all:
+    if knowledge.kindFilter != .all {
       EmptyStateView(
-        title: "还没有资料",
-        message: "导入资料，或从其他文件夹移动到这里。",
-        systemImage: "books.vertical",
-        density: .inline,
-        actionTitle: showsImportAction ? "导入资料" : nil,
-        actionSystemImage: "plus",
-        action: showsImportAction ? { isImportPresented = true } : nil
-      )
-    case .unfiled:
-      EmptyStateView(
-        title: "没有未分类资料",
-        message: "导入资料，或从其他文件夹移动到这里。",
-        systemImage: "tray",
-        density: .inline,
-        actionTitle: showsImportAction ? "导入资料" : nil,
-        actionSystemImage: "plus",
-        action: showsImportAction ? { isImportPresented = true } : nil
-      )
-    case .folder:
-      EmptyStateView(
-        title: "此文件夹还没有资料",
-        message: "导入资料，或从其他文件夹移动到这里。",
-        systemImage: "folder",
-        density: .inline,
-        actionTitle: showsImportAction ? "导入资料" : nil,
-        actionSystemImage: "plus",
-        action: showsImportAction ? { isImportPresented = true } : nil
-      )
-    case .smartCollection, .savedCollection:
-      EmptyStateView(
-        title: "没有符合条件的资料",
-        message: "智能集合会在资料元数据变化后自动更新。",
+        title: "没有符合类型筛选的资料",
+        message: "当前筛选为“\(knowledge.kindFilter.localizedDisplayName)”。",
         systemImage: "line.3.horizontal.decrease.circle",
         density: .inline,
-        actionTitle: "查看全部资料",
-        actionSystemImage: "books.vertical",
-        action: { knowledge.setFolderScope(.all) }
+        actionTitle: "显示全部类型",
+        actionSystemImage: "square.grid.2x2",
+        action: { knowledge.setKindFilter(.all) }
       )
+    } else {
+      switch knowledge.folderScope {
+      case .all where knowledge.documents.isEmpty:
+        EmptyView()
+      case .all:
+        EmptyStateView(
+          title: "还没有资料",
+          message: "导入资料，或从其他文件夹移动到这里。",
+          systemImage: "books.vertical",
+          density: .inline,
+          actionTitle: showsImportAction ? "导入资料" : nil,
+          actionSystemImage: "plus",
+          action: showsImportAction ? { beginImportingIntoFolder(nil) } : nil
+        )
+      case .unfiled:
+        EmptyStateView(
+          title: "没有未分类资料",
+          message: "导入资料，或从其他文件夹移动到这里。",
+          systemImage: "tray",
+          density: .inline,
+          actionTitle: showsImportAction ? "导入资料" : nil,
+          actionSystemImage: "plus",
+          action: showsImportAction ? { beginImportingIntoFolder(nil) } : nil
+        )
+      case .corpusRole(let role):
+        EmptyStateView(
+          title: "还没有“\(role.localizedDisplayName)”资料",
+          message: "在列表右键菜单或右侧详情栏即可调整资料的 AI 语料角色。",
+          systemImage: role.systemImage,
+          density: .inline,
+          actionTitle: "查看全部资料",
+          actionSystemImage: "books.vertical",
+          action: { knowledge.setFolderScope(.all) }
+        )
+      case .folder(let folderID):
+        EmptyStateView(
+          title: "此文件夹还没有资料",
+          message: "右键空白处可新建笔记、导入资料或创建子文件夹，也可直接拖拽资料到此文件夹。",
+          systemImage: "folder",
+          density: .inline,
+          actionTitle: showsImportAction ? "导入资料" : nil,
+          actionSystemImage: "plus",
+          action: showsImportAction ? { beginImportingIntoFolder(folderID) } : nil
+        )
+      case .smartCollection, .savedCollection:
+        EmptyStateView(
+          title: "没有符合条件的资料",
+          message: "智能集合会在资料元数据变化后自动更新。",
+          systemImage: "line.3.horizontal.decrease.circle",
+          density: .inline,
+          actionTitle: "查看全部资料",
+          actionSystemImage: "books.vertical",
+          action: { knowledge.setFolderScope(.all) }
+        )
+      }
     }
   }
 
@@ -154,20 +199,36 @@ extension KnowledgeSourceListColumn {
 
   var folderEditorTitle: String {
     switch folderEditorMode {
-    case .create: String(localized: "新建资料文件夹")
-    case .rename: String(localized: "重命名资料文件夹")
+    case .create(let parentID, let moveIDs):
+      if !moveIDs.isEmpty {
+        return String(localized: "新建文件夹并移入")
+      }
+      if let parentID, let parentName = knowledge.folder(id: parentID)?.name {
+        return String(format: String(localized: "在“%@”下新建子文件夹"), parentName)
+      }
+      return String(localized: "新建资料文件夹")
+    case .rename:
+      return String(localized: "重命名资料文件夹")
     }
   }
 
   var folderEditorActionTitle: String {
     switch folderEditorMode {
-    case .create: String(localized: "创建")
-    case .rename: String(localized: "保存")
+    case .create(_, let moveIDs):
+      moveIDs.isEmpty ? String(localized: "创建") : String(localized: "创建并移入")
+    case .rename:
+      String(localized: "保存")
     }
   }
 
-  func beginCreatingFolder() {
-    folderEditorMode = .create
+  func beginCreatingFolder(
+    parentID: UUID? = nil,
+    moveDocumentIDsAfterCreate: Set<UUID> = []
+  ) {
+    folderEditorMode = .create(
+      parentID: parentID,
+      moveDocumentIDsAfterCreate: moveDocumentIDsAfterCreate
+    )
     folderName = ""
     isFolderEditorPresented = true
   }
@@ -186,11 +247,28 @@ extension KnowledgeSourceListColumn {
   func commitFolderEditor() {
     let name = folderName
     switch folderEditorMode {
-    case .create:
-      Task { await knowledge.createFolder(name: name) }
+    case .create(let parentID, let moveIDs):
+      Task {
+        guard
+          let created = await knowledge.createFolder(
+            name: name,
+            parentID: parentID,
+            selectAfterCreate: moveIDs.isEmpty
+          )
+        else { return }
+        if !moveIDs.isEmpty {
+          await knowledge.moveDocuments(moveIDs, to: created.id)
+          retainVisibleBatchSelection()
+        }
+      }
     case .rename(let folderID):
       Task { await knowledge.renameFolder(id: folderID, name: name) }
     }
+  }
+
+  func beginImportingIntoFolder(_ folderID: UUID?) {
+    importDestinationOverride = folderID.map(KnowledgeImportDestination.folder) ?? .unfiled
+    isImportPresented = true
   }
 
   func openDataManagement() {
@@ -203,8 +281,12 @@ extension KnowledgeSourceListColumn {
   }
 
   func beginQuickNote() {
+    beginQuickNoteInFolder(activeFolderID)
+  }
+
+  func beginQuickNoteInFolder(_ folderID: UUID?) {
     Task {
-      if let note = await knowledge.createQuickNote() {
+      if let note = await knowledge.createQuickNote(inFolderID: folderID) {
         noteEditor = note
       }
     }

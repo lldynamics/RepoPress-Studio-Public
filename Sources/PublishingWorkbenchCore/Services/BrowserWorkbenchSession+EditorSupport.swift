@@ -65,26 +65,13 @@ extension BrowserWorkbenchSession {
       }
     }
 
-    let profile = store.activeProfile
-    let articles = visibleWritingDrafts(store).compactMap {
-      candidate -> MarkdownCompletionArticle? in
-      guard candidate.id != current?.id, !candidate.isPrivate || current?.isPrivate == true else {
-        return nil
-      }
-      let title = candidate.title.trimmedForPublishing
-      let slug = candidate.slug.trimmedForPublishing
-      guard !title.isEmpty || !slug.isEmpty else { return nil }
-      let body = store.draftBodyEditorBuffer(for: candidate.id).bodyMarkdown
-      return MarkdownCompletionArticle(
-        id: candidate.id,
-        title: title.nilIfEmpty ?? slug,
-        slug: slug,
-        destination: Self.previewRoute(candidate, profile: profile),
-        sourceReference: MarkdownInternalLinkService.sourceReference(
-          for: candidate, profile: profile),
-        headings: MarkdownCursorCompletionService.extractHeadings(in: body)
-      )
-    }
+    let source = markdown as NSString
+    let line = source.lineRange(for: NSRange(location: cursorLocation, length: 0))
+    let prefix = source.substring(
+      with: NSRange(location: line.location, length: cursorLocation - line.location))
+    let articles =
+      MarkdownCursorCompletionService.needsArticleCatalog(linePrefix: prefix)
+      ? completionArticles(in: store, current: current) : []
 
     let snippets = MarkdownSnippetLibraryService.availableSnippets(
       for: store.activeProfileID,
@@ -92,7 +79,7 @@ extension BrowserWorkbenchSession {
     ).filter { $0.kind == .snippet }
 
     var knowledgeItems: [MarkdownCompletionKnowledgeItem] = []
-    if trigger == "@" || markdown.contains("@"), enabledAreasContainsLibrary(store) {
+    if prefix.contains("@"), enabledAreasContainsLibrary(store) {
       let docs = try await store.knowledge.activeDocumentInventory()
       try requireActiveSite(store)
       knowledgeItems = docs.filter {
@@ -165,6 +152,31 @@ extension BrowserWorkbenchSession {
     ]
   }
 
+  private func completionArticles(in store: WorkbenchStore, current: ArticleDraft?)
+    -> [MarkdownCompletionArticle]
+  {
+    let profile = store.activeProfile
+    return visibleWritingDrafts(store).compactMap {
+      candidate -> MarkdownCompletionArticle? in
+      guard candidate.id != current?.id, !candidate.isPrivate || current?.isPrivate == true else {
+        return nil
+      }
+      let title = candidate.title.trimmedForPublishing
+      let slug = candidate.slug.trimmedForPublishing
+      guard !title.isEmpty || !slug.isEmpty else { return nil }
+      let body = store.draftBodyEditorBuffer(for: candidate.id).bodyMarkdown
+      return MarkdownCompletionArticle(
+        id: candidate.id,
+        title: title.nilIfEmpty ?? slug,
+        slug: slug,
+        destination: Self.previewRoute(candidate, profile: profile),
+        sourceReference: MarkdownInternalLinkService.sourceReference(
+          for: candidate, profile: profile),
+        headings: MarkdownCursorCompletionService.extractHeadings(in: body)
+      )
+    }
+  }
+
   private func editorBacklink(payload: [String: Any], store: WorkbenchStore) async throws
     -> [String: Any]
   {
@@ -235,16 +247,14 @@ extension BrowserWorkbenchSession {
     else { throw Self.invalid }
 
     if let bodyMarkdown = payload["markdown"] as? String ?? payload["bodyMarkdown"] as? String,
-      let location = payload["location"] as? Int
+      payload["location"] != nil
     {
       try checkBodySize(bodyMarkdown)
-      let length = max(0, payload["length"] as? Int ?? 0)
-      let nsLength = (bodyMarkdown as NSString).length
-      guard location >= 0, location + length <= nsLength else { throw Self.invalid }
+      let selection = try tableSelectedRange(payload: payload, in: bodyMarkdown)
       guard
         let edit = MarkdownDelimitedTablePasteService().tableEdit(
           in: bodyMarkdown,
-          selectedRange: NSRange(location: location, length: length),
+          selectedRange: selection,
           pastedText: pastedText
         )
       else {

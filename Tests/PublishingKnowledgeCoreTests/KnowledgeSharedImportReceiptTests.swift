@@ -25,6 +25,43 @@ final class KnowledgeSharedImportReceiptTests: XCTestCase {
     try restored.validateSchemaContract()
   }
 
+  func testPinFailureLeavesNoReceiptAndRetryRequiresIntactFiles() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let service = KnowledgeLibraryService(rootURL: root)
+    let database = try service.database()
+    let folder = try database.createFolder(name: "Core", parentID: nil, defaultCorpusRole: .core)
+    let body = "Shared original"
+    let hash = KnowledgeChunkingService.contentHash(for: body)
+    let candidate = KnowledgeImportCandidate(
+      kind: .webpage, title: body, sourceName: "article", originalData: Data(body.utf8),
+      originalContentHash: hash, normalizedText: body, normalizedContentHash: hash,
+      sections: [KnowledgeExtractedSection(text: body)])
+    let preview = KnowledgeImportPreview(sourceName: "article", candidates: [candidate])
+    let identity = KnowledgeSharedImportIdentity(inboxID: UUID(), payloadHash: hash)
+    try database.execute(
+      """
+      CREATE TRIGGER reject_pin BEFORE INSERT ON knowledge_pinned_documents
+      BEGIN SELECT RAISE(ABORT, 'injected pin failure'); END;
+      """)
+    XCTAssertThrowsError(
+      try service.commitSynchronously(
+        preview, destination: .folder(folder.id), sharedIdentity: identity))
+    XCTAssertTrue(try service.documents().isEmpty)
+    XCTAssertNil(try database.sharedImportReceipt(inboxID: identity.inboxID))
+    try database.execute("DROP TRIGGER reject_pin;")
+    let result = try service.commitSynchronously(
+      preview, destination: .folder(folder.id), sharedIdentity: identity)
+    let receipt = try await service.sharedImportReceipt(identity)
+    XCTAssertNotNil(receipt)
+    let id = try XCTUnwrap(result.documentIDs.first)
+    let original = try XCTUnwrap(service.originalFileURL(documentID: id))
+    try Data("damaged".utf8).write(to: original)
+    XCTAssertThrowsError(try service.validatedSharedImportReceipt(identity, database: database))
+    try FileManager.default.removeItem(at: original)
+    XCTAssertThrowsError(try service.validatedSharedImportReceipt(identity, database: database))
+  }
+
   func testReceiptFailureRollsBackBodyAndReceiptTogether() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "shared-import-rollback-\(UUID())")

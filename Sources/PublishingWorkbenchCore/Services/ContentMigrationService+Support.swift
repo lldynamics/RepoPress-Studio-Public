@@ -206,3 +206,42 @@ final class XMLItemCollector: NSObject, XMLParserDelegate {
     text = ""
   }
 }
+
+extension ContentMigrationService {
+  func htmlToMarkdown(_ value: String) -> String {
+    value
+      .replacingOccurrences(of: "<br>", with: "\n")
+      .replacingOccurrences(of: "<br/>", with: "\n")
+      .replacingOccurrences(of: "</p>", with: "\n\n")
+      .replacingOccurrences(of: "</div>", with: "\n\n")
+      .replacingOccurrences(of: "<li>", with: "- ")
+      .replacingOccurrences(of: "</li>", with: "\n")
+      .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+      .replacingOccurrences(of: "&nbsp;", with: " ")
+      .replacingOccurrences(of: "&amp;", with: "&")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  func uniqueSlug(_ proposed: String, existing: inout Set<String>) -> String {
+    let root = proposed.trimmedForPublishing.nilIfEmpty ?? "imported-post"
+    var candidate = root
+    var suffix = 2
+    while !existing.insert(candidate).inserted {
+      candidate = "\(root)-\(suffix)"
+      suffix += 1
+    }
+    return candidate
+  }
+
+  func list(_ value: String?) -> [String] {
+    value?
+      .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+      .split(separator: ",")
+      .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: " \\\"'")) }
+      .filter { !$0.isEmpty } ?? []
+  }
+
+  func humanizedTitle(_ filename: String) -> String {
+    filename.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+  }
+}

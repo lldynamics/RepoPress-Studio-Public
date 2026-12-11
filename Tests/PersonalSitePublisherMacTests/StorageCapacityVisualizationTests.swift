@@ -95,3 +95,63 @@ final class StorageCapacityVisualizationTests: XCTestCase {
     }
   }
 }
+
+extension StorageCapacityVisualizationTests {
+  func testSelectiveRestoreOnlyPreparesAfterConfirmationAndCanRetry() async throws {
+    let categories = WorkspaceBackupCategory.allCases
+    var backup = WorkspaceBackupPreview(
+      backupURL: URL(fileURLWithPath: "/fixture/preview"), createdAt: .distantPast,
+      applicationVersion: "1.0", includesAPIKeys: false, profileCount: 0, draftCount: 2,
+      draftVersionCount: 0, releaseRecordCount: 0, attachmentReferenceCount: 1,
+      unresolvedAttachmentCount: 1, components: [], fileCount: 4, totalByteCount: 400)
+    backup.compatibility = .compatible
+    backup.knowledgeDocumentCount = 3
+    backup.rssFeedCount = 0
+    backup.rssArticleCount = 0
+    backup.operationRecordCount = 2
+    let manifest = WorkspaceBackupManifest(
+      applicationVersion: backup.applicationVersion, profileCount: 0, draftCount: 2,
+      draftVersionCount: 0, releaseRecordCount: 0, attachmentReferenceCount: 1,
+      unresolvedAttachmentCount: 1, components: [], fileCount: 4, totalByteCount: 400,
+      attachmentReferences: [], files: [], selectedCategories: categories)
+    let preview = WorkspaceBackupSelectiveRestorePreview(
+      manifest: manifest, backupPreview: backup, availableCategories: categories,
+      selectedCategories: Set(categories), replacementCategories: Set(categories),
+      categorySummaries: categories.map { .init(category: $0, fileCount: 1, byteCount: 100) })
+    var attempts: [Set<WorkspaceBackupCategory>] = []
+    var completions = 0
+    let ui = EditorAccessibilityFixture(
+      SelectiveWorkspaceBackupPreviewSheet(
+        preview: preview, target: URL(fileURLWithPath: "/fixture/restore"),
+        current: RestoreContentCounts(
+          drafts: 1, documents: 1, feeds: 1, articles: 1,
+          records: 1, unreadable: [.knowledgeLibrary]),
+        dataManagement: nil,
+        prepareRestore: {
+          attempts.append($0)
+          if attempts.count == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        },
+        onRestorePrepared: { completions += 1 }))
+    defer { ui.tearDown() }
+    let review = "继续确认恢复…"
+    let confirm = "退出，下次打开时恢复"
+    try await ui.wait { ui.element(label: review)?.isAccessibilityEnabled() == true }
+    try ui.press(identifier: "selective-backup-clear-all")
+    try await ui.wait { ui.element(label: review)?.isAccessibilityEnabled() == false }
+    try ui.press(identifier: "selective-backup-select-all")
+    for attempt in 1...2 {
+      try await ui.wait { ui.element(label: review)?.isAccessibilityEnabled() == true }
+      try ui.press(label: review)
+      func confirmationButton() -> NSButton? {
+        ui.elements(includePopovers: true).compactMap { $0.object as? NSButton }
+          .first { $0.title == confirm && $0.isEnabled }
+      }
+      try await ui.wait { confirmationButton() != nil }
+      XCTAssertEqual(attempts.count, attempt - 1)
+      try XCTUnwrap(confirmationButton()).performClick(nil)
+      try await ui.wait { attempts.count == attempt }
+      XCTAssertEqual(attempts.last, Set(categories))
+      XCTAssertEqual(completions, attempt - 1)
+    }
+  }
+}

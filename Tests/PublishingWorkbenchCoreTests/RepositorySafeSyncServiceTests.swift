@@ -12,6 +12,40 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
     let profile: RepositorySyncTestProfile
   }
 
+  func testBothSyncModesInspectOperationMarkersInTheSelectedLinkedWorktree() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    let linked = fixture.base.appendingPathComponent("linked", isDirectory: true)
+    _ = try git(["switch", "-c", "other"], at: fixture.worktree)
+    _ = try git(["worktree", "add", linked.path, "main"], at: fixture.worktree)
+    let linkedProfile = RepositorySyncTestProfile(
+      localRepositoryRootURL: linked, repositoryBaseURL: fixture.profile.repositoryBaseURL,
+      repoOwner: "owner", repoName: "site", branch: "main")
+    let gitDir = try git(["rev-parse", "--absolute-git-dir"], at: linked).trimmedForPublishing
+    let linkedMarker = URL(fileURLWithPath: gitDir).appendingPathComponent("CHERRY_PICK_HEAD")
+    let head = try git(["rev-parse", "HEAD"], at: linked)
+    try Data(head.utf8).write(to: linkedMarker)
+    let safe = RepositorySafeSyncService()
+    let rebase = RepositoryRebaseSyncService()
+    XCTAssertThrowsError(try safe.prepare(profile: linkedProfile)) {
+      guard case .invalidRepository = $0 as? RepositorySafeSyncError else {
+        return XCTFail("Unexpected error: \($0)")
+      }
+    }
+    XCTAssertThrowsError(try rebase.prepare(profile: linkedProfile)) {
+      XCTAssertEqual($0 as? RepositoryRebaseSyncError, .operationInProgress("cherry-pick"))
+    }
+
+    try FileManager.default.removeItem(at: linkedMarker)
+    try write(head, to: fixture.worktree, path: ".git/CHERRY_PICK_HEAD")
+    XCTAssertEqual(
+      try safe.prepare(profile: linkedProfile),
+      .alreadySynchronized(branch: "main", headSHA: head.trimmedForPublishing))
+    XCTAssertEqual(
+      try rebase.prepare(profile: linkedProfile),
+      .alreadySynchronized(branch: "main", headSHA: head.trimmedForPublishing))
+  }
+
   func testIdenticalUntrackedCollisionFastForwardsAndPreservesOtherDirtyFile() throws {
     let fixture = try makeFixture()
     defer { try? FileManager.default.removeItem(at: fixture.base) }
@@ -42,6 +76,38 @@ final class RepositorySafeSyncServiceTests: XCTestCase {
       try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing,
       try git(["rev-parse", "refs/heads/main"], at: fixture.remote).trimmedForPublishing
     )
+  }
+
+  func testMetadataDirectoryDriftAfterRecoveryCopyStopsBeforeIsolatingOriginals() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.base) }
+    try advanceRemote(fixture, path: "incoming.md", contents: "same\n")
+    try write("same\n", to: fixture.worktree, path: "incoming.md")
+    let recovery = fixture.base.appendingPathComponent("recovery")
+    let wrapper = fixture.base.appendingPathComponent("changed-metadata.sh")
+    try """
+    #!/bin/sh
+    if [ "$3" = "rev-parse" ] && [ "$4" = "--absolute-git-dir" ]; then
+      for manifest in "$2"/../recovery/RepoPress-SafeSync-*/manifest.json; do
+        if [ -f "$manifest" ]; then echo "$2/../another.git"; exit 0; fi
+      done
+    fi
+    exec /usr/bin/git "$@"
+    """.write(to: wrapper, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    let service = RepositorySafeSyncService(
+      gitCommandRunner: GitCommandRunner(executableURL: wrapper))
+    let review = try confirmation(from: service.prepare(profile: fixture.profile))
+    XCTAssertThrowsError(
+      try service.apply(profile: fixture.profile, confirmation: review, recoveryRootURL: recovery)
+    ) { XCTAssertEqual($0 as? RepositorySafeSyncError, .snapshotDrift) }
+    XCTAssertEqual(
+      try git(["rev-parse", "HEAD"], at: fixture.worktree).trimmedForPublishing,
+      review.snapshot.localHeadSHA)
+    XCTAssertEqual(try content(fixture.worktree, path: "incoming.md"), "same\n")
+    let copies = try FileManager.default.contentsOfDirectory(
+      at: recovery, includingPropertiesForKeys: nil)
+    XCTAssertEqual(try content(XCTUnwrap(copies.first), path: "files/incoming.md"), "same\n")
   }
 
   func testEditAfterRecoveryCopyIsPreservedAndStopsFastForward() throws {

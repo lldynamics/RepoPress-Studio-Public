@@ -28,12 +28,14 @@ extension KnowledgeDatabase {
     records: [KnowledgeDatabaseImportRecord],
     capturedTextAssignments: [KnowledgeDatabaseCapturedTextAssignment],
     folderAssignments: [KnowledgeDatabaseFolderAssignment],
+    pinnedDocumentIDs: [UUID] = [],
     sharedReceipt: KnowledgeSharedImportReceipt? = nil
   ) throws {
     guard
       !records.isEmpty
         || !capturedTextAssignments.isEmpty
         || !folderAssignments.isEmpty
+        || !pinnedDocumentIDs.isEmpty
         || sharedReceipt != nil
     else { return }
 
@@ -103,6 +105,9 @@ extension KnowledgeDatabase {
           // Folder-only batches still update document timestamps used by
           // semantic tie-breaking.
           invalidateSemanticFlatVectorIndexesUnlocked()
+        }
+        for id in pinnedDocumentIDs {
+          try setPinnedUnlocked(true, documentID: id)
         }
         if let sharedReceipt {
           try insertSharedImportReceiptUnlocked(sharedReceipt)
@@ -451,16 +456,13 @@ extension KnowledgeDatabase {
 
   func storageReferenceIsInUseUnlocked(_ reference: String) throws -> Bool {
     let sql = """
-      SELECT 1
-      FROM knowledge_revisions
-      WHERE original_storage_ref = ?
-         OR captured_text_storage_ref = ?
-         OR normalized_storage_ref = ?
-      UNION
-      SELECT 1
-      FROM knowledge_note_attachments
-      WHERE storage_ref = ?
-      LIMIT 1;
+      SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM knowledge_revisions WHERE original_storage_ref = ?) THEN 1
+        WHEN EXISTS (SELECT 1 FROM knowledge_revisions WHERE captured_text_storage_ref = ?) THEN 1
+        WHEN EXISTS (SELECT 1 FROM knowledge_revisions WHERE normalized_storage_ref = ?) THEN 1
+        WHEN EXISTS (SELECT 1 FROM knowledge_note_attachments WHERE storage_ref = ?) THEN 1
+        ELSE 0
+      END;
       """
     return try withCachedStatementUnlocked(sql) { statement in
       bind(reference, at: 1, to: statement)
@@ -468,8 +470,8 @@ extension KnowledgeDatabase {
       bind(reference, at: 3, to: statement)
       bind(reference, at: 4, to: statement)
       let result = sqlite3_step(statement)
-      guard result == SQLITE_ROW || result == SQLITE_DONE else { throw databaseError() }
-      return result == SQLITE_ROW
+      guard result == SQLITE_ROW else { throw databaseError() }
+      return sqlite3_column_int(statement, 0) != 0
     }
   }
 }

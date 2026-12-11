@@ -32,6 +32,13 @@ extension BrowserWorkbenchSession {
     case "/api/library/collections", "/api/library/collection-save",
       "/api/library/collection-remove":
       return try await browserCollections(path, payload, store)
+    case "/api/library/folder-create", "/api/library/folder-update",
+      "/api/library/folder-delete", "/api/library/document-update":
+      return try await browserFolderMutation(path, payload, store)
+    case "/api/library/related":
+      return try await browserLibraryRelated(payload, store: store)
+    case "/api/library/convert-to-draft":
+      return try await browserConvertLibraryToDraft(payload, store: store)
     case "/api/library/annotation-edit", "/api/library/annotation-remove":
       let documentID = try id(payload)
       guard let snap = try await library.referenceDocumentSnapshot(documentID: documentID),
@@ -53,7 +60,11 @@ extension BrowserWorkbenchSession {
         guard try await !library.annotations(for: documentID).contains(where: { $0.id == mark.id })
         else { throw Self.conflict }
       } else {
-        guard let note = payload["note"] as? String, !note.isEmpty, note.utf8.count <= 16384 else {
+        guard let note = payload["note"] as? String,
+          !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !mark.highlightedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          note.utf8.count <= 16384
+        else {
           throw Self.invalid
         }
         mark.note = note
@@ -86,13 +97,11 @@ extension BrowserWorkbenchSession {
         snap.document.currentRevisionID.uuidString == payload["version"] as? String
       else { throw Self.conflict }
       let selection = try Self.annotationSelection(payload, text: snap.normalizedText)
-      guard !selection.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        throw Self.invalid
-      }
       let annotation = KnowledgeAnnotation(
         documentID: documentID, revisionID: snap.document.currentRevisionID,
         locator: "UTF-16 " + String(selection.offset) + "+" + String(selection.quote.utf16.count),
-        highlightedText: selection.quote, note: selection.note)
+        highlightedText: selection.quote,
+        note: selection.note.trimmingCharacters(in: .whitespacesAndNewlines))
       guard
         await library.saveAnnotation(
           annotation, requiringCurrentRevision: true,
@@ -104,54 +113,7 @@ extension BrowserWorkbenchSession {
       else { throw Self.conflict }
       return ["saved": true]
     case "/api/library/list":
-      let (query, offset) = try Self.areaListArguments(payload)
-      let filter = payload["collection"] as? String ?? ""
-      let collection = try savedCollections().first { $0.id.uuidString == filter }
-      guard filter.isEmpty || collection != nil else { throw Self.conflict }
-      let folderScope = payload["scope"] as? String ?? "all"
-      let folderID = UUID(uuidString: folderScope)
-      guard folderScope == "all" || folderScope == "unfiled" || folderID != nil else {
-        throw Self.invalid
-      }
-      func included(_ document: KnowledgeDocument) -> Bool {
-        guard folderScope == "all" || document.folderID == folderID else { return false }
-        guard let collection else { return true }
-        return KnowledgeSmartCollectionService().matches(
-          document, rules: collection.rules, matchMode: collection.matchMode)
-      }
-      let results: [KnowledgeDocument]
-      if payload["mode"] as? String == "related", !query.isEmpty {
-        var documentIDs: Set<UUID>?
-        if collection != nil || folderScope != "all" {
-          documentIDs = Set(try await library.activeDocumentInventory().filter(included).map(\.id))
-        }
-        if documentIDs?.isEmpty == true {
-          results = []
-        } else {
-          results = try await library.hybridRelatedSearch(
-            query: query, limit: offset + Self.areaPageSize + 1,
-            documentIDs: documentIDs
-          ).map(\.document).filter { !$0.isArchived }
-        }
-      } else {
-        let inventory = try await library.activeDocumentInventory().filter(included)
-        results = inventory.filter { document in
-          query.isEmpty
-            || ([document.title, document.summary] + document.tags).contains {
-              $0.localizedCaseInsensitiveContains(query)
-            }
-        }
-      }
-      let rows = results.dropFirst(offset).prefix(Self.areaPageSize).map { document in
-        [
-          "id": document.id.uuidString, "title": document.title,
-          "kind": document.kind.rawValue, "kindName": document.kind.displayName,
-          "summary": String(document.summary.prefix(160)),
-        ]
-      }
-      return [
-        "items": rows, "pageSize": Self.areaPageSize, "more": results.count > offset + rows.count,
-      ]
+      return try await browserLibraryList(payload, store: store)
 
     case "/api/library/import-preview":
       try requireWritable(store)
@@ -194,10 +156,15 @@ extension BrowserWorkbenchSession {
       ]
     case "/api/library/import-confirm":
       try requireWritable(store)
+      let importFolderID = try parseOptionalUUID(payload["folderID"])
       guard let ticket = payload["ticket"] as? String, let key = UUID(uuidString: ticket),
         let pending = libraryImports.removeValue(forKey: key), pending.expires > Date()
       else { throw BrowserWorkbenchFailure(status: 409, message: "导入预览已失效，请重新选择来源。") }
-      let result = try await library.commitReviewedImport(pending.preview) {
+      let destination: KnowledgeImportDestination =
+        importFolderID.map(KnowledgeImportDestination.folder) ?? .preserveExisting
+      let result = try await library.commitReviewedImport(
+        pending.preview, destination: destination
+      ) {
         try self.requireActiveSite(store)
         try self.requireEnabled("library")
         if pending.fromReader { try self.requireEnabled("reading") }
@@ -285,8 +252,18 @@ extension BrowserWorkbenchSession {
       return ["ok": true]
     case "/api/library/open", "/api/library/reference":
       let documentID = try id(payload)
+      let folders = try await library.folderInventory()
+      let pinnedIDs = try await library.pinnedDocumentInventory()
       if path.hasSuffix("/open"), let note = try await library.activeEditableNote(id: documentID) {
-        return browserNote(note, in: library, offset: try Self.readingOffset(payload))
+        var notePayload = browserNote(note, in: library, offset: try Self.readingOffset(payload))
+        if let doc = try await library.activeDocumentInventory().first(where: {
+          $0.id == documentID
+        }) {
+          notePayload.merge(
+            browserDocumentMetadataFields(for: doc, folders: folders, pinnedIDs: pinnedIDs)
+          ) { _, new in new }
+        }
+        return notePayload
       }
       guard let snapshot = try await library.referenceDocumentSnapshot(documentID: documentID),
         !snapshot.document.isArchived,
@@ -294,7 +271,7 @@ extension BrowserWorkbenchSession {
       else { throw Self.missingLibraryDocument }
       let reading = Self.readingText(
         snapshot.normalizedText, offset: try Self.readingOffset(payload))
-      return [
+      var response: [String: Any] = [
         "id": documentID.uuidString, "title": snapshot.document.title,
         "kind": snapshot.document.kind.rawValue, "kindName": snapshot.document.kind.displayName,
         "backlinks": try await library.backlinks(for: documentID).compactMap {
@@ -314,6 +291,16 @@ extension BrowserWorkbenchSession {
         "body": reading.text, "next": reading.next as Any,
         "version": snapshot.document.currentRevisionID.uuidString,
       ]
+      response.merge(
+        browserDocumentMetadataFields(
+          for: snapshot.document, folders: folders, pinnedIDs: pinnedIDs)
+      ) { _, new in new }
+      if snapshot.document.kind == .image,
+        let imageDataURL = await library.imagePreviewDataURLForBrowser(documentID: documentID)
+      {
+        response["imageDataURL"] = imageDataURL
+      }
+      return response
 
     case "/api/library/create", "/api/library/save":
       try requireWritable(store)
@@ -329,15 +316,40 @@ extension BrowserWorkbenchSession {
         try self.requireWritable(store)
       }
       if path == "/api/library/create" {
+        let targetFolderID = try parseOptionalUUID(payload["folderID"])
+        let initialTags = (payload["tags"] as? [String]) ?? []
         guard
           let created = await library.createNote(
-            KnowledgeNote(title: title, markdown: body), selectSavedNote: false,
+            KnowledgeNote(title: title, tags: initialTags, markdown: body), selectSavedNote: false,
             beforeWrite: beforeWrite)
         else {
           try beforeWrite()
           throw Self.noteWriteFailed
         }
-        return browserNote(created, in: library)
+        if let targetFolderID {
+          let folders = try await library.folderInventory()
+          let inheritedRole = KnowledgeFolder.effectiveDefaultCorpusRole(
+            for: targetFolderID, in: folders)
+          _ = try await library.updateDocumentsFromBrowser(
+            documentIDs: [created.id],
+            folderID: targetFolderID,
+            updateFolder: true,
+            corpusRole: inheritedRole,
+            title: nil, summary: nil, tags: nil,
+            beforeWrite: beforeWrite
+          )
+        }
+        var notePayload = browserNote(created, in: library)
+        let folders = try await library.folderInventory()
+        let pinnedIDs = try await library.pinnedDocumentInventory()
+        if let doc = try await library.activeDocumentInventory().first(where: {
+          $0.id == created.id
+        }) {
+          notePayload.merge(
+            browserDocumentMetadataFields(for: doc, folders: folders, pinnedIDs: pinnedIDs)
+          ) { _, new in new }
+        }
+        return notePayload
       }
       guard let expected = payload["version"] as? String else { throw Self.invalid }
       guard var note = try await library.activeEditableNote(id: id(payload)) else {
@@ -384,7 +396,10 @@ extension BrowserWorkbenchSession {
   {
     guard let name = payload["name"] as? String, !name.hasPrefix("."),
       name.utf8.count <= 240, !name.contains("/"), !name.contains("\\"),
-      ["pdf", "txt", "md"].contains((name as NSString).pathExtension.lowercased()),
+      [
+        "pdf", "txt", "md", "markdown", "html", "htm", "mhtml", "mht",
+        "docx", "epub", "rtf", "png", "jpg", "jpeg", "webp", "heic",
+      ].contains((name as NSString).pathExtension.lowercased()),
       let encoded = payload["data"] as? String, encoded.utf8.count <= 8 * 1024 * 1024,
       let data = Data(base64Encoded: encoded), !data.isEmpty
     else { throw Self.invalid }
@@ -414,7 +429,7 @@ extension BrowserWorkbenchSession {
     ]
   }
 
-  private static var missingLibraryDocument: BrowserWorkbenchFailure {
+  static var missingLibraryDocument: BrowserWorkbenchFailure {
     BrowserWorkbenchFailure(status: 404, message: "找不到这条资料，或它已经归档。")
   }
 
@@ -437,7 +452,7 @@ extension BrowserWorkbenchSession {
     return (offset + (quote as NSString).range(of: trimmed).location, trimmed, note)
   }
 
-  private func savedCollections() throws -> [KnowledgeSavedCollection] {
+  func savedCollections() throws -> [KnowledgeSavedCollection] {
     let json = collectionDefaults.string(forKey: "knowledgeSavedCollectionsV1") ?? "[]"
     return try JSONDecoder().decode([KnowledgeSavedCollection].self, from: Data(json.utf8))
   }
@@ -482,10 +497,12 @@ extension BrowserWorkbenchSession {
         String(decoding: try JSONEncoder().encode(saved), as: UTF8.self),
         forKey: "knowledgeSavedCollectionsV1")
     }
+    let pinnedIDs = try await store.knowledge.pinnedDocumentInventory()
     return [
       "rules": rules.map { ["id": $0.id, "count": $0.documentCount] as [String: Any] },
       "collections": saved.map { ["id": $0.id.uuidString, "name": $0.name] },
-      "folders": folders.map { ["id": $0.id.uuidString, "name": $0.name] },
+      "folders": browserEnrichedFolderRows(folders: folders, documents: documents),
+      "counts": browserCorpusRoleCounts(documents: documents, pinnedIDs: pinnedIDs),
     ]
   }
 
@@ -534,6 +551,8 @@ extension BrowserWorkbenchSession {
       return BrowserWorkbenchFailure(status: 400, message: "请输入有效的 HTTPS 网页地址。")
     case .invalidFolderName:
       return BrowserWorkbenchFailure(status: 400, message: "文件夹名称不能为空，且最多使用 80 个字符。")
+    case .invalidFolderHierarchy:
+      return BrowserWorkbenchFailure(status: 400, message: "不能将文件夹移动到自身或其子文件夹下。")
     case .invalidMetadata:
       return BrowserWorkbenchFailure(status: 400, message: "资料元数据无效。")
     case .invalidNoteSourceURL:

@@ -96,7 +96,7 @@ extension WorkbenchHeadlessService {
               "isPaused": .bool(feed.isPaused),
               "lastUpdatedAt": try .encoded(feed.lastUpdatedAt),
             ])
-          }),
+          })
       ])
     case "rss.articles":
       try arguments.allowing(["feedID", "search", "unreadOnly", "limit", "offset"])

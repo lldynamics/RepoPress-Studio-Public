@@ -90,15 +90,53 @@ enum RSSReaderKeyboardShortcutMapper {
 @MainActor
 private final class RSSKeyboardHostWindowBox: ObservableObject {
   weak var window: NSWindow?
+  var onAction: ((RSSReaderTriageShortcut) -> Void)?
+  private var monitor: Any?
+
+  func setMonitoringEnabled(_ enabled: Bool) {
+    if enabled {
+      guard monitor == nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        let consumed = MainActor.assumeIsolated {
+          guard let self, let onAction = self.onAction else { return false }
+          return RSSReaderKeyboardShortcutMapper.handleLocalKeyEvent(
+            event,
+            hostWindow: self.window,
+            requiresHostWindowMatch: true,
+            onAction: onAction
+          ) == nil
+        }
+        return consumed ? nil : event
+      }
+    } else {
+      removeMonitor()
+    }
+  }
+
+  func removeMonitor() {
+    if let monitor {
+      NSEvent.removeMonitor(monitor)
+      self.monitor = nil
+    }
+  }
 }
 
 private struct RSSKeyboardHostWindowProbe: NSViewRepresentable {
   let box: RSSKeyboardHostWindowBox
+  let isEnabled: Bool
+  let onAction: (RSSReaderTriageShortcut) -> Void
 
   final class ProbeView: NSView {
     var onWindowChange: ((NSWindow?) -> Void)?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if newWindow == nil {
+        onWindowChange?(nil)
+      }
+      super.viewWillMove(toWindow: newWindow)
+    }
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -108,17 +146,26 @@ private struct RSSKeyboardHostWindowProbe: NSViewRepresentable {
 
   func makeNSView(context: Context) -> ProbeView {
     let view = ProbeView(frame: .zero)
+    box.onAction = onAction
     view.onWindowChange = { [weak box] window in
       box?.window = window
+      if window == nil { box?.removeMonitor() }
     }
     box.window = view.window
+    box.setMonitoringEnabled(isEnabled)
     return view
   }
 
   func updateNSView(_ nsView: ProbeView, context: Context) {
+    box.onAction = onAction
     if box.window !== nsView.window {
       box.window = nsView.window
     }
+    box.setMonitoringEnabled(isEnabled)
+  }
+
+  static func dismantleNSView(_ nsView: ProbeView, coordinator: ()) {
+    nsView.onWindowChange?(nil)
   }
 }
 
@@ -126,45 +173,23 @@ private struct RSSReaderKeyboardTriageModifier: ViewModifier {
   let isEnabled: Bool
   let onAction: (RSSReaderTriageShortcut) -> Void
   @StateObject private var hostWindowBox = RSSKeyboardHostWindowBox()
-  @State private var monitor: Any?
 
   func body(content: Content) -> some View {
     content
       .background(
-        RSSKeyboardHostWindowProbe(box: hostWindowBox)
+        RSSKeyboardHostWindowProbe(box: hostWindowBox, isEnabled: isEnabled, onAction: onAction)
           .frame(width: 0, height: 0)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       )
-      .onAppear { installMonitorIfNeeded() }
-      .onChange(of: isEnabled) { _, enabled in
-        if enabled {
-          installMonitorIfNeeded()
-        } else {
-          removeMonitor()
-        }
+      .onAppear {
+        hostWindowBox.onAction = onAction
+        hostWindowBox.setMonitoringEnabled(isEnabled)
       }
-      .onDisappear { removeMonitor() }
-  }
-
-  private func installMonitorIfNeeded() {
-    guard isEnabled, monitor == nil else { return }
-    let box = hostWindowBox
-    monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-      RSSReaderKeyboardShortcutMapper.handleLocalKeyEvent(
-        event,
-        hostWindow: box.window,
-        requiresHostWindowMatch: true,
-        onAction: onAction
-      )
-    }
-  }
-
-  private func removeMonitor() {
-    if let monitor {
-      NSEvent.removeMonitor(monitor)
-      self.monitor = nil
-    }
+      .onChange(of: isEnabled) { _, enabled in
+        hostWindowBox.setMonitoringEnabled(enabled)
+      }
+      .onDisappear { hostWindowBox.removeMonitor() }
   }
 }
 

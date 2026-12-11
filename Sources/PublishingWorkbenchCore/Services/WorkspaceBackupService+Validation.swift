@@ -134,11 +134,11 @@ extension WorkspaceBackupService {
       selectedCategories = Set(WorkspaceBackupCategory.allCases)
     }
 
-    var seenPaths = Set<String>()
+    var filesByPath: [String: WorkspaceBackupFileRecord] = [:]
     for record in manifest.files {
       try Task.checkCancellation()
       try validateRelativePath(record.relativePath)
-      guard seenPaths.insert(record.relativePath).inserted else {
+      guard filesByPath.updateValue(record, forKey: record.relativePath) == nil else {
         throw WorkspaceBackupError.invalidManifest(
           CoreL10n.format("文件路径重复：%@", record.relativePath)
         )
@@ -166,9 +166,12 @@ extension WorkspaceBackupService {
     let actualPaths = try regularFilePaths(in: packageURL).filter {
       $0 != Self.manifestFileName
     }
-    guard Set(actualPaths) == seenPaths else {
-      let missing = seenPaths.subtracting(actualPaths).sorted()
-      let extra = Set(actualPaths).subtracting(seenPaths).sorted()
+    let actualPathSet = Set(actualPaths)
+    guard actualPathSet.count == filesByPath.count,
+      filesByPath.keys.allSatisfy(actualPathSet.contains)
+    else {
+      let missing = filesByPath.keys.filter { !actualPathSet.contains($0) }.sorted()
+      let extra = actualPathSet.filter { filesByPath[$0] == nil }.sorted()
       let missingSummary = missing.joined(separator: ", ").nilIfEmpty ?? CoreL10n.text("无")
       let extraSummary = extra.joined(separator: ", ").nilIfEmpty ?? CoreL10n.text("无")
       throw WorkspaceBackupError.invalidManifest(
@@ -217,7 +220,7 @@ extension WorkspaceBackupService {
       }
       guard let snapshot else { throw WorkspaceBackupError.missingFile(Self.workbenchRelativePath) }
       try validateAttachmentReferences(
-        in: snapshot, references: manifest.attachmentReferences, files: manifest.files)
+        in: snapshot, references: manifest.attachmentReferences, filesByPath: filesByPath)
       guard manifest.profileCount == snapshot.profiles.count,
         manifest.draftCount == snapshot.drafts.count,
         manifest.draftVersionCount == snapshot.draftVersions.count,
@@ -321,7 +324,8 @@ extension WorkspaceBackupService {
     preview.knowledgeDocumentCount = knowledgeDocumentCount
     preview.rssFeedCount = rssInspection?.feedCount
     preview.rssArticleCount = rssInspection?.articleCount
-    return ValidatedBackup(manifest: manifest, snapshot: snapshot, preview: preview)
+    return ValidatedBackup(
+      manifest: manifest, filesByPath: filesByPath, snapshot: snapshot, preview: preview)
   }
 
   func compatibility(
@@ -360,12 +364,11 @@ extension WorkspaceBackupService {
   func validateAttachmentReferences(
     in snapshot: WorkbenchSnapshot,
     references: [WorkspaceBackupAttachmentReference],
-    files: [WorkspaceBackupFileRecord]
+    filesByPath: [String: WorkspaceBackupFileRecord]
   ) throws {
     var markers = Set<String>()
     var archivePaths = Set<String>()
     var restoredPaths = Set<String>()
-    let filesByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0) })
     for reference in references {
       guard reference.marker.hasPrefix(Self.attachmentMarkerPrefix),
         reference.marker.dropFirst(Self.attachmentMarkerPrefix.count).isEmpty == false,

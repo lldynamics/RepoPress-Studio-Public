@@ -9,16 +9,17 @@
     'media/process'
   ]);
   const EXTENDED_DEADLINE_PATHS = new Set([
-    'site/preflight', 'site/publish-all', 'site-preview', 'reading/transcript'
+    'site/backup-export', 'site/preflight', 'site/publish-all', 'site-preview', 'reading/transcript'
   ]);
 
-  function timeoutForRequest(path) {
+  function timeoutForRequest(path, standalone = false) {
     if (EXTENDED_DEADLINE_PATHS.has(path)) return 900000;
     const isLong = LONG_REQUEST_PATHS.has(path) ||
       path.includes('preview') ||
       (path.startsWith('publish/') && path !== 'publish/receipt') ||
       path.startsWith('ai/');
-    return isLong ? 180000 : 45000;
+    if (isLong) return 180000;
+    return standalone ? 120000 : 45000;
   }
 
   function buildRequestHeaders({
@@ -179,7 +180,7 @@
       void connect();
     }
 
-    async function api(path, payload = {}) {
+    async function api(path, payload = {}, callerSignal = undefined) {
       const isPair = path === 'pair';
       const requestToken = ctx.getToken();
       if (!isPair && !requestToken) throw new Error(uiFn("请重新配对这台设备。"));
@@ -187,18 +188,39 @@
       let response;
       let result;
       const abort = new AbortController();
-      const timeout = setTimeout(() => abort.abort(), timeoutForRequest(path));
+      const onCallerAbort = () => abort.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+      const timeout = setTimeout(() => abort.abort(), timeoutForRequest(path, ctx.standalone));
       try {
         response = await fetchFn('/api/' + path, {
           method: 'POST', headers, body: JSON.stringify(payload), cache: 'no-store',
           credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
           signal: abort.signal
         });
-        result = await response.json();
-      } catch {
+        if (response.ok && path === 'site/backup-export' && payload.download) {
+          result = await response.blob();
+        } else {
+          result = await response.json();
+        }
+      } catch (err) {
+        if (callerSignal?.aborted) {
+          const abortErr = new Error('Aborted');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
         if (ctx.getToken() === requestToken) ctx.onOffline();
         throw new Error(uiFn("未收到 Mac 的完整响应。请检查服务与网络，刷新后核对操作结果。"));
-      } finally { clearTimeout(timeout); }
+      } finally {
+        clearTimeout(timeout);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+      }
       if (!isPair && ctx.getToken() !== requestToken) throw new Error(uiFn("浏览器会话已更改。"));
       if (headers['X-RepoPress-Site'] && headers['X-RepoPress-Site'] !== ctx.getSiteID() && path !== 'site/switch') {
         throw new Error(uiFn("工作区已切换。"));

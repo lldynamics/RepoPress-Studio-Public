@@ -27,11 +27,7 @@ public struct KnowledgeChunkingService: Sendable {
       let normalized = Self.normalizedText(section.text)
       guard !normalized.isEmpty else { continue }
 
-      let paragraphs =
-        normalized
-        .components(separatedBy: "\n\n")
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
+      let paragraphs = Self.splitParagraphsPreservingCodeFences(normalized)
 
       var buffer = ""
       for paragraph in paragraphs {
@@ -107,6 +103,53 @@ public struct KnowledgeChunkingService: Sendable {
     contentHash(for: Data(text.utf8))
   }
 
+  private static func splitParagraphsPreservingCodeFences(_ text: String) -> [String] {
+    var paragraphs: [String] = []
+    var currentLines: [String] = []
+    var activeFence: Character?
+    var activeFenceLength = 0
+
+    func flushCurrent() {
+      let joined = currentLines.joined(separator: "\n")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      currentLines.removeAll(keepingCapacity: true)
+      if !joined.isEmpty { paragraphs.append(joined) }
+    }
+
+    for line in text.components(separatedBy: "\n") {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if let fence = activeFence {
+        currentLines.append(line)
+        let runLength = trimmed.prefix { $0 == fence }.count
+        if runLength >= activeFenceLength,
+          trimmed.dropFirst(runLength).trimmingCharacters(in: .whitespaces).isEmpty
+        {
+          activeFence = nil
+          activeFenceLength = 0
+        }
+        continue
+      }
+
+      if let first = trimmed.first, first == "`" || first == "~" {
+        let runLength = trimmed.prefix { $0 == first }.count
+        if runLength >= 3 {
+          activeFence = first
+          activeFenceLength = runLength
+          currentLines.append(line)
+          continue
+        }
+      }
+
+      if trimmed.isEmpty {
+        flushCurrent()
+      } else {
+        currentLines.append(line)
+      }
+    }
+    flushCurrent()
+    return paragraphs
+  }
+
   private func appendLongParagraph(
     _ paragraph: String,
     documentID: UUID,
@@ -116,12 +159,16 @@ public struct KnowledgeChunkingService: Sendable {
   ) {
     var start = paragraph.startIndex
     while start < paragraph.endIndex {
-      let end =
+      let hardEnd =
         paragraph.index(
           start,
           offsetBy: maximumChunkCharacters,
           limitedBy: paragraph.endIndex
         ) ?? paragraph.endIndex
+      let end =
+        hardEnd < paragraph.endIndex
+        ? preferredSplitBoundary(in: paragraph, from: start, hardEnd: hardEnd)
+        : hardEnd
       let text = String(paragraph[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
       if !text.isEmpty {
         output.append(
@@ -134,13 +181,52 @@ public struct KnowledgeChunkingService: Sendable {
           ))
       }
       guard end < paragraph.endIndex else { break }
-      start =
+      let overlapTarget =
         paragraph.index(
           end,
           offsetBy: -overlapCharacters,
-          limitedBy: paragraph.startIndex
+          limitedBy: start
         ) ?? end
+      start = overlapTarget > start ? overlapTarget : end
     }
+  }
+
+  private func preferredSplitBoundary(
+    in paragraph: String,
+    from start: String.Index,
+    hardEnd: String.Index
+  ) -> String.Index {
+    let minOffset = max(1, (maximumChunkCharacters * 65) / 100)
+    guard
+      let searchFloor = paragraph.index(start, offsetBy: minOffset, limitedBy: hardEnd),
+      searchFloor < hardEnd
+    else { return hardEnd }
+
+    if let newlineRange = paragraph.range(
+      of: "\n",
+      options: .backwards,
+      range: searchFloor..<hardEnd
+    ) {
+      return newlineRange.upperBound
+    }
+
+    var cursor = hardEnd
+    var fallbackWhitespace: String.Index?
+    while cursor > searchFloor {
+      let prev = paragraph.index(before: cursor)
+      let ch = paragraph[prev]
+      if "。！？；".contains(ch) {
+        return cursor
+      }
+      if ".!?".contains(ch), cursor < paragraph.endIndex, paragraph[cursor].isWhitespace {
+        return cursor
+      }
+      if fallbackWhitespace == nil, ch.isWhitespace {
+        fallbackWhitespace = cursor
+      }
+      cursor = prev
+    }
+    return fallbackWhitespace ?? hardEnd
   }
 
   private func flush(

@@ -586,3 +586,33 @@ private func listenerReadinessStream(
   }
   return stream
 }
+
+extension KnowledgeWebDownloadClientTests {
+  func testTransportReportsTruncatedResponseAfterRequestWasSent() async throws {
+    let listener = try makeLoopbackListener()
+    defer { listener.cancel() }
+    let ready = listenerReadinessStream(for: listener)
+    let queue = DispatchQueue(label: "KnowledgeWebDownloadClientTests.shortResponse")
+    listener.newConnectionHandler = { connection in
+      connection.start(queue: queue)
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+        let shortResponse = Data("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".utf8)
+        connection.send(
+          content: shortResponse, contentContext: .finalMessage, isComplete: true,
+          completion: .contentProcessed { _ in connection.cancel() })
+      }
+    }
+    listener.start(queue: queue)
+    for try await _ in ready { break }
+    let port = try XCTUnwrap(listener.port?.rawValue)
+    let url = try XCTUnwrap(URL(string: "http://localhost:\(port)/article"))
+    do {
+      _ = try await KnowledgePinnedHTTPSClient.fetch(
+        request: URLRequest(url: url, timeoutInterval: 3),
+        addresses: [.ipv4([127, 0, 0, 1])], maximumByteCount: 1024)
+      XCTFail("Incomplete responses must never be accepted as articles")
+    } catch let error as KnowledgeWebDownloadError {
+      guard case .invalidResponse = error else { return XCTFail("Unexpected error: \(error)") }
+    }
+  }
+}

@@ -55,4 +55,13 @@ final class KnowledgeSourceListContextActionSelectionTests: XCTestCase {
 
     XCTAssertEqual(documentIDs, [contextDocumentID])
   }
+
+  func testDragPayloadRoundTripsSingleAndMultipleIDsAndIgnoresUnrelatedText() {
+    let first = UUID()
+    let second = UUID()
+    let payload = KnowledgeDocumentDragPayload.encode([first, second])
+    XCTAssertEqual(KnowledgeDocumentDragPayload.decode([payload]), [first, second])
+    XCTAssertTrue(
+      KnowledgeDocumentDragPayload.decode(["https://example.com", "plain text"]).isEmpty)
+  }
 }

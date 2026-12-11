@@ -894,6 +894,56 @@ final class KnowledgeNoteCloudSyncAdapterTests: XCTestCase {
     SHA256.hash(data: try RPNoteCloudPayload.encode(note)).map { String(format: "%02x", $0) }
       .joined()
   }
+
+  func testLocalChangesSkipsDiskReadsForUnchangedNotesAndReadsSingleAttachmentDirectly()
+    async throws
+  {
+    let (root, service, adapter) = try makeAdapter()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let att1 = KnowledgeNoteAttachment(
+      fileName: "a.bin", mimeType: "application/octet-stream", data: Data("alpha".utf8))
+    let att2 = KnowledgeNoteAttachment(
+      fileName: "b.bin", mimeType: "application/octet-stream", data: Data("beta".utf8))
+    let noteA = try service.createNote(
+      KnowledgeNote(title: "Note A", markdown: "body A", attachments: [att1, att2]))
+    let noteB = try service.createNote(KnowledgeNote(title: "Note B", markdown: "body B"))
+
+    try await adapter.savePersistentState(
+      .init(boundAccountID: "acct", initialFetchComplete: true))
+
+    // Initial scan reads both notes from disk.
+    let initial = try await adapter.localChanges()
+    XCTAssertEqual(initial.count, 2)
+    for change in initial {
+      await adapter.prepareForSend(change)
+      try await adapter.markSent(id: change.id, revision: change.revision, systemFields: Data([1]))
+    }
+
+    // First clean scan after markSent populates cached fingerprints.
+    let clean1 = try await adapter.localChanges()
+    XCTAssertTrue(clean1.isEmpty)
+    // Subsequent scan with zero edits skips ALL disk reads!
+    let clean2 = try await adapter.localChanges()
+    XCTAssertTrue(clean2.isEmpty)
+    let readsWhenClean = await adapter.lastLocalChangesDiskReadCount
+    XCTAssertEqual(readsWhenClean, 0)
+
+    // Editing only noteB reads ONLY 1 note from disk and detects the change.
+    var editedB = try XCTUnwrap(service.note(documentID: noteB.id))
+    editedB.markdown = "body B updated"
+    _ = try service.updateNote(editedB)
+    let afterEdit = try await adapter.localChanges()
+    XCTAssertEqual(afterEdit.map(\.id), [noteB.id])
+    let readsAfterOneEdit = await adapter.lastLocalChangesDiskReadCount
+    XCTAssertEqual(readsAfterOneEdit, 1)
+
+    // Direct single-attachment lookup returns exact bytes without loading the full note.
+    let loadedAtt2 = try await adapter.attachmentData(noteID: noteA.id, attachmentID: att2.id)
+    XCTAssertEqual(loadedAtt2, Data("beta".utf8))
+    let missingAtt = try await adapter.attachmentData(noteID: noteA.id, attachmentID: UUID())
+    XCTAssertNil(missingAtt)
+  }
 }
 
 private actor DeletionCommitPermit {

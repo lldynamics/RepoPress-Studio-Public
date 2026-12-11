@@ -1,0 +1,23 @@
+# Exclude everything by default so Docker builds do not send .build/, dist/, .git/,
+# Tests/, or macOS-only binaries to the daemon.
+*
+
+!Sources/
+Sources/*
+!Sources/RepoPressWorkbenchServer/
+!Sources/RepoPressWorkbenchServer/**
+Sources/RepoPressWorkbenchServer/native/
+
+!Sources/PersonalSitePublisherMac/
+Sources/PersonalSitePublisherMac/*
+!Sources/PersonalSitePublisherMac/Resources/
+Sources/PersonalSitePublisherMac/Resources/*
+!Sources/PersonalSitePublisherMac/Resources/AppIcon.icns
+!Sources/PersonalSitePublisherMac/Resources/workbench.html
+!Sources/PersonalSitePublisherMac/Resources/workbench.css
+!Sources/PersonalSitePublisherMac/Resources/workbench-en.json
+!Sources/PersonalSitePublisherMac/Resources/workbench*.js
+!Sources/PersonalSitePublisherMac/Resources/BlockPreview/
+Sources/PersonalSitePublisherMac/Resources/BlockPreview/*
+!Sources/PersonalSitePublisherMac/Resources/BlockPreview/katex.min.js
+!Sources/PersonalSitePublisherMac/Resources/BlockPreview/mermaid.min.js

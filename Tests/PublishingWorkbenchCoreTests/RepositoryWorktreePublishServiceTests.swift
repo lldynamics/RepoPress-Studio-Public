@@ -1179,7 +1179,8 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: fixture.base) }
 
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
+      try service.validatedPushOrigin(
+        profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
   }
 
@@ -1190,12 +1191,14 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
     try git(["remote", "set-url", "origin", unreviewed], at: fixture.worktree)
     try git(["config", "remote.origin.pushurl", fixture.remote.path], at: fixture.worktree)
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
+      try service.validatedPushOrigin(
+        profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
 
     try git(["config", "remote.origin.pushurl", unreviewed], at: fixture.worktree)
     XCTAssertThrowsError(
-      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree)
+      try service.validatedPushOrigin(
+        profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree)
     ) {
       XCTAssertEqual($0 as? RepositoryWorktreePublishError, .originMismatch(unreviewed))
     }
@@ -1228,7 +1231,8 @@ final class RepositoryWorktreeRemoteValidationTests: XCTestCase {
         .trimmedForPublishing,
       fixture.remote.path)
     XCTAssertEqual(
-      try service.validatedPushOrigin(profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
+      try service.validatedPushOrigin(
+        profile: makeProfile(localRemote: fixture.remote), root: fixture.worktree),
       fixture.remote.path)
   }
 

@@ -1,5 +1,6 @@
 import Foundation
 import PublishingKnowledgeCore
+import PublishingMarkdownCore
 
 public enum SiteLinkSyntaxKind: String, Hashable, Sendable {
   case markdown
@@ -252,10 +253,6 @@ public struct SiteLinkAuditService: Sendable {
   private static let bareURLExpression = try? NSRegularExpression(
     pattern: #"https?://[^\s<>\[\]\(\)\"']+"#
   )
-  private static let inlineCodeExpression = try? NSRegularExpression(
-    pattern: #"`+[^`\n]*`+"#
-  )
-
   public init(externalProbe: SiteExternalLinkProbe = .live) {
     self.externalProbe = externalProbe
   }
@@ -264,16 +261,28 @@ public struct SiteLinkAuditService: Sendable {
     drafts: [ArticleDraft],
     profile: SiteProfile
   ) -> SiteLinkAuditReport {
-    let index = routeIndex(drafts: drafts, profile: profile)
-    let knownAssets = knownAssetPaths(drafts: drafts)
+    report(drafts: drafts, profile: profile, cancellationCheck: {})
+  }
+
+  private func report(
+    drafts: [ArticleDraft],
+    profile: SiteProfile,
+    cancellationCheck: () throws -> Void
+  ) rethrows -> SiteLinkAuditReport {
+    try cancellationCheck()
+    let siteDrafts = drafts.filter { $0.belongs(toSiteProfileID: profile.id) }
+    let index = routeIndex(drafts: siteDrafts, profile: profile)
+    let knownAssets = knownAssetPaths(drafts: siteDrafts)
     var references: [SiteLinkReference] = []
     var items: [SiteLinkAuditItem] = []
 
-    for draft in drafts where !draft.isGeneralDraft {
+    for draft in siteDrafts {
+      try cancellationCheck()
       let currentRoute = canonicalRoute(for: draft, profile: profile)
       let repositoryPath = (draft.repositoryPath ?? profile.markdownPath(for: draft))
         .normalizedRelativePath()
       for raw in rawLinks(in: draft.bodyMarkdown) {
+        try cancellationCheck()
         let resolved = resolve(
           raw,
           sourceDraft: draft,
@@ -296,20 +305,26 @@ public struct SiteLinkAuditService: Sendable {
     )
   }
 
+  func localReportAsync(drafts: [ArticleDraft], profile: SiteProfile) async throws
+    -> SiteLinkAuditReport
+  {
+    let task = Task.detached(priority: .utility) {
+      try report(drafts: drafts, profile: profile, cancellationCheck: Task.checkCancellation)
+    }
+    return try await withTaskCancellationHandler {
+      let result = try await task.value
+      try Task.checkCancellation()
+      return result
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   public func reportAsync(
     drafts: [ArticleDraft],
     profile: SiteProfile
   ) async throws -> SiteLinkAuditReport {
-    let service = self
-    let localAuditTask = Task.detached(priority: .utility) {
-      service.report(drafts: drafts, profile: profile)
-    }
-    var result = await withTaskCancellationHandler {
-      await localAuditTask.value
-    } onCancel: {
-      localAuditTask.cancel()
-    }
-    try Task.checkCancellation()
+    var result = try await localReportAsync(drafts: drafts, profile: profile)
     let externalReferences = result.references.filter { $0.resolution == .external }
     let urls = Dictionary(
       externalReferences.compactMap { reference -> (String, URL)? in
@@ -334,11 +349,10 @@ public struct SiteLinkAuditService: Sendable {
       }
     }
 
-    let draftsByID = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
+    try Task.checkCancellation()
     for reference in externalReferences {
       guard let probe = probeResults[reference.target],
-        let draft = draftsByID[reference.sourceDraftID],
-        let item = externalAuditItem(reference: reference, probe: probe, draft: draft)
+        let item = externalAuditItem(reference: reference, probe: probe)
       else { continue }
       result.items.append(item)
     }
@@ -608,8 +622,7 @@ public struct SiteLinkAuditService: Sendable {
 
   private func externalAuditItem(
     reference: SiteLinkReference,
-    probe: SiteExternalLinkProbeResult,
-    draft: ArticleDraft
+    probe: SiteExternalLinkProbeResult
   ) -> SiteLinkAuditItem? {
     if let status = probe.statusCode {
       if (200..<400).contains(status) || [401, 403, 405, 429].contains(status) {
@@ -617,8 +630,8 @@ public struct SiteLinkAuditService: Sendable {
       }
       let isConfirmedDead = status == 404 || status == 410
       return SiteLinkAuditItem(
-        draftID: draft.id,
-        draftTitle: draft.title.nilIfEmpty ?? "未命名文章",
+        draftID: reference.sourceDraftID,
+        draftTitle: reference.sourceTitle,
         target: reference.target,
         anchorText: reference.anchorText,
         severity: isConfirmedDead ? .error : .warning,
@@ -632,8 +645,8 @@ public struct SiteLinkAuditService: Sendable {
     }
     guard let failure = probe.failureMessage?.nilIfEmpty else { return nil }
     return SiteLinkAuditItem(
-      draftID: draft.id,
-      draftTitle: draft.title.nilIfEmpty ?? "未命名文章",
+      draftID: reference.sourceDraftID,
+      draftTitle: reference.sourceTitle,
       target: reference.target,
       anchorText: reference.anchorText,
       severity: .warning,
@@ -645,9 +658,9 @@ public struct SiteLinkAuditService: Sendable {
 
   private func rawLinks(in markdown: String) -> [RawLink] {
     let source = markdown as NSString
-    let excluded = excludedCodeRanges(in: markdown)
+    let protected = MarkdownCodeRangeScanner.literalRangesForLinkAudit(in: markdown)
+    var occupied = [protected.sorted { $0.location < $1.location }]
     var links: [RawLink] = []
-    var occupied: [NSRange] = []
 
     func appendMatches(
       expression: NSRegularExpression?,
@@ -657,6 +670,20 @@ public struct SiteLinkAuditService: Sendable {
       transform: ((String, NSRange) -> (String, NSRange))? = nil
     ) {
       guard let expression else { return }
+      // Each regex returns disjoint matches in source order. Walk earlier
+      // passes once each, preserving their precedence at overlapping targets.
+      var cursors = Array(repeating: 0, count: occupied.count)
+      var accepted: [NSRange] = []
+      func intersectsPreviousPass(_ range: NSRange) -> Bool {
+        for pass in occupied.indices {
+          let ranges = occupied[pass]
+          var cursor = cursors[pass]
+          while cursor < ranges.count, NSMaxRange(ranges[cursor]) <= range.location { cursor += 1 }
+          cursors[pass] = cursor
+          if cursor < ranges.count, ranges[cursor].location < NSMaxRange(range) { return true }
+        }
+        return false
+      }
       for match in expression.matches(
         in: markdown,
         range: NSRange(location: 0, length: source.length)
@@ -664,9 +691,9 @@ public struct SiteLinkAuditService: Sendable {
         guard match.numberOfRanges > targetGroup else { continue }
         var range = match.range(at: targetGroup)
         guard range.location != NSNotFound,
-          !excluded.contains(where: { NSIntersectionRange($0, range).length > 0 }),
-          !occupied.contains(where: { NSIntersectionRange($0, range).length > 0 })
+          !intersectsPreviousPass(range)
         else { continue }
+        accepted.append(range)
         var target = source.substring(with: range)
         if let transform {
           (target, range) = transform(target, range)
@@ -680,8 +707,8 @@ public struct SiteLinkAuditService: Sendable {
           anchor = target
         }
         links.append(RawLink(anchor: anchor, target: target, syntax: syntax, targetRange: range))
-        occupied.append(range)
       }
+      if !accepted.isEmpty { occupied.append(accepted) }
     }
 
     appendMatches(
@@ -706,11 +733,8 @@ public struct SiteLinkAuditService: Sendable {
       anchorGroup: nil,
       targetGroup: 1
     ) { value, range in
-      let path = String(value.split(separator: "|", maxSplits: 1).first ?? "")
-      let pathWithoutFragment = String(path.split(separator: "#", maxSplits: 1).first ?? "")
-      return (
-        path, NSRange(location: range.location, length: (pathWithoutFragment as NSString).length)
-      )
+      let path = String(value.prefix { $0 != "|" })
+      return (path, pathOnlyRange(for: path, in: range))
     }
     appendMatches(
       expression: Self.autolinkExpression,
@@ -738,49 +762,6 @@ public struct SiteLinkAuditService: Sendable {
       return (trimmed, NSRange(location: range.location, length: (trimmed as NSString).length))
     }
     return links.sorted { $0.targetRange.location < $1.targetRange.location }
-  }
-
-  private func excludedCodeRanges(in markdown: String) -> [NSRange] {
-    let source = markdown as NSString
-    var ranges: [NSRange] = []
-    var openFence: (character: unichar, count: Int, location: Int)?
-    var cursor = 0
-    while cursor < source.length {
-      let lineRange = source.lineRange(for: NSRange(location: cursor, length: 0))
-      let line = source.substring(with: lineRange)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      if let first = line.utf16.first {
-        let count = line.utf16.prefix { $0 == first }.count
-        if first == 0x60 || first == 0x7e, count >= 3 {
-          if let currentFence = openFence,
-            currentFence.character == first,
-            count >= currentFence.count
-          {
-            ranges.append(
-              NSRange(
-                location: currentFence.location,
-                length: NSMaxRange(lineRange) - currentFence.location
-              ))
-            openFence = nil
-          } else if openFence == nil {
-            openFence = (first, count, lineRange.location)
-          }
-        }
-      }
-      cursor = NSMaxRange(lineRange)
-    }
-    if let openFence {
-      ranges.append(
-        NSRange(location: openFence.location, length: source.length - openFence.location))
-    }
-    if let inline = Self.inlineCodeExpression {
-      ranges.append(
-        contentsOf: inline.matches(
-          in: markdown,
-          range: NSRange(location: 0, length: source.length)
-        ).map(\.range))
-    }
-    return ranges
   }
 
   private func canonicalRoute(for draft: ArticleDraft, profile: SiteProfile) -> String {

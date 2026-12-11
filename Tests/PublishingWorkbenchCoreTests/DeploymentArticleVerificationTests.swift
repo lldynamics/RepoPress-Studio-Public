@@ -354,6 +354,14 @@ final class LegacyArticleBodyEvidenceTests: XCTestCase {
       ))
   }
 
+  func testBlankPaddingDoesNotChangeWholeParagraphEvidence() {
+    let padding = String(repeating: "\n", count: 2_000)
+    let page = html(paragraphs: ["正文。"])
+    XCTAssertTrue(
+      LegacyArticleBodyEvidence.verifies(html: page, markdownBody: padding + "正文。" + padding))
+    XCTAssertFalse(LegacyArticleBodyEvidence.verifies(html: page, markdownBody: padding))
+  }
+
   func testWholeOrderedBodyMustMatch() {
     let page = html(paragraphs: ["第一段。", "第二段。", "第三段。"])
     for markdown in [

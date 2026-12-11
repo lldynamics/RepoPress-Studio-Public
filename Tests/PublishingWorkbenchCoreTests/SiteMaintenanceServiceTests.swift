@@ -486,6 +486,82 @@ final class SiteMaintenanceServiceTests: XCTestCase {
     XCTAssertTrue(snapshot.maintenanceOperationRecords.isEmpty)
   }
 
+  func testRelationSuggestionScanHandlesBroadTagsFoldingNonASCIIAndNoSlashBodies() throws {
+    var profile = SiteProfile.defaultProfile
+    profile.markdownPathPattern = "content/posts/{slug}.md"
+    let baseDate = date(year: 2026, month: 6, day: 1)
+
+    let publishedTargets: [ArticleDraft] = (0..<7).map { index in
+      let slug: String
+      if index == 5 {
+        slug = "café-notes"
+      } else if index == 6 {
+        slug = "文章-测试"
+      } else {
+        slug = "target-\(index)"
+      }
+      let tags = index == 5 ? ["Swîft", "Architecture"] : ["Swift"]
+      return ArticleDraft(
+        siteProfileID: profile.id,
+        title: "Target \(index)",
+        date: baseDate,
+        slug: slug,
+        tags: tags,
+        categories: ["Engineering"],
+        draft: false,
+        bodyMarkdown: "Published target body \(index).",
+        status: .published,
+        updatedAt: baseDate
+      )
+    }
+
+    let sourceWithLinks = ArticleDraft(
+      siteProfileID: profile.id,
+      title: "Source With Links",
+      date: baseDate,
+      slug: "source-with-links",
+      tags: ["swift"],
+      categories: ["engineering"],
+      draft: false,
+      bodyMarkdown:
+        "Already links [zero](/posts/target-0/), "
+        + "[café](/posts/cafÉ-notes/), and [cjk](/posts/文章-测试/).",
+      status: .ready,
+      updatedAt: baseDate
+    )
+
+    let sourceWithoutSlashes = ArticleDraft(
+      siteProfileID: profile.id,
+      title: "Source Without Slashes",
+      date: baseDate,
+      slug: "source-no-slash",
+      tags: ["SWIFT"],
+      categories: [],
+      draft: false,
+      bodyMarkdown: "Plain body with shared tag and zero slash characters.",
+      status: .ready,
+      updatedAt: baseDate
+    )
+
+    let scan = SiteMaintenanceService(calendar: utcCalendar).relationSuggestionScan(
+      drafts: publishedTargets + [sourceWithLinks, sourceWithoutSlashes],
+      profile: profile
+    )
+
+    let linkedSuggestions = scan.suggestions
+      .filter { $0.sourceDraftID == sourceWithLinks.id }
+      .map(\.targetDraftID)
+    XCTAssertFalse(linkedSuggestions.contains(publishedTargets[0].id))
+    XCTAssertFalse(linkedSuggestions.contains(publishedTargets[5].id))
+    XCTAssertFalse(linkedSuggestions.contains(publishedTargets[6].id))
+    XCTAssertEqual(Set(linkedSuggestions), Set(publishedTargets[1...4].map(\.id)))
+
+    let noSlashSuggestions = scan.suggestions
+      .filter { $0.sourceDraftID == sourceWithoutSlashes.id }
+      .map(\.targetDraftID)
+    XCTAssertEqual(Set(noSlashSuggestions), Set(publishedTargets.map(\.id)))
+  }
+
   private func date(year: Int, month: Int, day: Int) -> Date {
     var components = DateComponents()
     components.calendar = Calendar(identifier: .gregorian)

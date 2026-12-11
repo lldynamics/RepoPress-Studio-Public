@@ -143,6 +143,17 @@ final class WorkbenchSiteDraftFlushErrorTests: XCTestCase {
       try String(contentsOf: fixture.destinationURL, encoding: .utf8), fixture.initialDocument)
   }
 
+  func testCancellingAutosaveCannotReleaseAFileWriteInProgress() async throws {
+    let fixture = try await makeBoundSiteDraft(prefix: "cancel-in-flight")
+    defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+    let store = fixture.store
+    let id = try XCTUnwrap(store.selectedDraft?.id)
+    store.siteDraftFileWritesInProgress.insert(id)
+    store.cancelSiteDraftFileAutosave(for: id)
+    XCTAssertTrue(store.siteDraftFileWritesInProgress.contains(id))
+    XCTAssertFalse(store.flushPendingSiteDraftFileWrites())
+  }
+
   func testFlushAfterInFlightWriteCallbackAcceptsNewerInMemoryContent() async throws {
     let fixture = try await makeBoundSiteDraft(prefix: "flush-error-in-flight-callback")
     defer { try? FileManager.default.removeItem(at: fixture.rootURL) }

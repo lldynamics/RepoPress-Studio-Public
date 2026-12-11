@@ -76,7 +76,7 @@ extension WorkbenchHeadlessService {
               "title": .string(result.document.title),
               "summary": .string(result.document.summary),
               "tags": try .encoded(result.document.tags),
-              "sourceURL": result.document.sourceURL.map { .string($0.absoluteString) } ?? .null,
+              "sourceURL": safeExternalSourceURL(result.document.sourceURL),
               "allowsRemoteAIUse": .bool(result.document.allowsRemoteAIUse),
               "score": .number(result.score),
               "excerpt": .string(String(result.chunk.content.prefix(1_200))),
@@ -88,8 +88,20 @@ extension WorkbenchHeadlessService {
       try arguments.allowing(["documentID"])
       guard let documentID = try arguments.uuid("documentID", required: true),
         let document = try library.document(id: documentID),
+        !document.isArchived,
         !excludesPrivateDrafts || document.allowsRemoteAIUse
       else {
+        throw WorkbenchHeadlessFailure(code: "not_found", message: "Knowledge document not found.")
+      }
+      if document.kind == .note,
+        let noteEntry = try library.noteForExternalRead(
+          documentID: documentID,
+          includeText: false,
+          excludesPrivateNotes: excludesPrivateDrafts,
+          includeAttachments: false
+        ),
+        noteEntry.note.isArchived
+      {
         throw WorkbenchHeadlessFailure(code: "not_found", message: "Knowledge document not found.")
       }
       let text = try library.normalizedText(documentID: documentID)
@@ -102,7 +114,7 @@ extension WorkbenchHeadlessService {
           "summary": .string(document.summary),
           "tags": try .encoded(document.tags),
           "sourceName": .string(document.sourceName),
-          "sourceURL": document.sourceURL.map { .string($0.absoluteString) } ?? .null,
+          "sourceURL": safeExternalSourceURL(document.sourceURL),
           "allowsRemoteAIUse": .bool(document.allowsRemoteAIUse),
           "importedAt": try .encoded(document.importedAt),
           "updatedAt": try .encoded(document.updatedAt),
@@ -119,10 +131,13 @@ extension WorkbenchHeadlessService {
       let offset = try arguments.integer("offset", default: 0, range: 0...1_000_000)
       var matches: [(id: UUID, updatedAt: Date)] = []
       for id in try library.noteDocumentIDs(includeArchived: includeArchived) {
-        guard let entry = try library.noteForExternalRead(
-          documentID: id, includeText: !search.isEmpty, excludesPrivateNotes: excludesPrivateDrafts,
-          includeAttachments: false
-        ) else { continue }
+        guard
+          let entry = try library.noteForExternalRead(
+            documentID: id, includeText: !search.isEmpty,
+            excludesPrivateNotes: excludesPrivateDrafts,
+            includeAttachments: false
+          )
+        else { continue }
         let note = entry.note
         if search.isEmpty || note.title.localizedCaseInsensitiveContains(search)
           || note.markdown.localizedCaseInsensitiveContains(search)
@@ -139,9 +154,12 @@ extension WorkbenchHeadlessService {
         "total": .number(Double(matches.count)),
         "notes": .array(
           try matches.dropFirst(offset).prefix(limit).compactMap { match in
-            guard let entry = try library.noteForExternalRead(
-              documentID: match.id, includeText: false, excludesPrivateNotes: excludesPrivateDrafts
-            ) else { return nil }
+            guard
+              let entry = try library.noteForExternalRead(
+                documentID: match.id, includeText: false,
+                excludesPrivateNotes: excludesPrivateDrafts
+              )
+            else { return nil }
             return try noteJSON(entry.note, attachments: entry.attachments, includeBody: false)
           }),
       ])
@@ -434,7 +452,7 @@ extension WorkbenchHeadlessService {
       "title": .string(note.title),
       "tags": try .encoded(note.tags),
       "isArchived": .bool(note.isArchived),
-      "sourceURL": note.sourceURL.map { .string($0.absoluteString) } ?? .null,
+      "sourceURL": safeExternalSourceURL(note.sourceURL),
       "createdAt": try .encoded(note.createdAt),
       "updatedAt": try .encoded(note.updatedAt),
       "attachmentCount": .number(Double(attachments.count)),
@@ -452,6 +470,11 @@ extension WorkbenchHeadlessService {
         })
     }
     return .object(payload)
+  }
+
+  private func safeExternalSourceURL(_ url: URL?) -> WorkbenchHeadlessJSON {
+    guard let url, !url.isFileURL else { return .null }
+    return .string(url.absoluteString)
   }
 
   private func backlinkEdgeJSON(_ edge: ArticleBacklinkEdge) -> WorkbenchHeadlessJSON {

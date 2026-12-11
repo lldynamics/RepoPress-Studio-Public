@@ -152,6 +152,76 @@ final class KnowledgeCollectionModelsTests: XCTestCase {
       KnowledgeSortDirection.allCases.allSatisfy {
         !$0.displayName.isEmpty && !$0.systemImage.isEmpty
       })
+    XCTAssertTrue(
+      KnowledgeCorpusRole.allCases.allSatisfy {
+        !$0.displayName.isEmpty && !$0.shortDisplayName.isEmpty && !$0.detail.isEmpty
+          && !$0.systemImage.isEmpty
+      })
+    XCTAssertTrue(
+      KnowledgeDocumentKindFilter.allCases.allSatisfy {
+        !$0.displayName.isEmpty && !$0.systemImage.isEmpty
+      })
+  }
+
+  func testCorpusRoleResolutionAndKindFilterMatching() {
+    XCTAssertEqual(
+      KnowledgeCorpusRole.resolve(allowsRemoteAIUse: false, isPinned: false), .personal)
+    XCTAssertEqual(KnowledgeCorpusRole.resolve(allowsRemoteAIUse: false, isPinned: true), .personal)
+    XCTAssertEqual(
+      KnowledgeCorpusRole.resolve(allowsRemoteAIUse: true, isPinned: false), .aiSearchable)
+    XCTAssertEqual(KnowledgeCorpusRole.resolve(allowsRemoteAIUse: true, isPinned: true), .core)
+    XCTAssertFalse(KnowledgeCorpusRole.personal.allowsRemoteAIUse)
+    XCTAssertTrue(KnowledgeCorpusRole.aiSearchable.allowsRemoteAIUse)
+    XCTAssertFalse(KnowledgeCorpusRole.aiSearchable.isPinnedToAI)
+    XCTAssertTrue(KnowledgeCorpusRole.core.isPinnedToAI)
+
+    XCTAssertTrue(KnowledgeDocumentKindFilter.all.matches(.pdf))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.webpage.matches(.webpage))
+    XCTAssertFalse(KnowledgeDocumentKindFilter.webpage.matches(.note))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.note.matches(.note))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.pdf.matches(.pdf))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.image.matches(.image))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.document.matches(.book))
+    XCTAssertTrue(KnowledgeDocumentKindFilter.document.matches(.markdown))
+    XCTAssertFalse(KnowledgeDocumentKindFilter.document.matches(.webpage))
+  }
+
+  func testNestedFolderTreeHelpersAndBackwardCompatibleDecoding() throws {
+    let root = KnowledgeFolder(name: "Alpha Research", defaultCorpusRole: .aiSearchable)
+    let child = KnowledgeFolder(name: "Prompt Corpus", parentID: root.id, defaultCorpusRole: .core)
+    let grandchild = KnowledgeFolder(name: "Style Notes", parentID: child.id)
+    let standalone = KnowledgeFolder(name: "Zulu Archive")
+    let all = [grandchild, standalone, child, root]
+
+    let flattened = KnowledgeFolder.flattenedTree(from: all)
+    XCTAssertEqual(flattened.map(\.folder.id), [root.id, child.id, grandchild.id, standalone.id])
+    XCTAssertEqual(flattened.map(\.depth), [0, 1, 2, 0])
+    XCTAssertEqual(flattened.map(\.hasChildren), [true, true, false, false])
+
+    let collapsed = KnowledgeFolder.flattenedTree(from: all, collapsedFolderIDs: [root.id])
+    XCTAssertEqual(collapsed.map(\.folder.id), [root.id, standalone.id])
+
+    XCTAssertEqual(
+      KnowledgeFolder.descendantFolderIDs(of: root.id, in: all),
+      [root.id, child.id, grandchild.id]
+    )
+    XCTAssertEqual(
+      KnowledgeFolder.displayPath(for: grandchild.id, in: all),
+      "Alpha Research / Prompt Corpus / Style Notes"
+    )
+    XCTAssertEqual(KnowledgeFolder.effectiveDefaultCorpusRole(for: grandchild.id, in: all), .core)
+    XCTAssertEqual(
+      KnowledgeFolder.effectiveDefaultCorpusRole(for: root.id, in: all), .aiSearchable)
+    XCTAssertNil(KnowledgeFolder.effectiveDefaultCorpusRole(for: standalone.id, in: all))
+
+    // Legacy folder JSON without parentID or defaultCorpusRole must still decode cleanly.
+    let legacyJSON = """
+      {"id":"\(root.id.uuidString)","name":"Legacy","createdAt":0,"updatedAt":0}
+      """
+    let decoded = try JSONDecoder().decode(KnowledgeFolder.self, from: Data(legacyJSON.utf8))
+    XCTAssertEqual(decoded.name, "Legacy")
+    XCTAssertNil(decoded.parentID)
+    XCTAssertNil(decoded.defaultCorpusRole)
   }
 
   private func document(

@@ -54,4 +54,42 @@ extension BrowserWorkbenchController {
       rebindActiveSiteAfterMenuSelection(coordinator: coordinator)
     }
   }
+
+  func broadcastMutationIfNeeded(
+    path: String, result: [String: Any], coordinator: WorkbenchLaunchCoordinator
+  ) {
+    guard let store = coordinator.store else { return }
+    switch path {
+    case "/api/create", "/api/save", "/api/replace-confirm", "/api/version-restore":
+      server.broadcast(event: "drafts-changed", payload: ["path": path])
+    case "/api/site/create", "/api/site/save", "/api/site/settings":
+      server.broadcast(
+        event: "site-changed",
+        payload: ["siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name])
+    case "/api/site/switch":
+      if result["switched"] as? Bool == true {
+        server.broadcast(
+          event: "site-changed",
+          payload: [
+            "siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name,
+          ])
+      }
+    case "/api/publish/confirm", "/api/site/publish-all":
+      server.broadcast(event: "publish-status", payload: ["publishing": false, "path": path])
+    case "/api/site/preflight", "/api/site/scan":
+      server.broadcast(
+        event: "health-changed", payload: ["version": store.contentHealthSnapshotVersion])
+    case "/api/library/convert-to-draft":
+      server.broadcast(event: "drafts-changed", payload: ["path": path])
+      server.broadcast(event: "library-changed", payload: ["path": path])
+    case "/api/library/create", "/api/library/save", "/api/library/import-confirm",
+      "/api/library/recycle", "/api/library/recycle-restore", "/api/library/recycle-delete",
+      "/api/library/folder-create", "/api/library/folder-update", "/api/library/folder-delete",
+      "/api/library/document-update", "/api/library/collection-save",
+      "/api/library/collection-remove", "/api/library/source-apply", "/api/library/restore":
+      server.broadcast(event: "library-changed", payload: ["path": path])
+    default:
+      break
+    }
+  }
 }

@@ -309,6 +309,7 @@ if len(sys.argv) < 3 or sys.argv[1] != "llvm-profdata":
 if sys.argv[1:3] == ["llvm-profdata", "merge"]:
     output = Path(sys.argv[sys.argv.index("-o") + 1])
     inputs = [Path(value) for value in sys.argv[3:] if value not in {"-sparse", "-o", str(output)}]
+    log_path.with_suffix(".inputs").write_text("".join(path.read_text() for path in inputs))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("merged\n" + "\n".join(path.name for path in inputs), encoding="utf-8")
     raise SystemExit(0)
@@ -1074,7 +1075,8 @@ def test_coverage_timeout_retry_collects_only_final_attempt() -> None:
         assert len(retried) == 1, payload
         assert [attempt["status"] for attempt in retried[0]["attempts"]] == ["timed_out", "passed"]
         assert sum("-attempt-2-" in path for path in coverage["profiles"]) == 1
-        raw_text = "".join(Path(path).read_text() for path in coverage["profiles"])
+        assert all(not Path(path).exists() for path in coverage["profiles"])
+        raw_text = Path(paths["xcrun_call_log"]).with_suffix(".inputs").read_text()
         assert "shard=2;" not in raw_text and "shard=3;" in raw_text
 
 

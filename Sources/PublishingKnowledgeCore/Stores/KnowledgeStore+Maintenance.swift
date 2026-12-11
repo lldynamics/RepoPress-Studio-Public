@@ -231,8 +231,14 @@ extension KnowledgeStore {
       true
     case .unfiled:
       document.folderID == nil
+    case .corpusRole(let role):
+      corpusRole(for: document) == role
     case .folder(let folderID):
-      document.folderID == folderID
+      if let docFolderID = document.folderID {
+        KnowledgeFolder.descendantFolderIDs(of: folderID, in: folders).contains(docFolderID)
+      } else {
+        false
+      }
     case .smartCollection(let rule):
       smartCollectionService.matches(document, rule: rule)
     case .savedCollection(let collection):

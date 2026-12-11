@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 
 @testable import PublishingKnowledgeCore
@@ -71,6 +72,24 @@ final class KnowledgeDatabaseBoundaryCoverageTests: XCTestCase {
       try database.revision(id: first.revision.id)?.capturedTextStorageReference,
       "captured/original.txt")
     XCTAssertEqual(try database.documents().count, 2)
+  }
+
+  func testDefaultPinFailureRollsBackImportAndSharedReceipt() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let record = makeRecord(title: "Rollback")
+    let identity = KnowledgeSharedImportIdentity(inboxID: UUID(), payloadHash: "test")
+    let receipt = KnowledgeSharedImportReceipt(
+      identity: identity,
+      targets: [.init(documentID: record.document.id, revisionID: record.revision.id)],
+      insertedCount: 1, updatedCount: 0, skippedCount: 0)
+    XCTAssertThrowsError(
+      try database.commitImportBatch(
+        records: [record], capturedTextAssignments: [], folderAssignments: [],
+        pinnedDocumentIDs: [record.document.id, UUID()], sharedReceipt: receipt))
+    XCTAssertNil(try database.document(id: record.document.id))
+    XCTAssertNil(try database.sharedImportReceipt(inboxID: identity.inboxID))
   }
 
   func testImportBatchRollsBackNewRecordAndCapturedTextOnInvalidFolderOrDocument() throws {
@@ -282,6 +301,241 @@ final class KnowledgeDatabaseBoundaryCoverageTests: XCTestCase {
     service.semanticBackfillLock.lock()
     defer { service.semanticBackfillLock.unlock() }
     return service.semanticBackfillTasks[model]
+  }
+
+  func testPreparedStatementCacheFinalizeAllCleansUncachedStatements() throws {
+    var handle: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(":memory:", &handle), SQLITE_OK)
+    let db = try XCTUnwrap(handle)
+    defer { sqlite3_close(db) }
+
+    let cache = SQLitePreparedStatementCache(capacity: 8)
+    let first = try cache.statement(for: "SELECT 1;", database: db)
+    let overflow = try cache.statement(for: "SELECT 1;", database: db)
+    XCTAssertNotEqual(first, overflow)
+    cache.finalizeAll()
+  }
+
+  func testNestedFoldersSupportSubfoldersCycleRejectionDefaultRolesAndDeleteReparenting() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let parent = try database.createFolder(name: "AI 研究", defaultCorpusRole: .aiSearchable)
+    let child = try database.createFolder(
+      name: "Prompt 模板", parentID: parent.id, defaultCorpusRole: .core)
+    let grandchild = try database.createFolder(name: "长文拆解", parentID: child.id)
+
+    let record = makeRecord(title: "提示词拆解")
+    try commit(record, into: database)
+    try database.setFolder(child.id, documentID: record.document.id)
+
+    // Reject self-parenting and cycle moves.
+    XCTAssertThrowsError(
+      try database.updateFolder(id: parent.id, parentID: parent.id, updateParent: true))
+    XCTAssertThrowsError(
+      try database.updateFolder(id: parent.id, parentID: grandchild.id, updateParent: true)
+    ) { error in
+      guard let libError = error as? KnowledgeLibraryError, case .invalidFolderHierarchy = libError
+      else { return XCTFail("Expected invalidFolderHierarchy, got \(error)") }
+    }
+
+    // Rename preserves hierarchy and default corpus role.
+    let renamed = try database.renameFolder(id: child.id, name: "Prompt 精选")
+    XCTAssertEqual(renamed.parentID, parent.id)
+    XCTAssertEqual(renamed.defaultCorpusRole, .core)
+
+    // Deleting child reparents both grandchild folder and direct documents to parent.
+    try database.deleteFolder(id: child.id)
+    let remaining = try database.folders()
+    XCTAssertEqual(remaining.first(where: { $0.id == grandchild.id })?.parentID, parent.id)
+    XCTAssertEqual(try database.document(id: record.document.id)?.folderID, parent.id)
+
+    // Atomic 3-tier corpus role update toggles remote AI and pin state together.
+    try database.setCorpusRole(.core, documentIDs: [record.document.id])
+    XCTAssertEqual(try database.document(id: record.document.id)?.allowsRemoteAIUse, true)
+    XCTAssertTrue(try database.pinnedDocumentIDs().contains(record.document.id))
+
+    try database.setCorpusRole(.aiSearchable, documentIDs: [record.document.id])
+    XCTAssertEqual(try database.document(id: record.document.id)?.allowsRemoteAIUse, true)
+    XCTAssertFalse(try database.pinnedDocumentIDs().contains(record.document.id))
+
+    try database.setCorpusRole(.personal, documentIDs: [record.document.id])
+    XCTAssertEqual(try database.document(id: record.document.id)?.allowsRemoteAIUse, false)
+    XCTAssertFalse(try database.pinnedDocumentIDs().contains(record.document.id))
+  }
+
+  @MainActor
+  func testKnowledgeStoreNestedFolderCountsScopeFilteringAndCorpusRoles() async throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let service = KnowledgeLibraryService(rootURL: root)
+    let store = KnowledgeStore(service: service, startsAutomaticServices: false)
+    await store.reload()
+
+    let createdParent = await store.createFolder(
+      name: "技术资料", parentID: nil, defaultCorpusRole: .aiSearchable)
+    let parent = try XCTUnwrap(createdParent)
+    let createdChild = await store.createFolder(
+      name: "SwiftUI", parentID: parent.id, defaultCorpusRole: .core)
+    let child = try XCTUnwrap(createdChild)
+    let createdNote = await store.createQuickNote(inFolderID: child.id)
+    let note = try XCTUnwrap(createdNote)
+
+    // Inherited folder default role (.core) automatically authorizes and pins the new note.
+    let storedDoc = try XCTUnwrap(store.documents.first { $0.id == note.id })
+    XCTAssertEqual(storedDoc.folderID, child.id)
+    XCTAssertEqual(store.corpusRole(for: storedDoc), .core)
+
+    let snapshot = store.navigationSnapshot(savedCollections: [])
+    XCTAssertEqual(snapshot.documentCount(forFolderID: parent.id), 1)
+    XCTAssertEqual(snapshot.documentCount(forFolderID: child.id), 1)
+    XCTAssertEqual(snapshot.documentCount(for: .core), 1)
+
+    // Selecting parent folder includes descendant subfolder documents.
+    store.setFolderScope(.folder(parent.id))
+    XCTAssertEqual(store.visibleDocuments.map(\.id), [note.id])
+
+    // Kind filter filters visible documents cleanly.
+    store.setKindFilter(.webpage)
+    XCTAssertTrue(store.visibleDocuments.isEmpty)
+    store.setKindFilter(.note)
+    XCTAssertEqual(store.visibleDocuments.map(\.id), [note.id])
+
+    // Corpus role scope matches .core and updates when changed to .personal.
+    store.setKindFilter(.all)
+    store.setFolderScope(.corpusRole(.core))
+    XCTAssertEqual(store.visibleDocuments.map(\.id), [note.id])
+    await store.setCorpusRole(.personal, documentID: note.id)
+    XCTAssertTrue(store.visibleDocuments.isEmpty)
+  }
+
+  func testEmptyDocumentIDScopeReturnsEmptyAndMixedCJKSearchMatchesAllTerms() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let swiftOnly = makeRecordWithContent(
+      title: "Swift 入门", content: "Swift 基础语法与值类型教程。")
+    let swiftConcurrency = makeRecordWithContent(
+      title: "Swift 并发实战", content: "深入解析 Swift 异步任务与并发隔离模型。")
+    let cjkContinuous = makeRecordWithContent(
+      title: "存储原理", content: "苹果数据库架构设计与本地索引实践。")
+    try commit(swiftOnly, into: database)
+    try commit(swiftConcurrency, into: database)
+    try commit(cjkContinuous, into: database)
+
+    // Non-nil empty scope must return zero matches instead of falling back to the entire library.
+    XCTAssertTrue(
+      try database.search(query: "Swift", limit: 10, onlyRemoteAIAllowed: false, documentIDs: [])
+        .isEmpty
+    )
+
+    // Continuous CJK substring query matches via LIKE fallback.
+    let dbHits = try database.search(
+      query: "数据库", limit: 10, onlyRemoteAIAllowed: false, documentIDs: nil)
+    XCTAssertEqual(dbHits.map(\.document.id), [cjkContinuous.document.id])
+
+    // Mixed ASCII + CJK multi-term query preserves the CJK constraint instead of dropping it.
+    let mixedHits = try database.search(
+      query: "Swift 并发", limit: 10, onlyRemoteAIAllowed: false, documentIDs: nil)
+    XCTAssertEqual(mixedHits.map(\.document.id), [swiftConcurrency.document.id])
+  }
+
+  func testOCRReadingOrderClustersLinesTransitivelyWithoutSortViolation() {
+    struct BoxItem: Equatable {
+      let label: String
+      let box: CGRect
+    }
+    let items = [
+      BoxItem(label: "line1-right", box: CGRect(x: 0.6, y: 0.495, width: 0.2, height: 0.02)),
+      BoxItem(label: "line1-mid", box: CGRect(x: 0.35, y: 0.505, width: 0.2, height: 0.02)),
+      BoxItem(label: "line1-left", box: CGRect(x: 0.1, y: 0.515, width: 0.2, height: 0.02)),
+      BoxItem(label: "line2-right", box: CGRect(x: 0.5, y: 0.2, width: 0.2, height: 0.02)),
+      BoxItem(label: "line2-left", box: CGRect(x: 0.1, y: 0.205, width: 0.2, height: 0.02)),
+    ]
+    let ordered = KnowledgeOCRReadingOrder.ordered(
+      items,
+      minimumLineTolerance: 0.02,
+      boundingBox: \.box
+    )
+    XCTAssertEqual(
+      ordered.map(\.label),
+      ["line1-left", "line1-mid", "line1-right", "line2-left", "line2-right"]
+    )
+  }
+
+  func testSchemaV15AlignsFTSRowIDsScopedSemanticRecordsAndStripsContextPrefixes() throws {
+    let root = try makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try KnowledgeDatabase(fileURL: root.appendingPathComponent("library.sqlite"))
+    let first = makeRecordWithContent(
+      title: "Swift 并发指南",
+      content: "深入理解 Actor 隔离与结构化并发。"
+    )
+    let second = makeRecordWithContent(
+      title: "SQLite 索引调优",
+      content: "通过覆盖索引和短路径 EXISTS 消除全表扫描。"
+    )
+    try commit(first, into: database)
+    try commit(second, into: database)
+
+    let scoped = try database.semanticIndexRecords(documentIDs: [first.document.id])
+    XCTAssertEqual(Set(scoped.map(\.document.id)), [first.document.id])
+
+    let contextQuery = "标题：Swift\n正文上下文：Actor 隔离"
+    let contextHits = try database.search(
+      query: contextQuery,
+      limit: 10,
+      onlyRemoteAIAllowed: false
+    )
+    XCTAssertEqual(contextHits.map(\.document.id), [first.document.id])
+
+    try database.updateMetadata(
+      documentID: first.document.id,
+      metadata: KnowledgeDocumentMetadata(
+        kind: first.document.kind,
+        title: "Swift 6 并发指南",
+        authors: ["Alice"],
+        language: "zh-Hans",
+        summary: "并发总结",
+        tags: ["Swift"]
+      )
+    )
+    _ = try database.deleteDocument(id: second.document.id)
+
+    let mismatchedCount = try database.withLock {
+      try database.scalarIntUnlocked(
+        """
+        SELECT COUNT(*) FROM knowledge_chunks_fts f
+        LEFT JOIN knowledge_chunks c ON c.rowid = f.rowid AND c.id = f.chunk_id
+        WHERE c.rowid IS NULL;
+        """
+      )
+    }
+    XCTAssertEqual(mismatchedCount, 0)
+    let updatedHits = try database.search(
+      query: "Swift 6",
+      limit: 10,
+      onlyRemoteAIAllowed: false
+    )
+    XCTAssertEqual(updatedHits.map(\.document.id), [first.document.id])
+  }
+
+  private func makeRecordWithContent(title: String, content: String)
+    -> KnowledgeDatabaseImportRecord
+  {
+    let documentID = UUID()
+    let date = Date(timeIntervalSince1970: 1_700_000_000)
+    let revision = KnowledgeDocumentRevision(
+      documentID: documentID, originalContentHash: "orig-\(title)",
+      normalizedContentHash: "norm-\(title)", parserVersion: 1, importedAt: date,
+      normalizedStorageReference: "normalized/\(documentID.uuidString).txt")
+    let document = KnowledgeDocument(
+      id: documentID, kind: .article, title: title,
+      importedAt: date, updatedAt: date, currentRevisionID: revision.id)
+    let chunk = KnowledgeChunk(
+      documentID: documentID, revisionID: revision.id, ordinal: 0,
+      content: content, tokenEstimate: 10, contentHash: "chunk-\(title)")
+    return .init(document: document, revision: revision, chunks: [chunk], embeddings: [])
   }
 
   private struct OfflineRepairProvider: KnowledgeSemanticEmbeddingProvider {

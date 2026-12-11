@@ -231,7 +231,9 @@ struct KnowledgeDocumentReader: View {
     } catch {
       attributed = AttributedString(text)
     }
-    guard isHighlighted, !highlightTerms.isEmpty else { return Text(attributed) }
+    guard !highlightTerms.isEmpty, isHighlighted || highlightedBlockID == nil else {
+      return Text(attributed)
+    }
     Self.applyHighlightTerms(highlightTerms, to: &attributed, accentColor: workbenchAccentColor)
     return Text(attributed)
   }
@@ -278,7 +280,7 @@ struct KnowledgeDocumentReader: View {
         fontWeight: .regular,
         lineHeightMultiple: normalizedLineSpacing,
         foregroundColor: foregroundColor,
-        highlightTerms: isHighlighted ? highlightTerms : []
+        highlightTerms: (isHighlighted || highlightedBlockID == nil) ? highlightTerms : []
       )
       .frame(maxWidth: .infinity, alignment: .leading)
     } else {

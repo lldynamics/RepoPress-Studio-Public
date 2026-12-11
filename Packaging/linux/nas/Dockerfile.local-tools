@@ -1,0 +1,19 @@
+FROM node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc AS speech-build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make ca-certificates curl
+WORKDIR /tmp/build
+RUN curl -fsSL --retry 3 https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.9.6 -o whisper.tar.gz \
+    && echo '7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445  whisper.tar.gz' | sha256sum -c - \
+    && tar -xzf whisper.tar.gz --strip-components=1 \
+    && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF \
+    && cmake --build build --target whisper-cli -j2
+RUN curl -fsSL --retry 3 https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin -o base.bin \
+    && echo '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  base.bin' | sha256sum -c -
+
+FROM node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng poppler-utils python3 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=speech-build /tmp/build/build/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=speech-build /tmp/build/base.bin /opt/models/whisper-base.bin
+COPY --from=speech-build /tmp/build/LICENSE /usr/local/share/licenses/whisper.cpp/LICENSE
+USER node

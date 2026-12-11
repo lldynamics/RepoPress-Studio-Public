@@ -46,6 +46,11 @@ public enum MarkdownOutlineMoveDirection: Equatable, Sendable {
 public struct MarkdownOutlineService {
   private let publicRiskScanner: PublicRiskScanner
 
+  private static let markdownHeading = try? NSRegularExpression(
+    pattern: #"(?m)^(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$"#)
+  private static let htmlHeading = try? NSRegularExpression(
+    pattern: #"(?i)<(h[1-3])\b[^>]*>(.*?)</\1>"#)
+
   public init(publicRiskScanner: PublicRiskScanner = PublicRiskScanner()) {
     self.publicRiskScanner = publicRiskScanner
   }
@@ -54,16 +59,18 @@ public struct MarkdownOutlineService {
     let source = markdown as NSString
     guard source.length > 0 else { return [] }
 
-    let codeBlockRanges = MarkdownCodeRangeScanner.scan(markdown).blockRanges
-    let mdRegex = try? NSRegularExpression(
-      pattern: #"(?m)^(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$"#)
-    let mdMatches =
-      (mdRegex?.matches(in: markdown, range: NSRange(location: 0, length: source.length)) ?? [])
-      .filter { match in
-        !codeBlockRanges.contains { codeRange in
-          NSIntersectionRange(match.range, codeRange).length > 0
+    let codeBlockRanges = MarkdownCodeRangeScanner.blockRanges(in: source)
+    func headings(matching expression: NSRegularExpression?) -> [NSTextCheckingResult] {
+      let range = NSRange(location: 0, length: source.length)
+      var blocks = codeBlockRanges[...]
+      return expression?.matches(in: markdown, range: range).filter { match in
+        while let first = blocks.first, NSMaxRange(first) <= match.range.location {
+          blocks.removeFirst()
         }
-      }
+        return blocks.first.map { $0.location >= NSMaxRange(match.range) } ?? true
+      } ?? []
+    }
+    let mdMatches = headings(matching: Self.markdownHeading)
 
     if !mdMatches.isEmpty {
       let headingLevels = mdMatches.map { match in
@@ -107,17 +114,7 @@ public struct MarkdownOutlineService {
     }
 
     // Fallback: Parse HTML <h1-h3> tags for RSS / HTML articles
-    let htmlRegex = try? NSRegularExpression(
-      pattern: #"(?i)<(h[1-3])\b[^>]*>(.*?)</\1>"#,
-      options: []
-    )
-    let htmlMatches =
-      (htmlRegex?.matches(in: markdown, range: NSRange(location: 0, length: source.length)) ?? [])
-      .filter { match in
-        !codeBlockRanges.contains { codeRange in
-          NSIntersectionRange(match.range, codeRange).length > 0
-        }
-      }
+    let htmlMatches = headings(matching: Self.htmlHeading)
     guard !htmlMatches.isEmpty else { return [] }
 
     return htmlMatches.map { match in
@@ -145,9 +142,9 @@ public struct MarkdownOutlineService {
     direction: MarkdownOutlineMoveDirection,
     in markdown: String
   ) -> Bool {
-    let items = outline(in: markdown)
+    let items = outline(in: markdown, scansPublicRisk: false)
     guard let itemIndex = resolvedItemIndex(for: item, in: items) else { return false }
-    return moveTargetIndex(for: itemIndex, direction: direction, in: items) != nil
+    return Self.moveTargetIndex(for: itemIndex, direction: direction, in: items) != nil
   }
 
   public func moveSectionEdit(
@@ -156,9 +153,9 @@ public struct MarkdownOutlineService {
     direction: MarkdownOutlineMoveDirection
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
-    let items = outline(in: markdown)
+    let items = outline(in: markdown, scansPublicRisk: false)
     guard let itemIndex = resolvedItemIndex(for: item, in: items),
-      let targetIndex = moveTargetIndex(for: itemIndex, direction: direction, in: items)
+      let targetIndex = Self.moveTargetIndex(for: itemIndex, direction: direction, in: items)
     else {
       return nil
     }
@@ -173,13 +170,10 @@ public struct MarkdownOutlineService {
 
     let earlier = direction == .up ? target : current
     let later = direction == .up ? current : target
-    guard NSMaxRange(earlier.sectionRange) == later.sectionRange.location else {
-      return nil
-    }
 
     let earlierMarkdown = source.substring(with: earlier.sectionRange)
     let laterMarkdown = source.substring(with: later.sectionRange)
-    let separator = laterMarkdown.hasSuffix("\n") ? "" : "\n\n"
+    let separator = sectionSeparator(after: laterMarkdown, in: markdown)
     let replacement = laterMarkdown + separator + earlierMarkdown
     let replacedRange = NSRange(
       location: earlier.sectionRange.location,
@@ -204,7 +198,7 @@ public struct MarkdownOutlineService {
     item: MarkdownOutlineItem
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
-    let items = outline(in: markdown)
+    let items = outline(in: markdown, scansPublicRisk: false)
     guard let itemIndex = resolvedItemIndex(for: item, in: items) else { return nil }
     let current = items[itemIndex]
     guard valid(current.sectionRange, in: source) else { return nil }
@@ -213,8 +207,8 @@ public struct MarkdownOutlineService {
     guard !sectionMarkdown.isEmpty else { return nil }
     let insertionLocation = NSMaxRange(current.sectionRange)
     let separator =
-      insertionLocation == source.length && !sectionMarkdown.hasSuffix("\n")
-      ? "\n\n"
+      insertionLocation == source.length
+      ? sectionSeparator(after: sectionMarkdown, in: markdown)
       : ""
 
     return MarkdownSmartEdit(
@@ -232,7 +226,7 @@ public struct MarkdownOutlineService {
     item: MarkdownOutlineItem
   ) -> MarkdownSmartEdit? {
     let source = markdown as NSString
-    let items = outline(in: markdown)
+    let items = outline(in: markdown, scansPublicRisk: false)
     guard let itemIndex = resolvedItemIndex(for: item, in: items) else { return nil }
     let current = items[itemIndex]
     guard valid(current.sectionRange, in: source) else { return nil }
@@ -251,18 +245,19 @@ public struct MarkdownOutlineService {
     for item: MarkdownOutlineItem,
     in markdown: String
   ) -> String? {
-    let items = outline(in: markdown)
+    let items = outline(in: markdown, scansPublicRisk: false)
     guard let itemIndex = resolvedItemIndex(for: item, in: items) else { return nil }
-    var usedAnchors = Set<String>()
+    var nextSuffix: [String: Int] = [:]
     for index in 0...itemIndex {
       let baseAnchor = anchorSlug(for: items[index].title)
       var resolvedAnchor = baseAnchor
-      var suffix = 0
-      while usedAnchors.contains(resolvedAnchor) {
+      var suffix = nextSuffix[baseAnchor] ?? 0
+      while nextSuffix[resolvedAnchor] != nil {
         suffix += 1
         resolvedAnchor = "\(baseAnchor)-\(suffix)"
       }
-      usedAnchors.insert(resolvedAnchor)
+      nextSuffix[baseAnchor] = suffix
+      nextSuffix[resolvedAnchor] = 0
       if index == itemIndex {
         return "#\(resolvedAnchor)"
       }
@@ -282,34 +277,33 @@ public struct MarkdownOutlineService {
     }
   }
 
-  private func moveTargetIndex(
+  /// The nearest heading at this level must be in the same parent and its section adjacent.
+  public static func moveTargetIndex(
     for itemIndex: Int,
     direction: MarkdownOutlineMoveDirection,
     in items: [MarkdownOutlineItem]
   ) -> Int? {
     guard items.indices.contains(itemIndex) else { return nil }
-    let item = items[itemIndex]
-    let lowerBound =
-      stride(from: itemIndex - 1, through: 0, by: -1)
-      .first(where: { items[$0].level < item.level })
-      .map { $0 + 1 }
-      ?? 0
-    let upperBound =
-      ((itemIndex + 1)..<items.count)
-      .first(where: { items[$0].level < item.level })
-      ?? items.count
-    let siblingIndices = (lowerBound..<upperBound).filter { items[$0].level == item.level }
-    guard let siblingPosition = siblingIndices.firstIndex(of: itemIndex) else { return nil }
-
-    switch direction {
-    case .up:
-      guard siblingPosition > siblingIndices.startIndex else { return nil }
-      return siblingIndices[siblingIndices.index(before: siblingPosition)]
-    case .down:
-      let nextPosition = siblingIndices.index(after: siblingPosition)
-      guard nextPosition < siblingIndices.endIndex else { return nil }
-      return siblingIndices[nextPosition]
+    let step = direction == .up ? -1 : 1
+    let current = items[itemIndex]
+    var index = itemIndex + step
+    while items.indices.contains(index) {
+      let candidate = items[index]
+      if candidate.level <= current.level {
+        guard candidate.level == current.level else { return nil }
+        let earlier = direction == .up ? candidate : current
+        let later = direction == .up ? current : candidate
+        return NSMaxRange(earlier.sectionRange) == later.sectionLocation ? index : nil
+      }
+      index += step
     }
+    return nil
+  }
+
+  func sectionSeparator(after section: String, in markdown: String) -> String {
+    if let last = section.utf8.last, last == 10 || last == 13 { return "" }
+    if markdown.contains("\r\n") { return "\r\n\r\n" }
+    return markdown.contains("\r") && !markdown.contains("\n") ? "\r\r" : "\n\n"
   }
 
   private func valid(_ range: NSRange, in source: NSString) -> Bool {

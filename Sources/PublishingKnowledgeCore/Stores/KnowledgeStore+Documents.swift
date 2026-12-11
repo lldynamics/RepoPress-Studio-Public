@@ -96,24 +96,7 @@ extension KnowledgeStore {
   }
 
   public func createFolder(name: String) async {
-    await enqueueKnowledgeIO { [weak self] in
-      await self?.createFolderAsync(name: name)
-    }
-  }
-
-  private func createFolderAsync(name: String) async {
-    do {
-      let folder = try await service.createFolderAsync(name: name)
-      folders.append(folder)
-      folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-      folderScope = .folder(folder.id)
-      ensureVisibleSelection()
-      statusMessage = "已创建资料文件夹“\(folder.name)”。"
-      lastError = nil
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "新建文件夹失败：\(error.localizedDescription)"
-    }
+    _ = await createFolder(name: name, parentID: nil)
   }
 
   public func renameFolder(id: UUID, name: String) async {
@@ -131,38 +114,6 @@ extension KnowledgeStore {
     } catch {
       lastError = error.localizedDescription
       statusMessage = "重命名失败：\(error.localizedDescription)"
-    }
-  }
-
-  public func deleteFolder(id: UUID) async {
-    let name = folder(id: id)?.name ?? "文件夹"
-    await enqueueKnowledgeIO { [weak self] in
-      await self?.deleteFolderAsync(id: id, name: name)
-    }
-  }
-
-  private func deleteFolderAsync(id: UUID, name: String) async {
-    do {
-      try await service.deleteFolderAsync(id: id)
-      folders.removeAll { $0.id == id }
-      for index in documents.indices where documents[index].folderID == id {
-        documents[index].folderID = nil
-      }
-      searchResults = searchResults.map { result in
-        guard result.document.folderID == id else { return result }
-        var updated = result
-        updated.document.folderID = nil
-        return updated
-      }
-      if folderScope == .folder(id) {
-        folderScope = .unfiled
-      }
-      ensureVisibleSelection()
-      statusMessage = "已删除“\(name)”，其中资料已移到未分类。"
-      lastError = nil
-    } catch {
-      lastError = error.localizedDescription
-      statusMessage = "删除文件夹失败：\(error.localizedDescription)"
     }
   }
 
@@ -208,10 +159,12 @@ extension KnowledgeStore {
     do {
       try await service.setFolderAsync(folderID, documentIDs: documentIDs)
       let now = Date()
-      for index in documents.indices where documentIDs.contains(documents[index].id) {
-        documents[index].folderID = folderID
-        documents[index].updatedAt = now
+      var updatedDocuments = documents
+      for index in updatedDocuments.indices where documentIDs.contains(updatedDocuments[index].id) {
+        updatedDocuments[index].folderID = folderID
+        updatedDocuments[index].updatedAt = now
       }
+      documents = updatedDocuments
       searchResults = searchResults.map { result in
         guard documentIDs.contains(result.document.id) else { return result }
         var updated = result
@@ -240,17 +193,20 @@ extension KnowledgeStore {
     do {
       try await service.addTagsAsync(tags, documentIDs: documentIDs)
       let now = Date()
-      for index in documents.indices where documentIDs.contains(documents[index].id) {
-        for tag in tags.map({ $0.trimmedForPublishing }).filter({ !$0.isEmpty })
+      let normalizedTags = tags.map(\.trimmedForPublishing).filter { !$0.isEmpty }
+      var updatedDocuments = documents
+      for index in updatedDocuments.indices where documentIDs.contains(updatedDocuments[index].id) {
+        for tag in normalizedTags
         where
-          !documents[index].tags.contains(where: {
+          !updatedDocuments[index].tags.contains(where: {
             $0.compare(tag, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
           })
         {
-          documents[index].tags.append(tag)
+          updatedDocuments[index].tags.append(tag)
         }
-        documents[index].updatedAt = now
+        updatedDocuments[index].updatedAt = now
       }
+      documents = updatedDocuments
       searchResults = []
       if !searchText.trimmedForPublishing.isEmpty { updateSearchText(searchText) }
       ensureVisibleSelection()
@@ -419,10 +375,12 @@ extension KnowledgeStore {
         documentIDs: documentIDs
       )
       let now = Date()
-      for index in documents.indices where documentIDs.contains(documents[index].id) {
-        documents[index].allowsLocalSemanticIndex = allowsLocalSemanticIndex
-        documents[index].updatedAt = now
+      var updatedDocuments = documents
+      for index in updatedDocuments.indices where documentIDs.contains(updatedDocuments[index].id) {
+        updatedDocuments[index].allowsLocalSemanticIndex = allowsLocalSemanticIndex
+        updatedDocuments[index].updatedAt = now
       }
+      documents = updatedDocuments
       searchResults = searchResults.map { result in
         guard documentIDs.contains(result.document.id) else { return result }
         var updated = result
@@ -490,10 +448,12 @@ extension KnowledgeStore {
     do {
       try await service.setAllowsRemoteAIUseAsync(allowsRemoteAIUse, documentIDs: documentIDs)
       let now = Date()
-      for index in documents.indices where documentIDs.contains(documents[index].id) {
-        documents[index].allowsRemoteAIUse = allowsRemoteAIUse
-        documents[index].updatedAt = now
+      var updatedDocuments = documents
+      for index in updatedDocuments.indices where documentIDs.contains(updatedDocuments[index].id) {
+        updatedDocuments[index].allowsRemoteAIUse = allowsRemoteAIUse
+        updatedDocuments[index].updatedAt = now
       }
+      documents = updatedDocuments
       searchResults = searchResults.map { result in
         guard documentIDs.contains(result.document.id) else { return result }
         var updated = result

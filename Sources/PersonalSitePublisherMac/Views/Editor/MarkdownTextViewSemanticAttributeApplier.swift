@@ -157,20 +157,46 @@ enum MarkdownTextViewSemanticAttributeApplier {
   }
 
   private static func subtracting(_ sortedExclusions: [NSRange], from range: NSRange) -> [NSRange] {
+    guard !sortedExclusions.isEmpty else { return [range] }
+    var low = 0
+    var high = sortedExclusions.count
+    while low < high {
+      let mid = (low + high) / 2
+      if NSMaxRange(sortedExclusions[mid]) <= range.location {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
     var segments: [NSRange] = []
     var cursor = range.location
-    for exclusion in sortedExclusions {
-      guard NSMaxRange(exclusion) > cursor else { continue }
-      guard exclusion.location < NSMaxRange(range) else { break }
+    let limit = NSMaxRange(range)
+    for exclusion in sortedExclusions[low...] {
+      guard exclusion.location < limit else { break }
       if exclusion.location > cursor {
         segments.append(NSRange(location: cursor, length: exclusion.location - cursor))
       }
       cursor = max(cursor, NSMaxRange(exclusion))
     }
-    if cursor < NSMaxRange(range) {
-      segments.append(NSRange(location: cursor, length: NSMaxRange(range) - cursor))
+    if cursor < limit {
+      segments.append(NSRange(location: cursor, length: limit - cursor))
     }
     return segments
+  }
+
+  private struct FontSweepEvent {
+    let offset: Int
+    let isStart: Bool
+    let ordinal: Int
+    let isBold: Bool
+    let isItalic: Bool
+    let styledFont: NSFont?
+  }
+
+  private struct FontVariantKey: Hashable {
+    let baseID: ObjectIdentifier
+    let bold: Bool
+    let italic: Bool
   }
 
   static func composedFontRuns(
@@ -183,56 +209,97 @@ enum MarkdownTextViewSemanticAttributeApplier {
       let defaultFont = defaultAttributes[.font] as? NSFont
     else { return [] }
 
-    var boundaries: Set<Int> = [applicationRange.location, NSMaxRange(applicationRange)]
-    let relevantRuns = snapshot.runs.compactMap { run -> MarkdownSyntaxHighlightRun? in
-      let affectsFont =
-        styleAttributes[run.style]?[.font] is NSFont
-        || run.style == .bold
-        || run.style == .italic
-      guard affectsFont else { return nil }
+    var events: [FontSweepEvent] = []
+    var ordinal = 0
+    for run in snapshot.runs {
+      let styledFont = styleAttributes[run.style]?[.font] as? NSFont
+      let isBold = run.style == .bold
+      let isItalic = run.style == .italic
+      guard styledFont != nil || isBold || isItalic else { continue }
       let intersection = NSIntersectionRange(run.range, applicationRange)
-      guard intersection.length > 0 else { return nil }
-      boundaries.insert(intersection.location)
-      boundaries.insert(NSMaxRange(intersection))
-      return MarkdownSyntaxHighlightRun(style: run.style, range: intersection)
+      guard intersection.length > 0 else { continue }
+      events.append(
+        FontSweepEvent(
+          offset: intersection.location, isStart: true, ordinal: ordinal,
+          isBold: isBold, isItalic: isItalic, styledFont: styledFont
+        )
+      )
+      events.append(
+        FontSweepEvent(
+          offset: NSMaxRange(intersection), isStart: false, ordinal: ordinal,
+          isBold: isBold, isItalic: isItalic, styledFont: styledFont
+        )
+      )
+      ordinal += 1
     }
-    let orderedBoundaries = boundaries.sorted()
-    guard orderedBoundaries.count > 1 else { return [] }
+    guard !events.isEmpty else {
+      return [FontRun(range: applicationRange, font: defaultFont)]
+    }
+    events.sort { $0.offset < $1.offset }
+
+    var boldCount = 0
+    var italicCount = 0
+    var activeStyled: [(ordinal: Int, font: NSFont)] = []
+    var fontCache: [FontVariantKey: NSFont] = [:]
+    func resolvedFont(base: NSFont, bold: Bool, italic: Bool) -> NSFont {
+      guard bold || italic else { return base }
+      let key = FontVariantKey(baseID: ObjectIdentifier(base), bold: bold, italic: italic)
+      if let cached = fontCache[key] { return cached }
+      var result = base
+      if bold {
+        result = NSFontManager.shared.convert(result, toHaveTrait: .boldFontMask)
+      }
+      if italic {
+        result = NSFontManager.shared.convert(result, toHaveTrait: .italicFontMask)
+      }
+      fontCache[key] = result
+      return result
+    }
 
     var fontRuns: [FontRun] = []
-    for index in 0..<(orderedBoundaries.count - 1) {
-      let segment = NSRange(
-        location: orderedBoundaries[index],
-        length: orderedBoundaries[index + 1] - orderedBoundaries[index]
-      )
-      guard segment.length > 0 else { continue }
-      var font = defaultFont
-      var hasBold = false
-      var hasItalic = false
-      for run in relevantRuns where NSIntersectionRange(run.range, segment).length > 0 {
-        if let styledFont = styleAttributes[run.style]?[.font] as? NSFont {
-          font = styledFont
-        }
-        hasBold = hasBold || run.style == .bold
-        hasItalic = hasItalic || run.style == .italic
-      }
-      if hasBold {
-        font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-      }
-      if hasItalic {
-        font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-      }
-      if let last = fontRuns.last,
-        NSMaxRange(last.range) == segment.location,
-        last.font == font
-      {
-        fontRuns[fontRuns.count - 1] = FontRun(
-          range: NSUnionRange(last.range, segment),
-          font: font
-        )
+    var eventIndex = 0
+    var cursor = applicationRange.location
+    let endOffset = NSMaxRange(applicationRange)
+
+    func appendSegment(location: Int, length: Int, font: NSFont) {
+      guard length > 0 else { return }
+      let segment = NSRange(location: location, length: length)
+      if let last = fontRuns.last, NSMaxRange(last.range) == location, last.font == font {
+        fontRuns[fontRuns.count - 1] = FontRun(range: NSUnionRange(last.range, segment), font: font)
       } else {
         fontRuns.append(FontRun(range: segment, font: font))
       }
+    }
+
+    while eventIndex < events.count {
+      let nextOffset = events[eventIndex].offset
+      if nextOffset > cursor {
+        let baseFont = activeStyled.max(by: { $0.ordinal < $1.ordinal })?.font ?? defaultFont
+        let currentFont = resolvedFont(
+          base: baseFont, bold: boldCount > 0, italic: italicCount > 0)
+        appendSegment(location: cursor, length: nextOffset - cursor, font: currentFont)
+        cursor = nextOffset
+      }
+      while eventIndex < events.count, events[eventIndex].offset == cursor {
+        let event = events[eventIndex]
+        if event.isStart {
+          if event.isBold { boldCount += 1 }
+          if event.isItalic { italicCount += 1 }
+          if let styledFont = event.styledFont {
+            activeStyled.append((event.ordinal, styledFont))
+          }
+        } else {
+          if event.isBold { boldCount -= 1 }
+          if event.isItalic { italicCount -= 1 }
+          if event.styledFont != nil {
+            activeStyled.removeAll { $0.ordinal == event.ordinal }
+          }
+        }
+        eventIndex += 1
+      }
+    }
+    if cursor < endOffset {
+      appendSegment(location: cursor, length: endOffset - cursor, font: defaultFont)
     }
     return fontRuns
   }

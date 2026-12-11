@@ -359,6 +359,68 @@ final class PublishingPreviewCoreModuleTests: XCTestCase {
     XCTAssertFalse(store.isAuthorized(updatedAstroID))
   }
 
+  func testMkDocsSingleLaunchAuthorizationAndHugoConfigFingerprinting() throws {
+    XCTAssertTrue(
+      LocalSitePreviewExecutionFingerprint.requiresSingleLaunchAuthorization(for: .mkDocs))
+    XCTAssertEqual(
+      LocalSitePreviewExecutionFingerprint.manifestRelativePaths(for: .mkDocs),
+      ["mkdocs.yml", "mkdocs.yaml"]
+    )
+
+    let rootURL = try makeTemporaryDirectory(prefix: "preview-mkdocs-hugo")
+    defer { removeTemporaryDirectory(rootURL) }
+
+    let mkdocsURL = rootURL.appendingPathComponent("mkdocs.yml")
+    try Data("site_name: Demo\n".utf8).write(to: mkdocsURL)
+    let profileID = UUID()
+    let mkInitial = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .mkDocs,
+      executablePath: "/usr/bin/env",
+      arguments: ["mkdocs", "serve"],
+      command: "mkdocs serve"
+    )
+    try Data("site_name: Demo\nhooks: [hooks/run.py]\n".utf8).write(to: mkdocsURL)
+    let mkUpdated = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .mkDocs,
+      executablePath: "/usr/bin/env",
+      arguments: ["mkdocs", "serve"],
+      command: "mkdocs serve"
+    )
+    XCTAssertNotEqual(mkInitial.manifestDigest, mkUpdated.manifestDigest)
+    XCTAssertNotEqual(mkInitial.fingerprint, mkUpdated.fingerprint)
+
+    let hugoConfigDir = rootURL.appendingPathComponent("config/_default", isDirectory: true)
+    try FileManager.default.createDirectory(at: hugoConfigDir, withIntermediateDirectories: true)
+    let hugoToml = rootURL.appendingPathComponent("hugo.toml")
+    let hugoDefaultToml = hugoConfigDir.appendingPathComponent("hugo.toml")
+    try Data("title = 'A'\n".utf8).write(to: hugoToml)
+    try Data("baseURL = 'https://example.com/'\n".utf8).write(to: hugoDefaultToml)
+    let hugoInitial = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .hugo,
+      executablePath: "/usr/bin/env",
+      arguments: ["hugo", "server"],
+      command: "hugo server"
+    )
+    XCTAssertTrue(hugoInitial.manifestRelativePaths.contains("hugo.toml"))
+    XCTAssertTrue(hugoInitial.manifestRelativePaths.contains("config/_default/hugo.toml"))
+    try Data("baseURL = 'https://changed.example/'\n".utf8).write(to: hugoDefaultToml)
+    let hugoUpdated = try LocalSitePreviewExecutionFingerprint.makeIdentity(
+      profileID: profileID,
+      rootPath: rootURL.path,
+      siteKind: .hugo,
+      executablePath: "/usr/bin/env",
+      arguments: ["hugo", "server"],
+      command: "hugo server"
+    )
+    XCTAssertNotEqual(hugoInitial.manifestDigest, hugoUpdated.manifestDigest)
+  }
+
   private func makeTemporaryDirectory(prefix: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

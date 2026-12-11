@@ -35,10 +35,9 @@ struct WorkspaceCommandPalette: View {
   @State private var articleScope: DraftFullTextSearchScope = .allDrafts
   @State private var showsAllArticleResults = false
   @State private var isBatchReplacePresented = false
-  @State private var selectionState = WorkspaceCommandPaletteSelection()
+  @State private var selectionState = WorkspaceCommandPaletteSelectionModel()
   @StateObject private var contentSearch = WorkspaceCommandPaletteContentSearch()
   @StateObject private var articleSearch = WorkspaceCommandPaletteArticleSearch()
-  private var selectedResultID: String? { selectionState.selectedID }
   @FocusState private var isSearchFocused: Bool
 
   init(
@@ -89,7 +88,7 @@ struct WorkspaceCommandPalette: View {
         .focused($isSearchFocused)
         .accessibilityLabel(String(localized: "搜索内容、AI 功能、工作区或命令…"))
         .accessibilityIdentifier("workspace-command-palette-query")
-        .onSubmit(performSelectedResult)
+        .onSubmit { performSelectedResult(in: snapshot.results) }
         if !query.isEmpty {
           Button {
             query = ""
@@ -273,10 +272,9 @@ struct WorkspaceCommandPalette: View {
           }
           .padding(WorkbenchSpacing.content)
         }
-        .onChange(of: selectionState.scrollRevision) { _, _ in
-          guard let selectedResultID else { return }
-          proxy.scrollTo(selectedResultID, anchor: .center)
-        }
+        .background(
+          WorkspaceCommandPaletteScrollObserver(selectionState: selectionState, proxy: proxy)
+        )
       }
 
       Divider()
@@ -342,12 +340,12 @@ struct WorkspaceCommandPalette: View {
     }
     .onKeyPress(.downArrow) {
       guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
-      moveSelection(by: 1)
+      selectionState.move(by: 1, among: snapshot.results.map(\.id))
       return .handled
     }
     .onKeyPress(.upArrow) {
       guard WorkspaceCommandPaletteInputGuard.shouldMoveSelection() else { return .ignored }
-      moveSelection(by: -1)
+      selectionState.move(by: -1, among: snapshot.results.map(\.id))
       return .handled
     }
     .onKeyPress(keys: [.tab], phases: .down) { press in
@@ -921,43 +919,17 @@ struct WorkspaceCommandPalette: View {
     identifierOverride: String? = nil,
     action: @escaping () -> Void
   ) -> some View {
-    let isSelected = selectedResultID == id
-    return Button {
-      selectionState.select(id)
-      action()
-    } label: {
-      HStack(spacing: 11) {
-        Image(systemName: systemImage)
-          .frame(width: 22)
-          .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title).foregroundStyle(.primary).workbenchTruncatedTitle(title)
-          if !detail.isEmpty {
-            Text(detail)
-              .font(.workbenchMetadata)
-              .foregroundStyle(.workbenchSecondary)
-              .lineLimit(detailLineLimit)
-              .multilineTextAlignment(.leading)
-          }
-        }
-        Spacer()
-        if let shortcut { Text(shortcut).workbenchShortcutKeycap() }
-      }
-      .padding(.horizontal, WorkbenchSpacing.control)
-      .padding(.vertical, WorkbenchSpacing.control)
-      .contentShape(Rectangle())
-      .background(
-        isSelected
-          ? workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground) : Color.clear,
-        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
-    }
-    .buttonStyle(WorkbenchFocusRingButtonStyle())
-    .id(id)
-    .onHover { isHovering in
-      if isHovering { selectionState.select(id) }
-    }
-    .accessibilityAddTraits(selectedResultID == id ? .isSelected : [])
-    .accessibilityIdentifier(identifierOverride ?? "workspace-command-palette-result-\(id)")
+    WorkspaceCommandPaletteRowView(
+      selectionState: selectionState,
+      id: id,
+      title: title,
+      detail: detail,
+      systemImage: systemImage,
+      shortcut: shortcut,
+      detailLineLimit: detailLineLimit,
+      identifierOverride: identifierOverride,
+      action: action
+    )
   }
 
   private var orderedResults: [PaletteResult] { makeSnapshot().results }
@@ -984,13 +956,9 @@ struct WorkspaceCommandPalette: View {
     selectionState.synchronize(with: orderedResults.map(\.id))
   }
 
-  private func moveSelection(by offset: Int) {
-    selectionState.move(by: offset, among: orderedResults.map(\.id))
-  }
-
-  private func performSelectedResult() {
-    guard let selectedResultID,
-      let result = orderedResults.first(where: { $0.id == selectedResultID })
+  private func performSelectedResult(in results: [PaletteResult]) {
+    guard let selectedResultID = selectionState.selectedID,
+      let result = results.first(where: { $0.id == selectedResultID })
     else {
       return
     }

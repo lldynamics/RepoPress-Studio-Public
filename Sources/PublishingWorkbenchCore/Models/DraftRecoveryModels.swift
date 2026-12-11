@@ -100,7 +100,6 @@ public struct DraftRecoveryRecord: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct DraftRecoveryJournal: Sendable {
-  public static let maximumRecordCount = 16
   public static let maximumJournalByteCount = 16 * 1_024 * 1_024
 
   public let fileURL: URL
@@ -118,9 +117,7 @@ public struct DraftRecoveryJournal: Sendable {
     let decoded = try JSONDecoder.draftRecovery.decode([DraftRecoveryRecord].self, from: data)
       .sorted { $0.capturedAt > $1.capturedAt }
     var seenDraftIDs = Set<UUID>()
-    return Array(
-      decoded.filter { seenDraftIDs.insert($0.draftID).inserted }
-        .prefix(Self.maximumRecordCount))
+    return decoded.filter { seenDraftIDs.insert($0.draftID).inserted }
   }
 
   /// Moves an unreadable journal aside before new recovery writes begin, so a
@@ -136,12 +133,10 @@ public struct DraftRecoveryJournal: Sendable {
   }
 
   public func save(_ records: [DraftRecoveryRecord]) throws {
-    let normalized = Array(
+    let normalized =
       records
-        .filter { !$0.recoveredBodyMarkdown.isEmpty || !$0.baselineBodyMarkdown.isEmpty }
-        .sorted { $0.capturedAt > $1.capturedAt }
-        .prefix(Self.maximumRecordCount)
-    )
+      .filter { !$0.recoveredBodyMarkdown.isEmpty || !$0.baselineBodyMarkdown.isEmpty }
+      .sorted { $0.capturedAt > $1.capturedAt }
     let fileManager = FileManager.default
     if normalized.isEmpty {
       if fileManager.fileExists(atPath: fileURL.path) {

@@ -183,25 +183,24 @@ public struct AIModelDiscoveryService: Sendable {
       throw AIModelDiscoveryError.insecureEndpoint
     }
 
-    let requestTransport: any AIModelDiscoveryTransport
-    if let transport {
-      requestTransport = transport
-    } else {
-      if config.isLocalEndpoint, config.resolvedAdvancedSettings.normalizedProxyURL != nil {
-        throw AIModelDiscoveryError.invalidProxyURL
-      }
-      do {
-        requestTransport = try defaultTransportFactory(config.resolvedAdvancedSettings.proxyURL)
-      } catch {
-        throw AIModelDiscoveryError.invalidProxyURL
-      }
+    if transport == nil, config.isLocalEndpoint,
+      config.resolvedAdvancedSettings.normalizedProxyURL != nil
+    {
+      throw AIModelDiscoveryError.invalidProxyURL
     }
-
     let catalog = AIModelCatalogIdentity(config: config, apiKey: normalizedAPIKey)
     if !forceRefresh, let cachedModels = await cache.models(for: catalog) {
       try Task.checkCancellation()
       return cachedModels
     }
+    let requestTransport: any AIModelDiscoveryTransport = try {
+      if let transport { return transport }
+      do {
+        return try defaultTransportFactory(config.resolvedAdvancedSettings.proxyURL)
+      } catch {
+        throw AIModelDiscoveryError.invalidProxyURL
+      }
+    }()
     return try await cache.refreshCatalog(for: catalog) {
       try await fetchCatalog(
         from: url, config: config, apiKey: normalizedAPIKey, transport: requestTransport

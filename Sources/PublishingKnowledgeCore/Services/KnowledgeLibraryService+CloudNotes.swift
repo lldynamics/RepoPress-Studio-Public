@@ -1,4 +1,5 @@
 import Foundation
+import PublishingCoreSupport
 
 struct KnowledgeCloudNoteMutationResult: Sendable {
   let preservedConflictCopy: Bool
@@ -6,6 +7,35 @@ struct KnowledgeCloudNoteMutationResult: Sendable {
 }
 
 extension KnowledgeLibraryService {
+  func noteSyncFingerprintsAsync(includeArchived: Bool = true) async throws -> [UUID: String] {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      try service.database().noteSyncFingerprints(includeArchived: includeArchived)
+    }
+  }
+
+  /// Reads and verifies one note attachment directly from storage without
+  /// materializing the rest of the note's attachments.
+  func noteAttachmentDataAsync(noteID: UUID, attachmentID: UUID) async throws -> Data? {
+    let service = self
+    return try await performKnowledgeLibraryIO {
+      guard
+        let attachment = try service.database().noteAttachment(
+          noteID: noteID, attachmentID: attachmentID)
+      else { return nil }
+      guard let url = service.safeStorageFileURL(for: attachment.storageReference) else {
+        throw KnowledgeLibraryError.unreadableSource(attachment.storageReference)
+      }
+      let data = try BoundedFileReader.data(
+        at: url,
+        maximumByteCount: KnowledgeLibraryFileReadLimits.binaryDocumentByteCount
+      )
+      guard KnowledgeChunkingService.contentHash(for: data) == attachment.contentHash else {
+        throw KnowledgeLibraryError.databaseIntegrity("笔记附件摘要不匹配：\(attachment.fileName)")
+      }
+      return data
+    }
+  }
   /// All local writers use this lock. Read the current note and preserve it before
   /// applying a remote value; no suspension can admit an unprotected local edit.
   func applyCloudNoteMutation(

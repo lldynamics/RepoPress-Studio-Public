@@ -185,6 +185,18 @@
   "forcedOperations": [],
   "optionalOperations": [
     {
+      "file": "Sources/PublishingMarkdownCore/MarkdownCodeRangeScanner+LinkAudit.swift",
+      "category": "parsing",
+      "contains": "try? Query(",
+      "rationale": "If the bundled grammar rejects the static block query, link auditing reuses the UTF-16 Markdown code scanner."
+    },
+    {
+      "file": "Sources/PublishingMarkdownCore/MarkdownCodeRangeScanner+LinkAudit.swift",
+      "category": "parsing",
+      "contains": "try? parser.setLanguage(",
+      "rationale": "If the Markdown parser cannot load its bundled language, the link audit falls back to the existing code scanner for this document."
+    },
+    {
       "file": "Sources/PublishingMarkdownCore/MarkdownSyntaxHighlightParser+TreeSitter.swift",
       "category": "parsing",
       "contains": "try? Self.languageConfiguration(",
@@ -489,12 +501,6 @@
       "category": "temporaryCleanup",
       "contains": "try? removeUnreferencedNoteArtifacts(staleReferences)",
       "rationale": "The database commit has succeeded; stale-artifact cleanup is best effort and a failure leaves unreferenced files for the next cleanup pass rather than undoing the committed import."
-    },
-    {
-      "file": "Sources/PublishingKnowledgeCore/Services/KnowledgeNoteCloudSyncAdapter.swift",
-      "category": "serializationFallback",
-      "contains": "(try? Self.revision(for: note)) ?? Self.fallbackRevision(for: note)",
-      "rationale": "The payload encoder rejects notes above its hard limit; the incremental fallback revision still changes with the note so one oversized note cannot block the sync queue."
     },
     {
       "file": "Sources/PublishingKnowledgeCore/Services/RPNoteCloudSyncEngine.swift",

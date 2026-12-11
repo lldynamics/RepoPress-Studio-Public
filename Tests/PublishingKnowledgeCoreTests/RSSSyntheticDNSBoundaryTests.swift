@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingKnowledgeCore
 
@@ -165,11 +166,64 @@ final class RSSSyntheticDNSBoundaryTests: XCTestCase {
     XCTAssertNil(recorded.requests[1].value(forHTTPHeaderField: "If-Modified-Since"))
   }
 
-  func testPrivateOptInAllowsSyntheticInitialAndRedirectDestinations() async throws {
+  func testPrivateOptInAllowsSameOriginSyntheticRedirectAndRejectsCrossOriginPrivateRedirect()
+    async throws
+  {
     let first = try address("198.18.0.3")
     let second = try address("198.19.255.2")
+    let resolveCount = OSAllocatedUnfairLock(initialState: 0)
+    let sameOriginProbe = TransportProbe(responses: [
+      response(status: 302, headers: ["location": "https://synthetic.example:443/next"]),
+      response(body: "allowed"),
+    ])
+
+    let (data, _) = try await RSSNetworkHTTPClient.data(
+      for: request(try url("https://synthetic.example/feed")),
+      maximumByteCount: 1_024,
+      allowsPrivateNetworkAccess: true,
+      resolver: { _ in
+        let attempt = resolveCount.withLock { count -> Int in
+          count += 1
+          return count
+        }
+        return attempt == 1 ? [first] : [second]
+      },
+      transport: { request, addresses, _ in
+        try await sameOriginProbe.send(request: request, addresses: addresses)
+      }
+    )
+
+    let sameOriginRecorded = await sameOriginProbe.snapshot()
+    XCTAssertEqual(String(decoding: data, as: UTF8.self), "allowed")
+    XCTAssertEqual(sameOriginRecorded.requests.count, 2)
+    XCTAssertEqual(sameOriginRecorded.addresses, [[first], [second]])
+
+    let crossOriginProbe = TransportProbe(responses: [
+      response(status: 302, headers: ["location": "https://other-synthetic.example/next"]),
+      response(body: "blocked"),
+    ])
+    do {
+      _ = try await RSSNetworkHTTPClient.data(
+        for: request(try url("https://198.18.0.3/feed")),
+        maximumByteCount: 1_024,
+        allowsPrivateNetworkAccess: true,
+        resolver: { _ in [second] },
+        transport: { request, addresses, _ in
+          try await crossOriginProbe.send(request: request, addresses: addresses)
+        }
+      )
+      XCTFail("Expected cross-origin private redirect rejection")
+    } catch {
+      XCTAssertEqual(error as? RSSReaderError, .privateNetworkAccessDenied)
+    }
+    let crossOriginRecorded = await crossOriginProbe.snapshot()
+    XCTAssertEqual(crossOriginRecorded.requests.count, 1)
+  }
+
+  func testPrivateOptInAllowsSameOriginSyntheticRedirect() async throws {
+    let first = try address("198.18.0.3")
     let probe = TransportProbe(responses: [
-      response(status: 302, headers: ["location": "https://synthetic.example/next"]),
+      response(status: 302, headers: ["location": "https://198.18.0.3/next"]),
       response(body: "allowed"),
     ])
 
@@ -177,7 +231,10 @@ final class RSSSyntheticDNSBoundaryTests: XCTestCase {
       for: request(try url("https://198.18.0.3/feed")),
       maximumByteCount: 1_024,
       allowsPrivateNetworkAccess: true,
-      resolver: { _ in [second] },
+      resolver: { _ in
+        XCTFail("A literal address needs no DNS lookup")
+        return []
+      },
       transport: { request, addresses, _ in
         try await probe.send(request: request, addresses: addresses)
       }
@@ -186,7 +243,30 @@ final class RSSSyntheticDNSBoundaryTests: XCTestCase {
     let recorded = await probe.snapshot()
     XCTAssertEqual(String(decoding: data, as: UTF8.self), "allowed")
     XCTAssertEqual(recorded.requests.count, 2)
-    XCTAssertEqual(recorded.addresses, [[first], [second]])
+    XCTAssertEqual(recorded.addresses, [[first], [first]])
+  }
+
+  func testPrivateOptInRejectsCrossOriginSyntheticRedirect() async throws {
+    let destination = try address("198.19.255.2")
+    let probe = TransportProbe(responses: [
+      response(status: 302, headers: ["location": "https://synthetic.example/next"])
+    ])
+    do {
+      _ = try await RSSNetworkHTTPClient.data(
+        for: request(try url("https://198.18.0.3/feed")),
+        maximumByteCount: 1_024,
+        allowsPrivateNetworkAccess: true,
+        resolver: { _ in [destination] },
+        transport: { request, addresses, _ in
+          try await probe.send(request: request, addresses: addresses)
+        }
+      )
+      XCTFail("Expected the private cross-origin redirect to be rejected")
+    } catch {
+      XCTAssertEqual(error as? RSSReaderError, .privateNetworkAccessDenied)
+    }
+    let recorded = await probe.snapshot()
+    XCTAssertEqual(recorded.requests.count, 1)
   }
 
   func testResolverFailureAndEmptyAnswersNeverCallTransport() async throws {

@@ -68,9 +68,11 @@ extension WorkbenchHeadlessService {
     }
 
     let attachmentID = try arguments.uuid("attachmentID") ?? UUID()
-    guard !snapshot.drafts.contains(where: { draft in
-      draft.attachments.contains(where: { $0.id == attachmentID })
-    }) else {
+    guard
+      !snapshot.drafts.contains(where: { draft in
+        draft.attachments.contains(where: { $0.id == attachmentID })
+      })
+    else {
       throw WorkbenchHeadlessFailure(
         code: "already_exists",
         message: "Attachment ID is unavailable.")
@@ -127,7 +129,8 @@ extension WorkbenchHeadlessService {
     let requestedName = sourceURL.lastPathComponent
     // Restricted sessions use fresh names so the result cannot reveal
     // whether a caller-chosen filename collided with a hidden draft.
-    let preferredName = excludesPrivateDrafts
+    let preferredName =
+      excludesPrivateDrafts
       ? UUID().uuidString.lowercased() + "." + sourceURL.pathExtension.lowercased()
       : requestedName
     let resolvedFilename = try resolveUniqueAttachmentFilename(

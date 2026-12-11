@@ -37,6 +37,7 @@
       if (key === 'slug' && serverDoc.slug == null) continue;
       if (record[key] !== undefined && record[key] !== (serverDoc[key] ?? '')) return true;
     }
+    if (typeof record.isPrivate === 'boolean' && record.isPrivate !== Boolean(serverDoc.isPrivate)) return true;
     return ['tags', 'categories', 'authors'].some(
       key => record[key] !== undefined && JSON.stringify(record[key]) !== JSON.stringify(serverDoc[key] || [])
     );
@@ -285,6 +286,9 @@
       return { from: start, to: end, replacement, selectFrom, selectTo: selectFrom + (selection ? address.length : label.length) };
     }
     if (kind === 'codeblock') {
+      if (selection && start >= 4 && text.slice(start - 4, start) === '```\n' && text.slice(end, end + 4) === '\n```') {
+        return { from: start - 4, to: end + 4, replacement: selection, selectFrom: start - 4, selectTo: end - 4 };
+      }
       const inner = selection || '';
       const prefix = (start > 0 && text[start - 1] !== '\n' ? '\n' : '') + '```\n';
       const suffix = '\n```' + (end < text.length && text[end] !== '\n' ? '\n' : '');
@@ -303,7 +307,8 @@
       const content = selection || ui("提示内容");
       const prefix = (start > 0 && text[start - 1] !== '\n' ? '\n' : '') + '> [!NOTE]\n> ';
       const replacement = prefix + content.replace(/\n/g, '\n> ');
-      return { from: start, to: end, replacement, selectFrom: start + prefix.length, selectTo: start + replacement.length };
+      const tail = end < text.length && text[end] !== '\n' ? '\n' : '';
+      return { from: start, to: end, replacement: replacement + tail, selectFrom: start + prefix.length, selectTo: start + replacement.length };
     }
     let mark;
     if (kind === 'bold') mark = '**';
@@ -354,6 +359,66 @@
     return count;
   }
 
+  // The closing run must match the opener and have only trailing whitespace.
+  function fenceAfterLine(line, active) {
+    const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*?)(?:\r)?$/u.exec(line);
+    if (!marker) return active;
+    if (!active) return marker[1];
+    return marker[1][0] === active[0] && marker[1].length >= active.length &&
+      /^[ \t]*$/u.test(marker[2]) ? null : active;
+  }
+
+  function extractHeadings(text) {
+    if (typeof text !== 'string' || !text) return [];
+    const headings = [];
+    let start = 0;
+    let fence = null;
+    for (const line of text.split('\n')) {
+      const wasFenced = fence;
+      fence = fenceAfterLine(line, fence);
+      if (!wasFenced && !fence) {
+        const match = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*\r?$/u.exec(line);
+        if (match) headings.push({
+          level: match[1].length, title: match[2].trim(), start,
+          length: line.endsWith('\r') ? line.length - 1 : line.length
+        });
+      }
+      start += line.length + 1;
+    }
+    return headings;
+  }
+
+  function tableAtCursor(text, cursor) {
+    if (typeof text !== 'string' || !Number.isFinite(cursor) || cursor < 0) return null;
+    const pos = Math.min(cursor, text.length);
+    const cursorStart = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
+    const nextBreak = text.indexOf('\n', pos);
+    if (!text.slice(cursorStart, nextBreak < 0 ? text.length : nextBreak).includes('|')) return null;
+
+    let start = 0, blockStart = 0, fence = null;
+    const lines = [];
+    let activeLine = -1;
+    for (;;) {
+      const next = text.indexOf('\n', start);
+      const line = text.slice(start, next < 0 ? text.length : next);
+      const wasFenced = fence;
+      fence = fenceAfterLine(line, fence);
+      if (wasFenced || fence || !line.includes('|')) {
+        if (start === cursorStart) return null;
+        if (start > cursorStart) break;
+        lines.length = 0;
+      } else {
+        if (!lines.length) blockStart = start;
+        if (start === cursorStart) activeLine = lines.length;
+        lines.push(line);
+      }
+      if (next < 0) break;
+      start = next + 1;
+    }
+    if (lines.length < 2 || !/^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?$/u.test(lines[1].trim())) return null;
+    return { lines, blockStart, activeLine, column: pos - cursorStart };
+  }
+
   function computeLineStarts(text) {
     const starts = [0];
     if (!text) return starts;
@@ -384,6 +449,120 @@
     return { identical: false, start, tail };
   }
 
+  function escapeHTML(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function safeExternalURLString(raw) {
+    try {
+      const parsed = new URL(String(raw || '').trim());
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch {}
+    return null;
+  }
+
+  function inlineMarkdownHTML(text) {
+    const tokenKey = 'C' + Math.random().toString(36).slice(2, 10) + '_';
+    const codeTokens = [];
+    let rendered = escapeHTML(String(text || '').replace(/\0/g, '')).replace(/`([^`]+)`/g, (_, code) => {
+      const index = codeTokens.push('<code>' + code + '</code>') - 1;
+      return '\u0000' + tokenKey + index + '\u0000';
+    });
+    rendered = rendered
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, alt, src) => {
+        const cleanSrc = safeExternalURLString(src);
+        return cleanSrc ? '<img alt="' + alt + '" src="' + escapeHTML(cleanSrc) + '">' : full;
+      })
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
+        const cleanHref = safeExternalURLString(href);
+        return cleanHref ? '<a href="' + escapeHTML(cleanHref) + '">' + label + '</a>' : label;
+      })
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+      .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
+      .replace(/(^|[^_])_([^_]+)_(?!_)/g, '$1<em>$2</em>');
+    return rendered.replace(new RegExp('\\u0000' + tokenKey + '(\\d+)\\u0000', 'g'), (_, index) => codeTokens[Number(index)] || '');
+  }
+
+  function markdownToHTML(markdown) {
+    const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+    const blocks = [];
+    let index = 0;
+    while (index < lines.length) {
+      const line = lines[index];
+      if (!line.trim()) { index++; continue; }
+      const fence = /^```([^\n]*)$/.exec(line.trim());
+      if (fence) {
+        const codeLines = [];
+        index++;
+        while (index < lines.length && !/^```\s*$/.test(lines[index].trim())) {
+          codeLines.push(lines[index]);
+          index++;
+        }
+        if (index < lines.length) index++;
+        blocks.push('<pre><code>' + escapeHTML(codeLines.join('\n')) + '</code></pre>');
+        continue;
+      }
+      const heading = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+      if (heading) {
+        const level = heading[1].length;
+        blocks.push('<h' + level + '>' + inlineMarkdownHTML(heading[2]) + '</h' + level + '>');
+        index++;
+        continue;
+      }
+      if (/^(?:[-*_]\s*){3,}$/.test(line.trim())) {
+        blocks.push('<hr>');
+        index++;
+        continue;
+      }
+      if (/^>\s?/.test(line)) {
+        const quoteLines = [];
+        while (index < lines.length && /^>\s?/.test(lines[index])) {
+          quoteLines.push(lines[index].replace(/^>\s?/, ''));
+          index++;
+        }
+        blocks.push('<blockquote><p>' + quoteLines.map(inlineMarkdownHTML).join('<br>') + '</p></blockquote>');
+        continue;
+      }
+      if (/^[-+*]\s+/.test(line)) {
+        const items = [];
+        while (index < lines.length && /^[-+*]\s+/.test(lines[index])) {
+          const itemText = lines[index].replace(/^[-+*]\s+/, '');
+          items.push('<li>' + inlineMarkdownHTML(itemText) + '</li>');
+          index++;
+        }
+        blocks.push('<ul>' + items.join('') + '</ul>');
+        continue;
+      }
+      if (/^\d+[.)]\s+/.test(line)) {
+        const items = [];
+        while (index < lines.length && /^\d+[.)]\s+/.test(lines[index])) {
+          const itemText = lines[index].replace(/^\d+[.)]\s+/, '');
+          items.push('<li>' + inlineMarkdownHTML(itemText) + '</li>');
+          index++;
+        }
+        blocks.push('<ol>' + items.join('') + '</ol>');
+        continue;
+      }
+      const paraLines = [];
+      while (
+        index < lines.length &&
+        lines[index].trim() &&
+        !/^(?:```|#{1,6}\s+|>\s?|[-+*]\s+|\d+[.)]\s+|(?:[-*_]\s*){3,}$)/.test(lines[index])
+      ) {
+        paraLines.push(lines[index]);
+        index++;
+      }
+      blocks.push('<p>' + paraLines.map(inlineMarkdownHTML).join('<br>') + '</p>');
+    }
+    return blocks.join('');
+  }
+
   const exportsObj = {
     createSessionStore,
     stashDiffersFromServer,
@@ -399,7 +578,10 @@
     countWritingUnits,
     computeLineStarts,
     findLineColumn,
-    diffLineWindow
+    diffLineWindow,
+    tableAtCursor,
+    extractHeadings,
+    markdownToHTML
   };
 
   if (typeof window !== 'undefined') window.RepoPressCore = exportsObj;

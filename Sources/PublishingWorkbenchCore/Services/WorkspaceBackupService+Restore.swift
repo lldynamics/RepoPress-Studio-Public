@@ -59,9 +59,7 @@ extension WorkspaceBackupService {
 
     var hasStagedWorkbench = false
     if includesWorkbench {
-      guard let snapshot = validated.snapshot else {
-        throw WorkspaceBackupError.missingFile(Self.workbenchRelativePath)
-      }
+      let snapshot = try validated.requireWorkbenchSnapshot()
       let restoredSnapshot = try restoredSnapshot(
         snapshot,
         references: validated.manifest.attachmentReferences,
@@ -96,9 +94,12 @@ extension WorkspaceBackupService {
 
     let stagedKnowledgeURL = stagingURL.appendingPathComponent(
       Self.knowledgePackageName, isDirectory: true)
-    for record in validated.manifest.files where includesKnowledge && record.relativePath.hasPrefix(
-      Self.knowledgePackageName + "/"
-    ) {
+    for record in validated.manifest.files
+    where includesKnowledge
+      && record.relativePath.hasPrefix(
+        Self.knowledgePackageName + "/"
+      )
+    {
       try Task.checkCancellation()
       let relativePath = String(
         record.relativePath.dropFirst(Self.knowledgePackageName.count + 1)
@@ -114,14 +115,16 @@ extension WorkspaceBackupService {
         throw WorkspaceBackupError.checksumMismatch(record.relativePath)
       }
     }
-    if includesKnowledge { do {
-      _ = try KnowledgeLibraryService(
-        rootURL: stagedKnowledgeURL,
-        fileManager: fileManager
-      ).inspectBackupSynchronously(at: stagedKnowledgeURL)
-    } catch {
-      throw WorkspaceBackupError.knowledgeLibraryInvalid(error.localizedDescription)
-    } }
+    if includesKnowledge {
+      do {
+        _ = try KnowledgeLibraryService(
+          rootURL: stagedKnowledgeURL,
+          fileManager: fileManager
+        ).inspectBackupSynchronously(at: stagedKnowledgeURL)
+      } catch {
+        throw WorkspaceBackupError.knowledgeLibraryInvalid(error.localizedDescription)
+      }
+    }
     if includesKnowledge {
       try KnowledgeNoteCloudRestoreBoundary.markRestoredLibrary(at: stagedKnowledgeURL) {
         data, url in
@@ -136,16 +139,10 @@ extension WorkspaceBackupService {
     let stagedRSSDatabaseURL = stagedRSSDirectoryURL.appendingPathComponent(
       RSSReaderBackupService.databaseFileName
     )
-    let includesRSS = selectedCategories.contains(.rssReader) && validated.manifest.files.contains {
-      $0.relativePath == Self.rssDatabaseRelativePath && $0.component == .rssReader
-    }
-    if includesRSS {
+    let rssRecord = validated.filesByPath[Self.rssDatabaseRelativePath]
+    let includesRSS = selectedCategories.contains(.rssReader) && rssRecord != nil
+    if includesRSS, let rssRecord {
       try Task.checkCancellation()
-      guard let rssRecord = validated.manifest.files.first(where: {
-        $0.relativePath == Self.rssDatabaseRelativePath && $0.component == .rssReader
-      }) else {
-        throw WorkspaceBackupError.missingFile(Self.rssDatabaseRelativePath)
-      }
       let copiedRecord = try copyRegularFile(
         from: pendingURL.appendingPathComponent(Self.rssDatabaseRelativePath),
         to: stagedRSSDatabaseURL,
@@ -162,14 +159,16 @@ extension WorkspaceBackupService {
       } catch {
         throw WorkspaceBackupError.rssReaderInvalid(error.localizedDescription)
       }
-      for record in validated.manifest.files where record.relativePath.hasPrefix(
+      for record in validated.manifest.files
+      where record.relativePath.hasPrefix(
         Self.rssMediaRelativePrefix + "/"
       ) {
         try Task.checkCancellation()
         let relativePath = String(
           record.relativePath.dropFirst(Self.rssMediaRelativePrefix.count + 1)
         )
-        let destinationURL = stagedRSSDirectoryURL
+        let destinationURL =
+          stagedRSSDirectoryURL
           .appendingPathComponent("RSSMedia", isDirectory: true)
           .appendingPathComponent(relativePath)
         let copiedRecord = try copyRegularFile(
@@ -196,10 +195,7 @@ extension WorkspaceBackupService {
       let destination = stagedAttachmentsURL.appendingPathComponent(
         reference.restoredRelativePath
       )
-      let record = validated.manifest.files.first {
-        $0.relativePath == reference.archiveRelativePath
-      }
-      guard let record else {
+      guard let record = validated.filesByPath[reference.archiveRelativePath] else {
         throw WorkspaceBackupError.invalidAttachmentReference(reference.marker)
       }
       let copiedRecord = try copyRegularFile(
@@ -539,7 +535,8 @@ extension WorkspaceBackupService {
     }
     let actualKinds = transaction.items.map(\.kind)
     guard actualKinds.count == Set(actualKinds).count,
-          Set(actualKinds) == expectedKinds else {
+      Set(actualKinds) == expectedKinds
+    else {
       throw CocoaError(.fileReadCorruptFile)
     }
   }

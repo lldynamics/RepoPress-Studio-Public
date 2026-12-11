@@ -59,10 +59,12 @@ struct KnowledgeContextRecommendationCard: View {
     )
     let presentationSnapshot = presentationCoordinator.snapshot
     let hasCurrentPresentation = presentationSnapshot?.query == currentQuery
-    let recommendationGroups = hasCurrentPresentation
+    let recommendationGroups =
+      hasCurrentPresentation
       ? presentationSnapshot?.groups ?? .empty
       : .empty
-    let semanticRecommendationCount = hasCurrentPresentation
+    let semanticRecommendationCount =
+      hasCurrentPresentation
       ? presentationSnapshot?.semanticRecommendationCount ?? 0
       : 0
     VStack(alignment: .leading, spacing: 9) {
@@ -325,7 +327,7 @@ struct KnowledgeContextRecommendationCard: View {
         Button {
           insert(result, style: .footnote)
         } label: {
-          Label("脚手架参考", systemImage: "text.badge.star")
+          Label("脚注参考", systemImage: "text.badge.star")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)

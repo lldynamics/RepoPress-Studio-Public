@@ -40,6 +40,7 @@ package struct KnowledgeImageOCRService: Sendable {
   private static let maximumByteCount = 25 * 1_024 * 1_024
   private static let maximumDimension = 16_384
   private static let maximumPixelCount = 40_000_000
+  private static let minimumOCRDimension = 8
   private static let maximumOCRDimension = 2_048
   private static let supportedTypeIdentifiers: Set<String> = [
     "public.jpeg", "public.png", "public.heic", "public.heif", "org.webmproject.webp",
@@ -92,6 +93,14 @@ package struct KnowledgeImageOCRService: Sendable {
       throw KnowledgeLibraryError.unreadableSource(CoreL10n.text("图片无法解码"))
     }
     try Task.checkCancellation()
+    guard width >= Self.minimumOCRDimension, height >= Self.minimumOCRDimension else {
+      return KnowledgeImageExtraction(
+        metadata: KnowledgeImageMetadata(
+          imageTypeIdentifier: typeIdentifier, pixelWidth: width, pixelHeight: height,
+          frameCount: frameCount, recognizedRegionCount: 0),
+        sections: [], capturedText: "", warnings: ["图片未识别到文字。"]
+      )
+    }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["zh-Hans", "en-US"]
@@ -114,12 +123,10 @@ package struct KnowledgeImageOCRService: Sendable {
       )
     }
     try Task.checkCancellation()
-    let observations = (request.results ?? []).sorted {
-      if $0.boundingBox.maxY != $1.boundingBox.maxY {
-        return $0.boundingBox.maxY > $1.boundingBox.maxY
-      }
-      return $0.boundingBox.minX < $1.boundingBox.minX
-    }
+    let observations = KnowledgeOCRReadingOrder.ordered(
+      request.results ?? [],
+      minimumLineTolerance: 0.012
+    )
     let sections = observations.compactMap { observation -> KnowledgeExtractedSection? in
       guard let candidate = observation.topCandidates(1).first,
         !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

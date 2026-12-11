@@ -316,6 +316,14 @@ final class RSSFeedParsersAndDateTests: XCTestCase {
       try db.articleHeaders(for: .all, searchText: "不存在词 OR 静态网站", unreadOnly: false).map(\.id),
       ["a-cjk"]
     )
+    XCTAssertEqual(
+      try db.articleHeaders(for: .all, searchText: "Swift OR 机器学习", unreadOnly: false).map(\.id),
+      ["a-cjk"]
+    )
+    XCTAssertEqual(
+      try db.articleHeaders(for: .all, searchText: "不存在词 OR Swift", unreadOnly: false).map(\.id),
+      ["a-cjk"]
+    )
     XCTAssertTrue(
       try db.articleHeaders(for: .all, searchText: "div", unreadOnly: false).isEmpty
     )
@@ -720,6 +728,72 @@ final class RSSFeedParsersAndDateTests: XCTestCase {
     } catch let error as RSSReaderError {
       XCTAssertEqual(error.asFeedIssue().category, .rateLimited)
     }
+  }
+
+  func testPrivateRedirectNormalizesDefaultHTTPPortAsSameOrigin() async throws {
+    let initialURL = try XCTUnwrap(URL(string: "http://127.0.0.1/feed.json"))
+    let redirectedURL = try XCTUnwrap(URL(string: "http://127.0.0.1:80/feed-v2.json"))
+    let loopbackIP = KnowledgeResolvedAddress.ipv4([127, 0, 0, 1])
+    let stepHolder = RedirectStepHolder()
+    let metadata = try await RSSNetworkHTTPClient.dataWithMetadata(
+      for: URLRequest(url: initialURL),
+      maximumByteCount: 65_536,
+      allowsPrivateNetworkAccess: true,
+      resolver: { _ in [loopbackIP] },
+      transport: { _, _, _ in
+        let step = await stepHolder.nextStep()
+        if step == 1 {
+          return KnowledgePinnedHTTPResponse(
+            data: Data(),
+            statusCode: 302,
+            headerFields: ["location": redirectedURL.absoluteString]
+          )
+        }
+        return KnowledgePinnedHTTPResponse(
+          data: Data(
+            #"{"version":"https://jsonfeed.org/version/1.1","title":"Local","items":[]}"#.utf8
+          ),
+          statusCode: 200,
+          headerFields: ["content-type": "application/feed+json"]
+        )
+      }
+    )
+    XCTAssertEqual(metadata.response.statusCode, 200)
+    XCTAssertEqual(metadata.response.url, redirectedURL)
+  }
+
+  func testKnowledgeAndRSSDatabasesCreatePerformanceIndexes() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("perf-indexes-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { removeItemIfExists(tempDir) }
+
+    let knowledgeDBURL = tempDir.appendingPathComponent("knowledge.sqlite")
+    let knowledgeDB = try KnowledgeDatabase(fileURL: knowledgeDBURL)
+    let knowledgeIndexCount = try knowledgeDB.withLock {
+      try knowledgeDB.scalarIntUnlocked(
+        """
+        SELECT COUNT(*) FROM sqlite_master
+        WHERE type = 'index'
+          AND name IN ('knowledge_backlinks_target_idx', 'knowledge_documents_kind_active_idx');
+        """
+      )
+    }
+    XCTAssertEqual(knowledgeIndexCount, 2)
+    // Reopening an already-current database still validates and preserves indexes.
+    _ = try KnowledgeDatabase(fileURL: knowledgeDBURL)
+
+    let rssDBURL = tempDir.appendingPathComponent("rss.sqlite")
+    let rssDB = try RSSReaderDatabase(fileURL: rssDBURL)
+    let rssIndexCount = try rssDB.scalarInt(
+      """
+      SELECT COUNT(*) FROM sqlite_master
+      WHERE type = 'index'
+        AND name IN ('rss_articles_unread_order_idx', 'rss_articles_starred_order_idx');
+      """
+    )
+    XCTAssertEqual(rssIndexCount, 2)
+    _ = try RSSReaderDatabase(fileURL: rssDBURL)
   }
 }
 

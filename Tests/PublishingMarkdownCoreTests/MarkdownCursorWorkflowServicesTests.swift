@@ -4,6 +4,17 @@ import XCTest
 @testable import PublishingMarkdownCore
 
 final class MarkdownCursorWorkflowServicesTests: XCTestCase {
+  func testArticleCatalogIsNeededOnlyForCrossDocumentLinkForms() {
+    for prefix in ["/ta", "@Note", "～～", "[[#本章", "中文😀[[#"] {
+      XCTAssertFalse(
+        MarkdownCursorCompletionService.needsArticleCatalog(linePrefix: prefix), prefix)
+    }
+    for prefix in ["[[", "[[Note#part", "[[#Here]] [[Else", "@/posts/a", "{{< ref ", "{{% relref "]
+    {
+      XCTAssertTrue(MarkdownCursorCompletionService.needsArticleCatalog(linePrefix: prefix), prefix)
+    }
+  }
+
   func testSlashCompletionExposesFourRequiredCommandsAndStaleGuard() throws {
     let service = MarkdownCursorCompletionService()
     let all = try XCTUnwrap(

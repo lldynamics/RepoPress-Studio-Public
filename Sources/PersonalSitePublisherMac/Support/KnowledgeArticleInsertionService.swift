@@ -117,24 +117,22 @@ enum KnowledgeArticleInsertionService {
       status: .success
     )
 
-    if let selectedResult,
-      selectedResult.document.id == document.id,
-      let citation = makeCitation(
-        document: document,
-        selectedResult: selectedResult,
-        fallbackText: knowledge.selectedDocumentText
-      )
-    {
-      Task {
-        await knowledge.recordBacklinks(
-          citations: [citation],
-          target: KnowledgeBacklinkTarget(
-            kind: .articleDraft,
-            id: currentDraft.id.uuidString,
-            title: currentDraft.title.nilIfEmpty ?? "当前文章",
-            location: "正文图片"
-          )
-        )
+    let hasImageChunk = selectedResult?.document.id == document.id
+    let imageCitation =
+      hasImageChunk
+      ? makeCitation(
+        document: document, selectedResult: selectedResult,
+        fallbackText: knowledge.selectedDocumentText) : nil
+    Task {
+      let target = KnowledgeBacklinkTarget(
+        kind: .articleDraft, id: currentDraft.id.uuidString,
+        title: currentDraft.title.nilIfEmpty ?? "当前文章", location: "正文图片")
+      if let imageCitation {
+        await knowledge.recordBacklinks(citations: [imageCitation], target: target)
+      } else if let resolved = await knowledge.makeCitationForDocument(
+        documentID: document.id, excerpt: document.title)
+      {
+        await knowledge.recordBacklinks(citations: [resolved], target: target)
       }
     }
     return true
@@ -149,28 +147,33 @@ enum KnowledgeArticleInsertionService {
     let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !content.isEmpty else {
       store.setPublishActionMessage(
-        String(localized: "当前资料正文尚未加载完成，请稍后再试。"),
-        status: .warning
-      )
+        String(localized: "当前资料正文尚未加载完成，请稍后再试。"), status: .warning)
       return false
     }
-
     let maximumLength = 100_000
     let truncatedContent = String(content.prefix(maximumLength))
-    let truncationNotice =
-      content.count > maximumLength
-      ? "\n\n>"
-        + String(
-          format: String(localized: "（资料内容较长，已截取前 %@ 个字符。）"),
-          String(maximumLength)
-        )
-      : ""
+    let notice = String(
+      format: String(localized: "（资料内容较长，已截取前 %@ 个字符。）"), String(maximumLength))
+    let truncationNotice = content.count > maximumLength ? "\n\n>\(notice)" : ""
     let fragment = "## \(document.title)\n\n\(truncatedContent)\(truncationNotice)"
-    return insert(
-      fragment,
-      message: String(format: String(localized: "已将“%@”插入当前文章。"), document.title),
-      into: store
-    )
+    let inserted = insert(
+      fragment, message: String(format: String(localized: "已将“%@”插入当前文章。"), document.title),
+      into: store)
+    if inserted, let draft = store.selectedDraft {
+      let excerpt = String(content.prefix(240))
+      Task {
+        guard
+          let citation = await store.knowledge.makeCitationForDocument(
+            documentID: document.id, excerpt: excerpt)
+        else { return }
+        await store.knowledge.recordBacklinks(
+          citations: [citation],
+          target: KnowledgeBacklinkTarget(
+            kind: .articleDraft, id: draft.id.uuidString,
+            title: draft.title.nilIfEmpty ?? "当前文章", location: "正文"))
+      }
+    }
+    return inserted
   }
 
   @discardableResult
@@ -209,24 +212,25 @@ enum KnowledgeArticleInsertionService {
     let inserted = insert(
       fragment,
       message: style == .footnote
-        ? String(format: String(localized: "已将“%@”作为脚手架参考插入当前文章。"), document.title)
+        ? String(format: String(localized: "已将“%@”作为脚注参考插入当前文章。"), document.title)
         : String(format: String(localized: "已将“%@”的引用插入当前文章。"), document.title),
       into: store,
       postProcess: postProcess
     )
-    guard inserted, selectedResult?.document.id == document.id else { return inserted }
-
-    guard let draft = store.selectedDraft else { return inserted }
+    guard inserted, let draft = store.selectedDraft else { return inserted }
+    let hasIndexedChunk = selectedResult?.document.id == document.id
     Task {
-      await store.knowledge.recordBacklinks(
-        citations: [citation],
-        target: KnowledgeBacklinkTarget(
-          kind: .articleDraft,
-          id: draft.id.uuidString,
-          title: draft.title.nilIfEmpty ?? "当前文章",
-          location: "正文"
-        )
+      let target = KnowledgeBacklinkTarget(
+        kind: .articleDraft, id: draft.id.uuidString,
+        title: draft.title.nilIfEmpty ?? "当前文章", location: "正文"
       )
+      if hasIndexedChunk {
+        await store.knowledge.recordBacklinks(citations: [citation], target: target)
+      } else if let resolved = await store.knowledge.makeCitationForDocument(
+        documentID: document.id, excerpt: citation.excerpt
+      ) {
+        await store.knowledge.recordBacklinks(citations: [resolved], target: target)
+      }
     }
     return inserted
   }
@@ -499,10 +503,12 @@ enum KnowledgeArticleInsertionService {
         .split(separator: "\n", omittingEmptySubsequences: false)
         .map { "> \($0)" }
         .joined(separator: "\n")
-      let source =
-        citation.sourceURL.map {
-          "[\(citation.title)](\($0.absoluteString))"
-        } ?? citation.title
+      let source: String =
+        if let sourceURL = citation.sourceURL, !sourceURL.isFileURL {
+          "[\(citation.title)](\(sourceURL.absoluteString))"
+        } else {
+          citation.title
+        }
       return "\(quote)\n>\n> — \(source)，\(citation.locator ?? "资料正文")"
     case .footnote:
       return KnowledgeCitationMarkdownService.footnoteReference(for: citation)
@@ -579,13 +585,8 @@ enum KnowledgeArticleInsertionService {
     if returnsToWriting && store.selectedDraftID == target.draftID {
       store.selectSection(.writing)
       store.requestEditorFocus(
-        draftID: target.draftID,
-        field: "body",
-        selectedRange: NSRange(
-          location: plan.cursorLocation,
-          length: 0
-        )
-      )
+        draftID: target.draftID, field: "body",
+        selectedRange: NSRange(location: plan.cursorLocation, length: 0))
     }
     store.setPublishActionMessage(message, status: .success)
     return true
@@ -626,23 +627,14 @@ enum KnowledgeArticleInsertionService {
       insertionRange = editorSelection?.validatedRange(in: draft)
     }
     return RSSDraftInsertionTarget(
-      draftID: draft.id,
-      siteProfileID: draft.siteProfileID,
-      bodyMarkdown: buffer.bodyMarkdown,
-      bodyRevision: buffer.revision,
-      selectionRange: insertionRange
-    )
+      draftID: draft.id, siteProfileID: draft.siteProfileID, bodyMarkdown: buffer.bodyMarkdown,
+      bodyRevision: buffer.revision, selectionRange: insertionRange)
   }
 
   private static func discardManagedAttachment(
-    _ attachment: DraftAttachment,
-    fileStore: ManagedAttachmentFileStore
+    _ attachment: DraftAttachment, fileStore: ManagedAttachmentFileStore
   ) {
     guard let sourcePath = attachment.sourceFilePath?.nilIfEmpty else { return }
-    do {
-      try fileStore.discardStoredFile(at: URL(fileURLWithPath: sourcePath))
-    } catch {
-      // Cleanup is best effort after the body mutation has already been rejected.
-    }
+    do { try fileStore.discardStoredFile(at: URL(fileURLWithPath: sourcePath)) } catch {}
   }
 }

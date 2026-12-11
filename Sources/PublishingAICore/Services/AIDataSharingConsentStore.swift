@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum AIDataSharingDestinationState: Equatable, Sendable {
   case unconfigured
@@ -55,6 +56,7 @@ public final class AIDataSharingConsentStore: @unchecked Sendable {
   private let defaults: UserDefaults
   private let storageKey: String
   private let remoteAIEnabledStorageKey: String
+  private let lock = OSAllocatedUnfairLock()
 
   public init(
     defaults: UserDefaults = .standard,
@@ -73,48 +75,50 @@ public final class AIDataSharingConsentStore: @unchecked Sendable {
   public func presentation(
     for config: AIProviderConfig
   ) -> AIDataSharingConsentPresentation {
-    let destination = config.dataSharingDestination
-    let destinationState: AIDataSharingDestinationState
-    if destination.isEmpty {
-      destinationState = .unconfigured
-    } else if config.isLocalEndpoint && !config.requiresAPIKey {
-      destinationState = .local
-    } else {
-      destinationState = .remote
+    lock.withLock {
+      let destination = config.dataSharingDestination
+      let destinationState: AIDataSharingDestinationState
+      if destination.isEmpty {
+        destinationState = .unconfigured
+      } else if config.isLocalEndpoint && !config.requiresAPIKey {
+        destinationState = .local
+      } else {
+        destinationState = .remote
+      }
+      let remoteEnabled = isRemoteAIEnabledUnlocked
+      let hasDestinationGrant =
+        destinationState == .remote
+        && grantedIdentifiersUnlocked.contains(config.dataSharingConsentIdentifier)
+      let isGranted =
+        !config.isRetiredAccountConnection
+        && (destinationState == .local
+          || (destinationState == .remote
+            && remoteEnabled
+            && hasDestinationGrant))
+      return AIDataSharingConsentPresentation(
+        providerName: config.normalizedDisplayName,
+        destination: destination,
+        destinationState: destinationState,
+        isRemoteAIEnabled: remoteEnabled,
+        isGranted: isGranted,
+        hasDestinationGrant: hasDestinationGrant
+      )
     }
-    let hasDestinationGrant =
-      destinationState == .remote
-      && grantedIdentifiers.contains(config.dataSharingConsentIdentifier)
-    let isGranted =
-      !config.isRetiredAccountConnection
-      && (destinationState == .local
-        || (destinationState == .remote
-          && isRemoteAIEnabled
-          && hasDestinationGrant))
-    return AIDataSharingConsentPresentation(
-      providerName: config.normalizedDisplayName,
-      destination: destination,
-      destinationState: destinationState,
-      isRemoteAIEnabled: isRemoteAIEnabled,
-      isGranted: isGranted,
-      hasDestinationGrant: hasDestinationGrant
-    )
   }
 
   /// Returns the application-level remote gate. A missing key is resolved for
   /// compatibility with existing installations that already had an explicit
   /// destination grant; a fresh installation with no grants starts closed.
   public var isRemoteAIEnabled: Bool {
-    if let value = defaults.object(forKey: remoteAIEnabledStorageKey) as? Bool {
-      return value
-    }
-    return !grantedIdentifiers.isEmpty
+    lock.withLock { isRemoteAIEnabledUnlocked }
   }
 
   /// Persists the application-level remote gate without touching any
   /// destination-specific grants. Loopback requests do not consult this gate.
   public func setRemoteAIEnabled(_ enabled: Bool) {
-    defaults.set(enabled, forKey: remoteAIEnabledStorageKey)
+    lock.withLock {
+      defaults.set(enabled, forKey: remoteAIEnabledStorageKey)
+    }
   }
 
   @discardableResult
@@ -122,36 +126,47 @@ public final class AIDataSharingConsentStore: @unchecked Sendable {
     guard !config.isRetiredAccountConnection else { return false }
     guard !config.dataSharingDestination.isEmpty else { return false }
     guard !(config.isLocalEndpoint && !config.requiresAPIKey) else { return true }
-    // The first explicit destination grant is also the first explicit remote
-    // opt-in for older installs. An explicit false can only be changed from
-    // the dedicated master switch, never by a destination grant.
-    if defaults.object(forKey: remoteAIEnabledStorageKey) == nil {
-      defaults.set(true, forKey: remoteAIEnabledStorageKey)
+    lock.withLock {
+      // The first explicit destination grant is also the first explicit remote
+      // opt-in for older installs. An explicit false can only be changed from
+      // the dedicated master switch, never by a destination grant.
+      if defaults.object(forKey: remoteAIEnabledStorageKey) == nil {
+        defaults.set(true, forKey: remoteAIEnabledStorageKey)
+      }
+      var identifiers = grantedIdentifiersUnlocked
+      identifiers.insert(config.dataSharingConsentIdentifier)
+      defaults.set(identifiers.sorted(), forKey: storageKey)
     }
-    var identifiers = grantedIdentifiers
-    identifiers.insert(config.dataSharingConsentIdentifier)
-    defaults.set(identifiers.sorted(), forKey: storageKey)
     return true
   }
 
   public func revoke(for config: AIProviderConfig) {
     // Retired preferences and account bindings are preserved without inspection.
     guard !config.isRetiredAccountConnection else { return }
-    var identifiers = grantedIdentifiers
-    // Preserve the derived enabled state when an existing installation with
-    // legacy destination grants first mutates that grant set. Otherwise,
-    // revoking its last destination would also appear to disable the separate
-    // application-level switch.
-    if defaults.object(forKey: remoteAIEnabledStorageKey) == nil,
-      !identifiers.isEmpty
-    {
-      defaults.set(true, forKey: remoteAIEnabledStorageKey)
+    lock.withLock {
+      var identifiers = grantedIdentifiersUnlocked
+      // Preserve the derived enabled state when an existing installation with
+      // legacy destination grants first mutates that grant set. Otherwise,
+      // revoking its last destination would also appear to disable the separate
+      // application-level switch.
+      if defaults.object(forKey: remoteAIEnabledStorageKey) == nil,
+        !identifiers.isEmpty
+      {
+        defaults.set(true, forKey: remoteAIEnabledStorageKey)
+      }
+      identifiers.remove(config.dataSharingConsentIdentifier)
+      defaults.set(identifiers.sorted(), forKey: storageKey)
     }
-    identifiers.remove(config.dataSharingConsentIdentifier)
-    defaults.set(identifiers.sorted(), forKey: storageKey)
   }
 
-  private var grantedIdentifiers: Set<String> {
+  private var isRemoteAIEnabledUnlocked: Bool {
+    if let value = defaults.object(forKey: remoteAIEnabledStorageKey) as? Bool {
+      return value
+    }
+    return !grantedIdentifiersUnlocked.isEmpty
+  }
+
+  private var grantedIdentifiersUnlocked: Set<String> {
     Set(defaults.stringArray(forKey: storageKey) ?? [])
   }
 }

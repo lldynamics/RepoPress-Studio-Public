@@ -701,7 +701,7 @@ struct AssetResourceManagerView: View {
       if activeScanID == taskID { isLoading = false }
     }
     do {
-      let result = try await AssetResourceManagerService().scanAsync(profile: profile)
+      let result = try await serviceFactory().scanAsync(profile: profile)
       try Task.checkCancellation()
       guard activeScanID == taskID, input == scanInput else { return }
       report = result

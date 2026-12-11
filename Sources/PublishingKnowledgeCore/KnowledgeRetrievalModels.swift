@@ -167,6 +167,43 @@ public struct KnowledgeCitation: Identifiable, Codable, Hashable, Sendable {
     self.excerpt = excerpt
     self.sourceURL = sourceURL
   }
+
+  /// Returns `sourceURL` only when it uses `http` or `https`, preventing local
+  /// `file://` paths from leaking into prompts or browser payloads.
+  public var publicSourceURL: URL? {
+    guard let sourceURL,
+      let scheme = sourceURL.scheme?.lowercased(),
+      scheme == "http" || scheme == "https"
+    else { return nil }
+    return sourceURL
+  }
+
+  static func promptHeader(
+    id: String,
+    title: String,
+    authors: [String],
+    locator: String?
+  ) -> String {
+    let authorText = authors.isEmpty ? "未记录" : authors.joined(separator: "、")
+    let locatorText = locator?.nilIfEmpty ?? "未记录"
+    return "[\(id)]\n标题：\(title)\n作者：\(authorText)\n位置：\(locatorText)\n内容："
+  }
+}
+
+extension KnowledgeDocument {
+  /// Returns `sourceURL` only when it uses `http` or `https`, preventing local
+  /// `file://` paths from leaking into prompts or browser payloads.
+  public var publicSourceURL: URL? {
+    guard let sourceURL,
+      let scheme = sourceURL.scheme?.lowercased(),
+      scheme == "http" || scheme == "https"
+    else { return nil }
+    return sourceURL
+  }
+
+  public var publicSourceLabel: String? {
+    publicSourceURL?.absoluteString.nilIfEmpty ?? sourceName.nilIfEmpty
+  }
 }
 
 /// A content binding for one knowledge source that is about to be sent to a
@@ -267,15 +304,13 @@ public struct KnowledgeContextSnapshot: Codable, Hashable, Sendable {
 
   public var promptText: String {
     citations.map { citation in
-      let authorText = citation.authors.isEmpty ? "未记录" : citation.authors.joined(separator: "、")
-      let locatorText = citation.locator?.nilIfEmpty ?? "未记录"
-      return """
-        [\(citation.id)]
-        标题：\(citation.title)
-        作者：\(authorText)
-        位置：\(locatorText)
-        内容：\(citation.excerpt)
-        """
+      let header = KnowledgeCitation.promptHeader(
+        id: citation.id,
+        title: citation.title,
+        authors: citation.authors,
+        locator: citation.locator
+      )
+      return "\(header)\(citation.excerpt)"
     }
     .joined(separator: "\n\n")
   }

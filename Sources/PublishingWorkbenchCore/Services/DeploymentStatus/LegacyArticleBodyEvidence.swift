@@ -18,20 +18,16 @@ enum LegacyArticleBodyEvidence {
     let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
     guard !normalized.contains("\r") else { return nil }
 
-    var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    while lines.first == "" { lines.removeFirst() }
-    while lines.last == "" { lines.removeLast() }
-    guard !lines.isEmpty else { return nil }
-
     var paragraphs: [String] = []
     var separatorSeen = true
-    for line in lines {
+    for line in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
       if line.isEmpty {
         separatorSeen = true
         continue
       }
-      guard separatorSeen, isPlainText(line) else { return nil }
-      paragraphs.append(line)
+      let text = String(line)
+      guard separatorSeen, isPlainText(text) else { return nil }
+      paragraphs.append(text)
       separatorSeen = false
     }
     return paragraphs.isEmpty ? nil : paragraphs

@@ -18,7 +18,6 @@ struct EditorCenterColumn: View {
   let rssStore: RSSReaderStore
   let rssPresentation: RSSReaderPresentationState
   @Binding var knowledgeInspectorPresentation: KnowledgeLibraryInspectorPresentationState
-  @ObservedObject private var knowledge: KnowledgeStore
   @StateObject private var fallbackTabsState = WorkspaceWritingTabsState()
 
   init(
@@ -51,17 +50,12 @@ struct EditorCenterColumn: View {
     self.rssStore = rssStore
     self.rssPresentation = rssPresentation
     _knowledgeInspectorPresentation = knowledgeInspectorPresentation
-    _knowledge = ObservedObject(wrappedValue: store.knowledge)
   }
 
   var body: some View {
     centerSurfaceView(activeSurface)
       .id(activeSurface)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .onChange(of: knowledge.statusMessage) { _, message in
-        guard activeSurface == .knowledgeLibrary, let message else { return }
-        EditorAccessibilityAnnouncementCenter.announce(message)
-      }
   }
 
   private var activeSurface: WorkspaceCenterSurface {
@@ -74,8 +68,24 @@ struct EditorCenterColumn: View {
     case .knowledgeLibrary:
       KnowledgeLibraryDetailView(
         knowledge: store.knowledge,
-        inspectorPresentation: $knowledgeInspectorPresentation
+        inspectorPresentation: $knowledgeInspectorPresentation,
+        onConvertNoteToDraft: { document, text in
+          let draft = store.createDraftWithContent(
+            title: document.title,
+            summary: document.summary,
+            bodyMarkdown: text,
+            tags: document.tags,
+            asGeneralDraft: true,
+            selectCreatedDraft: true
+          )
+          _ = store.focusDraft(draft.id, section: .writing)
+          store.setPublishActionMessage(
+            String(format: String(localized: "已将笔记“%@”转为文章草稿。"), document.title),
+            status: .success
+          )
+        }
       )
+      .background(KnowledgeStatusAnnouncementObserver(knowledge: store.knowledge))
     case .rssReader:
       RSSReaderView(
         store: rssStore,
@@ -108,6 +118,16 @@ struct EditorCenterColumn: View {
         windowSession: windowSession,
         tabsState: windowSession?.writingTabsState ?? fallbackTabsState
       )
+    }
+  }
+}
+
+private struct KnowledgeStatusAnnouncementObserver: View {
+  @ObservedObject var knowledge: KnowledgeStore
+  var body: some View {
+    EmptyView().onChange(of: knowledge.statusMessage) { _, message in
+      guard let message else { return }
+      EditorAccessibilityAnnouncementCenter.announce(message)
     }
   }
 }

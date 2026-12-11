@@ -6,7 +6,7 @@ struct KnowledgeImportAssistantView: View {
   @Environment(\.workbenchAccentColor) private var workbenchAccentColor
   @ObservedObject var knowledge: KnowledgeStore
   let initialSourceURLs: [URL]
-  let importDestination: KnowledgeImportDestination
+  @State private var selectedDestination: KnowledgeImportDestination
   @Environment(\.dismiss) private var dismiss
   @State private var webURLText = ""
   @State private var preview: KnowledgeImportPreview?
@@ -33,7 +33,7 @@ struct KnowledgeImportAssistantView: View {
   ) {
     self.knowledge = knowledge
     self.initialSourceURLs = initialSourceURLs
-    self.importDestination = importDestination
+    _selectedDestination = State(initialValue: importDestination)
   }
   var body: some View {
     VStack(spacing: 0) {
@@ -86,7 +86,7 @@ struct KnowledgeImportAssistantView: View {
       footer
     }
     .workbenchSheetSize(.wide)
-    .onExitCommand { dismiss() }
+    .onExitCommand { if !isCommitting { dismiss() } }
     .onAppear {
       guard !didAnalyzeInitialSources, !initialSourceURLs.isEmpty else { return }
       didAnalyzeInitialSources = true
@@ -182,6 +182,13 @@ struct KnowledgeImportAssistantView: View {
           }
           .disabled(isAnalyzing || isCommitting)
         }
+
+        Divider()
+        KnowledgeImportDestinationPicker(
+          folders: knowledge.folders,
+          destination: $selectedDestination,
+          isDisabled: isAnalyzing || isCommitting
+        )
 
         Divider()
         Toggle(isOn: $performsPDFOCR) {
@@ -550,7 +557,9 @@ struct KnowledgeImportAssistantView: View {
         try Task.checkCancellation()
         guard analysisGeneration == generation else { return }
         preview = generatedPreview
-        selectedCandidateIDs = Set(generatedPreview.candidates.map(\.id))
+        selectedCandidateIDs = Set(
+          generatedPreview.candidates.filter { $0.disposition != .duplicate }.map(\.id)
+        )
         showsRemainingCandidates = false
         showsRemainingWarnings = false
         statusMessage = previewStatusPresentation(for: generatedPreview)
@@ -576,7 +585,7 @@ struct KnowledgeImportAssistantView: View {
     Task {
       defer { isCommitting = false }
       do {
-        let result = try await knowledge.commit(preview, destination: importDestination)
+        let result = try await knowledge.commit(preview, destination: selectedDestination)
         completedImportResult = result
       } catch {
         statusMessage = WorkbenchStatePresentation(
@@ -589,21 +598,9 @@ struct KnowledgeImportAssistantView: View {
   private func previewStatusPresentation(
     for preview: KnowledgeImportPreview
   ) -> WorkbenchStatePresentation {
-    let selectedPreview = KnowledgeImportSelectionPresentation.selectedPreview(
-      from: preview,
+    KnowledgeImportSelectionPresentation.previewStatusPresentation(
+      for: preview,
       selectedCandidateIDs: selectedCandidateIDs
-    )
-    guard selectedPreview.importableCount > 0 else {
-      return WorkbenchStatePresentation(
-        kind: .unavailable(
-          reason: String(localized: "当前没有可导入的已选资料。")
-        )
-      )
-    }
-    return WorkbenchStatePresentation(
-      kind: .awaitingConfirmation(
-        detail: String(localized: "预览已生成，请检查后确认导入。")
-      )
     )
   }
 

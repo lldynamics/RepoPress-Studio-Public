@@ -244,3 +244,72 @@ struct PaletteResult {
   let id: String
   let action: () -> Void
 }
+
+struct WorkspaceCommandPaletteRowView: View {
+  @Environment(\.workbenchAccentColor) private var workbenchAccentColor
+  let selectionState: WorkspaceCommandPaletteSelectionModel
+  let id: String
+  let title: String
+  let detail: String
+  let systemImage: String
+  let shortcut: String?
+  let detailLineLimit: Int
+  let identifierOverride: String?
+  let action: () -> Void
+
+  var body: some View {
+    let isSelected = selectionState.selectedID == id
+    Button {
+      selectionState.select(id)
+      action()
+    } label: {
+      HStack(spacing: 11) {
+        Image(systemName: systemImage)
+          .frame(width: 22)
+          .foregroundStyle(isSelected ? workbenchAccentColor : WorkbenchTheme.secondaryText)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title).foregroundStyle(.primary).workbenchTruncatedTitle(title)
+          if !detail.isEmpty {
+            Text(detail)
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .lineLimit(detailLineLimit)
+              .multilineTextAlignment(.leading)
+          }
+        }
+        Spacer()
+        if let shortcut { Text(shortcut).workbenchShortcutKeycap() }
+      }
+      .padding(.horizontal, WorkbenchSpacing.control)
+      .padding(.vertical, WorkbenchSpacing.control)
+      .contentShape(Rectangle())
+      .background(
+        isSelected
+          ? workbenchAccentColor.opacity(WorkbenchOpacity.selectionBackground) : Color.clear,
+        in: RoundedRectangle(cornerRadius: WorkbenchCornerRadius.control))
+    }
+    .buttonStyle(WorkbenchFocusRingButtonStyle())
+    .id(id)
+    .onHover(perform: handleHover)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityIdentifier(identifierOverride ?? "workspace-command-palette-result-\(id)")
+  }
+
+  func handleHover(_ isHovering: Bool) {
+    if isHovering { selectionState.select(id) }
+  }
+}
+
+struct WorkspaceCommandPaletteScrollObserver: View {
+  let selectionState: WorkspaceCommandPaletteSelectionModel
+  let proxy: ScrollViewProxy
+
+  var body: some View {
+    Color.clear
+      .frame(width: 0, height: 0)
+      .onChange(of: selectionState.scrollRevision) { _, _ in
+        guard let selectedID = selectionState.selectedID else { return }
+        proxy.scrollTo(selectedID, anchor: .center)
+      }
+  }
+}

@@ -64,7 +64,10 @@ struct KnowledgeAnnotationEditorView: View {
         Button("保存") { save() }
           .workbenchProminentActionStyle()
           .keyboardShortcut(.defaultAction)
-          .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled(
+            note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              && highlightedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          )
       }
       .padding(WorkbenchSpacing.content)
     }
@@ -93,6 +96,7 @@ struct KnowledgeDocumentInsightsSection: View {
   let onAddAnnotation: () -> Void
   let onEditAnnotation: (KnowledgeAnnotation) -> Void
   let onDeleteAnnotation: (UUID) -> Void
+  var onOpenBacklinkTarget: ((KnowledgeBacklinkGroup) -> Void)? = nil
   var showsHeader = true
   @State private var expandedBacklinkGroupIDs = Set<String>()
 
@@ -229,6 +233,14 @@ struct KnowledgeDocumentInsightsSection: View {
           .foregroundStyle(.workbenchSecondary)
         }
         Spacer()
+        if group.targetKind == .articleDraft, let onOpenBacklinkTarget {
+          Button("打开文章") {
+            onOpenBacklinkTarget(group)
+          }
+          .buttonStyle(.link)
+          .font(.workbenchMetadata)
+          .help("跳转到引用此资料的文章")
+        }
       }
       .accessibilityElement(children: .combine)
       .accessibilityLabel(

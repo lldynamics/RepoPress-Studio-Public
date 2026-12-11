@@ -81,6 +81,22 @@ final class MarkdownChangedPathBehaviorTests: XCTestCase {
     XCTAssertEqual(previousPlan.items.first?.range, block.range)
   }
 
+  func testInlineCodeChoosesMatchingDelimiterWithinTheParagraph() {
+    let markdown = [
+      "😀 ``outer ` inner`` then `next`.",
+      #"\`escaped opener, then `real` and `ends with \`"#,
+      "a `multiline\nspan`",
+      "open `literal\r\n \t\r\nonly ` here",
+      "open `before\n~~~\nliteral\n~~~\nafter`",
+    ].joined(separator: "\n\n")
+    let ranges = MarkdownCodeRangeScanner.scan(markdown).inlineRanges
+    XCTAssertEqual(
+      ranges.map { (markdown as NSString).substring(with: $0) },
+      [
+        "``outer ` inner``", "`next`", "`real`", #"`ends with \`"#, "`multiline\nspan`",
+      ])
+  }
+
   func testMultilineInlineCodeNumberIsIgnoredWhenItsLineAlsoContainsOrdinaryText() throws {
     let markdown = "😀 `code\n9、literal` outside\n1、first\n3、third"
     let numberRange = (markdown as NSString).range(of: "9")

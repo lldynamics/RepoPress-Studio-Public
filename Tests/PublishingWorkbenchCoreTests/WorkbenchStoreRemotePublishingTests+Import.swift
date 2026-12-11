@@ -232,6 +232,9 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
     )
     XCTAssertTrue(staged.wasAccepted)
     store.flushDraftBodyEditorBuffer(for: existing.id)
+    // Start the import after this test's local edit has finished updating the draft.
+    await store.waitForPendingDraftWordCountRefreshes()
+    await store.waitForPendingSiteDraftFileWrites(draftIDs: [existing.id])
     let priorRevision = store.draftBodyEditorBuffer(for: existing.id).revision
 
     let summary = await store.importRemoteArticleDraftsFromRepository(
@@ -239,7 +242,7 @@ final class WorkbenchStoreRemotePublishingImportTests: WorkbenchStoreRemotePubli
       expectedTarget: SiteOperationConfirmationTarget(profile: store.activeProfile)
     )
 
-    XCTAssertEqual(summary.updatedCount, 1)
+    XCTAssertEqual(summary.updatedCount, 1, store.publishActionMessage ?? "")
     let syncedBuffer = store.draftBodyEditorBuffer(for: existing.id)
     XCTAssertEqual(syncedBuffer.bodyMarkdown, "Updated upstream body.")
     XCTAssertFalse(syncedBuffer.isDirty)

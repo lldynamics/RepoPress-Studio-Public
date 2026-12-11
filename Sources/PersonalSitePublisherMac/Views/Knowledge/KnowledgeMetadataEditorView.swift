@@ -5,6 +5,7 @@ import SwiftUI
 struct KnowledgeMetadataEditorView: View {
   @Environment(\.dismiss) private var dismiss
   let documentID: UUID
+  let originalKind: KnowledgeDocumentKind
   let onSave: (KnowledgeDocumentMetadata) async -> Bool
   @State private var kind: KnowledgeDocumentKind
   @State private var title: String
@@ -18,6 +19,7 @@ struct KnowledgeMetadataEditorView: View {
     onSave: @escaping (KnowledgeDocumentMetadata) async -> Bool
   ) {
     documentID = document.id
+    originalKind = document.kind
     self.onSave = onSave
     _kind = State(initialValue: document.kind)
     _title = State(initialValue: document.title)
@@ -38,10 +40,17 @@ struct KnowledgeMetadataEditorView: View {
       Divider()
 
       Form {
-        Picker("资料类型", selection: $kind) {
-          ForEach(KnowledgeDocumentKind.allCases) { kind in
+        if isKindLocked {
+          LabeledContent("资料类型") {
             Label(kind.localizedDisplayName, systemImage: kind.systemImage)
-              .tag(kind)
+              .foregroundStyle(.workbenchSecondary)
+          }
+        } else {
+          Picker("资料类型", selection: $kind) {
+            ForEach(editableKinds) { kind in
+              Label(kind.localizedDisplayName, systemImage: kind.systemImage)
+                .tag(kind)
+            }
           }
         }
         TextField("标题", text: $title)
@@ -97,6 +106,14 @@ struct KnowledgeMetadataEditorView: View {
     Task {
       if await onSave(metadata) { dismiss() }
     }
+  }
+
+  private var isKindLocked: Bool {
+    originalKind == .note || originalKind == .image
+  }
+
+  private var editableKinds: [KnowledgeDocumentKind] {
+    KnowledgeDocumentKind.allCases.filter { $0 != .note && $0 != .image }
   }
 
   private func separatedValues(_ value: String) -> [String] {

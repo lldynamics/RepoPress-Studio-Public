@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 
 @testable import PublishingAICore
 
@@ -786,6 +787,53 @@ final class AIModelDiscoveryServiceTests: XCTestCase {
     } catch {
       XCTFail("Failed to serialize OpenAI fixture payload: \(error)")
       return Data()
+    }
+  }
+
+  func testCacheHitDoesNotInvokeDefaultTransportFactory() async throws {
+    let endpoint = URL(string: "https://api.openai.com/v1/models")!
+    let transport = ModelDiscoveryStubTransport(
+      data: openAIPage(ids: ["cached-model"], hasMore: false),
+      response: httpResponse(url: endpoint)
+    )
+    let counter = OSAllocatedUnfairLock(initialState: 0)
+    let service = AIModelDiscoveryService(
+      cache: AIModelDiscoveryCache(),
+      defaultTransportFactory: { _ in
+        counter.withLock { $0 += 1 }
+        return transport
+      }
+    )
+    let config = AIProviderConfig(
+      preset: .openAICompatible,
+      baseURL: "https://api.openai.com/v1",
+      model: "cached-model",
+      requiresAPIKey: true
+    )
+
+    let first = try await service.discoverModels(for: config, apiKey: "sk-cache-hit-key")
+    let second = try await service.discoverModels(
+      for: config,
+      apiKey: "sk-cache-hit-key",
+      forceRefresh: false
+    )
+    XCTAssertEqual(first.map(\.id), ["cached-model"])
+    XCTAssertEqual(second.map(\.id), ["cached-model"])
+    XCTAssertEqual(counter.withLock { $0 }, 1)
+  }
+
+  func testStreamingSleepClampsExtremeDurationWithoutTrapping() async {
+    let client = AIChatCompletionClient()
+    let task = Task {
+      try await client.sleep(seconds: .greatestFiniteMagnitude)
+    }
+    task.cancel()
+    do {
+      try await task.value
+    } catch is CancellationError {
+      // Expected: sleep clamped without arithmetic trap and exited cleanly on cancellation.
+    } catch {
+      XCTFail("Unexpected error: \(error)")
     }
   }
 }

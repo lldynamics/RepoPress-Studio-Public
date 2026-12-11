@@ -5,12 +5,6 @@ import PublishingGitCore
 /// A deliberately narrow synchronizer for an behind-only branch. It never
 /// stages, stashes, resets, cleans, commits, pushes, or force-fetches.
 public struct RepositorySafeSyncService: Sendable {
-  private struct RawStatus: Sendable {
-    let status: String
-    let path: String
-    let sourcePath: String?
-  }
-
   private struct RemoteTreeEntry: Sendable {
     let mode: String
     let blobOID: String
@@ -26,8 +20,11 @@ public struct RepositorySafeSyncService: Sendable {
   /// Fetches only the configured branch into its ordinary remote-tracking ref.
   /// It does not alter HEAD, the index, local branches, or working files.
   public func prepare(profile: any RepositorySyncProfile) throws -> RepositorySafeSyncPreparation {
-    let root = try requiredRoot(profile)
-    let context = try validateContext(profile: profile, root: root)
+    let context = try RepositorySyncContext(
+      validating: profile, git: git, errors: RepositorySafeSyncError.self
+    ) { try output($0, root: $1) }
+    let root = context.root
+    try requireNoOperationInProgress(context: context)
     try limitedFetch(branch: context.branch, root: root)
     let snapshot = try inspect(profile: profile, root: root, context: context)
     if snapshot.localHeadSHA == snapshot.remoteHeadSHA {
@@ -43,8 +40,10 @@ public struct RepositorySafeSyncService: Sendable {
     confirmation: RepositorySafeSyncConfirmation,
     recoveryRootURL: URL
   ) throws -> RepositorySafeSyncResult {
-    let root = try requiredRoot(profile)
-    let context = try validateContext(profile: profile, root: root)
+    let context = try RepositorySyncContext(
+      validating: profile, git: git, errors: RepositorySafeSyncError.self
+    ) { try output($0, root: $1) }
+    let root = context.root
     let current = try inspectWithoutFetch(profile: profile, root: root, context: context)
     guard current == confirmation.snapshot else { throw RepositorySafeSyncError.snapshotDrift }
 
@@ -67,11 +66,13 @@ public struct RepositorySafeSyncService: Sendable {
       )
     let isolation: RepositorySafeSyncIsolation?
     if let archive {
-      let gitDirectory = URL(
-        fileURLWithPath: try output(["rev-parse", "--absolute-git-dir"], root: root)
-          .trimmedForPublishing, isDirectory: true)
+      let gitDirectory = try output(["rev-parse", "--absolute-git-dir"], root: root)
+        .trimmedForPublishing
+      guard gitDirectory.utf8.elementsEqual(context.worktreeDirectory.path.utf8) else {
+        throw RepositorySafeSyncError.snapshotDrift
+      }
       isolation = try RepositorySafeSyncIsolation(
-        root: root, gitDirectory: gitDirectory, recoveryCopy: archive,
+        root: root, gitDirectory: context.worktreeDirectory, recoveryCopy: archive,
         paths: confirmation.snapshot.identicalUntrackedCollisions.map(\.path))
     } else {
       isolation = nil
@@ -166,7 +167,7 @@ public struct RepositorySafeSyncService: Sendable {
   private func inspect(
     profile: any RepositorySyncProfile,
     root: URL,
-    context: Context
+    context: RepositorySyncContext
   ) throws -> RepositorySafeSyncSnapshot {
     try inspectSnapshot(
       profile: profile, root: root, context: context, requireRemoteTrackingMatch: true)
@@ -175,7 +176,7 @@ public struct RepositorySafeSyncService: Sendable {
   private func inspectWithoutFetch(
     profile: any RepositorySyncProfile,
     root: URL,
-    context: Context
+    context: RepositorySyncContext
   ) throws -> RepositorySafeSyncSnapshot {
     try inspectSnapshot(
       profile: profile, root: root, context: context, requireRemoteTrackingMatch: false)
@@ -184,7 +185,7 @@ public struct RepositorySafeSyncService: Sendable {
   private func inspectSnapshot(
     profile: any RepositorySyncProfile,
     root: URL,
-    context: Context,
+    context: RepositorySyncContext,
     requireRemoteTrackingMatch: Bool
   ) throws -> RepositorySafeSyncSnapshot {
     let head = try output(["rev-parse", "--verify", "HEAD"], root: root).trimmedForPublishing
@@ -210,7 +211,8 @@ public struct RepositorySafeSyncService: Sendable {
     let rawStatus = try output(
       ["status", "--porcelain=v1", "-z", "--untracked-files=all"], root: root
     )
-    let statuses = try parseStatus(rawStatus)
+    let statuses = try GitPorcelainStatusRecord.parseChanges(
+      rawStatus, invalidRepository: RepositorySafeSyncError.invalidRepository)
     let unmerged = statuses.filter { isUnmerged($0.status) }.flatMap {
       [$0.path, $0.sourcePath].compactMap { $0 }
     }
@@ -267,7 +269,7 @@ public struct RepositorySafeSyncService: Sendable {
   }
 
   private func synchronizedSnapshot(
-    context: Context,
+    context: RepositorySyncContext,
     head: String,
     root: URL
   ) throws -> RepositorySafeSyncSnapshot {
@@ -287,55 +289,6 @@ public struct RepositorySafeSyncService: Sendable {
       identicalUntrackedCollisions: [],
       fingerprint: "synchronized:\(head)"
     )
-  }
-
-  private struct Context: Sendable {
-    let branch: String
-    let upstream: String
-    let originURL: String
-    let commonDirectory: String
-  }
-
-  private func requiredRoot(_ profile: any RepositorySyncProfile) throws -> URL {
-    guard let root = profile.localRepositoryRootURL else {
-      throw RepositorySafeSyncError.missingRepositoryRoot
-    }
-    let standard = root.standardizedFileURL.resolvingSymlinksInPath()
-    guard FileManager.default.fileExists(atPath: standard.path) else {
-      throw RepositorySafeSyncError.invalidRepository("本地仓库目录不存在。")
-    }
-    return standard
-  }
-
-  private func validateContext(profile: any RepositorySyncProfile, root: URL) throws -> Context {
-    let top = try output(["rev-parse", "--show-toplevel"], root: root).trimmedForPublishing
-    let topURL = URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL
-    guard topURL.resolvingSymlinksInPath().path == root.path else {
-      throw RepositorySafeSyncError.invalidRepository("配置目录不是 Git 工作树根目录。")
-    }
-    let commonRaw = try output(["rev-parse", "--git-common-dir"], root: root).trimmedForPublishing
-    let common = URL(fileURLWithPath: commonRaw, relativeTo: root).standardizedFileURL
-    guard !commonRaw.isEmpty, FileManager.default.fileExists(atPath: common.path) else {
-      throw RepositorySafeSyncError.invalidRepository("无法确认 Git 共用元数据目录。")
-    }
-    let branchResult = git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], rootURL: root)
-    guard branchResult.terminationStatus == 0 else { throw RepositorySafeSyncError.detachedHead }
-    let branch = branchResult.standardOutput.trimmedForPublishing
-    let expectedBranch = profile.branch.trimmedForPublishing
-    guard !expectedBranch.isEmpty, branch == expectedBranch else {
-      throw RepositorySafeSyncError.branchMismatch(expected: expectedBranch, actual: branch)
-    }
-    let originRaw = try output(["remote", "get-url", "--all", "origin"], root: root)
-    let origin = try validatedOrigin(originRaw, profile: profile, root: root)
-    let upstream = try output(
-      ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], root: root
-    ).trimmedForPublishing
-    let expectedUpstream = "origin/\(branch)"
-    guard upstream == expectedUpstream else {
-      throw RepositorySafeSyncError.upstreamMismatch(expected: expectedUpstream, actual: upstream)
-    }
-    return Context(
-      branch: branch, upstream: upstream, originURL: origin, commonDirectory: common.path)
   }
 
   private func limitedFetch(branch: String, root: URL) throws {
@@ -371,7 +324,9 @@ public struct RepositorySafeSyncService: Sendable {
     return sha
   }
 
-  private func freezeLocalChange(_ raw: RawStatus, root: URL) throws -> RepositorySafeSyncChange {
+  private func freezeLocalChange(_ raw: GitPorcelainStatusRecord, root: URL) throws
+    -> RepositorySafeSyncChange
+  {
     try validatePath(raw.path, root: root)
     if let source = raw.sourcePath { try validatePath(source, root: root) }
     let deletion = raw.status.contains("D")
@@ -508,7 +463,8 @@ public struct RepositorySafeSyncService: Sendable {
     let currentRaw = try output(
       ["status", "--porcelain=v1", "-z", "--untracked-files=all"], root: root
     )
-    let current = try parseStatus(currentRaw)
+    let current = try GitPorcelainStatusRecord.parseChanges(
+      currentRaw, invalidRepository: RepositorySafeSyncError.invalidRepository)
     let expected = snapshot.localChanges.filter { local in
       !snapshot.identicalUntrackedCollisions.contains(where: { $0.path == local.path })
     }
@@ -606,38 +562,6 @@ public struct RepositorySafeSyncService: Sendable {
     return unrestored.sorted()
   }
 
-  private func parseStatus(_ text: String) throws -> [RawStatus] {
-    let fields = text.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
-    var records: [RawStatus] = []
-    var index = 0
-    while index < fields.count {
-      let field = fields[index]
-      guard field.count >= 3 else {
-        throw RepositorySafeSyncError.invalidRepository("Git 状态记录不完整。")
-      }
-      let status = String(field.prefix(2))
-      let separator = field.index(field.startIndex, offsetBy: 2)
-      guard field[separator] == " " else {
-        throw RepositorySafeSyncError.invalidRepository("Git 状态记录格式无效。")
-      }
-      let path = String(field[field.index(after: separator)...])
-      let renamed = status.contains("R") || status.contains("C")
-      let source: String?
-      if renamed {
-        index += 1
-        guard index < fields.count else {
-          throw RepositorySafeSyncError.invalidRepository("Git 重命名状态缺少源路径。")
-        }
-        source = fields[index]
-      } else {
-        source = nil
-      }
-      records.append(RawStatus(status: status, path: path, sourcePath: source))
-      index += 1
-    }
-    return records
-  }
-
   private func regularFileAttributes(_ url: URL, path: String) throws -> (mode: String, size: Int64)
   {
     var isDirectory: ObjCBool = false
@@ -684,37 +608,14 @@ public struct RepositorySafeSyncService: Sendable {
     else { throw RepositorySafeSyncError.unsafeLocalChanges([path]) }
   }
 
-  private func requireNoOperationInProgress(context: Context) throws {
-    let common = URL(fileURLWithPath: context.commonDirectory, isDirectory: true)
-    let markers = [
-      "rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-      "BISECT_LOG", "sequencer",
-    ]
-    for path in markers
-    where FileManager.default.fileExists(atPath: common.appendingPathComponent(path).path) {
+  private func requireNoOperationInProgress(context: RepositorySyncContext) throws {
+    if context.operationInProgress != nil {
       throw RepositorySafeSyncError.invalidRepository("仓库正处于未完成的 Git 操作中，请先完成或中止该操作。")
     }
   }
 
-  private func validatedOrigin(_ raw: String, profile: any RepositorySyncProfile, root: URL) throws
-    -> String
-  {
-    do {
-      return try GitOriginAuthorizationPolicy.validateOrigin(
-        rawOrigins: raw.split(whereSeparator: \.isNewline).map(String.init),
-        provider: profile.repositoryProvider,
-        repositoryBaseURL: profile.repositoryBaseURL,
-        repoOwner: profile.repoOwner,
-        repoName: profile.repoName,
-        root: root
-      )
-    } catch GitOriginAuthorizationPolicy.ValidationError.mismatch(let detail) {
-      throw RepositorySafeSyncError.originMismatch(detail)
-    }
-  }
-
   private func makeFingerprint(
-    context: Context,
+    context: RepositorySyncContext,
     head: String,
     remote: String,
     behind: Int,

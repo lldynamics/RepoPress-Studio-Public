@@ -82,7 +82,11 @@ public struct MarkdownFindReplaceMutation: Equatable, Sendable {
 }
 
 public struct MarkdownFindReplaceService: Sendable {
-  public init() {}
+  public let maximumRegexMatchDuration: Duration
+
+  public init(maximumRegexMatchDuration: Duration = .milliseconds(500)) {
+    self.maximumRegexMatchDuration = maximumRegexMatchDuration
+  }
 
   public func matches(
     in text: String,
@@ -415,15 +419,23 @@ public struct MarkdownFindReplaceService: Sendable {
       : escapedQuery
     let regexOptions: NSRegularExpression.Options = options.caseSensitive ? [] : [.caseInsensitive]
 
+    let deadline =
+      options.usesRegularExpression ? ContinuousClock.now + maximumRegexMatchDuration : nil
     do {
       let regularExpression = try NSRegularExpression(pattern: pattern, options: regexOptions)
       let fullRange = NSRange(location: 0, length: (text as NSString).length)
       var matches: [NSTextCheckingResult] = []
       var wasCancelled = false
-      regularExpression.enumerateMatches(in: text, options: [], range: fullRange) {
+      var didTimeOut = false
+      regularExpression.enumerateMatches(in: text, options: [.reportProgress], range: fullRange) {
         match, _, stop in
         if shouldCancel() {
           wasCancelled = true
+          stop.pointee = true
+          return
+        }
+        if let deadline, ContinuousClock.now >= deadline {
+          didTimeOut = true
           stop.pointee = true
           return
         }
@@ -432,12 +444,17 @@ public struct MarkdownFindReplaceService: Sendable {
         }
       }
       guard !wasCancelled, !shouldCancel() else { throw CancellationError() }
+      if didTimeOut {
+        throw MarkdownFindReplaceError.invalidRegularExpression("正则表达式匹配超时，请简化表达式。")
+      }
       return MatchContext(
         regularExpression: regularExpression,
         matches: matches
       )
     } catch is CancellationError {
       throw CancellationError()
+    } catch let error as MarkdownFindReplaceError {
+      throw error
     } catch {
       throw MarkdownFindReplaceError.invalidRegularExpression(error.localizedDescription)
     }

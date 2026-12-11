@@ -10,7 +10,11 @@ extension KnowledgeSourceListColumn {
     } else if listPresentation.documentRows.isEmpty {
       emptyFolderState
         .padding(WorkbenchSpacing.card)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+        .contextMenu {
+          blankListContextMenu
+        }
     } else {
       VStack(spacing: 0) {
         if selectedDocumentIDs.count > 1 {
@@ -25,6 +29,9 @@ extension KnowledgeSourceListColumn {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
+        .contextMenu {
+          blankListContextMenu
+        }
         .onChange(of: selectedDocumentIDs) { previous, current in
           handleListSelectionChange(previous: previous, current: current)
         }
@@ -34,53 +41,101 @@ extension KnowledgeSourceListColumn {
     }
   }
 
+  @ViewBuilder
+  private var blankListContextMenu: some View {
+    Button {
+      beginQuickNoteInFolder(activeFolderID)
+    } label: {
+      Label(
+        activeFolderID == nil ? "新建笔记" : "在此文件夹新建笔记",
+        systemImage: "note.text.badge.plus"
+      )
+    }
+    Button {
+      beginImportingIntoFolder(activeFolderID)
+    } label: {
+      Label(
+        activeFolderID == nil ? "导入资料…" : "导入资料到此文件夹…",
+        systemImage: "square.and.arrow.down"
+      )
+    }
+    Divider()
+    Button {
+      beginCreatingFolder(parentID: activeFolderID)
+    } label: {
+      Label(
+        activeFolderID == nil ? "新建文件夹…" : "在此新建子文件夹…",
+        systemImage: "folder.badge.plus"
+      )
+    }
+  }
+
   private func documentRow(_ row: KnowledgeDocumentListRowSnapshot) -> some View {
     let document = row.document
     let isHovered = hoveredDocumentID == document.id
-    return HStack(spacing: 9) {
+    let dragIDs = KnowledgeSourceListContextActionSelection.documentIDs(
+      contextDocumentID: document.id,
+      selectedDocumentIDs: selectedDocumentIDs,
+      isDocumentListSelectionActive: true
+    )
+    return HStack(alignment: .top, spacing: 9) {
       if document.kind == .image {
         KnowledgeDocumentThumbnailView(knowledge: knowledge, document: document)
+          .padding(.top, 2)
       } else {
         Image(systemName: document.kind.systemImage)
           .foregroundStyle(.workbenchSecondary)
           .frame(width: 16)
+          .padding(.top, 2)
           .accessibilityHidden(true)
       }
-      VStack(alignment: .leading, spacing: KnowledgeSidebarMetrics.rowTextSpacing) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(displayTitle(for: document))
           .font(.workbenchItemTitle)
           .workbenchTruncatedTitle(document.title, lineLimit: 2)
-        Text(row.subtitle)
-          .font(.workbenchSupporting)
-          .foregroundStyle(.workbenchSecondary)
-          .workbenchTruncatedIdentity(row.subtitle)
+        if let summary = row.summaryPreview {
+          Text(summary)
+            .font(.workbenchSupporting)
+            .foregroundStyle(.workbenchSecondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        HStack(spacing: 6) {
+          corpusRolePill(row.corpusRole)
+          if let folderPath = row.folderDisplayPath {
+            Label(folderPath, systemImage: "folder")
+              .font(.workbenchMetadata)
+              .foregroundStyle(.workbenchSecondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          Text(row.subtitle)
+            .font(.workbenchMetadata)
+            .foregroundStyle(.workbenchSecondary)
+            .workbenchTruncatedIdentity(row.subtitle)
+        }
+        if !row.visibleTags.isEmpty {
+          HStack(spacing: 4) {
+            ForEach(row.visibleTags, id: \.self) { tag in
+              Text(verbatim: "#\(tag)")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, WorkbenchSpacing.tight)
+                .padding(.vertical, 1)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+            }
+          }
+        }
       }
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
         document.kind == .image
-          ? "\(document.title)，图片，\(row.subtitle)"
-          : "\(document.title)，\(row.subtitle)"
+          ? "\(document.title)，图片，\(row.corpusRole.localizedDisplayName)，\(row.subtitle)"
+          : "\(document.title)，\(row.corpusRole.localizedDisplayName)，\(row.subtitle)"
       )
 
       Spacer(minLength: 4)
-
-      if knowledge.isPinned(document.id) {
-        Image(systemName: "pin.fill")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .accessibilityLabel("已固定到 AI")
-      } else if !document.allowsLocalSemanticIndex {
-        Image(systemName: "slash.circle")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .accessibilityLabel("未建立本地语义索引")
-      }
-      if !document.allowsRemoteAIUse {
-        Image(systemName: "hand.raised")
-          .font(.workbenchMetadata)
-          .foregroundStyle(.workbenchSecondary)
-          .accessibilityLabel("禁止发送给远程 AI")
-      }
 
       let showsMenu = isHovered || selectedDocumentIDs.contains(document.id)
       documentActionsMenu(document)
@@ -88,6 +143,7 @@ extension KnowledgeSourceListColumn {
         .allowsHitTesting(showsMenu)
         .accessibilityHidden(!showsMenu)
     }
+    .padding(.vertical, WorkbenchSpacing.tight)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
       isHovered ? Color.primary.opacity(0.05) : Color.clear,
@@ -101,6 +157,7 @@ extension KnowledgeSourceListColumn {
         hoveredDocumentID = nil
       }
     }
+    .draggable(KnowledgeDocumentDragPayload.encode(dragIDs))
     .listRowInsets(KnowledgeSidebarMetrics.listRowInsets)
     .listRowSeparator(.hidden)
     .listRowBackground(Color.clear)
@@ -108,6 +165,20 @@ extension KnowledgeSourceListColumn {
     .contextMenu {
       documentActionItems(document)
     }
+  }
+
+  private func corpusRolePill(_ role: KnowledgeCorpusRole) -> some View {
+    HStack(spacing: 3) {
+      Image(systemName: role.systemImage)
+        .font(.system(size: WorkbenchIconSize.indicator, weight: .semibold))
+      Text(role.localizedShortDisplayName)
+        .font(.workbenchMetadata.weight(.medium))
+        .lineLimit(1)
+    }
+    .foregroundStyle(role.badgeColor)
+    .padding(.horizontal, WorkbenchSpacing.tight)
+    .padding(.vertical, 1)
+    .background(role.badgeColor.opacity(0.12), in: Capsule())
   }
 
   private func documentActionsMenu(_ document: KnowledgeDocument) -> some View {
@@ -124,57 +195,243 @@ extension KnowledgeSourceListColumn {
   }
 
   @ViewBuilder
-  private func documentActionItems(_ document: KnowledgeDocument) -> some View {
-    Button {
-      openWindow(id: "content-popout", value: PopOutWindowTarget.reference(document.id))
-    } label: {
-      Label("弹出为独立窗口", systemImage: "arrow.up.forward.app")
+  private func documentActionItems(
+    _ document: KnowledgeDocument,
+    usesDocumentListSelection: Bool = true
+  ) -> some View {
+    let targetIDs = KnowledgeSourceListContextActionSelection.documentIDs(
+      contextDocumentID: document.id,
+      selectedDocumentIDs: selectedDocumentIDs,
+      isDocumentListSelectionActive: usesDocumentListSelection
+    )
+    let isBatch = targetIDs.count > 1
+    let currentRole = knowledge.corpusRole(for: document)
+
+    if !isBatch {
+      Button {
+        openWindow(id: "content-popout", value: PopOutWindowTarget.reference(document.id))
+      } label: {
+        Label("弹出为独立窗口", systemImage: "arrow.up.forward.app")
+      }
+      if document.kind == .note {
+        Button {
+          beginEditingNote(document)
+        } label: {
+          Label("编辑笔记…", systemImage: "square.and.pencil")
+        }
+        Button {
+          convertNoteToDraft(document)
+        } label: {
+          Label("转为文章草稿", systemImage: "doc.badge.plus")
+        }
+      }
+      Button {
+        metadataEditorDocument = document
+      } label: {
+        Label("编辑元数据…", systemImage: "info.circle")
+      }
+      Divider()
     }
-    Divider()
-    documentFolderMenu(document)
-    if document.kind == .note {
-      Button("编辑笔记…") {
-        beginEditingNote(document)
+
+    documentFolderMenu(document, usesDocumentListSelection: usesDocumentListSelection)
+    Button {
+      beginAddingTags(to: targetIDs)
+    } label: {
+      Label(isBatch ? "批量添加标签（\(targetIDs.count) 条）…" : "添加标签…", systemImage: "tag")
+    }
+
+    Menu(isBatch ? "设置 AI 语料角色（\(targetIDs.count) 条）" : "AI 语料角色") {
+      ForEach(KnowledgeCorpusRole.allCases) { role in
+        Button {
+          Task { await knowledge.setCorpusRole(role, documentIDs: targetIDs) }
+        } label: {
+          Label(
+            role.localizedDisplayName,
+            systemImage: (!isBatch && currentRole == role) ? "checkmark" : role.systemImage
+          )
+        }
+      }
+      Divider()
+      Button(
+        document.allowsLocalSemanticIndex
+          ? String(localized: "关闭本地语义索引")
+          : String(localized: "建立本地语义索引")
+      ) {
+        Task {
+          await knowledge.setAllowsLocalSemanticIndex(
+            !document.allowsLocalSemanticIndex,
+            documentIDs: targetIDs
+          )
+        }
       }
     }
+
+    if !isBatch {
+      Divider()
+      Menu("写入当前文章") {
+        if document.kind == .image {
+          Button {
+            Task { @MainActor in
+              _ = await KnowledgeArticleInsertionService.insertImage(
+                document: document,
+                selectedResult: nil,
+                knowledge: knowledge,
+                into: store
+              )
+            }
+          } label: {
+            Label("插入图片到当前文章", systemImage: "photo.badge.plus")
+          }
+        } else {
+          Button {
+            insertDocumentIntoArticle(document, mode: .fullText)
+          } label: {
+            Label("插入正文到当前文章", systemImage: "text.insert")
+          }
+          Button {
+            insertDocumentIntoArticle(document, mode: .blockquote)
+          } label: {
+            Label("插入引用块", systemImage: "quote.opening")
+          }
+          Button {
+            insertDocumentIntoArticle(document, mode: .footnote)
+          } label: {
+            Label("插入脚注参考", systemImage: "text.badge.star")
+          }
+        }
+      }
+      Button {
+        copyDocumentCitation(document)
+      } label: {
+        Label("复制 Markdown 引用", systemImage: "doc.on.doc")
+      }
+    }
+
     Divider()
     Button(
-      document.allowsLocalSemanticIndex
-        ? String(localized: "关闭本地语义索引")
-        : String(localized: "建立本地语义索引")
+      isBatch ? "将 \(targetIDs.count) 条资料移到回收站…" : "移到回收站…",
+      role: .destructive
     ) {
-      Task {
-        await knowledge.setAllowsLocalSemanticIndex(
-          !document.allowsLocalSemanticIndex,
-          documentID: document.id
+      if isBatch {
+        selectedDocumentIDs = targetIDs
+        isBatchRecycleConfirmationPresented = true
+      } else {
+        requestDocumentDeletion(document)
+      }
+    }
+    .disabled(knowledge.isBusy)
+  }
+
+  private enum ContextArticleInsertMode {
+    case fullText
+    case blockquote
+    case footnote
+  }
+
+  private func insertDocumentIntoArticle(
+    _ document: KnowledgeDocument,
+    mode: ContextArticleInsertMode
+  ) {
+    Task { @MainActor in
+      let text: String
+      if knowledge.selectedDocumentID == document.id,
+        !knowledge.selectedDocumentText.trimmedForPublishing.isEmpty
+      {
+        text = knowledge.selectedDocumentText
+      } else {
+        do {
+          let snapshot = try await knowledge.referenceDocumentSnapshot(documentID: document.id)
+          text = snapshot?.normalizedText ?? document.summary
+        } catch {
+          text = document.summary
+        }
+      }
+      switch mode {
+      case .fullText:
+        _ = KnowledgeArticleInsertionService.insertCurrentArticle(
+          document: document,
+          text: text,
+          into: store
+        )
+      case .blockquote:
+        _ = KnowledgeArticleInsertionService.insertCitation(
+          document: document,
+          selectedResult: nil,
+          fallbackText: text,
+          style: .blockquote,
+          into: store
+        )
+      case .footnote:
+        _ = KnowledgeArticleInsertionService.insertCitation(
+          document: document,
+          selectedResult: nil,
+          fallbackText: text,
+          style: .footnote,
+          into: store
         )
       }
     }
-    Button(
-      knowledge.isPinned(document.id)
-        ? String(localized: "取消固定")
-        : String(localized: "固定到 AI 对话")
-    ) {
-      Task { await knowledge.setPinned(!knowledge.isPinned(document.id), documentID: document.id) }
-    }
-    Button(
-      document.allowsRemoteAIUse
-        ? document.kind == .image
-          ? String(localized: "禁止发送识别文字给远程 AI")
-          : String(localized: "禁止发送给远程 AI")
-        : document.kind == .image
-          ? String(localized: "允许发送识别文字给远程 AI")
-          : String(localized: "允许发送给远程 AI")
-    ) {
-      Task {
-        await knowledge.setAllowsRemoteAIUse(!document.allowsRemoteAIUse, documentID: document.id)
+  }
+
+  private func copyDocumentCitation(_ document: KnowledgeDocument) {
+    Task { @MainActor in
+      let excerpt: String
+      if !document.summary.trimmedForPublishing.isEmpty {
+        excerpt = document.summary.trimmedForPublishing
+      } else if knowledge.selectedDocumentID == document.id,
+        !knowledge.selectedDocumentText.trimmedForPublishing.isEmpty
+      {
+        excerpt = String(knowledge.selectedDocumentText.trimmedForPublishing.prefix(400))
+      } else {
+        do {
+          let snapshot = try await knowledge.referenceDocumentSnapshot(documentID: document.id)
+          excerpt = String(
+            (snapshot?.normalizedText ?? document.title).trimmedForPublishing.prefix(400))
+        } catch {
+          excerpt = document.title
+        }
+      }
+      let source: String =
+        if let sourceURL = document.sourceURL, !sourceURL.isFileURL {
+          "[\(document.title)](\(sourceURL.absoluteString))"
+        } else {
+          document.title
+        }
+      let markdown = "> \(excerpt)\n>\n> — \(source)"
+      _ = ClipboardWriter.copy(
+        markdown,
+        successMessage: String(format: String(localized: "已复制“%@”的 Markdown 引用。"), document.title)
+      ) { message in
+        EditorAccessibilityAnnouncementCenter.announce(message, priority: .low)
       }
     }
-    Divider()
-    Button("移到回收站…", role: .destructive) {
-      requestDocumentDeletion(document)
+  }
+
+  private func convertNoteToDraft(_ document: KnowledgeDocument) {
+    Task { @MainActor in
+      do {
+        let snapshot = try await knowledge.referenceDocumentSnapshot(documentID: document.id)
+        let body = snapshot?.normalizedText ?? ""
+        let draft = store.createDraftWithContent(
+          title: document.title,
+          summary: document.summary,
+          bodyMarkdown: body,
+          tags: document.tags,
+          asGeneralDraft: true,
+          selectCreatedDraft: true
+        )
+        _ = store.focusDraft(draft.id, section: .writing)
+        store.setPublishActionMessage(
+          String(format: String(localized: "已将笔记“%@”转为文章草稿。"), document.title),
+          status: .success
+        )
+      } catch {
+        store.setPublishActionMessage(
+          String(format: String(localized: "转为文章草稿失败：%@"), error.localizedDescription),
+          status: .warning
+        )
+      }
     }
-    .disabled(knowledge.isBusy)
   }
 
   private func displayTitle(for document: KnowledgeDocument) -> String {
@@ -188,7 +445,8 @@ extension KnowledgeSourceListColumn {
     if selectedDocumentIDs.count > 1 {
       isBatchRecycleConfirmationPresented = true
     } else if let documentID = selectedDocumentIDs.first,
-              let document = knowledge.documents.first(where: { $0.id == documentID }) {
+      let document = knowledge.documents.first(where: { $0.id == documentID })
+    {
       requestDocumentDeletion(document)
     }
   }
@@ -236,37 +494,7 @@ extension KnowledgeSourceListColumn {
               .listRowSeparator(.hidden)
               .tag(result.id)
               .contextMenu {
-                Button {
-                  openWindow(
-                    id: "content-popout",
-                    value: PopOutWindowTarget.reference(result.document.id)
-                  )
-                } label: {
-                  Label("弹出为独立窗口", systemImage: "arrow.up.forward.app")
-                }
-                Divider()
-                documentFolderMenu(
-                  result.document,
-                  usesDocumentListSelection: false
-                )
-                Divider()
-                Button(
-                  knowledge.isPinned(result.document.id)
-                    ? String(localized: "取消固定")
-                    : String(localized: "固定到 AI 对话")
-                ) {
-                  Task {
-                    await knowledge.setPinned(
-                      !knowledge.isPinned(result.document.id),
-                      documentID: result.document.id
-                    )
-                  }
-                }
-                Divider()
-                Button("移到回收站…", role: .destructive) {
-                  requestDocumentDeletion(result.document)
-                }
-                .disabled(knowledge.isBusy)
+                documentActionItems(result.document, usesDocumentListSelection: false)
               }
             }
           } header: {
@@ -311,7 +539,8 @@ extension KnowledgeSourceListColumn {
         }
         guard let result = knowledge.searchResult(id: resultID) else { return }
         knowledge.selectSearchResult(result)
-        let location = result.chunk.locator?.nilIfEmpty
+        let location =
+          result.chunk.locator?.nilIfEmpty
           ?? result.chunk.headingPath?.nilIfEmpty
           ?? "正文段落"
         EditorAccessibilityAnnouncementCenter.announce(

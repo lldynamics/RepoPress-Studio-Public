@@ -984,8 +984,12 @@ final class RepositoryWorktreeAheadPublishTests: XCTestCase {
     try configure(worktree)
     let baseline = try revision(at: worktree)
     var profile = SiteProfile(
-      name: "Test", repositoryBaseURL: remote.absoluteString, localRepositoryRootPath: worktree.path,
-      repoOwner: "owner", repoName: "site", branch: "main")
+      name: "Test",
+      repositoryBaseURL: remote.absoluteString,
+      localRepositoryRootPath: worktree.path,
+      repoOwner: "owner",
+      repoName: "site",
+      branch: "main")
     profile.contentRoot = "content"
     return Fixture(
       base: base, worktree: worktree, remote: remote, profile: profile, baseline: baseline)

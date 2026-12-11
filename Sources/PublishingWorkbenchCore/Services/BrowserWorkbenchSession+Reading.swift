@@ -65,26 +65,7 @@ extension BrowserWorkbenchSession {
     }
     if path == "/api/reading/list" {
       let (query, offset) = try Self.areaListArguments(payload)
-      let scope: RSSArticleScope
-      switch payload["scope"] as? String ?? "all" {
-      case "all": scope = .all
-      case "unread": scope = .unread
-      case "starred": scope = .starred
-      case let value where value.hasPrefix("folder:"):
-        let name = String(value.dropFirst("folder:".count))
-        guard rssStore.availableFolders.contains(name) else { throw Self.invalid }
-        scope = .folder(name)
-      case let value where value.hasPrefix("smart:"):
-        guard let id = UUID(uuidString: String(value.dropFirst("smart:".count))),
-          rssStore.smartViews.contains(where: { $0.id == id })
-        else { throw Self.invalid }
-        scope = .smartView(id)
-      case let value:
-        guard let feedID = UUID(uuidString: value),
-          rssStore.feeds.contains(where: { $0.id == feedID })
-        else { throw Self.invalid }
-        scope = .feed(feedID)
-      }
+      let scope = try Self.parseReadingScope(payload["scope"] as? String ?? "all", in: rssStore)
       let articles = await rssStore.articleHeadersAsync(
         for: scope, searchText: query, requiresArchiveQuery: true)
       guard let dateRange = RSSArticleDateRange(rawValue: payload["dateRange"] as? String ?? "all")
@@ -92,13 +73,49 @@ extension BrowserWorkbenchSession {
       let page = try await Self.filteredReadingPage(
         articles, author: (payload["author"] as? String)?.nilIfEmpty,
         tag: (payload["tag"] as? String)?.nilIfEmpty, dateRange: dateRange, offset: offset)
+      let feedTitles = Dictionary(
+        uniqueKeysWithValues: rssStore.feeds.map { ($0.id, $0.displayTitle) })
+      let starredCount = rssStore.articleHeaders.reduce(into: 0) { count, header in
+        if header.isStarred { count += 1 }
+      }
       return [
-        "feeds": rssStore.feeds.map { ["id": $0.id.uuidString, "title": $0.displayTitle] },
+        "feeds": rssStore.feeds.map { feed -> [String: Any] in
+          var entry: [String: Any] = [
+            "id": feed.id.uuidString,
+            "title": feed.displayTitle,
+            "folder": feed.normalizedFolder ?? "",
+            "unreadCount": rssStore.unreadCount(for: feed.id),
+          ]
+          if let scheme = feed.url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            feed.url.user == nil, feed.url.password == nil
+          {
+            entry["url"] = feed.url.absoluteString
+          }
+          return entry
+        },
         "folders": rssStore.availableFolders,
         "smartViews": rssStore.smartViews.map { ["id": $0.id.uuidString, "name": $0.name] },
+        "counts": [
+          "all": rssStore.articleHeaderCount,
+          "unread": rssStore.unreadCount,
+          "starred": starredCount,
+        ],
         "authors": page.authors, "tags": page.tags,
-        "items": page.items.map(Self.readingRow), "pageSize": Self.areaPageSize, "more": page.more,
+        "items": page.items.map { Self.readingRow($0, feedTitles: feedTitles) },
+        "pageSize": Self.areaPageSize, "more": page.more,
       ]
+    }
+    if path == "/api/reading/mark-all-read" {
+      try requireWritable(store)
+      let scope = try Self.parseReadingScope(payload["scope"] as? String ?? "all", in: rssStore)
+      await rssStore.loadRemainingArticleHeadersIfNeeded()
+      try requireActiveSite(store)
+      try requireEnabled("reading")
+      try requireWritable(store)
+      let ids = Set(rssStore.articleHeaders(for: scope).map(\.id))
+      let marked = rssStore.markAllRead(articleIDs: ids)
+      return ["marked": marked]
     }
     if path.hasPrefix("/api/reading/feed-") {
       try requireWritable(store)
@@ -107,17 +124,55 @@ extension BrowserWorkbenchSession {
         await rssStore.refreshAll()
         return ["message": rssStore.lastRefreshSummary?.statusText ?? "当前没有可刷新的订阅。"]
       }
-      if path == "/api/reading/feed-add" || path == "/api/reading/feed-update" {
+      if path == "/api/reading/feed-add" {
         guard let address = payload["url"] as? String else { throw Self.invalid }
         let url = try Self.validatedRemoteFeedURL(address)
-        if path == "/api/reading/feed-add" {
-          let added = try rssStore.addFeed(url: url)
-          return ["id": added.uuidString]
-        }
-        guard let feedID, rssStore.feeds.contains(where: { $0.id == feedID }) else {
+        let title = (payload["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+          .nilIfEmpty
+        let folder = (payload["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+          .nilIfEmpty
+        let added = try rssStore.addFeed(url: url, title: title, folder: folder)
+        return ["id": added.uuidString]
+      }
+      if path == "/api/reading/feed-update" {
+        guard let feedID, let existing = rssStore.feeds.first(where: { $0.id == feedID }) else {
           throw Self.invalid
         }
-        try rssStore.updateFeedURL(feedID: feedID, newURL: url)
+        let hasURL = payload["url"] != nil
+        let hasTitle = payload["title"] != nil
+        let hasFolder = payload["folder"] != nil
+        guard hasURL || hasTitle || hasFolder else { throw Self.invalid }
+        if hasURL {
+          guard let address = payload["url"] as? String else { throw Self.invalid }
+          let url = try Self.validatedRemoteFeedURL(address)
+          if url != existing.url {
+            try rssStore.updateFeedURL(feedID: feedID, newURL: url)
+          }
+        }
+        if hasTitle || hasFolder {
+          let nextTitle =
+            hasTitle
+            ? (payload["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+              .nilIfEmpty
+            : existing.customTitle
+          let nextFolder =
+            hasFolder
+            ? (payload["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+              .nilIfEmpty
+            : existing.folder
+          try rssStore.updateFeedMetadata(
+            feedID: feedID,
+            customTitle: nextTitle,
+            folder: nextFolder,
+            isPinned: existing.isPinned,
+            isPaused: existing.isPaused,
+            isMutedFromUnreadCounts: existing.isMutedFromUnreadCounts,
+            isVIP: existing.isVIP,
+            autoFullTextOverride: existing.autoFullTextOverride,
+            autoTranslateOverride: existing.autoTranslateOverride,
+            customRefreshIntervalMinutes: existing.customRefreshIntervalMinutes
+          )
+        }
         return ["id": feedID.uuidString]
       }
       guard let feedID, rssStore.feeds.contains(where: { $0.id == feedID }) else {
@@ -347,9 +402,37 @@ extension BrowserWorkbenchSession {
     return (items, ordered(authors), ordered(tags), count > offset + items.count)
   }
 
-  private static func readingRow(_ article: RSSArticleHeader) -> [String: Any] {
+  private static func parseReadingScope(_ raw: String, in rssStore: RSSReaderStore) throws
+    -> RSSArticleScope
+  {
+    switch raw {
+    case "all": return .all
+    case "unread": return .unread
+    case "starred": return .starred
+    case let value where value.hasPrefix("folder:"):
+      let name = String(value.dropFirst("folder:".count))
+      guard rssStore.availableFolders.contains(name) else { throw Self.invalid }
+      return .folder(name)
+    case let value where value.hasPrefix("smart:"):
+      guard let id = UUID(uuidString: String(value.dropFirst("smart:".count))),
+        rssStore.smartViews.contains(where: { $0.id == id })
+      else { throw Self.invalid }
+      return .smartView(id)
+    case let value:
+      guard let feedID = UUID(uuidString: value),
+        rssStore.feeds.contains(where: { $0.id == feedID })
+      else { throw Self.invalid }
+      return .feed(feedID)
+    }
+  }
+
+  private static func readingRow(
+    _ article: RSSArticleHeader, feedTitles: [UUID: String] = [:]
+  ) -> [String: Any] {
     [
       "id": article.id, "feedID": article.feedID.uuidString, "title": article.title,
+      "author": article.author ?? "",
+      "feedTitle": feedTitles[article.feedID] ?? "",
       "summary": String(article.readableSummary.prefix(160)),
       "read": article.isRead, "starred": article.isStarred,
       "date": (article.publishedAt ?? article.fetchedAt).ISO8601Format(),

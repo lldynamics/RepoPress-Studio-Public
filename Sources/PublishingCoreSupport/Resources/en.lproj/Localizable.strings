@@ -2286,7 +2286,6 @@
 "自定义云端接口" = "Custom cloud endpoint";
 "自定义字段" = "Custom fields";
 "自定义字段不属于可移植的平面字面量" = "Custom fields are not portable flat literals";
-"自定义字段包含非平面键或多行字面量" = "Custom fields contain non-flat keys or multiline literals";
 "自定义状态端点" = "Custom status endpoint";
 "自定义短代码" = "Custom Shortcode";
 "自定义端点" = "Custom endpoint";
@@ -2789,3 +2788,5 @@
 "结构化修改范围落入脱敏占位符内部，无法还原原文。" = "The structured edit range falls inside a redacted privacy placeholder and cannot restore the original text.";
 "翻译结果包含未还原的隐私脱敏占位符。" = "The translation result contains an unrestored privacy redaction placeholder.";
 "当前站点或仓库已切换，已取消分支切换。" = "The active site or repository changed, so switching branches was cancelled.";
+"编辑记录" = "Editing activity";
+"不能将文件夹移动到自身或其子文件夹下。" = "A folder cannot be moved into itself or one of its subfolders.";

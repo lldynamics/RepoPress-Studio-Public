@@ -141,7 +141,7 @@ struct KnowledgeFileDropImportModifier: ViewModifier {
       return String(localized: "将先生成预览，确认后保存到“\(folderName)”。")
     case .unfiled:
       return String(localized: "将先生成预览，确认后保存到“未分类”。")
-    case .all, .smartCollection, .savedCollection:
+    case .all, .corpusRole, .smartCollection, .savedCollection:
       return String(localized: "将先生成预览，确认后保存到本机资料库。")
     }
   }
@@ -167,7 +167,7 @@ struct KnowledgeFileDropImportModifier: ViewModifier {
     switch knowledge.folderScope {
     case .folder(let folderID): .folder(folderID)
     case .unfiled: .unfiled
-    case .all, .smartCollection, .savedCollection: .preserveExisting
+    case .all, .corpusRole, .smartCollection, .savedCollection: .preserveExisting
     }
   }
 }

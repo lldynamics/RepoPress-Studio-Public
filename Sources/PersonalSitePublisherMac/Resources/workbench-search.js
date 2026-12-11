@@ -5,9 +5,15 @@
     const trimmed = (rawQuery || '').trim();
     const isCommandMode = !articlesOnly && (trimmed === '' || trimmed.startsWith('>'));
     const commandFilter = (isCommandMode ? trimmed.slice(trimmed.startsWith('>') ? 1 : 0) : trimmed).trim().toLowerCase();
-    const matched = (articlesOnly ? [] : commands).filter(
-      cmd => cmd.available() && (!commandFilter || cmd.label.toLowerCase().includes(commandFilter))
-    );
+    const matched = (articlesOnly ? [] : commands).filter(cmd => {
+      if (!cmd.available()) return false;
+      if (!commandFilter) return true;
+      if (cmd.label.toLowerCase().includes(commandFilter)) return true;
+      if (Array.isArray(cmd.keywords) && cmd.keywords.some(k => String(k).toLowerCase().includes(commandFilter))) {
+        return true;
+      }
+      return false;
+    });
     return { isCommandMode, commandFilter, matched };
   }
 
@@ -24,33 +30,147 @@
     let globalEpoch = 0;
     let globalTimer = null;
 
+    function openShortcuts() {
+      let dialog = document.getElementById('shortcuts-dialog');
+      if (dialog) dialog.remove();
+      dialog = document.createElement('dialog');
+      dialog.id = 'shortcuts-dialog';
+      dialog.className = 'shortcuts-dialog';
+      dialog.setAttribute('aria-labelledby', 'shortcuts-title');
+      const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+      const mod = isMac ? '⌘' : 'Ctrl+';
+      const shift = isMac ? '⇧' : 'Shift+';
+
+      const header = document.createElement('div');
+      header.className = 'section-heading';
+      const title = document.createElement('h2');
+      title.id = 'shortcuts-title';
+      title.textContent = ui("键盘快捷键一览");
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = ui("关闭");
+      closeBtn.onclick = () => dialog.close();
+      header.append(title, closeBtn);
+      dialog.append(header);
+
+      const groups = [
+        {
+          title: ui("全局与导航"),
+          items: [
+            [mod + 'K', ui("打开统一搜索与快捷命令")],
+            [mod + '/', ui("打开键盘快捷键一览")],
+            ['Esc', ui("关闭弹窗或退出专注模式")]
+          ]
+        },
+        {
+          title: ui("写作编辑器"),
+          items: [
+            [mod + 'S', ui("保存当前文章")],
+            [mod + 'F', ui("页内查找")],
+            [mod + shift + 'F', ui("页内查找与替换")],
+            [mod + shift + 'P', ui("并排预览")],
+            [mod + 'B', ui("加粗选中文字")],
+            [mod + 'I', ui("斜体选中文字")],
+            [mod + 'E', ui("行内代码")],
+            [mod + shift + 'X', ui("删除线")],
+            [mod + shift + 'K', ui("插入链接")],
+            ['Tab / ' + shift + 'Tab', ui("缩进 / 反缩进")],
+            ['Alt+↑ / ↓', ui("上移 / 下移当前行")],
+            [shift + 'Alt+↓', ui("复制当前行")],
+            ['Alt+/', ui("切换 HTML 注释")],
+            [mod + 'Z / ' + mod + shift + 'Z', ui("撤销 / 重做")]
+          ]
+        },
+        {
+          title: ui("图片、阅读与站点"),
+          items: [
+            ['Space', ui("图片列表快速放大预览")],
+            ['← / →', ui("灯箱切换上一张 / 下一张")],
+            ['+ / − / 0', ui("灯箱缩放 / 适应窗口")],
+            [mod + 'S', ui("保存当前站点页面")]
+          ]
+        }
+      ];
+
+      const grid = document.createElement('div');
+      grid.className = 'shortcuts-grid';
+      for (const group of groups) {
+        const card = document.createElement('section');
+        card.className = 'library-card shortcuts-card';
+        const h3 = document.createElement('h3');
+        h3.textContent = group.title;
+        card.append(h3);
+        const list = document.createElement('dl');
+        list.className = 'shortcuts-list';
+        for (const [keys, desc] of group.items) {
+          const dt = document.createElement('dt');
+          const kbd = document.createElement('kbd');
+          kbd.textContent = keys;
+          dt.append(kbd);
+          const dd = document.createElement('dd');
+          dd.textContent = desc;
+          list.append(dt, dd);
+        }
+        card.append(list);
+        grid.append(card);
+      }
+      dialog.append(grid);
+      dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     function quickCommandsList() {
       const article = ctx.getArticle();
       const canEdit = Boolean(areas.writing && article && !ctx.hasConflict());
       const fullWorkbench = !ctx.sourceOnly;
+      const cap = typeof ctx.cap === 'function' ? ctx.cap : () => true;
+      const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+      const mod = isMac ? '⌘' : 'Ctrl+';
+      const shift = isMac ? '⇧' : 'Shift+';
       return [
         {
           label: ui("新建站点文章"),
+          keywords: ['new', 'create', 'draft', 'post'],
           available: () => areas.writing && !$('new').disabled,
           run: () => $('new').click()
         },
         {
+          label: ui("页内查找与替换"),
+          shortcut: mod + 'F',
+          keywords: ['find', 'replace', 'search', '查找', '替换'],
+          available: () => canEdit && typeof ctx.openFindBar === 'function',
+          run: () => ctx.openFindBar()
+        },
+        {
+          label: ui("编辑文章标题"),
+          keywords: ['title', 'rename', '标题'],
+          available: () => canEdit && typeof ctx.openInlineTitle === 'function',
+          run: () => ctx.openInlineTitle()
+        },
+        {
           label: ui("并排预览"),
+          shortcut: mod + shift + 'P',
+          keywords: ['split', 'preview', '预览'],
           available: () => fullWorkbench && canEdit && ctx.isSplitViewport(),
           run: () => ctx.toggleSplitPreview()
         },
         {
           label: ui("正文预览"),
+          keywords: ['preview', 'markdown'],
           available: () => fullWorkbench && areas.writing && !$('preview').disabled,
           run: () => $('preview').click()
         },
         {
           label: ui("专注模式"),
+          keywords: ['focus', 'zen'],
           available: () => areas.writing && Boolean(article),
           run: () => $('focus-writing').click()
         },
         {
           label: ui("文章大纲"),
+          keywords: ['outline', 'toc', 'headings', '目录'],
           available: () => fullWorkbench && areas.writing && !$('show-outline').disabled,
           run: () => {
             if ($('outlinePanel')) void ctx.toggleOutlinePanel();
@@ -59,6 +179,7 @@
         },
         {
           label: ui("文章信息"),
+          keywords: ['info', 'metadata', 'inspector'],
           available: () => Boolean(article),
           run: () => {
             if (!areas.writing) void areas.select('writing', { refresh: false }).then(() => ctx.openInspectorTab('info'));
@@ -67,7 +188,8 @@
         },
         {
           label: ui("AI 助手"),
-          available: () => fullWorkbench && Boolean(article),
+          keywords: ['ai', 'assistant', 'chat'],
+          available: () => ctx.inspectorTabAvailable('ai') && Boolean(article),
           run: () => {
             if (!areas.writing) void areas.select('writing', { refresh: false }).then(() => ctx.openInspectorTab('ai'));
             else ctx.openInspectorTab('ai');
@@ -75,7 +197,8 @@
         },
         {
           label: ui("发布预检"),
-          available: () => fullWorkbench && Boolean(article),
+          keywords: ['preflight', 'publish', 'seo'],
+          available: () => ctx.inspectorTabAvailable('preflight') && Boolean(article),
           run: () => {
             if (!areas.writing) void areas.select('writing', { refresh: false }).then(() => ctx.openInspectorTab('preflight'));
             else ctx.openInspectorTab('preflight');
@@ -83,7 +206,8 @@
         },
         {
           label: ui("AI 润色全文"),
-          available: () => fullWorkbench && Boolean(article && typeof window.workbenchAI?.runAction === 'function'),
+          keywords: ['ai', 'polish', 'proofread'],
+          available: () => fullWorkbench && cap('ai') && Boolean(article && typeof window.workbenchAI?.runAction === 'function'),
           run: () => {
             ctx.openInspectorTab('ai');
             void window.workbenchAI.runAction('polish', ui("润色全文"));
@@ -91,7 +215,8 @@
         },
         {
           label: ui("AI 生成摘要"),
-          available: () => fullWorkbench && Boolean(article && typeof window.workbenchAI?.runAction === 'function'),
+          keywords: ['ai', 'summary', 'summarize'],
+          available: () => fullWorkbench && cap('ai') && Boolean(article && typeof window.workbenchAI?.runAction === 'function'),
           run: () => {
             ctx.openInspectorTab('ai');
             void window.workbenchAI.runAction('summarize', ui("生成摘要"));
@@ -99,43 +224,106 @@
         },
         {
           label: ui("导出完整文章"),
+          keywords: ['export', 'markdown', 'download'],
           available: () => fullWorkbench && areas.writing && !$('export-md').disabled,
           run: () => $('export-md').click()
         },
         {
+          label: ui("中英文排版优化"),
+          keywords: ['pangu', 'typography', 'format', 'cjk', '排版'],
+          available: () => fullWorkbench && canEdit && typeof ctx.runFormatTypography === 'function',
+          run: () => ctx.runFormatTypography()
+        },
+        {
+          label: ui("Markdown 文档诊断"),
+          keywords: ['diagnostics', 'lint', 'check', '诊断', '检查'],
+          available: () => fullWorkbench && canEdit && typeof ctx.openDiagnosticsDialog === 'function',
+          run: () => ctx.openDiagnosticsDialog()
+        },
+        {
+          label: ui("文章双向链接"),
+          keywords: ['backlinks', 'links', 'graph', '双链', '反向链接'],
+          available: () => fullWorkbench && Boolean(article && typeof ctx.openBacklinksDialog === 'function'),
+          run: () => ctx.openBacklinksDialog()
+        },
+        {
+          label: ui("导出独立 HTML"),
+          keywords: ['export', 'html', 'print', 'pdf', '导出'],
+          available: () => fullWorkbench && Boolean(article && typeof ctx.exportArticleHTML === 'function'),
+          run: () => ctx.exportArticleHTML(false)
+        },
+        {
+          label: ui("打印 / 导出 PDF"),
+          keywords: ['print', 'pdf', '打印'],
+          available: () => fullWorkbench && Boolean(article && typeof ctx.exportArticleHTML === 'function'),
+          run: () => ctx.exportArticleHTML(true)
+        },
+        {
+          label: ui("管理模板与 / 片段"),
+          keywords: ['templates', 'snippets', '模板', '片段'],
+          available: () => fullWorkbench && typeof ctx.openTemplatesDialog === 'function',
+          run: () => ctx.openTemplatesDialog()
+        },
+        {
+          label: ui("批量标签与分类维护"),
+          keywords: ['tags', 'categories', 'batch', '标签', '分类', '批量'],
+          available: () => fullWorkbench && typeof ctx.openMetadataBatchDialog === 'function',
+          run: () => ctx.openMetadataBatchDialog()
+        },
+        {
+          label: ui("写作外观与字数目标"),
+          keywords: ['theme', 'font', 'goal', 'typewriter', '外观', '目标', '打字机'],
+          available: () => typeof ctx.openEditorComfortDialog === 'function',
+          run: () => ctx.openEditorComfortDialog()
+        },
+        {
           label: ui("显示本地草稿"),
+          keywords: ['local', 'drafts'],
           available: () => fullWorkbench && areas.writing && Boolean($('includeLocalToggle')) && !$('includeLocalToggle').disabled,
           run: () => $('includeLocalToggle').click()
         },
         {
           label: ui("切换工作区：写作"),
+          keywords: ['writing', 'editor'],
           available: () => !areas.writing,
           run: () => { void areas.select('writing'); }
         },
         {
           label: ui("切换工作区：阅读"),
+          keywords: ['reading', 'rss', 'feeds'],
           available: () => areas.available('reading'),
           run: () => { void areas.select('reading'); }
         },
         {
           label: ui("切换工作区：资料库"),
+          keywords: ['library', 'knowledge', 'notes'],
           available: () => areas.available('library'),
           run: () => { void areas.select('library'); }
         },
         {
           label: ui("切换工作区：图片"),
+          keywords: ['images', 'media', 'photos'],
           available: () => areas.available('images'),
           run: () => { void areas.select('images'); }
         },
         {
           label: ui("切换工作区：站点"),
+          keywords: ['site', 'publish', 'deploy'],
           available: () => areas.available('site'),
           run: () => { void areas.select('site'); }
         },
         {
           label: ui("站点体检"),
+          keywords: ['health', 'audit', 'check'],
           available: () => areas.available('site'),
           run: () => { void areas.select('site', { section: "health" }); }
+        },
+        {
+          label: ui("键盘快捷键一览"),
+          shortcut: mod + '/',
+          keywords: ['shortcuts', 'keyboard', 'keys', 'help', '快捷键'],
+          available: () => true,
+          run: () => openShortcuts()
         }
       ];
     }
@@ -161,7 +349,16 @@
         for (const cmd of matchedCommands) {
           const button = document.createElement('button');
           button.type = 'button';
-          button.textContent = cmd.label;
+          button.className = 'cmd-palette-item';
+          const labelSpan = document.createElement('span');
+          labelSpan.textContent = cmd.label;
+          button.append(labelSpan);
+          if (cmd.shortcut) {
+            const kbd = document.createElement('kbd');
+            kbd.className = 'cmd-shortcut';
+            kbd.textContent = cmd.shortcut;
+            button.append(kbd);
+          }
           button.onclick = () => { globalDialog.close(); cmd.run(); };
           cmdSection.append(button);
         }
@@ -207,9 +404,10 @@
               let rows = data.items;
               if (area === 'writing') {
                 const hits = new Map(data.hits.map(hit => [hit.id, hit]));
+                const pattern = ctx.literalPattern(query);
                 rows = ctx.getArticles().flatMap(item => {
                   const copy = ctx.readStash(item.id);
-                  const hit = ctx.hitForCopy(hits.get(item.id), copy, ctx.literalPattern(query));
+                  const hit = ctx.hitForCopy(hits.get(item.id), copy, pattern);
                   return hit ? [{ id: item.id, title: copy?.title || item.title, snippet: hit.snippet, hit }] : [];
                 });
               }
@@ -267,12 +465,14 @@
         for (const row of items) {
           const button = document.createElement('button');
           button.textContent = [row.site, row.title, row.snippet].join(' · ');
+          button.disabled = !ctx.cap('siteSwitch');
           button.onclick = async () => {
+            if (!ctx.cap('siteSwitch')) return;
             if (!window.confirm(ui('切换到此站点？') + ' ' + row.site)) return;
             try {
               ctx.stash();
-              remember(ctx.scopedActiveKey(row.siteID), row.id);
               await api('site/switch', { name: row.site, siteID: row.siteID });
+              remember(ctx.scopedActiveKey(row.siteID), row.id);
               location.reload();
             } catch (error) { ctx.notice(error.message); }
           };
@@ -289,10 +489,27 @@
 
     function renderSavedQueries() {
       $('saved-queries').replaceChildren(...savedQueries().map(query => {
+        const wrap = document.createElement('span');
+        wrap.className = 'saved-query-chip';
         const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'saved-query-run';
         item.textContent = query;
         item.onclick = () => { $('global-query').value = query; searchWorkspace(); };
-        return item;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'saved-query-remove';
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', ui("移除保存的查询") + ' ' + query);
+        remove.onclick = () => {
+          const key = ctx.getPinKey();
+          if (!key) return;
+          const next = savedQueries().filter(q => q !== query);
+          remember(key + '.queries', JSON.stringify(next));
+          renderSavedQueries();
+        };
+        wrap.append(item, remove);
+        return wrap;
       }));
     }
 
@@ -349,6 +566,7 @@
 
     return {
       openSearch,
+      openShortcuts,
       isOpen: () => Boolean(globalDialog.open),
       reset() {
         globalDialog.close();

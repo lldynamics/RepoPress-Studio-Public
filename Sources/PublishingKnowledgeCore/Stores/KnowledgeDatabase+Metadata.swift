@@ -3,26 +3,123 @@ import PublishingCoreSupport
 import SQLite3
 
 extension KnowledgeDatabase {
+  func removeTags(_ tags: [String], documentIDs: Set<UUID>) throws {
+    guard !tags.isEmpty, !documentIDs.isEmpty else { return }
+    try withLock {
+      try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
+      do {
+        let selectSQL = """
+          SELECT tags_json FROM knowledge_documents
+          WHERE id = ? AND is_archived = 0 LIMIT 1;
+          """
+        let updateSQL = """
+          UPDATE knowledge_documents SET tags_json = ?, updated_at = ? WHERE id = ?;
+          """
+        let now = Date().timeIntervalSince1970
+        var changedIDs = Set<UUID>()
+        for documentID in documentIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+          let filtered = try withCachedStatementUnlocked(selectSQL) { selectStatement in
+            bind(documentID.uuidString, at: 1, to: selectStatement)
+            guard sqlite3_step(selectStatement) == SQLITE_ROW else {
+              throw KnowledgeLibraryError.missingDocument
+            }
+            let existing = try decodeStringArrayJSON(
+              text(selectStatement, 0),
+              field: "knowledge_documents.tags_json"
+            )
+            let remaining = existing.filter { existingTag in
+              !tags.contains { removedTag in
+                existingTag.compare(removedTag, options: [.caseInsensitive, .diacriticInsensitive])
+                  == .orderedSame
+              }
+            }
+            return (existing, remaining)
+          }
+          guard filtered.0 != filtered.1 else { continue }
+          changedIDs.insert(documentID)
+          try withCachedStatementUnlocked(updateSQL) { updateStatement in
+            bind(json(filtered.1), at: 1, to: updateStatement)
+            sqlite3_bind_double(updateStatement, 2, now)
+            bind(documentID.uuidString, at: 3, to: updateStatement)
+            guard sqlite3_step(updateStatement) == SQLITE_DONE else { throw databaseError() }
+          }
+        }
+        if !changedIDs.isEmpty {
+          try deleteSemanticEmbeddingsUnlocked(documentIDs: changedIDs)
+        }
+        try executeUnlocked("COMMIT;")
+      } catch {
+        try rethrowAfterRollbackUnlocked(error)
+      }
+    }
+  }
+
+  func setCorpusRole(_ role: KnowledgeCorpusRole, documentIDs: Set<UUID>) throws {
+    guard !documentIDs.isEmpty else { return }
+    try withLock {
+      try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
+      do {
+        let now = Date().timeIntervalSince1970
+        let updateSQL: String =
+          role.allowsRemoteAIUse
+          ? """
+          UPDATE knowledge_documents
+          SET allows_ai_use = 1, allows_local_semantic_index = 1, updated_at = ?
+          WHERE id = ? AND is_archived = 0;
+          """
+          : """
+          UPDATE knowledge_documents
+          SET allows_ai_use = 0, updated_at = ?
+          WHERE id = ? AND is_archived = 0;
+          """
+        let pinSQL =
+          role.isPinnedToAI
+          ? "INSERT OR IGNORE INTO knowledge_pinned_documents (document_id) VALUES (?);"
+          : "DELETE FROM knowledge_pinned_documents WHERE document_id = ?;"
+        for documentID in documentIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+          try withCachedStatementUnlocked(updateSQL) { statement in
+            sqlite3_bind_double(statement, 1, now)
+            bind(documentID.uuidString, at: 2, to: statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
+            guard sqlite3_changes(handle) == 1 else { throw KnowledgeLibraryError.missingDocument }
+          }
+          try withCachedStatementUnlocked(pinSQL) { statement in
+            bind(documentID.uuidString, at: 1, to: statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
+          }
+        }
+        invalidateSemanticFlatVectorIndexesUnlocked()
+        try executeUnlocked("COMMIT;")
+      } catch {
+        try rethrowAfterRollbackUnlocked(error)
+      }
+    }
+  }
+
   func setPinned(_ pinned: Bool, documentID: UUID) throws {
     try withLock {
       try preservingSemanticIndexForMetadataWriteUnlocked {
-        let sql =
-          pinned
-          ? "INSERT OR IGNORE INTO knowledge_pinned_documents (document_id) VALUES (?);"
-          : "DELETE FROM knowledge_pinned_documents WHERE document_id = ?;"
-        let requiresDocumentExistenceCheck = try withCachedStatementUnlocked(sql) { statement in
-          bind(documentID.uuidString, at: 1, to: statement)
-          guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
-          return pinned && sqlite3_changes(handle) == 0
-        }
-        if requiresDocumentExistenceCheck {
-          let documentSQL = "SELECT 1 FROM knowledge_documents WHERE id = ? LIMIT 1;"
-          try withCachedStatementUnlocked(documentSQL) { documentStatement in
-            bind(documentID.uuidString, at: 1, to: documentStatement)
-            guard sqlite3_step(documentStatement) == SQLITE_ROW else {
-              throw KnowledgeLibraryError.missingDocument
-            }
-          }
+        try setPinnedUnlocked(pinned, documentID: documentID)
+      }
+    }
+  }
+
+  func setPinnedUnlocked(_ pinned: Bool, documentID: UUID) throws {
+    let sql =
+      pinned
+      ? "INSERT OR IGNORE INTO knowledge_pinned_documents (document_id) VALUES (?);"
+      : "DELETE FROM knowledge_pinned_documents WHERE document_id = ?;"
+    let requiresDocumentExistenceCheck = try withCachedStatementUnlocked(sql) { statement in
+      bind(documentID.uuidString, at: 1, to: statement)
+      guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
+      return pinned && sqlite3_changes(handle) == 0
+    }
+    if requiresDocumentExistenceCheck {
+      let documentSQL = "SELECT 1 FROM knowledge_documents WHERE id = ? LIMIT 1;"
+      try withCachedStatementUnlocked(documentSQL) { documentStatement in
+        bind(documentID.uuidString, at: 1, to: documentStatement)
+        guard sqlite3_step(documentStatement) == SQLITE_ROW else {
+          throw KnowledgeLibraryError.missingDocument
         }
       }
     }

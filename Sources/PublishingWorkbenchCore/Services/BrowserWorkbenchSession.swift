@@ -42,6 +42,7 @@ extension WorkbenchStore {
 
 @MainActor
 public final class BrowserWorkbenchSession {
+  static let maximumReplaceTargets = 32
   weak var store: WorkbenchStore?
   let profileID: UUID
   private let recoveryScope: String
@@ -166,6 +167,7 @@ public final class BrowserWorkbenchSession {
           "route": Self.previewRoute(draft, profile: profile),
           "folder": location.folder, "relativeDirectory": location.directory,
           "date": draft.date.ISO8601Format(), "updatedAt": draft.updatedAt.ISO8601Format(),
+          "tags": Array(draft.tags.prefix(5)),
         ]
         if includeLocal {
           row["draft"] = draft.draft || draft.isGeneralDraft
@@ -179,6 +181,9 @@ public final class BrowserWorkbenchSession {
         "siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name,
         "recoveryScope": recoveryScope,
         "drafts": rows, "areas": enabledAreas.sorted(),
+        "editorCapabilities": [
+          "maximumReplaceTargets": Self.maximumReplaceTargets, "typography": false,
+        ] as [String: Any],
         "tags": Set(drafts.flatMap(\.tags)).sorted(),
         "categories": Set(drafts.flatMap(\.categories)).sorted(),
       ]

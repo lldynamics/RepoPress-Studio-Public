@@ -87,7 +87,7 @@ extension KnowledgeDatabase {
     try withLock {
       return try withCachedStatementUnlocked(
         """
-          SELECT id, name, created_at, updated_at
+          SELECT id, name, created_at, updated_at, parent_id, default_corpus_role
           FROM knowledge_folders
           ORDER BY name COLLATE NOCASE ASC, created_at ASC;
         """
@@ -102,25 +102,40 @@ extension KnowledgeDatabase {
     }
   }
 
-  func createFolder(name: String) throws -> KnowledgeFolder {
+  func createFolder(
+    name: String,
+    parentID: UUID? = nil,
+    defaultCorpusRole: KnowledgeCorpusRole? = nil
+  ) throws -> KnowledgeFolder {
     try withLock {
       let normalizedName = try validatedFolderName(name)
       guard try !folderNameExistsUnlocked(normalizedName, excluding: nil) else {
         throw KnowledgeLibraryError.duplicateFolderName(normalizedName)
       }
+      if let parentID, try !folderExistsUnlocked(parentID) {
+        throw KnowledgeLibraryError.missingFolder
+      }
       let now = Date()
-      let folder = KnowledgeFolder(name: normalizedName, createdAt: now, updatedAt: now)
+      let folder = KnowledgeFolder(
+        name: normalizedName,
+        parentID: parentID,
+        defaultCorpusRole: defaultCorpusRole,
+        createdAt: now,
+        updatedAt: now
+      )
       return try preservingSemanticIndexForMetadataWriteUnlocked {
         try withCachedStatementUnlocked(
           """
-          INSERT INTO knowledge_folders (id, name, created_at, updated_at)
-          VALUES (?, ?, ?, ?);
+          INSERT INTO knowledge_folders (id, name, created_at, updated_at, parent_id, default_corpus_role)
+          VALUES (?, ?, ?, ?, ?, ?);
           """
         ) { statement in
           bind(folder.id.uuidString, at: 1, to: statement)
           bind(folder.name, at: 2, to: statement)
           sqlite3_bind_double(statement, 3, folder.createdAt.timeIntervalSince1970)
           sqlite3_bind_double(statement, 4, folder.updatedAt.timeIntervalSince1970)
+          bindOptional(folder.parentID?.uuidString, at: 5, to: statement)
+          bindOptional(folder.defaultCorpusRole?.rawValue, at: 6, to: statement)
           guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
           return folder
         }
@@ -131,15 +146,7 @@ extension KnowledgeDatabase {
   func renameFolder(id: UUID, name: String) throws -> KnowledgeFolder {
     try withLock {
       let normalizedName = try validatedFolderName(name)
-      let createdAt = try withCachedStatementUnlocked(
-        "SELECT created_at FROM knowledge_folders WHERE id = ? LIMIT 1;"
-      ) { statement in
-        bind(id.uuidString, at: 1, to: statement)
-        guard sqlite3_step(statement) == SQLITE_ROW else {
-          throw KnowledgeLibraryError.missingFolder
-        }
-        return Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
-      }
+      let existing = try folderUnlocked(id: id)
       guard try !folderNameExistsUnlocked(normalizedName, excluding: id) else {
         throw KnowledgeLibraryError.duplicateFolderName(normalizedName)
       }
@@ -155,7 +162,62 @@ extension KnowledgeDatabase {
           bind(id.uuidString, at: 3, to: statement)
           guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
           guard sqlite3_changes(handle) == 1 else { throw KnowledgeLibraryError.missingFolder }
-          return KnowledgeFolder(id: id, name: normalizedName, createdAt: createdAt, updatedAt: now)
+          return KnowledgeFolder(
+            id: id,
+            name: normalizedName,
+            parentID: existing.parentID,
+            defaultCorpusRole: existing.defaultCorpusRole,
+            createdAt: existing.createdAt,
+            updatedAt: now
+          )
+        }
+      }
+    }
+  }
+
+  func updateFolder(
+    id: UUID,
+    parentID: UUID? = nil,
+    updateParent: Bool = false,
+    defaultCorpusRole: KnowledgeCorpusRole? = nil,
+    updateDefaultCorpusRole: Bool = false
+  ) throws -> KnowledgeFolder {
+    try withLock {
+      let existing = try folderUnlocked(id: id)
+      let nextParentID = updateParent ? parentID : existing.parentID
+      let nextRole = updateDefaultCorpusRole ? defaultCorpusRole : existing.defaultCorpusRole
+      if updateParent, let nextParentID {
+        guard nextParentID != id else { throw KnowledgeLibraryError.invalidFolderHierarchy }
+        guard try folderExistsUnlocked(nextParentID) else {
+          throw KnowledgeLibraryError.missingFolder
+        }
+        if try folderWouldCreateCycleUnlocked(folderID: id, proposedParentID: nextParentID) {
+          throw KnowledgeLibraryError.invalidFolderHierarchy
+        }
+      }
+      let now = Date()
+      return try preservingSemanticIndexForMetadataWriteUnlocked {
+        try withCachedStatementUnlocked(
+          """
+          UPDATE knowledge_folders
+          SET parent_id = ?, default_corpus_role = ?, updated_at = ?
+          WHERE id = ?;
+          """
+        ) { statement in
+          bindOptional(nextParentID?.uuidString, at: 1, to: statement)
+          bindOptional(nextRole?.rawValue, at: 2, to: statement)
+          sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
+          bind(id.uuidString, at: 4, to: statement)
+          guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError() }
+          guard sqlite3_changes(handle) == 1 else { throw KnowledgeLibraryError.missingFolder }
+          return KnowledgeFolder(
+            id: existing.id,
+            name: existing.name,
+            parentID: nextParentID,
+            defaultCorpusRole: nextRole,
+            createdAt: existing.createdAt,
+            updatedAt: now
+          )
         }
       }
     }
@@ -165,10 +227,21 @@ extension KnowledgeDatabase {
     try withLock {
       try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
       do {
+        let existing = try folderUnlocked(id: id)
         try withCachedStatementUnlocked(
-          "UPDATE knowledge_documents SET folder_id = NULL WHERE folder_id = ?;"
+          "UPDATE knowledge_folders SET parent_id = ? WHERE parent_id = ?;"
         ) { statement in
-          bind(id.uuidString, at: 1, to: statement)
+          bindOptional(existing.parentID?.uuidString, at: 1, to: statement)
+          bind(id.uuidString, at: 2, to: statement)
+          guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw databaseError()
+          }
+        }
+        try withCachedStatementUnlocked(
+          "UPDATE knowledge_documents SET folder_id = ? WHERE folder_id = ?;"
+        ) { statement in
+          bindOptional(existing.parentID?.uuidString, at: 1, to: statement)
+          bind(id.uuidString, at: 2, to: statement)
           guard sqlite3_step(statement) == SQLITE_DONE else {
             throw databaseError()
           }
@@ -189,6 +262,41 @@ extension KnowledgeDatabase {
         try rethrowAfterRollbackUnlocked(error)
       }
     }
+  }
+
+  private func folderUnlocked(id: UUID) throws -> KnowledgeFolder {
+    try withCachedStatementUnlocked(
+      """
+      SELECT id, name, created_at, updated_at, parent_id, default_corpus_role
+      FROM knowledge_folders WHERE id = ? LIMIT 1;
+      """
+    ) { statement in
+      bind(id.uuidString, at: 1, to: statement)
+      guard sqlite3_step(statement) == SQLITE_ROW else {
+        throw KnowledgeLibraryError.missingFolder
+      }
+      return try decodeFolder(statement)
+    }
+  }
+
+  private func folderWouldCreateCycleUnlocked(
+    folderID: UUID,
+    proposedParentID: UUID
+  ) throws -> Bool {
+    var visited: Set<UUID> = [folderID]
+    var cursor: UUID? = proposedParentID
+    let sql = "SELECT parent_id FROM knowledge_folders WHERE id = ? LIMIT 1;"
+    while let currentID = cursor {
+      if !visited.insert(currentID).inserted {
+        return true
+      }
+      cursor = try withCachedStatementUnlocked(sql) { statement in
+        bind(currentID.uuidString, at: 1, to: statement)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return try optionalUUID(statement, 0, field: "knowledge_folders.parent_id")
+      }
+    }
+    return false
   }
 
   func setFolder(_ folderID: UUID?, documentID: UUID) throws {
@@ -273,7 +381,8 @@ extension KnowledgeDatabase {
 
         try withCachedStatementUnlocked(
           """
-          UPDATE knowledge_chunks_fts SET title = ?, authors = ? WHERE document_id = ?;
+          UPDATE knowledge_chunks_fts SET title = ?, authors = ?
+          WHERE rowid IN (SELECT rowid FROM knowledge_chunks WHERE document_id = ?);
           """
         ) { statement in
           bind(metadata.title, at: 1, to: statement)
@@ -424,32 +533,49 @@ extension KnowledgeDatabase {
     try withLock {
       let source = sourceURL?.absoluteString.nilIfEmpty
       let isImage = kind == .image
-      let sql = """
-        SELECT d.id, d.kind, d.title, d.authors_json, d.language, d.summary,
-               d.tags_json, d.source_url, d.source_name, d.folder_id,
-               d.source_byte_count, d.allows_ai_use, d.allows_local_semantic_index,
-               d.is_archived,
-               d.imported_at, d.updated_at, d.current_revision_id,
-               r.original_hash, r.normalized_hash, r.parser_version
-        FROM knowledge_documents d
-        JOIN knowledge_revisions r ON r.id = d.current_revision_id
-        WHERE r.original_hash = ?
-           OR (? = 0 AND (
-             (? IS NOT NULL AND d.source_url = ?)
-             OR r.normalized_hash = ?
-           ))
-        ORDER BY CASE WHEN (? IS NOT NULL AND d.source_url = ?) THEN 0 ELSE 1 END,
-                 d.updated_at DESC
-        LIMIT 1;
+      let cols = """
+        d.id, d.kind, d.title, d.authors_json, d.language, d.summary, d.tags_json,
+        d.source_url, d.source_name, d.folder_id, d.source_byte_count, d.allows_ai_use,
+        d.allows_local_semantic_index, d.is_archived, d.imported_at, d.updated_at,
+        d.current_revision_id, r.original_hash, r.normalized_hash, r.parser_version
         """
+      let sql: String
+      if isImage {
+        sql = """
+          SELECT \(cols)
+          FROM knowledge_revisions r
+          JOIN knowledge_documents d ON d.id = r.document_id AND d.current_revision_id = r.id
+          WHERE r.original_hash = ?
+          ORDER BY d.updated_at DESC LIMIT 1;
+          """
+      } else {
+        sql = """
+          SELECT * FROM (
+            SELECT \(cols), 0 AS match_priority
+            FROM knowledge_documents d JOIN knowledge_revisions r ON r.id = d.current_revision_id
+            WHERE ? IS NOT NULL AND d.source_url = ?
+            UNION ALL
+            SELECT \(cols), 1 AS match_priority
+            FROM knowledge_revisions r
+            JOIN knowledge_documents d ON d.id = r.document_id AND d.current_revision_id = r.id
+            WHERE r.original_hash = ?
+            UNION ALL
+            SELECT \(cols), 1 AS match_priority
+            FROM knowledge_revisions r
+            JOIN knowledge_documents d ON d.id = r.document_id AND d.current_revision_id = r.id
+            WHERE r.normalized_hash = ?
+          ) ORDER BY match_priority ASC, updated_at DESC LIMIT 1;
+          """
+      }
       return try withCachedStatementUnlocked(sql) { statement in
-        bind(originalHash, at: 1, to: statement)
-        sqlite3_bind_int(statement, 2, isImage ? 1 : 0)
-        bindOptional(source, at: 3, to: statement)
-        bindOptional(source, at: 4, to: statement)
-        bind(normalizedHash, at: 5, to: statement)
-        bindOptional(source, at: 6, to: statement)
-        bindOptional(source, at: 7, to: statement)
+        if isImage {
+          bind(originalHash, at: 1, to: statement)
+        } else {
+          bindOptional(source, at: 1, to: statement)
+          bindOptional(source, at: 2, to: statement)
+          bind(originalHash, at: 3, to: statement)
+          bind(normalizedHash, at: 4, to: statement)
+        }
         let result = sqlite3_step(statement)
         if result == SQLITE_ROW {
           let document = try decodeDocument(statement, offset: 0)

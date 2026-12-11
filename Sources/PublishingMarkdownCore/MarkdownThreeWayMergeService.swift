@@ -216,12 +216,12 @@ private struct ParsedFrontMatter {
   let fieldOrder: [String]
 }
 
-private enum MergeLine: Hashable {
+enum MergeLine: Hashable {
   case content(String)
   case trailingNewline
 }
 
-private struct LineEdit {
+struct LineEdit {
   let range: Range<Int>
   let replacement: [MergeLine]
 }
@@ -264,7 +264,7 @@ private struct FieldConflict {
   }
 }
 
-private struct BodyPlan {
+struct BodyPlan {
   let base: [MergeLine]
   let segments: [BodySegment]
   let conflicts: [BodyConflict]
@@ -299,7 +299,7 @@ private struct BodyPlan {
   }
 }
 
-private struct BodySegment {
+struct BodySegment {
   enum Content {
     case fixed([MergeLine])
     case conflict(BodyConflict)
@@ -309,7 +309,7 @@ private struct BodySegment {
   let content: Content
 }
 
-private struct BodyConflict {
+struct BodyConflict {
   let id: Int
   let range: Range<Int>
   let base: [MergeLine]
@@ -427,15 +427,24 @@ extension MarkdownThreeWayMergeService {
       ? rawKey.trimmingCharacters(in: .whitespaces)
       : rawKey
     let key = keySource.lowercased()
-    guard keySource == key,
-      key.range(of: "^[a-z][a-z0-9_-]*$", options: .regularExpression) != nil
-    else {
+    guard keySource == key, isValidSimpleFrontMatterKey(key) else {
       return nil
     }
     let value = String(line[line.index(after: separatorIndex)...]).trimmingCharacters(
       in: .whitespaces)
     guard isSimpleFrontMatterValue(value, delimiter: delimiter) else { return nil }
     return (key, line)
+  }
+
+  fileprivate func isValidSimpleFrontMatterKey(_ key: String) -> Bool {
+    var iterator = key.utf8.makeIterator()
+    guard let first = iterator.next(), first >= 97, first <= 122 else { return false }
+    while let byte = iterator.next() {
+      let valid =
+        (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 || byte == 45
+      if !valid { return false }
+    }
+    return true
   }
 
   fileprivate func isSimpleFrontMatterValue(_ value: String, delimiter: FrontMatterDelimiter)
@@ -524,194 +533,6 @@ extension MarkdownThreeWayMergeService {
     if hasTrailing { result.append(.trailingNewline) }
     return result
   }
-
-  fileprivate func lineEdits(from base: [MergeLine], to side: [MergeLine]) -> [LineEdit]? {
-    let rowCount = base.count + 1
-    let columnCount = side.count + 1
-    guard rowCount <= Self.maximumLineCount + 1,
-      columnCount <= Self.maximumLineCount + 1
-    else { return nil }
-    let cellCount = rowCount * columnCount
-    guard cellCount <= (Self.maximumLineCount + 1) * (Self.maximumLineCount + 1) else { return nil }
-
-    var table = Array(repeating: UInt16(0), count: cellCount)
-    func offset(_ row: Int, _ column: Int) -> Int { row * columnCount + column }
-    if !base.isEmpty, !side.isEmpty {
-      for row in stride(from: base.count - 1, through: 0, by: -1) {
-        for column in stride(from: side.count - 1, through: 0, by: -1) {
-          if base[row] == side[column] {
-            table[offset(row, column)] = table[offset(row + 1, column + 1)] + 1
-          } else {
-            table[offset(row, column)] = max(
-              table[offset(row + 1, column)], table[offset(row, column + 1)])
-          }
-        }
-      }
-    }
-
-    var edits: [LineEdit] = []
-    var baseIndex = 0
-    var sideIndex = 0
-    var editStart: Int?
-    var replacement: [MergeLine] = []
-    func flush() {
-      guard let editStart else { return }
-      edits.append(LineEdit(range: editStart..<baseIndex, replacement: replacement))
-      replacement = []
-    }
-
-    while baseIndex < base.count || sideIndex < side.count {
-      if baseIndex < base.count, sideIndex < side.count, base[baseIndex] == side[sideIndex] {
-        if editStart != nil {
-          flush()
-          editStart = nil
-        }
-        baseIndex += 1
-        sideIndex += 1
-      } else if sideIndex < side.count,
-        baseIndex == base.count
-          || table[offset(baseIndex, sideIndex + 1)] >= table[offset(baseIndex + 1, sideIndex)]
-      {
-        if editStart == nil { editStart = baseIndex }
-        replacement.append(side[sideIndex])
-        sideIndex += 1
-      } else {
-        if editStart == nil { editStart = baseIndex }
-        baseIndex += 1
-      }
-    }
-    if editStart != nil { flush() }
-    return edits
-  }
-
-  fileprivate func makeBodyPlan(
-    base: [MergeLine],
-    localEdits: [LineEdit],
-    remoteEdits: [LineEdit],
-    lineEnding: String
-  ) -> BodyPlan {
-    let changes =
-      localEdits.map { TaggedEdit(side: .local, edit: $0) }
-      + remoteEdits.map { TaggedEdit(side: .remote, edit: $0) }
-    guard !changes.isEmpty else {
-      return BodyPlan(base: base, segments: [], conflicts: [], autoMergedCount: 0)
-    }
-
-    var parent = Array(0..<changes.count)
-    func root(_ value: Int) -> Int {
-      var current = value
-      while parent[current] != current { current = parent[current] }
-      return current
-    }
-    func join(_ left: Int, _ right: Int) {
-      let leftRoot = root(left)
-      let rightRoot = root(right)
-      if leftRoot != rightRoot { parent[rightRoot] = leftRoot }
-    }
-    for left in changes.indices {
-      for right in changes.indices where right > left {
-        guard changes[left].side != changes[right].side,
-          editsIntersect(changes[left].edit.range, changes[right].edit.range)
-        else { continue }
-        join(left, right)
-      }
-    }
-
-    var groups: [Int: [TaggedEdit]] = [:]
-    for index in changes.indices {
-      groups[root(index), default: []].append(changes[index])
-    }
-    let sortedGroups = groups.values.sorted {
-      groupRange($0).lowerBound < groupRange($1).lowerBound
-    }
-
-    var segments: [BodySegment] = []
-    var conflicts: [BodyConflict] = []
-    var automatic = 0
-    for group in sortedGroups {
-      let range = groupRange(group)
-      let local = group.filter { $0.side == .local }.map(\.edit)
-      let remote = group.filter { $0.side == .remote }.map(\.edit)
-      if local.isEmpty {
-        segments.append(
-          BodySegment(
-            range: range,
-            content: .fixed(
-              applying(localEdits: remote, to: Array(base[range]), rangeStart: range.lowerBound))))
-        automatic += 1
-      } else if remote.isEmpty {
-        segments.append(
-          BodySegment(
-            range: range,
-            content: .fixed(
-              applying(localEdits: local, to: Array(base[range]), rangeStart: range.lowerBound))))
-        automatic += 1
-      } else {
-        let localVersion = applying(
-          localEdits: local, to: Array(base[range]), rangeStart: range.lowerBound)
-        let remoteVersion = applying(
-          localEdits: remote, to: Array(base[range]), rangeStart: range.lowerBound)
-        if localVersion == remoteVersion {
-          segments.append(BodySegment(range: range, content: .fixed(localVersion)))
-          automatic += 1
-        } else {
-          let conflict = BodyConflict(
-            id: conflicts.count,
-            range: range,
-            base: Array(base[range]),
-            local: localVersion,
-            remote: remoteVersion,
-            lineEnding: lineEnding
-          )
-          conflicts.append(conflict)
-          segments.append(BodySegment(range: range, content: .conflict(conflict)))
-        }
-      }
-    }
-    return BodyPlan(
-      base: base, segments: segments, conflicts: conflicts, autoMergedCount: automatic)
-  }
-
-  fileprivate func applying(localEdits edits: [LineEdit], to base: [MergeLine], rangeStart: Int)
-    -> [MergeLine]
-  {
-    var result: [MergeLine] = []
-    var cursor = rangeStart
-    for edit in edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
-      result += base[(cursor - rangeStart)..<(edit.range.lowerBound - rangeStart)]
-      result += edit.replacement
-      cursor = edit.range.upperBound
-    }
-    result += base[(cursor - rangeStart)...]
-    return result
-  }
-
-  fileprivate func editsIntersect(_ left: Range<Int>, _ right: Range<Int>) -> Bool {
-    if left.isEmpty, right.isEmpty { return left.lowerBound == right.lowerBound }
-    if left.isEmpty {
-      return left.lowerBound >= right.lowerBound && left.lowerBound <= right.upperBound
-    }
-    if right.isEmpty {
-      return right.lowerBound >= left.lowerBound && right.lowerBound <= left.upperBound
-    }
-    return left.overlaps(right)
-  }
-
-  fileprivate func groupRange(_ group: [TaggedEdit]) -> Range<Int> {
-    let lower = group.map { $0.edit.range.lowerBound }.min() ?? 0
-    let upper = group.map { $0.edit.range.upperBound }.max() ?? lower
-    return lower..<upper
-  }
-}
-
-private enum MergeSide {
-  case local
-  case remote
-}
-
-private struct TaggedEdit {
-  let side: MergeSide
-  let edit: LineEdit
 }
 
 private enum LineEndingDetection: Equatable {

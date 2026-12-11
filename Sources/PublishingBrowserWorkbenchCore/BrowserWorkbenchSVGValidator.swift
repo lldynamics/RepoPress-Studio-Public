@@ -69,6 +69,9 @@ public enum BrowserWorkbenchSVGValidator {
   }
 
   private static func isSafeAttributeValue(_ value: String) -> Bool {
+    if value.contains("\\") || value.contains("/*") {
+      return false
+    }
     let compact = value.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
     let normalized = String(String.UnicodeScalarView(compact)).lowercased()
     if normalized.contains("javascript:") || normalized.contains("vbscript:")
@@ -92,11 +95,11 @@ public enum BrowserWorkbenchSVGValidator {
     private var useCount = 0
     private var openIDs: [String?] = []
     private var allIDs = Set<String>()
-    private var IDsContainingUse = Set<String>()
+    private var idsContainingUse = Set<String>()
     private var useTargets = Set<String>()
 
     var hasBoundedUseReferences: Bool {
-      useTargets.isDisjoint(with: IDsContainingUse)
+      useTargets.isDisjoint(with: idsContainingUse)
     }
 
     private func reject(_ parser: XMLParser) {
@@ -142,7 +145,7 @@ public enum BrowserWorkbenchSVGValidator {
           reject(parser)
           return
         }
-        IDsContainingUse.formUnion(openIDs.compactMap { $0 })
+        idsContainingUse.formUnion(openIDs.compactMap { $0 })
       }
       for (rawKey, rawValue) in attributeDict {
         let localKey: String

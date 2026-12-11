@@ -343,7 +343,9 @@ final class BrowserMediaPrivacy {
     var sharedProfiles = [profile.id: profile]
     if let activeRoot {
       for candidate in store.profiles where candidate.id != profile.id {
-        if candidate.localRepositoryRootURL?.resolvingSymlinksInPath().standardizedFileURL == activeRoot {
+        if candidate.localRepositoryRootURL?.resolvingSymlinksInPath().standardizedFileURL
+          == activeRoot
+        {
           sharedProfiles[candidate.id] = candidate
         }
       }
@@ -355,8 +357,12 @@ final class BrowserMediaPrivacy {
       return last.paths
     }
     let current = store.drafts.filter { sharedProfiles[$0.siteProfileID] != nil }
-    let history = store.draftVersions.map(\.draft).filter { sharedProfiles[$0.siteProfileID] != nil }
-    let recycled = store.recycledDrafts.map(\.draft).filter { sharedProfiles[$0.siteProfileID] != nil }
+    let history = store.draftVersions.map(\.draft).filter {
+      sharedProfiles[$0.siteProfileID] != nil
+    }
+    let recycled = store.recycledDrafts.map(\.draft).filter {
+      sharedProfiles[$0.siteProfileID] != nil
+    }
     let drafts = current + history + recycled
     let privateIDs = Set(drafts.filter(isPrivate).map(\.id))
     let importer = LocalContentImportService(isContentIndexEnabled: false)
@@ -413,7 +419,8 @@ final class BrowserMediaPrivacy {
       privateBuffers.values.reduce(0, { $0 + $1.bodyMarkdown.utf8.count }) <= 8 * 1024 * 1024
     {
       last = Snapshot(
-        profile: profile, sharedProfiles: sharedProfiles, scope: scope, privateIDs: privateIDs, buffers: privateBuffers,
+        profile: profile, sharedProfiles: sharedProfiles, scope: scope, privateIDs: privateIDs,
+        buffers: privateBuffers,
         paths: paths)
       expiry = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(30)) } catch { return }

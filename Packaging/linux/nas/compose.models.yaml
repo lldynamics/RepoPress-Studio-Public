@@ -1,0 +1,21 @@
+services:
+  embeddings:
+    image: ollama/ollama@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
+    network_mode: "service:repopress-nas"
+    environment:
+      OLLAMA_HOST: "127.0.0.1:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - embeddings-data:/root/.ollama
+    restart: unless-stopped
+  translation:
+    image: libretranslate/libretranslate@sha256:ebb53bc483dba812ada3544e64ed47a3ead042cd48bd50f00c10dd079a7e0401
+    network_mode: "service:repopress-nas"
+    environment:
+      LT_HOST: "127.0.0.1"
+      # Add extra LibreTranslate language codes (e.g. en,zh,ja,ko,fr,de,es) if you translate RSS/articles in other languages.
+      LT_LOAD_ONLY: "en,zh"
+    restart: unless-stopped
+volumes:
+  embeddings-data:

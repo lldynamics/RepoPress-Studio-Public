@@ -96,6 +96,28 @@ final class SiteLinkAuditServiceTests: XCTestCase {
     XCTAssertFalse(report.items.contains { $0.target.contains("missing.png") })
   }
 
+  func testAuditKeepsCodeExamplesLiteralAndLocalWikiFragmentsOutOfTheEditableRange() {
+    let profile = SiteProfile.defaultProfile
+    let body = """
+      😀 [[#小节|跳转]] [[Old?view=1#详情|old]] [外链](https://example.org?q=1)
+      ~~~~md
+      ~~~~ still inside
+      [example](/must-stay/)
+      ~~~~
+      ``outer ` inner`` then `[example](/inline/)`
+      [real](/visible/)
+      """
+    let source = ArticleDraft(
+      siteProfileID: profile.id, title: "Source", slug: "source", bodyMarkdown: body)
+    let references = SiteLinkAuditService().report(drafts: [source], profile: profile).references
+    XCTAssertEqual(
+      references.map(\.target), ["#小节", "Old?view=1#详情", "https://example.org?q=1", "/visible/"])
+    XCTAssertEqual(references.first?.resolution, .sameDocument)
+    XCTAssertEqual(
+      references.map { (body as NSString).substring(with: $0.targetUTF16Range) },
+      ["", "Old", "https://example.org", "/visible/"])
+  }
+
   func testDestinationRangeCoversOnlyPathAndPreservesFragment() throws {
     var profile = SiteProfile.defaultProfile
     profile.markdownPathPattern = "content/posts/{slug}.md"
@@ -118,6 +140,54 @@ final class SiteLinkAuditServiceTests: XCTestCase {
     XCTAssertEqual((body as NSString).substring(with: reference.targetUTF16Range), "/old/")
     XCTAssertEqual(reference.target, "/old/#details")
     XCTAssertEqual(reference.resolution, .pendingSlugRedirect)
+  }
+
+  func testAsyncAuditOnlyProbesTheSelectedSiteAndPreservesDuplicateInputProvenance() async throws {
+    let profile = SiteProfile.defaultProfile
+    let first = ArticleDraft(
+      siteProfileID: profile.id, title: "First", slug: "first",
+      bodyMarkdown: "[page](https://first.example/)")
+    var second = first
+    second.title = "Second"
+    second.bodyMarkdown = "[page](https://second.example/)"
+    let other = ArticleDraft(
+      siteProfileID: UUID(), title: "Other", slug: "other",
+      bodyMarkdown: "[page](https://other.example/)")
+    let service = SiteLinkAuditService(
+      externalProbe: SiteExternalLinkProbe { url in
+        XCTAssertNotEqual(url.host, "other.example")
+        return SiteExternalLinkProbeResult(url: url, statusCode: 404)
+      })
+    let report = try await service.reportAsync(drafts: [first, second, other], profile: profile)
+    XCTAssertEqual(
+      report.items.filter { $0.kind == .externalDead }.map(\.draftTitle).sorted(),
+      ["First", "Second"])
+    XCTAssertEqual(
+      ArticleBacklinksGraphService().report(drafts: [first, first, other], profile: profile)
+        .totalArticleCount, 1)
+  }
+
+  func testCancellationDuringFinalProbeDiscardsItsReport() async {
+    let profile = SiteProfile.defaultProfile
+    let draft = ArticleDraft(
+      siteProfileID: profile.id, title: "Test", slug: "test",
+      bodyMarkdown: "[page](https://example.org/)")
+    let started = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let service = SiteLinkAuditService(
+      externalProbe: SiteExternalLinkProbe { url in
+        started.continuation.finish()
+        for await _ in release.stream { break }
+        return SiteExternalLinkProbeResult(url: url, statusCode: 404)
+      })
+    let task = Task { try await service.reportAsync(drafts: [draft], profile: profile) }
+    for await _ in started.stream { break }
+    task.cancel()
+    release.continuation.finish()
+    switch await task.result {
+    case .success: XCTFail("Cancelled link audit returned a report")
+    case .failure(let error): XCTAssertTrue(error is CancellationError)
+    }
   }
 
   func testAsyncExternalProbeDistinguishesConfirmedDeadFromTemporaryFailure() async throws {

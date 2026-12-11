@@ -457,24 +457,8 @@ struct MarkdownOutlinePopover: View {
     direction: MarkdownOutlineMoveDirection
   ) -> Bool {
     guard let itemIndex = items.firstIndex(of: item) else { return false }
-    let lowerBound =
-      stride(from: itemIndex - 1, through: 0, by: -1)
-      .first(where: { items[$0].level < item.level })
-      .map { $0 + 1 }
-      ?? 0
-    let upperBound =
-      ((itemIndex + 1)..<items.count)
-      .first(where: { items[$0].level < item.level })
-      ?? items.count
-    let siblingIndices = (lowerBound..<upperBound).filter { items[$0].level == item.level }
-    guard let siblingPosition = siblingIndices.firstIndex(of: itemIndex) else { return false }
-
-    switch direction {
-    case .up:
-      return siblingPosition > siblingIndices.startIndex
-    case .down:
-      return siblingIndices.index(after: siblingPosition) < siblingIndices.endIndex
-    }
+    return MarkdownOutlineService.moveTargetIndex(for: itemIndex, direction: direction, in: items)
+      != nil
   }
 }
 

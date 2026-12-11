@@ -1,0 +1,25 @@
+services:
+  repopress-workbench:
+    build:
+      context: ../..
+      dockerfile: Packaging/linux/Dockerfile
+    container_name: repopress-workbench
+    restart: unless-stopped
+    # Bind only to loopback on the host and terminate TLS in Caddy/Nginx/Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:18461:18461"
+    environment:
+      # Pass optional AI provider keys via host environment or .env (never commit secrets).
+      REPOPRESS_OPENAI_API_KEY: "${REPOPRESS_OPENAI_API_KEY:-}"
+      REPOPRESS_ANTHROPIC_API_KEY: "${REPOPRESS_ANTHROPIC_API_KEY:-}"
+      REPOPRESS_GEMINI_API_KEY: "${REPOPRESS_GEMINI_API_KEY:-}"
+    volumes:
+      - ./workbench.json:/config/workbench.json:ro
+      - repopress_data:/data
+      # Mount your static site Git repository (and SSH deploy key / gitconfig if pushing).
+      - /srv/sites:/sites
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  repopress_data:

@@ -157,14 +157,6 @@ extension BrowserWorkbenchSession {
         throw mapped
       }
       try requireActiveSite(store)
-      emitEvent?(
-        "ai-stream",
-        [
-          "streamID": streamID,
-          "kind": "done",
-          "content": reply.content,
-          "fallback": true,
-        ])
       var response = chatResponsePayload(
         reply: reply,
         provider: config.normalizedDisplayName,
@@ -172,6 +164,11 @@ extension BrowserWorkbenchSession {
         selectedText: selectedText,
         selectionRange: selectionRange
       )
+      var doneEvent = response
+      doneEvent["streamID"] = streamID
+      doneEvent["kind"] = "done"
+      doneEvent["fallback"] = true
+      emitEvent?("ai-stream", doneEvent)
       response["streamID"] = streamID
       response["streamed"] = false
       return response
@@ -207,6 +204,7 @@ extension BrowserWorkbenchSession {
 
     let bodyOverride = payload["bodyMarkdown"] as? String ?? payload["body"] as? String
     if let bodyOverride { try checkBodySize(bodyOverride) }
+    _ = try parseKnowledgePolicy(payload["knowledgePolicy"])
     let selectedText = (payload["selectedText"] as? String)?.trimmedForPublishing.nilIfEmpty
     let prompt =
       (payload["prompt"] as? String ?? payload["message"] as? String)?

@@ -19,6 +19,7 @@ struct KnowledgePopOutWindowView: View {
   @State private var didCopyCitation = false
   @State private var didCopyFullText = false
   @State private var retryID = UUID()
+  @State private var annotationDraft: KnowledgeAnnotation?
   @AppStorage(ReaderTypographyConfiguration.fontSizeKey)
   private var readingFontSize = ReaderTypographyConfiguration.defaultFontSize
   @AppStorage(ReaderTypographyConfiguration.lineSpacingKey)
@@ -88,6 +89,11 @@ struct KnowledgePopOutWindowView: View {
     .task(id: taskID) {
       await loadPresentation(for: taskID)
     }
+    .sheet(item: $annotationDraft) { annotation in
+      KnowledgeAnnotationEditorView(annotation: annotation) { updated in
+        await knowledge.saveAnnotation(updated)
+      }
+    }
   }
 
   @ViewBuilder
@@ -102,11 +108,25 @@ struct KnowledgePopOutWindowView: View {
           Text(document.title)
             .font(.workbenchTitle2.weight(.semibold))
             .textSelection(.enabled)
-          if !document.sourceName.isEmpty {
-            Text(document.sourceName)
-              .font(.workbenchBody)
-              .foregroundStyle(.workbenchSecondary)
-              .textSelection(.enabled)
+          HStack(spacing: WorkbenchSpacing.icon) {
+            let role = knowledge.corpusRole(for: document)
+            Label(role.localizedShortDisplayName, systemImage: role.systemImage)
+              .font(.workbenchMetadata.weight(.medium))
+              .foregroundStyle(role.badgeColor)
+              .padding(.horizontal, WorkbenchSpacing.tight)
+              .padding(.vertical, 2)
+              .background(role.badgeColor.opacity(0.12), in: Capsule())
+            if let folderPath = knowledge.folderDisplayPath(for: document.folderID) {
+              Label(folderPath, systemImage: "folder")
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+            }
+            if !document.sourceName.isEmpty {
+              Text(document.sourceName)
+                .font(.workbenchMetadata)
+                .foregroundStyle(.workbenchSecondary)
+                .textSelection(.enabled)
+            }
           }
         }
 
@@ -165,10 +185,13 @@ struct KnowledgePopOutWindowView: View {
               ?? ReaderTypographyConfiguration.defaultCodeHighlightTheme,
             retry: { retryID = UUID() },
             onAnnotateBlock: { block in
-              ClipboardWriter.copy("> \(block.text)", successMessage: String(localized: "已复制段落摘录。"))
-              {
-                EditorAccessibilityAnnouncementCenter.announce($0)
-              }
+              annotationDraft = KnowledgeAnnotation(
+                documentID: document.id,
+                revisionID: document.currentRevisionID,
+                locator: block.kind == .locator ? block.text : "正文第 \(block.id + 1) 段",
+                highlightedText: String(block.text.prefix(4_000)),
+                note: ""
+              )
             },
             onCopyBlockCitation: { block in
               let citation = "> \(block.text)\n— \(document.title)"

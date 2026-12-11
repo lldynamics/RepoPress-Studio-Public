@@ -38,11 +38,12 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     var pendingDeletedAt: Date? = nil
     var currentRevision: String? = nil
     var systemFields: Data? = nil
+    var cachedLocalFingerprint: String? = nil
 
     var localBaselineRevision: String? { normalizedBaselineRevision ?? baselineRevision }
   }
 
-  private struct PendingAcknowledgement {
+  struct PendingAcknowledgement {
     var kind: RecordKind
     var revision: String
     var deletedAt: Date?
@@ -115,7 +116,8 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   private var stagedAssetsPruned = false
   // Only the engine's accepted send batches register acknowledgements. A
   // local scan can run many times while a single older save is in flight.
-  private var pendingAcknowledgements: [UUID: PendingAcknowledgement] = [:]
+  var pendingAcknowledgements: [UUID: PendingAcknowledgement] = [:]
+  var lastLocalChangesDiskReadCount = 0
 
   public init(service: KnowledgeLibraryService, stateDirectoryURL: URL? = nil) {
     self.service = service
@@ -136,124 +138,67 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   }
 
   public func loadPersistentState() async throws -> RPNoteCloudPersistentState {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    return state?.persistentState ?? RPNoteCloudPersistentState()
+    try await withMutationGate {
+      try loadIfNeeded()
+      return state?.persistentState ?? RPNoteCloudPersistentState()
+    }
   }
 
   public func savePersistentState(_ persistentState: RPNoteCloudPersistentState) async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    var updated = state ?? SidecarState()
-    updated.setPersistentState(persistentState)
-    try persist(updated)
-    state = updated
+    try await withMutationGate {
+      try loadIfNeeded()
+      var updated = state ?? SidecarState()
+      updated.setPersistentState(persistentState)
+      try persist(updated)
+      state = updated
+    }
   }
 
   public func localChanges() async throws -> [RPNoteCloudLocalChange] {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    guard
-      RPNoteCloudBootstrapPolicy.maySeedLocalChanges(
-        state?.persistentState ?? RPNoteCloudPersistentState())
-    else {
-      return []
+    try await withMutationGate {
+      try await computeLocalChangesLocked(includeBodies: true).changes
     }
+  }
 
-    let noteIDs = try await service.noteDocumentIDsAsync(includeArchived: true)
-    var updated = state ?? SidecarState()
-    let currentKeys = Set(noteIDs.map(Self.key))
-    var pendingNotesByID: [String: RPNote] = [:]
-    var changes: [RPNoteCloudLocalChange] = []
-    let now = Date()
-
-    for id in noteIDs {
-      guard let storedNote = try await service.noteAsync(documentID: id) else { continue }
-      let note = Self.portableNote(storedNote)
-      let key = Self.key(id)
-      let revision = (try? Self.revision(for: note)) ?? Self.fallbackRevision(for: note)
-      var entry = updated.entries[key] ?? Entry()
-
-      // A pre-delete intent whose document still exists means the local delete
-      // did not commit or the note was restored. Reconcile it back to an upsert.
-      if entry.pendingKind == .tombstone {
-        if entry.baselineKind == .note, entry.localBaselineRevision == revision {
-          entry.pendingKind = nil
-          entry.pendingRevision = nil
-          entry.pendingDeletedAt = nil
-        } else {
-          entry.pendingKind = .note
-          entry.pendingRevision = revision
-          entry.pendingDeletedAt = nil
-        }
-      } else if entry.baselineKind != .note || entry.localBaselineRevision != revision {
-        entry.pendingKind = .note
-        entry.pendingRevision = revision
-        entry.pendingDeletedAt = nil
-      } else if entry.pendingKind == .note {
-        entry.pendingKind = nil
-        entry.pendingRevision = nil
-      }
-      entry.currentRevision = revision
-      updated.entries[key] = entry
-      if entry.pendingKind == .note, let pendingRevision = entry.pendingRevision {
-        pendingNotesByID[key] = note
-        changes.append(
-          .upsert(note: note, revision: pendingRevision, systemFields: entry.systemFields))
-      }
+  public func localChangeIDs() async throws -> [UUID] {
+    try await withMutationGate {
+      try await computeLocalChangesLocked(includeBodies: false).ids
     }
+  }
 
-    for (key, var entry) in updated.entries where !currentKeys.contains(key) {
-      if entry.baselineKind == .note, let revision = entry.baselineRevision {
-        if entry.pendingKind != .tombstone {
-          let deletedAt = now
-          entry.pendingKind = .tombstone
-          entry.pendingDeletedAt = deletedAt
-          guard let id = UUID(uuidString: key) else {
-            throw KnowledgeLibraryError.databaseIntegrity("同步墓碑包含无效笔记标识。")
-          }
-          entry.pendingRevision = Self.tombstoneRevision(id: id, deletedAt: deletedAt)
-        } else if entry.pendingRevision == nil {
-          entry.pendingRevision = revision
-        }
-        updated.entries[key] = entry
-      } else if entry.baselineKind == nil {
-        // A local note created and deleted before reaching CloudKit has no
-        // remote identity to tombstone.
-        if entry.pendingKind != .tombstone { updated.entries.removeValue(forKey: key) }
-      }
-    }
-
-    for (key, entry) in updated.entries.sorted(by: { $0.key < $1.key }) {
-      guard let pendingKind = entry.pendingKind, let revision = entry.pendingRevision,
-        let id = UUID(uuidString: key)
-      else { continue }
-      switch pendingKind {
+  public func localChange(id: UUID) async throws -> RPNoteCloudLocalChange? {
+    try await withMutationGate {
+      try loadIfNeeded()
+      guard let entry = state?.entries[Self.key(id)], let kind = entry.pendingKind,
+        let revision = entry.pendingRevision
+      else { return nil }
+      switch kind {
       case .note:
-        // Live-note upserts were emitted during the one-at-a-time scan above.
-        guard pendingNotesByID[key] != nil else { continue }
+        guard let stored = try await service.noteAsync(documentID: id) else { return nil }
+        let note = Self.portableNote(stored)
+        let current = Self.revisionForUpload(note)
+        return .upsert(note: note, revision: current, systemFields: entry.systemFields)
       case .tombstone:
-        changes.append(
-          .tombstone(
-            id: id,
-            deletedAt: entry.pendingDeletedAt ?? now,
-            revision: revision,
-            systemFields: entry.systemFields
-          ))
+        return .tombstone(
+          id: id, deletedAt: entry.pendingDeletedAt ?? Date(), revision: revision,
+          systemFields: entry.systemFields)
       }
     }
-    try persist(updated)
-    state = updated
-    return changes
   }
 
   public func applyRemote(_ change: RPNoteCloudRemoteChange) async throws -> RPNoteCloudApplyResult
   {
-    await beginMutation()
-    defer { endMutation() }
+    let outcome: (result: RPNoteCloudApplyResult, shouldNotify: Bool) =
+      try await withMutationGate {
+        try await applyRemoteLocked(change)
+      }
+    if outcome.shouldNotify { await remoteApplyHandler?() }
+    return outcome.result
+  }
+
+  private func applyRemoteLocked(
+    _ change: RPNoteCloudRemoteChange
+  ) async throws -> (result: RPNoteCloudApplyResult, shouldNotify: Bool) {
     try loadIfNeeded()
     switch change {
     case .note(let rawNote, let sha256, let systemFields):
@@ -283,20 +228,19 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
         entry.pendingDeletedAt = nil
         entry.currentRevision = normalizedRevision
         entry.systemFields = systemFields
+        entry.cachedLocalFingerprint = nil
         updated.entries[key] = entry
         try persist(updated)
         state = updated
-        return .applied
+        return (.applied, false)
       }
 
       if entry.baselineKind == .note, entry.baselineRevision == sha256 {
-        // A delayed duplicate of the already accepted remote value must not
-        // erase newer local edits.
         entry.systemFields = systemFields
         updated.entries[key] = entry
         try persist(updated)
         state = updated
-        return .ignoredStale
+        return (.ignoredStale, false)
       }
 
       await beforeRemoteApplyCommit?()
@@ -317,11 +261,11 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       entry.pendingDeletedAt = nil
       entry.currentRevision = normalizedRevision
       entry.systemFields = systemFields
+      entry.cachedLocalFingerprint = nil
       updated.entries[key] = entry
       try persist(updated)
       state = updated
-      await remoteApplyHandler?()
-      return mutation.preservedConflictCopy ? .keptLocalWithConflictCopy : .applied
+      return (mutation.preservedConflictCopy ? .keptLocalWithConflictCopy : .applied, true)
 
     case .tombstone(let id, let deletedAt, let systemFields):
       let remoteRevision = Self.tombstoneRevision(id: id, deletedAt: deletedAt)
@@ -334,7 +278,7 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
         updated.entries[key] = entry
         try persist(updated)
         state = updated
-        return .ignoredStale
+        return (.ignoredStale, false)
       }
 
       await beforeRemoteApplyCommit?()
@@ -354,11 +298,14 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
       entry.pendingDeletedAt = nil
       entry.currentRevision = nil
       entry.systemFields = systemFields
+      entry.cachedLocalFingerprint = nil
       updated.entries[key] = entry
       try persist(updated)
       state = updated
-      if mutation.hadLocalNote { await remoteApplyHandler?() }
-      return mutation.preservedConflictCopy ? .keptLocalWithConflictCopy : .applied
+      return (
+        mutation.preservedConflictCopy ? .keptLocalWithConflictCopy : .applied,
+        mutation.hadLocalNote
+      )
     }
   }
 
@@ -379,161 +326,82 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   }
 
   public func markSent(id: UUID, revision: String, systemFields: Data) async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    guard let acknowledgement = pendingAcknowledgements[id],
-      acknowledgement.revision == revision
-    else { return }
+    try await withMutationGate {
+      try loadIfNeeded()
+      guard let acknowledgement = pendingAcknowledgements[id],
+        acknowledgement.revision == revision
+      else { return }
 
-    var updated = state ?? SidecarState()
-    let key = Self.key(id)
-    var entry = updated.entries[key] ?? Entry()
-    let current = try await localNoteForSync(documentID: id)
-    entry.baselineKind = acknowledgement.kind
-    entry.baselineRevision = revision
-    entry.normalizedBaselineRevision = nil
-    entry.baselineDeletedAt = acknowledgement.deletedAt
-    entry.systemFields = systemFields
+      var updated = state ?? SidecarState()
+      let key = Self.key(id)
+      var entry = updated.entries[key] ?? Entry()
+      let current = try await localNoteForSync(documentID: id)
+      entry.baselineKind = acknowledgement.kind
+      entry.baselineRevision = revision
+      entry.normalizedBaselineRevision = nil
+      entry.baselineDeletedAt = acknowledgement.deletedAt
+      entry.systemFields = systemFields
+      entry.cachedLocalFingerprint = nil
 
-    if let current {
-      let currentRevision = try Self.revision(for: Self.portableNote(current))
-      entry.currentRevision = currentRevision
-      let matchesServer = acknowledgement.kind == .note && currentRevision == revision
-      entry.pendingKind = matchesServer ? nil : .note
-      entry.pendingRevision = matchesServer ? nil : currentRevision
-      entry.pendingDeletedAt = nil
-    } else if acknowledgement.kind == .tombstone {
-      entry.pendingKind = nil
-      entry.pendingRevision = nil
-      entry.pendingDeletedAt = nil
-      entry.currentRevision = nil
-    } else {
-      // The note was deleted while its upsert was in flight. The server now
-      // has that upsert, so retain the deletion with the new server change tag.
-      let deletedAt = entry.pendingDeletedAt ?? Date()
-      entry.pendingKind = .tombstone
-      entry.pendingRevision = Self.tombstoneRevision(id: id, deletedAt: deletedAt)
-      entry.pendingDeletedAt = deletedAt
-      entry.currentRevision = nil
-    }
-    updated.entries[key] = entry
-    try persist(updated)
-    state = updated
-    if pendingAcknowledgements[id]?.revision == revision {
-      pendingAcknowledgements.removeValue(forKey: id)
+      if let current {
+        let currentRevision = try Self.revision(for: Self.portableNote(current))
+        entry.currentRevision = currentRevision
+        let matchesServer = acknowledgement.kind == .note && currentRevision == revision
+        entry.pendingKind = matchesServer ? nil : .note
+        entry.pendingRevision = matchesServer ? nil : currentRevision
+        entry.pendingDeletedAt = nil
+      } else if acknowledgement.kind == .tombstone {
+        entry.pendingKind = nil
+        entry.pendingRevision = nil
+        entry.pendingDeletedAt = nil
+        entry.currentRevision = nil
+      } else {
+        let deletedAt = entry.pendingDeletedAt ?? Date()
+        entry.pendingKind = .tombstone
+        entry.pendingRevision = Self.tombstoneRevision(id: id, deletedAt: deletedAt)
+        entry.pendingDeletedAt = deletedAt
+        entry.currentRevision = nil
+      }
+      updated.entries[key] = entry
+      try persist(updated)
+      state = updated
+      if pendingAcknowledgements[id]?.revision == revision {
+        pendingAcknowledgements.removeValue(forKey: id)
+      }
     }
   }
 
   public func clearSystemFields(id: UUID, revision: String?) async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    var updated = state ?? SidecarState()
-    let key = Self.key(id)
-    guard var entry = updated.entries[key] else { return }
-    if let revision,
-      entry.pendingRevision != revision && entry.baselineRevision != revision
-    {
-      return
+    try await withMutationGate {
+      try loadIfNeeded()
+      var updated = state ?? SidecarState()
+      let key = Self.key(id)
+      guard var entry = updated.entries[key] else { return }
+      if let revision,
+        entry.pendingRevision != revision && entry.baselineRevision != revision
+      {
+        return
+      }
+      entry.systemFields = nil
+      updated.entries[key] = entry
+      try persist(updated)
+      state = updated
     }
-    entry.systemFields = nil
-    updated.entries[key] = entry
-    try persist(updated)
-    state = updated
   }
 
   public func prepareZoneRecovery() async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    pendingAcknowledgements = [:]
-    let noteIDs = try await service.noteDocumentIDsAsync(includeArchived: true)
-    var updated = state ?? SidecarState()
-    let oldEntries = updated.entries
-    updated.engineState = nil
-    updated.initialFetchComplete = false
-    updated.zoneRecoveryRequired = false
-    updated.zoneEstablished = false
-    updated.attachmentBaselines = [:]
-    for key in updated.entries.keys {
-      updated.entries[key]?.baselineKind = nil
-      updated.entries[key]?.baselineRevision = nil
-      updated.entries[key]?.normalizedBaselineRevision = nil
-      updated.entries[key]?.baselineDeletedAt = nil
-      updated.entries[key]?.systemFields = nil
+    try await withMutationGate {
+      try await prepareZoneRecoveryLocked()
     }
-    for id in noteIDs {
-      guard let storedNote = try await service.noteAsync(documentID: id) else { continue }
-      let note = Self.portableNote(storedNote)
-      let key = Self.key(id)
-      var entry = updated.entries[key] ?? Entry()
-      let revision = (try? Self.revision(for: note)) ?? Self.fallbackRevision(for: note)
-      entry.pendingKind = .note
-      entry.pendingRevision = revision
-      entry.pendingDeletedAt = nil
-      entry.currentRevision = revision
-      entry.systemFields = nil
-      updated.entries[key] = entry
-    }
-    let liveKeys = Set(noteIDs.map(Self.key))
-    for (key, oldEntry) in oldEntries where !liveKeys.contains(key) {
-      if oldEntry.pendingKind == .tombstone || oldEntry.baselineKind == .tombstone,
-        let id = UUID(uuidString: key)
-      {
-        let deletedAt = oldEntry.pendingDeletedAt ?? oldEntry.baselineDeletedAt ?? Date()
-        updated.entries[key] = Entry(
-          pendingKind: .tombstone,
-          pendingRevision: Self.tombstoneRevision(id: id, deletedAt: deletedAt),
-          pendingDeletedAt: deletedAt
-        )
-      } else {
-        updated.entries.removeValue(forKey: key)
-      }
-    }
-    try persist(updated)
-    state = updated
   }
 
   /// Resets all remote identity when the user explicitly binds this local
   /// library to another iCloud account. Known local deletion intents are
   /// retained, but accepted baselines and all old record change tags are reset.
   public func prepareAccountChange() async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try loadIfNeeded()
-    pendingAcknowledgements = [:]
-    let noteIDs = try await service.noteDocumentIDsAsync(includeArchived: true)
-    var updated = state ?? SidecarState()
-    let oldEntries = updated.entries
-    updated.engineState = nil
-    updated.initialFetchComplete = false
-    updated.zoneRecoveryRequired = false
-    updated.zoneEstablished = false
-    updated.attachmentBaselines = [:]
-    updated.entries = [:]
-    for id in noteIDs {
-      guard let storedNote = try await service.noteAsync(documentID: id) else { continue }
-      let note = Self.portableNote(storedNote)
-      let revision = (try? Self.revision(for: note)) ?? Self.fallbackRevision(for: note)
-      updated.entries[Self.key(id)] = Entry(
-        pendingKind: .note,
-        pendingRevision: revision,
-        currentRevision: revision
-      )
+    try await withMutationGate {
+      try await prepareAccountChangeLocked()
     }
-    for (key, oldEntry) in oldEntries
-    where oldEntry.pendingKind == .tombstone || oldEntry.baselineKind == .tombstone {
-      guard let id = UUID(uuidString: key), updated.entries[key] == nil else { continue }
-      let deletedAt = oldEntry.pendingDeletedAt ?? oldEntry.baselineDeletedAt ?? Date()
-      updated.entries[key] = Entry(
-        pendingKind: .tombstone,
-        pendingRevision: Self.tombstoneRevision(id: id, deletedAt: deletedAt),
-        pendingDeletedAt: deletedAt
-      )
-    }
-    try persist(updated)
-    state = updated
   }
 
   /// Persists deletion intent before a local hard delete or recycle-bin move.
@@ -541,9 +409,9 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   /// later fails, closing the save/delete crash window without editing the
   /// library's own backup schema.
   public func prepareLocalDeletion(ids: Set<UUID>) async throws {
-    await beginMutation()
-    defer { endMutation() }
-    try await recordLocalDeletionIntent(ids: ids)
+    try await withMutationGate {
+      try await recordLocalDeletionIntent(ids: ids)
+    }
   }
 
   /// Holds the sync mutation gate until the library has committed deletion.
@@ -553,22 +421,23 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     expectedRecycledAt: [UUID: Date]? = nil,
     operation: @Sendable () async throws -> Result
   ) async throws -> Result {
-    await beginMutation()
-    defer { endMutation() }
-    let eligibleIDs: Set<UUID>
-    if let expectedRecycledAt {
-      let recycled = try await service.recycledDocumentsAsync()
-      eligibleIDs = Set(
-        recycled.compactMap { entry in
-          ids.contains(entry.id) && expectedRecycledAt[entry.id] == entry.deletedAt ? entry.id : nil
-        })
-    } else {
-      eligibleIDs = ids
+    try await withMutationGate {
+      let eligibleIDs: Set<UUID>
+      if let expectedRecycledAt {
+        let recycled = try await service.recycledDocumentsAsync()
+        eligibleIDs = Set(
+          recycled.compactMap { entry in
+            ids.contains(entry.id) && expectedRecycledAt[entry.id] == entry.deletedAt
+              ? entry.id : nil
+          })
+      } else {
+        eligibleIDs = ids
+      }
+      if !eligibleIDs.isEmpty {
+        try await recordLocalDeletionIntent(ids: eligibleIDs)
+      }
+      return try await operation()
     }
-    if !eligibleIDs.isEmpty {
-      try await recordLocalDeletionIntent(ids: eligibleIDs)
-    }
-    return try await operation()
   }
 
   private func recordLocalDeletionIntent(ids: Set<UUID>) async throws {
@@ -607,11 +476,10 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
   }
 
   public func attachmentData(noteID: UUID, attachmentID: UUID) async throws -> Data? {
-    try await service.noteAsync(documentID: noteID)?
-      .attachments.first(where: { $0.id == attachmentID })?.data
+    try await service.noteAttachmentDataAsync(noteID: noteID, attachmentID: attachmentID)
   }
 
-  private func loadIfNeeded() throws {
+  func loadIfNeeded() throws {
     guard state == nil else { return }
     try pruneStaleStagedAssets()
     var loaded = SidecarState()
@@ -677,10 +545,16 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     stagedAssetsPruned = true
   }
 
-  private func beginMutation() async { await mutationGate.acquire() }
-
-  private func endMutation() {
-    Task { await mutationGate.release() }
+  private func withMutationGate<T>(_ operation: () async throws -> T) async rethrows -> T {
+    await mutationGate.acquire()
+    do {
+      let result = try await operation()
+      await mutationGate.release()
+      return result
+    } catch {
+      await mutationGate.release()
+      throw error
+    }
   }
 
   func persist(_ updated: SidecarState) throws {
@@ -705,10 +579,10 @@ public actor KnowledgeNoteCloudSyncAdapter: RPNoteCloudSyncLocalAdapter {
     }
   }
 
-  private static func tombstoneRevision(id: UUID, deletedAt: Date) -> String {
+  static func tombstoneRevision(id: UUID, deletedAt: Date) -> String {
     let value = "tombstone|\(key(id))|\(deletedAt.timeIntervalSince1970.bitPattern)"
     return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
-  private static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
+  static func key(_ id: UUID) -> String { id.uuidString.lowercased() }
 }

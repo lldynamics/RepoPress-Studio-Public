@@ -60,7 +60,7 @@ final class BrowserWorkbenchController: ObservableObject {
     return link.url
   }
 
-  private let server: BrowserWorkbenchServer
+  let server: BrowserWorkbenchServer
   private let defaults: UserDefaults
 
   init(
@@ -512,6 +512,19 @@ final class BrowserWorkbenchController: ObservableObject {
         self?.server.broadcast(event: "health-changed", payload: ["version": version])
       }
       .store(in: &eventCancellables)
+    store.knowledge.$documents
+      .dropFirst()
+      .map(\.count)
+      .sink { [weak self] _ in
+        self?.server.broadcast(event: "library-changed", payload: ["source": "documents"])
+      }
+      .store(in: &eventCancellables)
+    store.knowledge.$folders
+      .dropFirst()
+      .sink { [weak self] _ in
+        self?.server.broadcast(event: "library-changed", payload: ["source": "folders"])
+      }
+      .store(in: &eventCancellables)
     store.objectWillChange
       .sink { [weak self, weak store] _ in
         Task { @MainActor [weak self, weak store] in
@@ -523,35 +536,6 @@ final class BrowserWorkbenchController: ObservableObject {
         }
       }
       .store(in: &eventCancellables)
-  }
-
-  private func broadcastMutationIfNeeded(
-    path: String, result: [String: Any], coordinator: WorkbenchLaunchCoordinator
-  ) {
-    guard let store = coordinator.store else { return }
-    switch path {
-    case "/api/create", "/api/save", "/api/replace-confirm", "/api/version-restore":
-      server.broadcast(event: "drafts-changed", payload: ["path": path])
-    case "/api/site/create", "/api/site/save", "/api/site/settings":
-      server.broadcast(
-        event: "site-changed",
-        payload: ["siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name])
-    case "/api/site/switch":
-      if result["switched"] as? Bool == true {
-        server.broadcast(
-          event: "site-changed",
-          payload: [
-            "siteID": store.activeProfileID.uuidString, "siteName": store.activeProfile.name,
-          ])
-      }
-    case "/api/publish/confirm", "/api/site/publish-all":
-      server.broadcast(event: "publish-status", payload: ["publishing": false, "path": path])
-    case "/api/site/preflight", "/api/site/scan":
-      server.broadcast(
-        event: "health-changed", payload: ["version": store.contentHealthSnapshotVersion])
-    default:
-      break
-    }
   }
 
   func prepareForTermination() async {

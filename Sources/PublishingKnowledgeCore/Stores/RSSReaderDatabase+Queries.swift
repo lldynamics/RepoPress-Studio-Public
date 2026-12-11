@@ -308,10 +308,15 @@ extension RSSReaderDatabase {
           groupSQL.append(groupClauses.count > 1 ? "(\(joined))" : joined)
         }
       }
-      if !groupSQL.isEmpty {
+      if groupSQL.count == 1 {
         predicates.append(
-          "id IN (SELECT article_id FROM rss_articles_fts WHERE \(groupSQL.joined(separator: " OR ")))"
+          "id IN (SELECT article_id FROM rss_articles_fts WHERE \(groupSQL[0]))"
         )
+      } else if groupSQL.count > 1 {
+        let unionBranches = groupSQL.map {
+          "SELECT article_id FROM rss_articles_fts WHERE \($0)"
+        }
+        predicates.append("id IN (\(unionBranches.joined(separator: " UNION ")))")
       }
     }
 

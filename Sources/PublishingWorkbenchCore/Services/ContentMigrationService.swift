@@ -137,14 +137,14 @@ public struct ContentMigrationPlan: Sendable {
   }
 
   public var redirectTableCSV: String {
-    (["source,target"] + redirects.map {
-      Self.csvCell($0.sourcePath) + "," + Self.csvCell($0.targetPath)
-    }).joined(separator: "\n")
+    let rows = redirects.map { Self.csvCell($0.sourcePath) + "," + Self.csvCell($0.targetPath) }
+    return (["source,target"] + rows).joined(separator: "\n")
   }
 
   private static func csvCell(_ value: String) -> String {
     let first = value.trimmingCharacters(in: .whitespacesAndNewlines).first
-    let mayBeFormula = first.map { "=+-@＝＋－＠".contains($0) } == true
+    let mayBeFormula =
+      first.map { "=+-@＝＋－＠".contains($0) } == true
       || value.unicodeScalars.first.map { [9, 10, 13].contains($0.value) } == true
     let safe = mayBeFormula ? "'" + value : value
     guard safe.unicodeScalars.contains(where: { [10, 13, 34, 44].contains($0.value) }) else {
@@ -549,20 +549,6 @@ public struct ContentMigrationService: Sendable {
     return "/assets/imported/\(components.joined(separator: "/"))"
   }
 
-  private func htmlToMarkdown(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "<br>", with: "\n")
-      .replacingOccurrences(of: "<br/>", with: "\n")
-      .replacingOccurrences(of: "</p>", with: "\n\n")
-      .replacingOccurrences(of: "</div>", with: "\n\n")
-      .replacingOccurrences(of: "<li>", with: "- ")
-      .replacingOccurrences(of: "</li>", with: "\n")
-      .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-      .replacingOccurrences(of: "&nbsp;", with: " ")
-      .replacingOccurrences(of: "&amp;", with: "&")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   private func parseFrontMatter(_ document: String) -> (values: [String: String], body: String) {
     guard let parsed = DelimitedFrontMatterParser().split(document) else {
       return ([:], document)
@@ -586,35 +572,12 @@ public struct ContentMigrationService: Sendable {
     return link.hasPrefix("/") ? link : "/\(link)"
   }
 
-  private func uniqueSlug(_ proposed: String, existing: inout Set<String>) -> String {
-    let root = proposed.trimmedForPublishing.nilIfEmpty ?? "imported-post"
-    var candidate = root
-    var suffix = 2
-    while !existing.insert(candidate).inserted {
-      candidate = "\(root)-\(suffix)"
-      suffix += 1
-    }
-    return candidate
-  }
-
-  private func list(_ value: String?) -> [String] {
-    value?
-      .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-      .split(separator: ",")
-      .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: " \\\"'")) }
-      .filter { !$0.isEmpty } ?? []
-  }
-
   private func parseBool(_ value: String?) -> Bool? {
     switch value?.trimmedForPublishing.lowercased() {
     case "true", "yes", "1", "draft": true
     case "false", "no", "0", "publish", "published": false
     default: nil
     }
-  }
-
-  private func humanizedTitle(_ filename: String) -> String {
-    filename.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
   }
 
   private func string(_ object: [String: Any], keys: [String]) -> String? {

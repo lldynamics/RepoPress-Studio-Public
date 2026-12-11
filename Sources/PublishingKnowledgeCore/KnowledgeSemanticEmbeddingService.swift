@@ -98,6 +98,7 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
   package func updateProviders(_ providers: [any KnowledgeSemanticEmbeddingProvider]) {
     lock.lock()
     additionalProviders = providers
+    invalidateQueryVectorCacheUnlocked()
     lock.unlock()
   }
 
@@ -109,9 +110,13 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
 
   private let lock = NSLock()
   private static let contextualInferenceLock = NSLock()
+  private static let queryVectorCacheCapacity = 64
   private var contextualModels: [String: NLContextualEmbedding] = [:]
   private var loadedContextualModelIDs: Set<String> = []
   private var preparingContextualModelIDs: Set<String> = []
+  private var queryVectorCache: [String: [KnowledgeSemanticVector]] = [:]
+  private var queryVectorCacheOrder: [String] = []
+  private var queryVectorCacheGeneration: UInt64 = 0
 
   package func vectors(
     for text: String,
@@ -120,6 +125,20 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     guard !Task.isCancelled else { return [] }
     let normalizedText = text.trimmedForPublishing
     guard !normalizedText.isEmpty else { return [] }
+
+    let cacheGeneration: UInt64?
+    if role == .query {
+      lock.lock()
+      if let cached = queryVectorCache[normalizedText] {
+        touchQueryVectorCacheKeyUnlocked(normalizedText)
+        lock.unlock()
+        return cached
+      }
+      cacheGeneration = queryVectorCacheGeneration
+      lock.unlock()
+    } else {
+      cacheGeneration = nil
+    }
 
     var output = [fallbackVector(for: normalizedText)]
     for provider in snapshotProviders() where provider.descriptor.availability == .available {
@@ -131,27 +150,51 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
       }
     }
     guard !Task.isCancelled else { return [] }
-    let language = detectedLanguage(for: normalizedText)
-
-    if language != .simplifiedChinese,
-      let sentenceVector = sentenceVector(for: normalizedText, language: language)
-    {
-      output.append(sentenceVector)
-    } else if language == .english,
-      let wordVector = englishWordVector(for: normalizedText)
-    {
-      output.append(wordVector)
-    }
-
-    if let contextualVector = contextualVector(for: normalizedText, language: language) {
-      output.append(contextualVector)
-    }
+    output.append(contentsOf: appleNaturalLanguageVectors(for: normalizedText))
     guard !Task.isCancelled else { return [] }
 
     var seen: Set<String> = []
-    return output.filter { vector in
+    let deduplicated = output.filter { vector in
       guard !Task.isCancelled else { return false }
       return !vector.isEmpty && seen.insert(vector.modelIdentifier).inserted
+    }
+    if let cacheGeneration, !Task.isCancelled {
+      lock.lock()
+      if queryVectorCacheGeneration == cacheGeneration {
+        storeQueryVectorsUnlocked(deduplicated, for: normalizedText)
+      }
+      lock.unlock()
+    }
+    return deduplicated
+  }
+
+  package func vectors(
+    for texts: [String],
+    modelIdentifier: String,
+    role: KnowledgeSemanticEmbeddingRole = .passage
+  ) -> [KnowledgeSemanticVector?] {
+    guard !texts.isEmpty, !Task.isCancelled else { return [] }
+    if modelIdentifier == Self.fallbackModelIdentifier {
+      return texts.map { text in
+        guard !Task.isCancelled, let normalized = text.trimmedForPublishing.nilIfEmpty else {
+          return nil
+        }
+        let vector = fallbackVector(for: normalized)
+        return vector.isEmpty ? nil : vector
+      }
+    }
+    if let provider = snapshotProviders().first(where: {
+      $0.descriptor.modelIdentifier == modelIdentifier && $0.descriptor.availability == .available
+    }) {
+      let inputs = texts.map {
+        KnowledgeSemanticEmbeddingInput(text: $0.trimmedForPublishing, role: role)
+      }
+      return provider.vectors(for: inputs).map { vector in
+        vector.flatMap { (!$0.isEmpty && $0.modelIdentifier == modelIdentifier) ? $0 : nil }
+      }
+    }
+    return texts.map {
+      Task.isCancelled ? nil : vector(for: $0, modelIdentifier: modelIdentifier, role: role)
     }
   }
 
@@ -160,7 +203,40 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     modelIdentifier: String,
     role: KnowledgeSemanticEmbeddingRole = .passage
   ) -> KnowledgeSemanticVector? {
-    vectors(for: text, role: role).first { $0.modelIdentifier == modelIdentifier }
+    guard !Task.isCancelled else { return nil }
+    let normalizedText = text.trimmedForPublishing
+    guard !normalizedText.isEmpty else { return nil }
+
+    if modelIdentifier == Self.fallbackModelIdentifier {
+      let vector = fallbackVector(for: normalizedText)
+      return vector.isEmpty ? nil : vector
+    }
+    if let provider = snapshotProviders().first(where: {
+      $0.descriptor.modelIdentifier == modelIdentifier && $0.descriptor.availability == .available
+    }) {
+      guard
+        let vector = provider.vector(
+          for: KnowledgeSemanticEmbeddingInput(text: normalizedText, role: role)
+        ),
+        !vector.isEmpty,
+        vector.modelIdentifier == modelIdentifier
+      else { return nil }
+      return vector
+    }
+    return appleNaturalLanguageVectors(for: normalizedText).first {
+      !$0.isEmpty && $0.modelIdentifier == modelIdentifier
+    }
+  }
+
+  private func appleNaturalLanguageVectors(for normalizedText: String) -> [KnowledgeSemanticVector]
+  {
+    let language = detectedLanguage(for: normalizedText)
+    let primary: KnowledgeSemanticVector? =
+      language == .simplifiedChinese
+      ? nil
+      : sentenceVector(for: normalizedText, language: language)
+        ?? (language == .english ? englishWordVector(for: normalizedText) : nil)
+    return [primary, contextualVector(for: normalizedText, language: language)].compactMap { $0 }
   }
 
   package func availableModelDimensions(for texts: [String]) -> [String: Int] {
@@ -254,9 +330,32 @@ package final class KnowledgeSemanticEmbeddingService: @unchecked Sendable {
     lock.lock()
     if didLoad {
       loadedContextualModelIDs.insert(identifier)
+      invalidateQueryVectorCacheUnlocked()
     }
     preparingContextualModelIDs.remove(identifier)
     lock.unlock()
+  }
+
+  private func invalidateQueryVectorCacheUnlocked() {
+    queryVectorCache.removeAll(keepingCapacity: true)
+    queryVectorCacheOrder.removeAll(keepingCapacity: true)
+    queryVectorCacheGeneration &+= 1
+  }
+
+  private func touchQueryVectorCacheKeyUnlocked(_ key: String) {
+    if let existing = queryVectorCacheOrder.firstIndex(of: key) {
+      queryVectorCacheOrder.remove(at: existing)
+    }
+    queryVectorCacheOrder.append(key)
+  }
+
+  private func storeQueryVectorsUnlocked(_ vectors: [KnowledgeSemanticVector], for key: String) {
+    queryVectorCache[key] = vectors
+    touchQueryVectorCacheKeyUnlocked(key)
+    while queryVectorCacheOrder.count > Self.queryVectorCacheCapacity {
+      let evicted = queryVectorCacheOrder.removeFirst()
+      queryVectorCache.removeValue(forKey: evicted)
+    }
   }
 
   private func fallbackVector(for text: String) -> KnowledgeSemanticVector {

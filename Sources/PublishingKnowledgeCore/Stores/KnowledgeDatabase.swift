@@ -49,7 +49,7 @@ public enum KnowledgeDatabaseWALCheckpointMode: Sendable {
 }
 
 final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSource {
-  static let currentSchemaVersion = 13
+  static let currentSchemaVersion = 15
 
   let lock = NSLock()
   /// Immutable flat vector snapshots keyed by model and dimension.  All
@@ -102,6 +102,8 @@ final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSourc
       }
       try execute("PRAGMA journal_mode = WAL;")
       try execute("PRAGMA synchronous = NORMAL;")
+      try execute("PRAGMA temp_store = MEMORY;")
+      try execute("PRAGMA cache_size = -16384;")
       try migrate(from: existingUserVersion)
     } catch {
       statementCache.finalizeAll()
@@ -135,4 +137,22 @@ final class KnowledgeDatabase: @unchecked Sendable, KnowledgeBackupSnapshotSourc
     _ = sqlite3_busy_timeout(database, 5_000)
   }
 
+  func withUncachedStatementUnlocked<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws
+    -> T
+  {
+    let stmt = try statementCache.prepareUncached(for: sql, database: handle)
+    defer { sqlite3_finalize(stmt) }
+    return try body(stmt)
+  }
+
+  func withStatementUnlocked<T>(
+    _ sql: String,
+    cached: Bool,
+    _ body: (OpaquePointer) throws -> T
+  ) throws -> T {
+    if cached {
+      return try withCachedStatementUnlocked(sql, body)
+    }
+    return try withUncachedStatementUnlocked(sql, body)
+  }
 }

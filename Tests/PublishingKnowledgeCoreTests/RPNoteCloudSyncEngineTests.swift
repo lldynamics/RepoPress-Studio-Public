@@ -81,6 +81,41 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
     XCTAssertTrue(RPNoteCloudBootstrapPolicy.maySeedLocalChanges(completed))
   }
 
+  func testFirstFetchOnlyQueuesLocalEditsAfterCheckpointPersistenceSucceeds() async throws {
+    let id = UUID()
+    let change = RPNoteCloudLocalChange.tombstone(
+      id: id, deletedAt: Date(), revision: "local", systemFields: nil)
+    let adapter = RecordingCloudAdapter(localChanges: [change])
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let driver = FakeSyncEngineDriver()
+    await engine.configureForTests(driver: driver)
+    try await engine.applyBufferedRemoteChanges(syncEngine: driver)
+
+    await adapter.setFailCheckpoint(true)
+    await engine.handleDidFetchChanges(syncEngine: driver)
+    guard case .failed = await engine.currentStatus() else {
+      return XCTFail("Expected a save failure")
+    }
+    let inMemory = await engine.persistentState
+    let onDisk = try await adapter.loadPersistentState()
+    XCTAssertFalse(inMemory.initialFetchComplete)
+    XCTAssertFalse(onDisk.initialFetchComplete)
+    try await engine.enqueueLocalChanges(on: driver)
+    XCTAssertTrue(driver.state.addedZoneChanges.isEmpty)
+
+    await adapter.setFailCheckpoint(false)
+    await engine.handleDidFetchChanges(syncEngine: driver)
+    let saved = try await adapter.loadPersistentState()
+    let recovered = await engine.persistentState
+    XCTAssertTrue(saved.initialFetchComplete)
+    XCTAssertEqual(recovered, saved)
+    let recordID = CKRecord.ID(
+      recordName: id.uuidString.lowercased(),
+      zoneID: CKRecordZone.ID(
+        zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName))
+    XCTAssertEqual(driver.state.addedZoneChanges, [.saveRecord(recordID)])
+  }
+
   func testZoneNotFoundBeforeZoneWasEstablishedRetriesZoneCreation() {
     XCTAssertFalse(
       RPNoteCloudBootstrapPolicy.missingZoneRequiresRecovery(
@@ -317,16 +352,15 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
       ),
       syncEngine: driver
     )
-    for _ in 0..<40 where driver.fetchFailureCount < 1 {
-      try await Task.sleep(for: .milliseconds(25))
-    }
-    try await Task.sleep(for: .milliseconds(25))
     XCTAssertEqual(driver.fetchCallCount, 2)
     XCTAssertEqual(driver.fetchFailureCount, 1)
     XCTAssertFalse(
       driver.state.addedZoneChanges.contains(.saveRecord(noteSaveMissing.record.recordID)),
       "Must not re-enqueue saveRecord when missing-attachment fetch fails"
     )
+    guard case .failed = await engine.currentStatus() else {
+      return XCTFail("Expected .failed status when missing-attachment fetch fails")
+    }
     driver.setThrowOnFetch(false)
 
     // 2. Conflict when attachment IS locally present: applies note, enters .conflict, re-enqueues saveRecord
@@ -469,12 +503,20 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
     } catch {}
     let baselinesAfterFailedApply = await engine.attachmentBaselinesForTests()
     XCTAssertEqual(baselinesAfterFailedApply, [oldAttRecordName: initialBaseline])
+    let zoneReadyAfterFailedApply = await engine.zoneReady
+    let zoneEstablishedAfterFailedApply = await engine.persistentState.zoneEstablished
+    XCTAssertFalse(zoneReadyAfterFailedApply)
+    XCTAssertFalse(zoneEstablishedAfterFailedApply)
 
     // 3. Successful fetch + applyBufferedRemoteChanges commits both addition and deletion
     await adapter.setThrowOnApplyRemote(false)
     await engine.handleFetchedRecordZoneChanges(fetchedChanges, syncEngine: driver)
     try await engine.applyBufferedRemoteChanges(syncEngine: driver)
     let baselinesAfterSuccess = await engine.attachmentBaselinesForTests()
+    let zoneReadyAfterSuccess = await engine.zoneReady
+    let zoneEstablishedAfterSuccess = await engine.persistentState.zoneEstablished
+    XCTAssertTrue(zoneReadyAfterSuccess)
+    XCTAssertTrue(zoneEstablishedAfterSuccess)
     XCTAssertNil(baselinesAfterSuccess[oldAttRecordName])
     XCTAssertEqual(
       baselinesAfterSuccess[newAttRecordName]?.sha256,
@@ -691,6 +733,106 @@ final class RPNoteCloudSyncEngineTests: XCTestCase {
       return XCTFail("Expected .failed status on limitExceeded")
     }
   }
+
+  func testRetryAndStartReleaseInFlightRecords() async {
+    let adapter = RecordingCloudAdapter()
+    let engine = RPNoteCloudSyncEngine(
+      adapter: adapter,
+      isEnabled: true,
+      entitlementCheck: { false }
+    )
+
+    let retryNoteID = UUID()
+    let retryAsset = URL(fileURLWithPath: "/tmp/asset-retry-\(retryNoteID.uuidString)")
+    await engine.trackInFlight(
+      retryNoteID.uuidString.lowercased(), revision: "rev-retry", assetURL: retryAsset)
+    do {
+      try await engine.retryAfterFailure()
+      XCTFail("Expected missing CloudKit entitlement error")
+    } catch {}
+    let abandonedAfterRetry = await adapter.abandonedSendRevisions
+    let finishedAfterRetry = await adapter.finishedAssetURLs
+    XCTAssertEqual(abandonedAfterRetry[retryNoteID], "rev-retry")
+    XCTAssertTrue(finishedAfterRetry.contains(retryAsset))
+
+    let startNoteID = UUID()
+    let startAsset = URL(fileURLWithPath: "/tmp/asset-start-\(startNoteID.uuidString)")
+    await engine.trackInFlight(
+      startNoteID.uuidString.lowercased(), revision: "rev-start", assetURL: startAsset)
+    do {
+      try await engine.start()
+      XCTFail("Expected missing CloudKit entitlement error")
+    } catch {}
+    let abandonedAfterStart = await adapter.abandonedSendRevisions
+    let finishedAfterStart = await adapter.finishedAssetURLs
+    XCTAssertEqual(abandonedAfterStart[startNoteID], "rev-start")
+    XCTAssertTrue(finishedAfterStart.contains(startAsset))
+  }
+
+  func testOversizedSingleNoteGroupDetectionPreventsInfiniteLimitExceededLoop() async {
+    let adapter = RecordingCloudAdapter()
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let zoneID = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+
+    let normalRecord = CKRecord(
+      recordType: RPNoteCloudRecordCodec.recordType,
+      recordID: CKRecord.ID(recordName: UUID().uuidString.lowercased(), zoneID: zoneID)
+    )
+    let normalGroup = RPNoteCloudSyncEngine.RecordGroup(
+      records: [normalRecord], deletions: [], byteCount: 1_024, assetURLs: [], stagedSaves: []
+    )
+    let tooManyRecordsGroup = RPNoteCloudSyncEngine.RecordGroup(
+      records: Array(
+        repeating: normalRecord, count: RPNoteCloudSyncEngine.maximumRecordsPerBatch + 1),
+      deletions: [], byteCount: 1_024, assetURLs: [], stagedSaves: []
+    )
+    let tooManyBytesGroup = RPNoteCloudSyncEngine.RecordGroup(
+      records: [normalRecord], deletions: [],
+      byteCount: RPNoteCloudSyncEngine.maximumBytesPerBatch + 1,
+      assetURLs: [], stagedSaves: []
+    )
+
+    let normalResult = await engine.isOversizedSingleNoteGroup(normalGroup)
+    let tooManyRecordsResult = await engine.isOversizedSingleNoteGroup(tooManyRecordsGroup)
+    let tooManyBytesResult = await engine.isOversizedSingleNoteGroup(tooManyBytesGroup)
+    XCTAssertFalse(normalResult)
+    XCTAssertTrue(tooManyRecordsResult)
+    XCTAssertTrue(tooManyBytesResult)
+  }
+
+  func testBatchLimitsRecoverAfterConsecutiveCleanSendsAndResetOnRetry() async {
+    let adapter = RecordingCloudAdapter()
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+
+    await engine.splitBatchLimitsIfNeeded()
+    let afterFirstSplit = await engine.currentMaxRecordsPerBatch
+    let bytesAfterFirstSplit = await engine.currentMaxBytesPerBatch
+    XCTAssertEqual(afterFirstSplit, RPNoteCloudSyncEngine.maximumRecordsPerBatch / 2)
+    XCTAssertEqual(bytesAfterFirstSplit, RPNoteCloudSyncEngine.maximumBytesPerBatch / 2)
+
+    // Simulate a second send cycle hitting .limitExceeded.
+    await engine.recordCompletedBatchSend(hadLimitExceeded: true, succeededCount: 0)
+    // Two clean sends are not yet enough to double back.
+    await engine.recordCompletedBatchSend(hadLimitExceeded: false, succeededCount: 2)
+    await engine.recordCompletedBatchSend(hadLimitExceeded: false, succeededCount: 2)
+    let beforeThreshold = await engine.currentMaxRecordsPerBatch
+    XCTAssertEqual(beforeThreshold, RPNoteCloudSyncEngine.maximumRecordsPerBatch / 2)
+
+    // Third consecutive clean send doubles batch limits back toward defaults.
+    await engine.recordCompletedBatchSend(hadLimitExceeded: false, succeededCount: 1)
+    let afterRecovery = await engine.currentMaxRecordsPerBatch
+    let bytesAfterRecovery = await engine.currentMaxBytesPerBatch
+    XCTAssertEqual(afterRecovery, RPNoteCloudSyncEngine.maximumRecordsPerBatch)
+    XCTAssertEqual(bytesAfterRecovery, RPNoteCloudSyncEngine.maximumBytesPerBatch)
+
+    // Explicit reset restores defaults immediately.
+    await engine.resetBatchLimitsToDefaults()
+    await engine.splitBatchLimitsIfNeeded()
+    await engine.resetBatchLimitsToDefaults()
+    let afterReset = await engine.currentMaxRecordsPerBatch
+    XCTAssertEqual(afterReset, RPNoteCloudSyncEngine.maximumRecordsPerBatch)
+  }
 }
 
 private final class FakeSyncEngineState: RPNoteCloudSyncEngineState {
@@ -771,6 +913,18 @@ private struct FakeFetchedZoneChangesEvent: RPNoteCloudFetchedZoneChangesEvent {
 
 private actor RecordingCloudAdapter: RPNoteCloudSyncLocalAdapter {
   private var state = RPNoteCloudPersistentState()
+  private let changes: [RPNoteCloudLocalChange]
+  private var failCheckpoint = false
+
+  private var onStage: (@Sendable () async -> Void)?
+  func beforeNextStage(_ action: @escaping @Sendable () async -> Void) { onStage = action }
+  private let assetDirectory: URL?
+
+  init(localChanges: [RPNoteCloudLocalChange] = [], assetDirectory: URL? = nil) {
+    self.changes = localChanges
+    self.assetDirectory = assetDirectory
+  }
+  func setFailCheckpoint(_ fail: Bool) { failCheckpoint = fail }
   private(set) var finishedAssetURLs: [URL] = []
   private(set) var appliedNoteSHA256s: [String] = []
   private(set) var clearedSystemFieldIDs: [UUID] = []
@@ -786,8 +940,11 @@ private actor RecordingCloudAdapter: RPNoteCloudSyncLocalAdapter {
   }
 
   func loadPersistentState() async throws -> RPNoteCloudPersistentState { state }
-  func savePersistentState(_ state: RPNoteCloudPersistentState) async throws { self.state = state }
-  func localChanges() async throws -> [RPNoteCloudLocalChange] { [] }
+  func savePersistentState(_ state: RPNoteCloudPersistentState) async throws {
+    if failCheckpoint { throw CocoaError(.fileWriteOutOfSpace) }
+    self.state = state
+  }
+  func localChanges() async throws -> [RPNoteCloudLocalChange] { changes }
   func applyRemote(_ change: RPNoteCloudRemoteChange) async throws -> RPNoteCloudApplyResult {
     if throwOnApplyRemote { throw NSError(domain: "RecordingCloudAdapter", code: 1) }
     if case .note(_, let sha256, _) = change {
@@ -806,8 +963,24 @@ private actor RecordingCloudAdapter: RPNoteCloudSyncLocalAdapter {
   }
   func prepareAccountChange() async throws {}
   func prepareZoneRecovery() async throws {}
-  func stageAsset(_ data: Data) async throws -> URL { FileManager.default.temporaryDirectory }
-  func finishAsset(_ url: URL) async { finishedAssetURLs.append(url) }
+  func stageAsset(_ data: Data) async throws -> URL {
+    if let action = onStage {
+      onStage = nil
+      await action()
+    }
+    guard let assetDirectory else { return FileManager.default.temporaryDirectory }
+    let url = assetDirectory.appendingPathComponent(UUID().uuidString)
+    try data.write(to: url)
+    return url
+  }
+  func finishAsset(_ url: URL) async {
+    finishedAssetURLs.append(url)
+    if url.deletingLastPathComponent().standardizedFileURL.path
+      == assetDirectory?.standardizedFileURL.path
+    {
+      try? FileManager.default.removeItem(at: url)
+    }
+  }
   func attachmentData(noteID: UUID, attachmentID: UUID) async throws -> Data? {
     attachments["\(noteID.uuidString):\(attachmentID.uuidString)"]
   }
@@ -831,4 +1004,133 @@ private actor EmptyCloudAdapter: RPNoteCloudSyncLocalAdapter {
   func stageAsset(_ data: Data) async throws -> URL { FileManager.default.temporaryDirectory }
   func finishAsset(_ url: URL) async {}
   func attachmentData(noteID: UUID, attachmentID: UUID) async throws -> Data? { nil }
+}
+
+extension RPNoteCloudSyncEngineTests {
+  func testBatchesOnlyPendingSavesInScopeAndNeverResendsInflightRecords() async throws {
+    let id = UUID()
+    let otherID = UUID()
+    let staleID = UUID()
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let foreign = CKRecordZone.ID(zoneName: "other", ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: id.uuidString.lowercased(), zoneID: zone)
+    let other = CKRecord.ID(recordName: otherID.uuidString.lowercased(), zoneID: zone)
+    let stale = CKRecord.ID(recordName: staleID.uuidString.lowercased(), zoneID: zone)
+    let foreignRecord = CKRecord.ID(recordName: id.uuidString.lowercased(), zoneID: foreign)
+    let changes: [RPNoteCloudLocalChange] = [id, otherID].map {
+      .tombstone(id: $0, deletedAt: .distantPast, revision: "revision", systemFields: nil)
+    }
+    let engine = RPNoteCloudSyncEngine(
+      adapter: RecordingCloudAdapter(localChanges: changes), isEnabled: true)
+    let state = FakeSyncEngineState()
+    let pending: [CKSyncEngine.PendingRecordZoneChange] = [
+      .saveRecord(record), .saveRecord(stale), .saveRecord(other), .deleteRecord(record),
+      .saveRecord(foreignRecord),
+    ]
+    let scope = CKSyncEngine.SendChangesOptions.Scope.recordIDs([record, stale])
+    let first = await engine.makeRecordZoneChangeBatch(
+      scope: scope, pendingChanges: pending, state: state)
+    let batch = try XCTUnwrap(first)
+    XCTAssertTrue(batch.atomicByZone)
+    XCTAssertEqual(batch.recordsToSave.map(\.recordID), [record])
+    XCTAssertTrue(batch.recordIDsToDelete.isEmpty)
+    XCTAssertEqual(state.removedZoneChanges, [.saveRecord(stale)])
+    let second = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record), .saveRecord(other)], state: state)
+    XCTAssertEqual(second?.recordsToSave.map(\.recordID), [other])
+    let final = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record), .saveRecord(other), .deleteRecord(stale)],
+      state: state)
+    XCTAssertNil(final)
+    let foreignOnly = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(foreignRecord)], state: state)
+    XCTAssertNil(foreignOnly)
+  }
+}
+
+extension RPNoteCloudSyncEngineTests {
+  func testBatchKeepsInvalidSystemFieldsLocalAndDefersRecordsOverBudget() async throws {
+    let limit = RPNoteCloudSyncEngine.maximumRecordsPerBatch / 2
+    let ids = (0..<(limit + 2)).map { _ in UUID() }.sorted { $0.uuidString < $1.uuidString }
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let records = ids.map { CKRecord.ID(recordName: $0.uuidString.lowercased(), zoneID: zone) }
+    let pending = records.map { CKSyncEngine.PendingRecordZoneChange.saveRecord($0) }
+    let changes: [RPNoteCloudLocalChange] = ids.map {
+      .tombstone(
+        id: $0, deletedAt: .distantPast, revision: "local",
+        systemFields: $0 == ids[0] ? Data([0xff]) : nil)
+    }
+    let engine = RPNoteCloudSyncEngine(
+      adapter: RecordingCloudAdapter(localChanges: changes), isEnabled: true)
+    await engine.splitBatchLimitsIfNeeded()
+    let state = FakeSyncEngineState()
+    let first = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: pending, state: state)
+    XCTAssertEqual(first?.recordsToSave.map(\.recordID), Array(records[1...limit]))
+    let errors = await engine.noteErrors()
+    XCTAssertEqual(Set(errors.keys), [ids[0]])
+    XCTAssertEqual(state.removedZoneChanges, [.saveRecord(records[0])])
+    let second = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: pending, state: state)
+    XCTAssertEqual(second?.recordsToSave.map(\.recordID), Array(records.suffix(1)))
+    XCTAssertEqual(state.removedZoneChanges.count, 1)
+  }
+}
+
+extension RPNoteCloudSyncEngineTests {
+  func testDisablingDuringAssetPreparationDiscardsBatchAndRemovesStagedFiles() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = RPNote(
+      id: UUID(), title: "Paused", tags: [], createdAt: .now, updatedAt: .now,
+      markdown: "Body", attachments: [])
+    let adapter = RecordingCloudAdapter(
+      localChanges: [.upsert(note: note, revision: "rev", systemFields: nil)], assetDirectory: root)
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    await adapter.beforeNextStage { try? await engine.setEnabled(false) }
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: note.id.uuidString.lowercased(), zoneID: zone)
+    let batch = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: FakeSyncEngineState())
+    XCTAssertNil(batch)
+    XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+  }
+
+  func testBatchStagesNoteAndAttachmentTogetherAndDisableReleasesBothAssets() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let attachment = RPNoteAttachment(
+      id: UUID(), fileName: "note.txt", mimeType: "text/plain", data: Data("fixture".utf8))
+    let note = RPNote(
+      id: UUID(), title: "Field notes", tags: [], createdAt: .now, updatedAt: .now,
+      markdown: "Body", attachments: [attachment])
+    let adapter = RecordingCloudAdapter(
+      localChanges: [.upsert(note: note, revision: "rev", systemFields: nil)], assetDirectory: root)
+    let engine = RPNoteCloudSyncEngine(adapter: adapter, isEnabled: true)
+    let zone = CKRecordZone.ID(
+      zoneName: RPNoteCloudSyncEngine.zoneName, ownerName: CKCurrentUserDefaultName)
+    let record = CKRecord.ID(recordName: note.id.uuidString.lowercased(), zoneID: zone)
+    let first = await engine.makeRecordZoneChangeBatch(
+      scope: .all, pendingChanges: [.saveRecord(record)], state: FakeSyncEngineState())
+    let errors = await engine.noteErrors()
+    let batch = try XCTUnwrap(first, String(describing: errors))
+    XCTAssertTrue(batch.atomicByZone)
+    XCTAssertEqual(batch.recordsToSave.count, 2)
+    let body = try XCTUnwrap(batch.recordsToSave.first { $0.recordID == record })
+    let payload = try XCTUnwrap((body["payload"] as? CKAsset)?.fileURL)
+    let attachmentRecord = try XCTUnwrap(
+      batch.recordsToSave.first { $0.recordType == RPNoteCloudRecordCodec.attachmentRecordType })
+    let file = try XCTUnwrap((attachmentRecord["data"] as? CKAsset)?.fileURL)
+    XCTAssertEqual(try Data(contentsOf: file), attachment.data)
+    XCTAssertEqual(
+      try RPNoteCloudPayload.decode(Data(contentsOf: payload)).note.markdown, note.markdown)
+    try await engine.setEnabled(false)
+    let cleaned = await adapter.finishedAssetURLs
+    XCTAssertEqual(Set(cleaned), [file, payload])
+  }
 }

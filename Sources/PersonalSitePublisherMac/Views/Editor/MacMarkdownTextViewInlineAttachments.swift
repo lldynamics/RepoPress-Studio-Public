@@ -442,9 +442,6 @@ extension MacMarkdownTextView.Coordinator {
       isImageLoading: candidate.sourceURL != nil
     )
     inlineAttachmentDrawingDescriptors[key] = drawing
-    if let droppableTextView = textView as? DroppableMarkdownTextView {
-      droppableTextView.markdownInlineAttachmentDrawings = inlineAttachmentDrawingDescriptors
-    }
 
     guard let sourceURL = candidate.sourceURL else { return }
     loadInlineAttachmentImage(from: sourceURL, content: candidate.content, key: key, in: textView)

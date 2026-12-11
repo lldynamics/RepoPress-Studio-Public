@@ -62,6 +62,21 @@ final class KnowledgeImageOCRInputBoundaryTests: XCTestCase {
     }
   }
 
+  func testSubGlyphImageSkipsVisionOCRAndPreservesMetadata() throws {
+    let tinyPNG = try makePNG(width: 4, height: 4)
+    let result = try KnowledgeImageOCRService().extract(data: tinyPNG, performsOCR: true)
+
+    XCTAssertEqual(
+      result.metadata,
+      KnowledgeImageMetadata(
+        imageTypeIdentifier: "public.png", pixelWidth: 4, pixelHeight: 4,
+        frameCount: 1, recognizedRegionCount: 0)
+    )
+    XCTAssertTrue(result.sections.isEmpty)
+    XCTAssertEqual(result.capturedText, "")
+    XCTAssertEqual(result.warnings, ["图片未识别到文字。"])
+  }
+
   private func makePNG(width: Int, height: Int) throws -> Data {
     try makeImageData(width: width, height: height, type: "public.png")
   }

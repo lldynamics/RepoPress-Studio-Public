@@ -152,9 +152,14 @@ extension KnowledgeDatabase {
   }
 
   func decodeFolder(_ statement: OpaquePointer?) throws -> KnowledgeFolder {
-    KnowledgeFolder(
+    let parentID = try optionalUUID(statement, 4, field: "knowledge_folders.parent_id")
+    let defaultCorpusRole = text(statement, 5)?.nilIfEmpty.flatMap(
+      KnowledgeCorpusRole.init(rawValue:))
+    return KnowledgeFolder(
       id: try requiredUUID(statement, 0, field: "knowledge_folders.id"),
       name: text(statement, 1) ?? "未命名文件夹",
+      parentID: parentID,
+      defaultCorpusRole: defaultCorpusRole,
       createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
       updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
     )
@@ -338,7 +343,7 @@ extension KnowledgeDatabase {
   }
 
   func ftsQuery(_ query: String) -> String {
-    let sanitized = query.replacingOccurrences(of: "\0", with: "")
+    let sanitized = stripContextFieldPrefixes(query).replacingOccurrences(of: "\0", with: "")
     let escaped = sanitized.replacingOccurrences(of: "\"", with: "\"\"")
     let terms =
       sanitized
