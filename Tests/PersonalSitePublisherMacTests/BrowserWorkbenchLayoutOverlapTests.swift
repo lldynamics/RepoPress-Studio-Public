@@ -635,30 +635,43 @@ extension BrowserWorkbenchDraftsTests {
       "!document.querySelector('#insert-block-dialog') && document.querySelector('#body').value.includes('| 列 1 | 列 2 | 列 3 |')"
     )
 
-    // 2. iPad portrait viewport (744x940): verify Site & Library drawer aria-expanded sync + zero horizontal overflow
+    // 2. iPad portrait viewport (744x940): verify the site drawer, its scrim and horizontal fit.
     window.setContentSize(NSSize(width: 744, height: 940))
     page.frame = NSRect(x: 0, y: 0, width: 744, height: 940)
     // Save/reset dirty state so switching area doesn't prompt
     _ = try await page.evaluateJavaScript(
       "window.confirm = () => true; document.querySelector('#site-nav').click(); true")
+    // The toolbar mounts before the first overview finishes loading and resets the drawer.
     try await wait(
-      "document.body.dataset.area === 'site' && !!document.querySelector('.site-workspace .library-sidebar-toggle')"
+      """
+      window.innerWidth === 744 && document.body.dataset.area === 'site' &&
+      !!document.querySelector('.site-workspace .library-sidebar-toggle') &&
+      !!document.querySelector('.site-workspace .site-hero-actions') &&
+      !document.querySelector('.site-workspace').inert
+      """
     )
     let siteAriaInitial =
       try await page.evaluateJavaScript(
         "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded')"
       ) as? String
     XCTAssertEqual(siteAriaInitial, "false")
+    let drawerVisible =
+      "document.querySelector('.site-workspace .site-sidebar').getClientRects().length > 0"
+    let scrimVisible =
+      "document.querySelector('.site-workspace .drawer-scrim').getClientRects().length > 0"
+    try await wait("!(\(drawerVisible)) && !(\(scrimVisible))")
     _ = try await page.evaluateJavaScript(
       "document.querySelector('.site-workspace .library-sidebar-toggle').click(); true")
     try await wait(
       "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded') === 'true'"
     )
+    try await wait("\(drawerVisible) && \(scrimVisible)")
     _ = try await page.evaluateJavaScript(
       "document.querySelector('.site-workspace .drawer-scrim').click(); true")
     try await wait(
       "document.querySelector('.site-workspace .library-sidebar-toggle').getAttribute('aria-expanded') === 'false'"
     )
+    try await wait("!(\(drawerVisible)) && !(\(scrimVisible))")
     let siteOverflow =
       try await page.evaluateJavaScript(
         "document.documentElement.scrollWidth <= window.innerWidth + 1"
